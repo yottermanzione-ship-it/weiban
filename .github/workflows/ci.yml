@@ -157,6 +157,13 @@ jobs:
             apps/android/gradle/wrapper/gradle-wrapper.properties
             tools/payment-monitor/**/*.gradle.kts
             tools/payment-monitor/gradle/wrapper/gradle-wrapper.properties
+      - name: 缓存 Robolectric 测试所需的 Android 系统包
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-sdks-${{ runner.os }}-${{ hashFiles('.github/scripts/robolectric-sdks.sha512') }}
+      - name: 校验 Robolectric 缓存并补齐缺失的系统包
+        run: bash .github/scripts/prepare-robolectric-sdks.sh
       - name: 安装 Android SDK 36
         run: |
           sdk_manager="${ANDROID_HOME:?}/cmdline-tools/latest/bin/sdkmanager"
