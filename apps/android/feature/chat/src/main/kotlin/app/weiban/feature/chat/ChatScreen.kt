@@ -616,6 +616,7 @@ internal suspend fun userAction(onError: (String) -> Unit, action: suspend () ->
             else -> presetSubtitle(preset.mode)
         }
     ChatHeader(heading, subtitle, onBack, onInformation) { ui.scenarioOpen = true }
+    ChatStickerPreferenceNotice(conversation.conversationId, visible, onInformation)
     val whileAway =
         rememberWhileAway(
             repository,

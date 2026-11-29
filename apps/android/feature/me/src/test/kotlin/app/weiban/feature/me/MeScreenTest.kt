@@ -63,6 +63,7 @@ class MeScreenTest {
                 timestamp,
             ),
         )
+    private val companionDefaults = AtomicReference(CompanionSettings(false, true, timestamp))
     private val requests = ConcurrentLinkedQueue<RecordedRequest>()
 
     @Before fun setup() =
@@ -160,6 +161,7 @@ class MeScreenTest {
                     }
                     json.encodeToString(NotificationSettings.serializer(), notifications.get())
                 }
+                "/api/v1/me/companion-defaults" -> respondCompanionDefaults(request)
                 "/api/v1/me/preferences" -> json.encodeToString(UserPreferences.serializer(), UserPreferences("pink", timestamp))
                 "/api/v1/me" -> json.encodeToString(CurrentUser.serializer(), user.copy(profileCompleted = profile.get().nickname != null))
                 else -> return MockResponse().setResponseCode(404)
@@ -167,9 +169,40 @@ class MeScreenTest {
         return MockResponse().setHeader("Content-Type", "application/json").setBody(body)
     }
 
+    private fun respondCompanionDefaults(request: RecordedRequest): String {
+        val json = repository.api.json
+        if (request.method == "PATCH") {
+            val input = json.parseToJsonElement(request.body.clone().readUtf8()).jsonObject
+            companionDefaults.updateAndGet { before ->
+                before.copy(
+                    aiStickersEnabled = input["aiStickersEnabled"]?.jsonPrimitive?.boolean ?: before.aiStickersEnabled,
+                    aiStickerFrequency = input["aiStickerFrequency"]?.jsonPrimitive?.content ?: before.aiStickerFrequency,
+                )
+            }
+        }
+        return json.encodeToString(CompanionSettings.serializer(), companionDefaults.get())
+    }
+
     @After fun close() {
         server.close()
         database.close()
+    }
+
+    @Test fun appliesStickerSettingOnAccountAndReloadsItAfterReturning() {
+        compose.setContent { WeibanTheme { MeScreen(repository, onTheme = {}, onLogout = {}) } }
+        compose.waitUntil(10_000) { requests.any { it.path == "/api/v1/me/preferences" } }
+        compose.onNodeWithText("设置").performScrollTo().performClick()
+        compose.onNodeWithText("角色表情包").performScrollTo().performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("允许角色发表情包").fetchSemanticsNodes().size == 1 }
+        val stickerSwitch = compose.onNodeWithContentDescription("允许角色发表情包")
+        stickerSwitch.assertIsOn().performScrollTo().performClick()
+        compose.waitUntil(10_000) { companionDefaults.get().aiStickersEnabled == false }
+        compose.waitUntil(10_000) { compose.onAllNodes(isToggleable() and isOff()).fetchSemanticsNodes().size == 1 }
+        compose.onNodeWithText("多发").assertIsNotEnabled()
+        compose.onNodeWithText("‹").performClick()
+        compose.onNodeWithText("角色表情包").performScrollTo().performClick()
+        compose.waitUntil(10_000) { compose.onAllNodes(isToggleable() and isOff()).fetchSemanticsNodes().size == 1 }
+        stickerSwitch.assertIsOff()
     }
 
     @Test fun notificationPageUsesActualSettingsAndDisablesUnsupportedDeviceOptIn() {

@@ -8,6 +8,7 @@
 import { z } from 'zod';
 import { API_PREFIX, Id, Timestamp, cursorPage, defineEndpoint, tolerantEnum } from '../common.js';
 import {
+  AiStickerFrequency,
   ScenarioMode,
   ScenarioModeOption,
   ScenarioPresetId,
@@ -91,6 +92,8 @@ export const GroupCompanionSettings = z.object({
   updatedAt: Timestamp,
   scenarioPresetId: ScenarioPresetId.nullable().optional(),
   scenarioPresetName: z.string().optional(),
+  aiStickersEnabled: z.boolean().optional(),
+  aiStickerFrequency: AiStickerFrequency.nullable().optional(),
 });
 export type GroupCompanionSettings = z.infer<typeof GroupCompanionSettings>;
 
@@ -113,6 +116,7 @@ export const GroupCompanionEndpoints = {
     body: z.object({
       instantReply: z.boolean().optional(),
       selfChatEnabled: z.boolean().optional(),
+      aiStickerFrequency: AiStickerFrequency.nullable().optional(),
       scenarioMode: ScenarioMode.optional(),
       scenarioPresetId: ScenarioPresetId.nullable().optional(),
     }),

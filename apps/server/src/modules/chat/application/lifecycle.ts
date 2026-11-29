@@ -72,7 +72,8 @@ export class ChatLifecycle implements OnModuleInit {
     return this.db.transaction(async (tx) => {
       const result = await tx.query<{ n: string }>(
         `SELECT
-        (SELECT count(*) FROM chat.conversations WHERE owner_user_id=$1)+
+        (SELECT count(*) FROM chat.sticker_defaults WHERE user_id=$1)+
+      (SELECT count(*) FROM chat.conversations WHERE owner_user_id=$1)+
         (SELECT count(*) FROM chat.participants p JOIN chat.conversations c ON c.id=p.conversation_id WHERE c.owner_user_id=$1)+
         (SELECT count(*) FROM chat.messages m JOIN chat.conversations c ON c.id=m.conversation_id WHERE c.owner_user_id=$1)+
         (SELECT count(*) FROM chat.user_conversation_states WHERE user_id=$1)+
@@ -81,6 +82,7 @@ export class ChatLifecycle implements OnModuleInit {
         [userId],
       );
       // 所有子表都是本schema内外键，随所属会话物理删除；不保留可恢复的账号残留。
+      await tx.query('DELETE FROM chat.sticker_defaults WHERE user_id=$1', [userId]);
       await tx.query('DELETE FROM chat.conversations WHERE owner_user_id=$1', [userId]);
       return Number(result.rows[0]!.n);
     });
@@ -88,6 +90,7 @@ export class ChatLifecycle implements OnModuleInit {
   async countUserData(userId: string): Promise<number> {
     const result = await this.db.query<{ n: string }>(
       `SELECT
+      (SELECT count(*) FROM chat.sticker_defaults WHERE user_id=$1)+
       (SELECT count(*) FROM chat.conversations WHERE owner_user_id=$1)+
       (SELECT count(*) FROM chat.participants WHERE kind='user' AND ref_id=$1)+
       (SELECT count(*) FROM chat.messages m JOIN chat.conversations c ON c.id=m.conversation_id WHERE c.owner_user_id=$1)+

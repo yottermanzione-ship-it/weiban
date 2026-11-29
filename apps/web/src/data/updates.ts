@@ -7,6 +7,8 @@ import { useEffect, useRef } from 'react';
 export interface BroadcastUpdate {
   type: string;
   data?: unknown;
+  updateSeq?: number;
+  occurredAt?: string;
 }
 const EVENT = 'weiban:update';
 export function announceUpdate(update: BroadcastUpdate) {

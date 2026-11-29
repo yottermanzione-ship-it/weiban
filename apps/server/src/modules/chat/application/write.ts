@@ -8,6 +8,7 @@ import {
   Id,
   MessageContent,
   type Message,
+  type AiStickerFrequency,
   type PostMessageInput,
   type PostMessageError,
   type PortResult,
@@ -45,6 +46,9 @@ import {
   userConversationStates,
 } from '../infra/db/schema.js';
 import { ChatStore, type ConversationRow } from './store.js';
+
+import { allowStickerDelivery, writeStickerOptions } from './sticker-preferences.js';
+import { stickerFeedback } from '../../../platform/sticker-feedback.js';
 
 const LABEL_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
 
@@ -161,6 +165,14 @@ export class ChatWriteService {
       }
       return { ok: true, value };
     }
+    if (
+      sender?.kind === 'character' &&
+      content.type === 'sticker' &&
+      !(await allowStickerDelivery(tx, row.ownerUserId, row.id, idempotencyKey))
+    ) {
+      return { ok: false, error: 'ai_sticker_skipped', message: '已按当前表情包设置跳过附图' };
+    }
+    let repliesToRoleSticker = false;
     if (content.type === 'nudge') {
       const [target] = await tx.db
         .select({ id: participants.id, kind: participants.kind, refId: participants.refId })
@@ -218,6 +230,10 @@ export class ChatWriteService {
         view.hidden.has(source.id)
       )
         return { ok: false, error: 'invalid_content', message: '不能引用此消息' };
+      repliesToRoleSticker =
+        source.senderKind === 'character' &&
+        source.contentType === 'sticker' &&
+        source.scope === 'normal';
     }
     if (row.contentScope === 'adult') {
       const members = await tx.db
@@ -332,6 +348,40 @@ export class ChatWriteService {
       mentionedParticipantIds,
       userRecipientIds: [row.ownerUserId],
     });
+    if (
+      sender?.kind === 'user' &&
+      current.contentScope === 'normal' &&
+      !current.officialIdentityKey &&
+      !verifiedForward &&
+      content.type === 'text'
+    ) {
+      const choice = stickerFeedback(content.text, repliesToRoleSticker);
+      const previous = current.previousAiStickerFrequency as AiStickerFrequency | 'inherit' | null;
+      const frequency =
+        choice === 'undo' ? (previous === 'inherit' ? null : (previous ?? undefined)) : choice;
+      if (frequency !== undefined && current.aiStickerFrequency !== frequency) {
+        if (choice === 'undo') {
+          await tx.query(
+            'UPDATE chat.conversations SET ai_sticker_frequency=$2, previous_ai_sticker_frequency=NULL WHERE id=$1',
+            [row.id, frequency],
+          );
+        } else {
+          await writeStickerOptions(
+            tx,
+            { userId: row.ownerUserId, conversationId: row.id },
+            { aiStickerFrequency: frequency },
+          );
+        }
+        await this.sync.appendUpdate(tx, row.ownerUserId, {
+          type: 'settings.updated',
+          data: {
+            section: 'companion',
+            characterId: row.characterId,
+            stickerPreferenceChange: { conversationId: row.id, frequency },
+          },
+        });
+      }
+    }
     return { ok: true, value };
   }
   private async imageSize(ownerUserId: string, mediaId: string): Promise<number | null> {

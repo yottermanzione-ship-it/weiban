@@ -43,6 +43,7 @@ import { useRemote, friendlyError } from '../data/use-remote.js';
 import { useCharacterProfile } from '../data/character-profile.js';
 import { useUpdates } from '../data/updates.js';
 import { useReplyDelivery, ReplyDeliveryNotice } from './reply-delivery.js';
+import { StickerPreferenceNotice } from './ai-sticker-settings.js';
 import { useCharacterNames } from '../data/character-names.js';
 import { VirtualList } from './virtual-list.js';
 import { HistoryLoadRow, useHistoryPager } from './chat-history.js';
@@ -1680,6 +1681,10 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
           </Link>
         )}
       </header>
+      <StickerPreferenceNotice
+        conversationId={id}
+        settingsPath={group ? `/chat/${id}/group` : `/chat/${id}/settings`}
+      />
       <HomeScreenGuide
         received={messages.some(
           (message) =>

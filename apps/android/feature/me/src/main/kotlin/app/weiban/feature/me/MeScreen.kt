@@ -126,6 +126,7 @@ private val menuPages = setOf("me", "services", "settings", "account", "general"
             "notifications" -> NotificationSettingsPage(state, entry.notifications)
             "period" -> PeriodDiaryPage(repository, owner)
             "proactive" -> ProactiveDefaultsPage(state)
+            "ai-stickers" -> AiStickerSettingsPage(state)
             "privacy" -> PrivacyPage(state)
             "support" -> SupportPage(state)
             "support-new" -> SupportCreatePage(state)
@@ -349,6 +350,7 @@ private val menuPages = setOf("me", "services", "settings", "account", "general"
     MenuGroup {
         MenuRow("主动消息与免打扰") { state.openPage("proactive") }
         MenuRow("隐私") { state.openPage("privacy") }
+        MenuRow("角色表情包") { state.openPage("ai-stickers") }
         MenuRow("通用") { state.openPage("general") }
     }
     MenuGroup { MenuRow("推送") { state.openPage("notifications") } }
@@ -441,6 +443,7 @@ private val pageTitles =
         "services" to "服务",
         "period" to "经期日记",
         "proactive" to "主动消息与免打扰",
+        "ai-stickers" to "角色表情包",
         "privacy" to "隐私",
         "support" to "帮助与反馈",
         "support-new" to "提交反馈",

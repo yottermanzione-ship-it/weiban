@@ -1327,6 +1327,7 @@ export class ProactiveSchedulerService {
     const stickerHint = formsEligible
       ? await this.mediaAi
           .stickerPrompt({
+            proactive: true,
             ctx: {
               userId: ctx.userId,
               characterId: plan.characterId,
@@ -1655,6 +1656,7 @@ ${careNote}`
             },
             tx,
           );
+          if (!posted.ok && posted.error === 'ai_sticker_skipped') continue;
           if (!posted.ok) throw new Error(`post_failed:${posted.error}`);
           const extra = formExtras[j]!;
           if (extra.type === 'image' && extra.mediaId === photo?.offer.mediaId)

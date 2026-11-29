@@ -34,6 +34,7 @@ import {
   SyncPendingState,
 } from './shell-kit.js';
 import { AlertDialog, showToast } from './toast.js';
+import { ConversationStickerFrequency } from './ai-sticker-settings.js';
 
 const memoryModes: Record<ChatMemoryMode, string> = {
   model_window: '长期记忆（按模型容量）',
@@ -243,6 +244,18 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
                   }),
                 )
               }
+            />
+            <ConversationStickerFrequency
+              settings={data}
+              refresh={companion.refresh}
+              onSave={(aiStickerFrequency) => {
+                assertOwner();
+                return api.call(CompanionEndpoints.updateForCharacter, {
+                  params: { characterId },
+                  body: { aiStickerFrequency },
+                  networkOnly: true,
+                });
+              }}
             />
             {/* v5 角色生态（批 C）：原「主动消息」「TA 的日常」由角色生态的角色开关代替（17 号 §1）。 */}
             <EcologyCharacterRow characterId={characterId} />

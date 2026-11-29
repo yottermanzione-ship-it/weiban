@@ -1,5 +1,9 @@
 import { Body, Controller, Get, Inject, Param, Patch } from '@nestjs/common';
-import { GroupCompanionEndpoints as E, type ScenarioMode } from '@weiban/contracts';
+import {
+  GroupCompanionEndpoints as E,
+  type AiStickerFrequency,
+  type ScenarioMode,
+} from '@weiban/contracts';
 import {
   ContractPipe,
   CurrentPrincipal,
@@ -25,7 +29,12 @@ export class GroupCompanionController {
     @CurrentPrincipal() p: AuthPrincipal,
     @Param(new ContractPipe(E.updateSettings.params!)) params: { conversationId: string },
     @Body(new ContractPipe(E.updateSettings.body!))
-    body: { instantReply?: boolean; selfChatEnabled?: boolean; scenarioMode?: ScenarioMode },
+    body: {
+      aiStickerFrequency?: AiStickerFrequency | null;
+      instantReply?: boolean;
+      selfChatEnabled?: boolean;
+      scenarioMode?: ScenarioMode;
+    },
   ) {
     return this.groups.updateSettings(p.userId, params.conversationId, body);
   }

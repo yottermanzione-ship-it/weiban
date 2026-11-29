@@ -12,3 +12,8 @@ export {
   CHAT_GROUP_DIRECTORY,
   type ChatGroupDirectory,
 } from './tokens.js';
+export {
+  stickerSettings,
+  writeStickerOptions,
+  stickerAllowed,
+} from './application/sticker-preferences.js';

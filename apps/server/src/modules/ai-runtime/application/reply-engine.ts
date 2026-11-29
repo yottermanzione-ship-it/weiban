@@ -997,7 +997,7 @@ export class ReplyEngine {
           },
           tx,
         );
-        if (!posted.ok) {
+        if (!posted.ok && posted.error !== 'ai_sticker_skipped') {
           await tx.db
             .update(replyPlans)
             .set({ status: 'cancelled', inputCiphertext: null, resultCiphertext: null })
@@ -1013,7 +1013,10 @@ export class ReplyEngine {
           );
           return;
         }
-        if (row.nextBubble === (result.snapshot.quirk.kind === 'recall' && !result.care ? 1 : 0)) {
+        if (
+          posted.ok &&
+          row.nextBubble === (result.snapshot.quirk.kind === 'recall' && !result.care ? 1 : 0)
+        ) {
           await this.store.receipt(
             tx,
             row,
@@ -1029,12 +1032,13 @@ export class ReplyEngine {
           );
         }
         if (
+          posted.ok &&
           posted.value.content?.type === 'image' &&
           posted.value.content.mediaId === result.snapshot.photoOffer?.mediaId
         )
           sharedPhoto.messageId = posted.value.messageId;
         // T-071：角色发出语音 → 成就第 11 号（ai_runtime.milestone voice_message_sent）。
-        if (posted.value.content?.type === 'voice')
+        if (posted.ok && posted.value.content?.type === 'voice')
           await this.outbox.publish(tx, 'ai_runtime.milestone', 'ai_runtime', {
             userId: row.userId,
             characterId: row.characterId,
@@ -1042,7 +1046,7 @@ export class ReplyEngine {
             refId: posted.value.messageId,
           });
         const nextBubble = row.nextBubble + 1;
-        if (row.nextBubble === 0 && result.snapshot.quirk.kind === 'recall')
+        if (posted.ok && row.nextBubble === 0 && result.snapshot.quirk.kind === 'recall')
           result.quirkDraftMessageId = posted.value.messageId;
         const done = nextBubble >= deliveryCount(result);
         const dueAt = new Date(

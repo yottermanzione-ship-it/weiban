@@ -1,3 +1,4 @@
+import { eligibleStickerReader } from '../../../../test/support/sticker-reader.js';
 import 'reflect-metadata';
 import { describe, expect, it, vi } from 'vitest';
 import { CharacterImageService } from './character-image.js';
@@ -57,6 +58,7 @@ function setup(
 function extras(s: ReturnType<typeof setup>, assets: unknown = s.assets) {
   return new MediaAiService(
     ...([
+      eligibleStickerReader,
       s.media,
       {},
       assets,

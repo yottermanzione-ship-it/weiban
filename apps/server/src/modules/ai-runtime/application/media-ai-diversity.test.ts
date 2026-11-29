@@ -1,3 +1,4 @@
+import { eligibleStickerReader } from '../../../../test/support/sticker-reader.js';
 /**
  * 聊天多样性护栏（对照表 v3、草案 §1）：会话压制、语音护栏、表情包 20 条去重与保底提醒。
  * T-20261103d：表情包由模型标记的情绪决定（stickerMood），决策层只剩语音一个问题。
@@ -78,6 +79,7 @@ function setup() {
   );
   const service = new MediaAiService(
     ...([
+      eligibleStickerReader,
       {
         isServiceEnabled,
         synthesizeSpeech: (async () => ({
@@ -266,12 +268,12 @@ describe('表情包去重与保底', () => {
     expect(questions(s)).toEqual(['voice']);
   });
 
-  it('保底只在提示词里提醒，不由服务端硬塞：连续多条没带、模型也没标时不发', async () => {
+  it('连续多条没带图也不催模型配图，没标记不发', async () => {
     const s = setup();
     const history = Array.from({ length: 30 }, (_, i) => characterMessage(i));
     const result = await s.service.planExtras(baseInput(history, '今天有好事', ['哈哈'], null));
     expect(result?.map((c) => c.type)).toEqual(['voice']);
-    expect(await s.service.stickerPrompt({ ...baseInput(history), history })).toContain(
+    expect(await s.service.stickerPrompt({ ...baseInput(history), history })).not.toContain(
       '你已经连着好几条没配表情了',
     );
   });

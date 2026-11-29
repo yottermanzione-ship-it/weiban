@@ -7,6 +7,7 @@
  * - T-20261103g：照片（每 20 条角色消息软上限 2 张、不连发、这个用户收到过的不再发）；
  *   群聊表情包（只数这个角色自己的消息；同一轮已有角色带过表情，别人这轮不再配）。
  */
+import { skipStickerThisTurn } from '../../../platform/sticker-feedback.js';
 import type { Message } from '@weiban/contracts';
 import { P02_SPLIT_BUBBLES } from '../../../platform/index.js';
 import { detectFormSuppressions } from './chat-form-suppression.js';
@@ -17,8 +18,6 @@ import { detectFormSuppressions } from './chat-form-suppression.js';
  */
 export const STICKER_WINDOW = 10;
 export const STICKER_MAX_IN_WINDOW = 3;
-/** 保底：连续这么多条角色消息没带表情包，提示词里提醒一句「可以配个表情」（不是服务端硬塞）。 */
-export const STICKER_NUDGE_AFTER = 9;
 /** T-20261103g：照片软上限，每 20 条角色消息最多 2 张。 */
 export const PHOTO_WINDOW = 20;
 export const PHOTO_MAX_IN_WINDOW = 2;
@@ -81,18 +80,18 @@ const isImage = (m: Message) => m.content?.type === 'image';
  * - 软上限：这个角色每 10 条气泡最多 3 个；
  * - 20 条内不重复同一张（excludedIds；群聊按全群算，别的角色刚发过的也不发）；
  * - 群聊（roundAfterSeq = 触发消息的序号）：这一轮已经有角色带过表情包，别人这轮不再配；
- * - sinceLast：上次表情包之后连续几条角色消息没带（保底提醒用，数到 STICKER_NUDGE_AFTER 为止）。
  */
 export function stickerRoom(
   history: readonly Message[],
   userText: string,
-  opts: { participantId?: string; roundAfterSeq?: number } = {},
+  opts: { participantId?: string; roundAfterSeq?: number; storedPreferences?: boolean } = {},
 ) {
   const mine = characterMessages(history, opts.participantId);
   const everyone = characterMessages(history);
-  const suppressed = detectFormSuppressions(recentUserTexts(history, userText)).suppressed.has(
-    'sticker',
-  );
+  const suppressed =
+    skipStickerThisTurn(userText) ||
+    (!opts.storedPreferences &&
+      detectFormSuppressions(recentUserTexts(history, userText)).suppressed.has('sticker'));
   const quota = windowQuota(mine, isSticker, STICKER_WINDOW, STICKER_MAX_IN_WINDOW);
   const excludedIds = new Set(
     everyone
@@ -103,15 +102,9 @@ export function stickerRoom(
   const roundTaken =
     opts.roundAfterSeq !== undefined &&
     everyone.some((m) => m.seq > opts.roundAfterSeq! && isSticker(m));
-  let sinceLast = 0;
-  for (let i = mine.length - 1; i >= 0 && sinceLast < STICKER_NUDGE_AFTER; i--) {
-    if (isSticker(mine[i]!)) break;
-    sinceLast++;
-  }
   return {
     suppressed,
     excludedIds,
-    sinceLast,
     roundTaken,
     quota,
     /**

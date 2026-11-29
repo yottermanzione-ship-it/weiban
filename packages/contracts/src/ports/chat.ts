@@ -142,7 +142,7 @@ export interface PostMessageInput {
 }
 
 export type PostMessageError =
-  'conversation_not_found' | 'not_conversation_member' | 'invalid_content';
+  'conversation_not_found' | 'not_conversation_member' | 'invalid_content' | 'ai_sticker_skipped';
 
 /** 以参与者身份说话：AI 运行时用它让角色发言、已读、正在输入、撤回（人设小巧思）。 */
 export interface ChatParticipantPort {

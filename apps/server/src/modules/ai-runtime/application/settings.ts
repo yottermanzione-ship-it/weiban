@@ -31,7 +31,7 @@ import { CONTACTS_READ_PORT } from '../../contacts/index.js';
 import { SYNC_PORT } from '../../realtime/index.js';
 import { POLICY_PORT } from '../../policy/index.js';
 import { CHARACTER_READ_PORT } from '../../characters/index.js';
-import { CHAT_ADMIN_PORT } from '../../chat/index.js';
+import { CHAT_ADMIN_PORT, stickerSettings, writeStickerOptions } from '../../chat/index.js';
 import { ADULT_MODEL_READ_PORT } from '../../model-access/index.js';
 import { INITIAL_MODES, modeOption, SELECTABLE_MODES } from '../domain/persona.js';
 import { ReplyPlanStore } from './plan-store.js';
@@ -156,6 +156,7 @@ export class CompanionSettingsService {
       if (characterId && !(await this.contacts.getActiveContactEpoch(userId, characterId, tx)))
         throw new AppError('not_found', '好友不存在');
       const value = await this.load(tx, userId, characterId);
+      Object.assign(value, await stickerSettings(tx, { userId, characterId }));
       const mode = value.scenarioMode ?? 'daily';
       const adultModelUnavailable = mode === 'adult' && !!adult && !adult.available;
       const preset = value.scenarioPresetId
@@ -245,6 +246,13 @@ export class CompanionSettingsService {
     if (patch.memoryMode && !characterId)
       throw new AppError('bad_request', '请在单个角色的聊天信息中选择记忆方式');
     delete patch.instantReply;
+    const stickerPatch = {
+      aiStickersEnabled: patch.aiStickersEnabled,
+      aiStickerFrequency: patch.aiStickerFrequency,
+    };
+    const hasStickerPatch = Object.values(stickerPatch).some((value) => value !== undefined);
+    delete patch.aiStickersEnabled;
+    delete patch.aiStickerFrequency;
     await this.guard(userId, characterId);
     const allowed =
       characterId && (patch.scenarioMode || patch.scenarioPresetId)
@@ -283,13 +291,26 @@ export class CompanionSettingsService {
       const voice = await this.assets.getVoice(patch.voiceId);
       if (!voice || !voice.enabled) throw new AppError('bad_request', '音色不存在或已停用');
     }
-    const activeContacts = characterId ? [] : await this.contacts.listActiveContacts(userId);
+    const activeContacts =
+      characterId || !Object.keys(patch).length
+        ? []
+        : await this.contacts.listActiveContacts(userId);
     return this.db.transaction(async (tx) => {
       await this.lock(tx, userId);
       if (characterId && !(await this.contacts.getActiveContactEpoch(userId, characterId, tx)))
         throw new AppError('not_found', '好友不存在');
       const old = await this.load(tx, userId, characterId);
-      if (!Object.keys(patch).length) return old;
+      const scope = { userId, characterId };
+      if (!Object.keys(patch).length) {
+        if (hasStickerPatch) {
+          await writeStickerOptions(tx, scope, stickerPatch);
+          await this.sync.appendUpdate(tx, userId, {
+            type: 'settings.updated',
+            data: { section: 'companion', characterId },
+          });
+        }
+        return { ...old, ...(await stickerSettings(tx, scope)) };
+      }
       const values = {
         userId,
         characterId,
@@ -372,12 +393,14 @@ export class CompanionSettingsService {
         for (const contact of activeContacts)
           await invalidateReplyPlans(tx, this.plans, userId, contact.characterId);
       }
+      if (hasStickerPatch) await writeStickerOptions(tx, scope, stickerPatch);
       await this.sync.appendUpdate(tx, userId, {
         type: 'settings.updated',
         data: { section: 'companion', characterId },
       });
       return {
         ...values,
+        ...(await stickerSettings(tx, scope)),
         ...(selectedPreset ? { scenarioPresetName: selectedPreset.name } : {}),
         updatedAt: values.updatedAt.toISOString(),
         inheritsDefaults: false,

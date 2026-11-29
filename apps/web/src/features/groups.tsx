@@ -31,6 +31,7 @@ import { AlertDialog, showSnackbar, showToast } from './toast.js';
 import { FieldPage } from './edit-page.js';
 import { AvatarEditor } from './avatar-editor.js';
 import { CachedPicture } from './avatar-cache.js';
+import { ConversationStickerFrequency } from './ai-sticker-settings.js';
 
 function groupError(e: unknown): string {
   if (e instanceof ApiFailure && e.status === 422 && e.code === 'limit_reached')
@@ -539,6 +540,19 @@ export function GroupSettingsPage() {
       </MenuGroup>
       {companion.data && (
         <MenuGroup>
+          <ConversationStickerFrequency
+            key={conversationId}
+            settings={companion.data}
+            refresh={companion.refresh}
+            onSave={(aiStickerFrequency) => {
+              assertOwner();
+              return api.call(GroupCompanionEndpoints.updateSettings, {
+                params: { conversationId },
+                body: { aiStickerFrequency },
+                networkOnly: true,
+              });
+            }}
+          />
           <SwitchRow
             label="角色自主聊天"
             subtitle="开启后，你不在时群里的角色也会偶尔聊几句"

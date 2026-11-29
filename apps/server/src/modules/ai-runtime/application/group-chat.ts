@@ -55,6 +55,8 @@ import {
   type ModelGatewayPort,
   type PolicyPort,
   type ScenarioMode,
+  type AiStickerFrequency,
+  type SyncPort,
 } from '@weiban/contracts';
 import {
   AppError,
@@ -74,12 +76,15 @@ import {
 import { BILLING_READ_PORT } from '../../billing/index.js';
 import { CHARACTER_RELATION_READ_PORT } from '../../characters/index.js';
 import {
+  stickerSettings,
+  writeStickerOptions,
   CHAT_ADMIN_PORT,
   CHAT_GROUP_ADMIN_PORT,
   CHAT_GROUP_READ_PORT,
   CHAT_PARTICIPANT_PORT,
   CHAT_READ_PORT,
 } from '../../chat/index.js';
+import { SYNC_PORT } from '../../realtime/index.js';
 import { CONTACTS_READ_PORT } from '../../contacts/index.js';
 import { GROWTH_SERVICE, type GrowthService } from '../../growth/index.js';
 import { IDENTITY_ACCOUNT_STATUS_PORT, IDENTITY_READ_PORT } from '../../identity/index.js';
@@ -258,6 +263,7 @@ export class GroupChatService {
     @Optional() @Inject(MediaAiService) private readonly mediaAi?: MediaAiService,
     @Optional() @Inject(ScenarioCatalog) private readonly catalog?: ScenarioCatalog,
     @Optional() @Inject(LOGGER) private readonly logger?: Logger,
+    @Inject(SYNC_PORT) private readonly settingsSync?: SyncPort,
   ) {}
 
   // =========================================================================
@@ -326,7 +332,10 @@ export class GroupChatService {
 
   async getSettings(userId: string, conversationId: string) {
     const conversation = await this.ownedGroup(userId, conversationId);
-    const settings = await this.loadSettings(conversationId);
+    const settings = {
+      ...(await this.loadSettings(conversationId)),
+      ...(await stickerSettings(this.db, { userId, conversationId })),
+    };
     if (settings.scenarioMode === 'daily' && !settings.scenarioPresetId) return settings;
     const allowed = await this.allowedModes(userId, this.memberIds(conversation));
     if (
@@ -417,6 +426,7 @@ export class GroupChatService {
     userId: string,
     conversationId: string,
     patch: {
+      aiStickerFrequency?: AiStickerFrequency | null;
       instantReply?: boolean;
       selfChatEnabled?: boolean;
       scenarioMode?: ScenarioMode;
@@ -425,6 +435,20 @@ export class GroupChatService {
   ) {
     const conversation = await this.ownedGroup(userId, conversationId);
     const old = await this.loadSettings(conversationId);
+    const updateSticker = async (tx: DbTx) => {
+      if (patch.aiStickerFrequency === undefined) return;
+      await writeStickerOptions(tx, { userId, conversationId }, patch);
+      await this.settingsSync!.appendUpdate(tx, userId, {
+        type: 'settings.updated',
+        data: { section: 'companion', characterId: null },
+      });
+    };
+    if (patch.aiStickerFrequency !== undefined && Object.keys(patch).length === 1) {
+      return this.db.transaction(async (tx) => {
+        await updateSticker(tx);
+        return { ...old, ...(await stickerSettings(tx, { userId, conversationId })) };
+      });
+    }
     let mode: RuntimeScenario | undefined;
     if (patch.scenarioMode !== undefined || patch.scenarioPresetId !== undefined) {
       const allowed = await this.allowedModes(userId, this.memberIds(conversation));
@@ -454,6 +478,7 @@ export class GroupChatService {
         .insert(groupCompanionSettings)
         .values(values)
         .onConflictDoUpdate({ target: groupCompanionSettings.conversationId, set: values });
+      await updateSticker(tx);
       if (
         values.scenarioMode !== old.scenarioMode ||
         values.scenarioPresetId !== old.scenarioPresetId
@@ -474,6 +499,7 @@ export class GroupChatService {
     });
     return {
       ...values,
+      ...(await stickerSettings(this.db, { userId, conversationId })),
       ...(mode?.custom ? { scenarioPresetName: mode.name } : {}),
       updatedAt: now.toISOString(),
     };
@@ -1069,6 +1095,8 @@ export class GroupChatService {
     const groupUserText =
       input.purpose === 'chat_reply' && trigger ? readableMessageText(trigger, captions) : '';
     const stickerRules = {
+      chat: { userId: input.userId, conversationId: conversation.conversationId },
+      proactive: input.purpose === 'proactive',
       characterId: speaker.characterId,
       participantId: speaker.participantId,
       history,
