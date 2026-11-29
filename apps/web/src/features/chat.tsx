@@ -37,6 +37,7 @@ import {
 } from '@weiban/contracts';
 import { useChat } from '../app/chat.js';
 import { api } from '../data/client.js';
+import { installedAndroidBuild } from '../data/android-update.js';
 import { runtimeLogs } from '../data/runtime-logs.js';
 import { useRemote, friendlyError } from '../data/use-remote.js';
 import { useCharacterProfile } from '../data/character-profile.js';
@@ -805,38 +806,39 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
       await chat.sendContent(id, body);
       dropUpload(upload);
     } catch (e) {
-      if (e instanceof ApiFailure && e.status >= 400 && e.status < 500 && e.status !== 401) {
-        showToast(upload.kind === 'image' ? '这张图片无法发送' : friendlyError(e));
+      if (
+        e instanceof ApiFailure &&
+        e.status >= 400 &&
+        e.status < 500 &&
+        ![401, 408, 429].includes(e.status)
+      ) {
+        showToast(friendlyError(e));
         dropUpload(upload);
       } else patchUpload(upload.localId, { failed: true });
     }
   }
   async function pickImages(event: ChangeEvent<HTMLInputElement>) {
-    const files = [...(event.target.files ?? [])].slice(0, 9);
+    const files = Array.from(event.target.files ?? []).slice(0, 9);
     event.target.value = '';
     setPanel('none');
     if (modelGate.block()) return;
     const prepared: Upload[] = [];
     for (const file of files) {
-      if (!(MEDIA_LIMITS.imageMimeTypes as readonly string[]).includes(file.type)) {
-        showToast('这张图片无法发送');
-        continue;
+      try {
+        const image = await prepareImage(file);
+        prepared.push({
+          localId: crypto.randomUUID(),
+          kind: 'image',
+          blob: image.blob,
+          url: URL.createObjectURL(image.blob),
+          width: image.width,
+          height: image.height,
+          progress: 0,
+          failed: false,
+        });
+      } catch (e) {
+        showToast(e instanceof ApiFailure ? e.message : '无法读取这张照片，请从相册重新选择');
       }
-      const image = await prepareImage(file);
-      if (image.blob.size > MEDIA_LIMITS.imageMaxBytes) {
-        showToast('这张图片无法发送');
-        continue;
-      }
-      prepared.push({
-        localId: crypto.randomUUID(),
-        kind: 'image',
-        blob: image.blob,
-        url: URL.createObjectURL(image.blob),
-        width: image.width,
-        height: image.height,
-        progress: 0,
-        failed: false,
-      });
     }
     setUploads((list) => [...list, ...prepared]);
     for (const upload of prepared) await runUpload(upload);
@@ -2026,7 +2028,14 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
         />
       )}
       {panel === 'plus' && !selecting && !groupLocked && (
-        <PlusPanel page={plusPage} onPage={setPlusPage} cells={plusCells} />
+        <>
+          <PlusPanel page={plusPage} onPage={setPlusPage} cells={plusCells} />
+          {(installedAndroidBuild()?.code ?? Infinity) < 128 && (
+            <p className="hint">
+              选完照片没有反应时，请到<Link to="/settings">设置</Link>检查更新，下载安卓新版。
+            </p>
+          )}
+        </>
       )}
       {avatarMenu && (
         <ActionSheet

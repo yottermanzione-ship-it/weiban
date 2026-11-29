@@ -1,10 +1,10 @@
 import { useRef, useState, type ChangeEvent } from 'react';
-import { MEDIA_LIMITS, StickerEndpoints, USER_STICKER_LIMIT } from '@weiban/contracts';
+import { StickerEndpoints, USER_STICKER_LIMIT } from '@weiban/contracts';
 import { ApiFailure } from '@weiban/client-core';
 import { api } from '../data/client.js';
 import { useRemote, friendlyError } from '../data/use-remote.js';
 import { useUpdates } from '../data/updates.js';
-import { uploadMedia } from '../data/upload.js';
+import { prepareImage, uploadMedia } from '../data/upload.js';
 import { NavBar, Sheet } from './shell-kit.js';
 import { showToast } from './toast.js';
 
@@ -28,16 +28,10 @@ export function MyStickersPage() {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
-    if (
-      !(MEDIA_LIMITS.imageMimeTypes as readonly string[]).includes(file.type) ||
-      file.size > MEDIA_LIMITS.imageMaxBytes
-    ) {
-      showToast('这张图片无法添加');
-      return;
-    }
     setPending(true);
     try {
-      const media = await uploadMedia('user_sticker', file);
+      const { blob } = await prepareImage(file, { resize: false });
+      const media = await uploadMedia('user_sticker', blob);
       await api.call(StickerEndpoints.addMySticker, {
         body: { from: 'upload', mediaId: media.mediaId },
       });

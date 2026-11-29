@@ -11,7 +11,6 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   IdentityEndpoints,
   MediaEndpoints,
-  MEDIA_LIMITS,
   MomentsEndpoints,
   type MomentsActor,
   type MomentsNotification,
@@ -22,6 +21,7 @@ import {
 import { ApiFailure } from '@weiban/client-core';
 import { useChat } from '../app/chat.js';
 import { api } from '../data/client.js';
+import { prepareImage } from '../data/picked-image.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import { useUpdates } from '../data/updates.js';
 import { useCharacterNames } from '../data/character-names.js';
@@ -1052,7 +1052,7 @@ export function MomentDetailPage() {
 }
 
 interface Picked {
-  file: File;
+  file: Blob;
   preview: string;
 }
 
@@ -1065,6 +1065,7 @@ export function ComposeMomentPage() {
   const names = useCharacterNames(contacts.map((c) => c.characterId));
   const [text, setText] = useState('');
   const [images, setImages] = useState<Picked[]>([]);
+  const [pickingImages, setPickingImages] = useState(false);
   const [visibility, setVisibility] = useState<'all' | 'selected'>('all');
   const [selected, setSelected] = useState<string[]>([]);
   const [choosing, setChoosing] = useState(false);
@@ -1087,22 +1088,31 @@ export function ComposeMomentPage() {
   }, []);
   const nameOf = (id: string) =>
     contacts.find((c) => c.characterId === id)?.remark || names[id] || '角色';
-  function pick(event: ChangeEvent<HTMLInputElement>) {
-    const files = [...(event.target.files ?? [])];
+  async function pick(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? []);
     event.target.value = '';
     event.target.removeAttribute('capture');
-    const valid = files.filter(
-      (f) =>
-        (MEDIA_LIMITS.imageMimeTypes as readonly string[]).includes(f.type) &&
-        f.size <= MEDIA_LIMITS.imageMaxBytes,
-    );
-    if (valid.length < files.length) setError('只支持 10 MB 以内的 JPG、PNG、WebP、GIF 图片');
-    setImages((prev) => [
-      ...prev,
-      ...valid
-        .slice(0, 9 - prev.length)
-        .map((file) => ({ file, preview: URL.createObjectURL(file) })),
-    ]);
+    if (!files.length || pending || pickingImages) return;
+    setPickingImages(true);
+    setError('');
+    try {
+      const selected: Blob[] = [];
+      for (const file of files) {
+        if (selected.length >= 9 - images.length) break;
+        try {
+          const { blob } = await prepareImage(file, { resize: false });
+          selected.push(blob);
+        } catch (e) {
+          setError(friendlyError(e));
+        }
+      }
+      if (!fileInput.current) return;
+      const picked = selected.map((file) => ({ file, preview: URL.createObjectURL(file) }));
+      previews.current = [...previews.current, ...picked];
+      setImages((prev) => [...prev, ...picked]);
+    } finally {
+      setPickingImages(false);
+    }
   }
   async function publish() {
     if (pending) return;
@@ -1153,7 +1163,12 @@ export function ComposeMomentPage() {
           <button
             type="button"
             className="primary"
-            disabled={pending || !dirty || (visibility === 'selected' && selected.length === 0)}
+            disabled={
+              pending ||
+              pickingImages ||
+              !dirty ||
+              (visibility === 'selected' && selected.length === 0)
+            }
             onClick={() => void publish()}
           >
             {pending ? '发表中' : '发表'}
@@ -1191,7 +1206,7 @@ export function ComposeMomentPage() {
             <button
               type="button"
               className="picked-image add-image"
-              disabled={pending}
+              disabled={pending || pickingImages}
               aria-label="添加图片"
               onClick={() => fileInput.current?.click()}
             >
@@ -1200,9 +1215,9 @@ export function ComposeMomentPage() {
           )}
           <input
             ref={fileInput}
-            disabled={pending}
+            disabled={pending || pickingImages}
             type="file"
-            accept={MEDIA_LIMITS.imageMimeTypes.join(',')}
+            accept="image/*"
             multiple
             hidden
             onChange={pick}
