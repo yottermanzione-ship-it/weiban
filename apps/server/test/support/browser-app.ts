@@ -109,6 +109,12 @@ let scenarioGuideUser = '';
 let importUser = '';
 let avatarUser = '';
 let layoutUser = '';
+const isolatedChatAccounts = new Set([
+  'browser_chat_album',
+  'browser_chat_camera',
+  'browser_chat_batch',
+]);
+const isolatedChatUsers: string[] = [];
 const admin = await commands.createAdmin('browser_admin', 'correct horse battery');
 await app.get(ScenarioModeService).create(
   admin,
@@ -272,6 +278,7 @@ for (const [name, balance] of [
   ['browser_guide_offline', 1_000_000],
   ['browser_avatar', 1_000_000],
   ['browser_layout', 1_000_000],
+  ...Array.from(isolatedChatAccounts, (name) => [name, 1_000_000] as const),
 ] as const) {
   const user = await commands.createAdmin(name, 'correct horse battery');
   if (name === 'browser_user') chatUser = user;
@@ -280,10 +287,12 @@ for (const [name, balance] of [
   if (name === 'browser_other') importUser = user;
   if (name === 'browser_avatar') avatarUser = user;
   if (name === 'browser_layout') layoutUser = user;
+  if (isolatedChatAccounts.has(name)) isolatedChatUsers.push(user);
   await commands.setRole(name, 'user');
   await app.get(ScenarioService).updateConfig(user, { chat: { modelKey: chatModel } });
   if (
     name.startsWith('browser_guide') ||
+    isolatedChatAccounts.has(name) ||
     ['browser_other', 'browser_avatar', 'browser_layout'].includes(name)
   )
     await app.get(SettingsService).updateProfile(user, { nickname: '其他用户' });
@@ -390,6 +399,8 @@ await seedConversation(chatUser, 70);
 await seedConversation(guideUser, 1);
 await seedConversation(scenarioGuideUser, 1);
 await seedConversation(avatarUser, 1);
+// Each camera/album/batch test starts with its own real conversation and no pending user message.
+for (const userId of isolatedChatUsers) await seedConversation(userId, 0);
 // Dedicated long address book: real contact/profile APIs, no production records or provider calls.
 const layoutCharacters: string[] = [];
 for (let index = 0; index < 32; index++) {
