@@ -1,4 +1,5 @@
 import { ChatEndpoints } from '@weiban/contracts';
+import sharp from 'sharp';
 import { expect, test, type Page } from './fixtures.js';
 async function openChat(page: Page) {
   await page.goto('/');
@@ -21,6 +22,106 @@ async function openChat(page: Page) {
   await expect(page.getByRole('heading', { name: '测试陪伴角色' })).toBeVisible();
   await expect(page.getByLabel('消息', { exact: true })).toBeVisible();
 }
+test('相册多选按图片内容发送，收到回执后刷新仍能看到原图', async ({ page }) => {
+  await openChat(page);
+  const original = sharp({ create: { width: 48, height: 36, channels: 3, background: '#48a071' } });
+  const png = await original.clone().png().toBuffer();
+  const jpeg = await original.clone().jpeg().toBuffer();
+  const images = [
+    { name: 'album-1', mimeType: 'application/octet-stream', buffer: jpeg },
+    { name: 'album-2.jpg', mimeType: 'image/jpeg', buffer: png },
+    { name: 'album-3.gif', mimeType: 'image/gif', buffer: await original.clone().gif().toBuffer() },
+    {
+      name: 'album-4.webp',
+      mimeType: 'image/webp',
+      buffer: await original.clone().webp().toBuffer(),
+    },
+  ];
+  const uploaded: string[] = [];
+  const acknowledgements = new Map<string, string>();
+  page.on('response', async (response) => {
+    if (response.request().method() !== 'POST') return;
+    if (response.url().includes('/media?purpose=chat_image') && response.status() === 201)
+      uploaded.push((await response.json()).mediaId);
+    if (response.url().endsWith('/message-batches') && response.ok()) {
+      const batch = ChatEndpoints.sendBatch.response.parse(await response.json());
+      for (const { message } of batch.items) {
+        if (message.content?.type === 'image')
+          acknowledgements.set(message.content.mediaId, message.messageId);
+      }
+    }
+  });
+  await page.getByRole('button', { name: '更多功能' }).click();
+  const [album] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: '相册', exact: true }).click(),
+  ]);
+  expect(album.isMultiple()).toBe(true);
+  await album.setFiles([
+    ...images.slice(0, 2),
+    { name: 'broken.png', mimeType: 'image/png', buffer: Buffer.from('unreadable fixture') },
+    ...images.slice(2),
+  ]);
+  await expect(page.getByText('无法识别图片格式', { exact: false })).toBeVisible();
+  await expect.poll(() => uploaded.length, { timeout: 12000 }).toBe(images.length);
+  await expect
+    .poll(() => uploaded.every((id) => acknowledgements.has(id)), { timeout: 15000 })
+    .toBe(true);
+  await page.reload();
+  for (const id of uploaded) {
+    const image = page.locator(`[data-row-key="${acknowledgements.get(id)}"] .image-bubble img`);
+    await expect(image).toBeVisible();
+    await expect
+      .poll(() => image.evaluate((img) => (img as HTMLImageElement).naturalWidth))
+      .toBeGreaterThan(0);
+  }
+});
+test.describe('照片上传重试', () => {
+  test.use({ serviceWorkers: 'block' });
+  test('拍摄入口在缺少位图接口时压缩照片，上传暂时不可用时可以重试', async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(window, 'createImageBitmap', { configurable: true, value: undefined });
+    });
+    await openChat(page);
+    const albumButton = page.getByRole('button', { name: '更多功能' });
+    await albumButton.click();
+    const [camera] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.getByRole('button', { name: '拍摄', exact: true }).click(),
+    ]);
+    expect(camera.isMultiple()).toBe(false);
+    await expect(page.locator('input[capture="environment"]')).toBeAttached();
+    const buffer = await sharp({
+      create: { width: 4096, height: 1024, channels: 3, background: '#7389b4' },
+    })
+      .jpeg()
+      .toBuffer();
+    await page.route(
+      '**/media?purpose=chat_image',
+      (route) => route.fulfill({ status: 503, body: 'unavailable' }),
+      { times: 1 },
+    );
+    await camera.setFiles({ name: 'camera.jpg', mimeType: 'image/jpg', buffer });
+    const failed = page.getByRole('button', { name: '发送失败', exact: true });
+    await expect(failed).toBeVisible();
+    await failed.click();
+    const [upload] = await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().includes('/media?purpose=chat_image') && r.status() === 201,
+      ),
+      page.getByRole('menuitem', { name: '重发', exact: true }).click(),
+    ]);
+    const media = await upload.json();
+    expect(media).toMatchObject({ width: 2048, height: 512 });
+    const batch = await page.waitForResponse((r) => r.url().endsWith('/message-batches') && r.ok());
+    const acknowledgements = ChatEndpoints.sendBatch.response.parse(await batch.json());
+    const own = acknowledgements.items.filter(
+      ({ message }) =>
+        message.content?.type === 'image' && message.content.mediaId === media.mediaId,
+    );
+    expect(own).toHaveLength(1);
+  });
+});
 /** 等到这次发送真正获得批次回执，再检查具有同一服务端 ID 的气泡。 */
 async function deliveredBubble(page: Page, text: string, action: () => Promise<void>) {
   const [response] = await Promise.all([
