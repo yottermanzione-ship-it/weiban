@@ -80,7 +80,8 @@ import { PlannerService } from './planner.js';
 import { EcologySettingsService } from './ecology-settings.js';
 import { ImageCaptionStore, NO_CAPTIONS } from './image-captions.js';
 import { ImagePublicSearch } from './image-public-search.js';
-import { MomentSceneryService } from './moment-scenery.js';
+import { PublicMomentPhotos, type PublicMomentPhoto } from '../../media/index.js';
+import { publicMomentImageRatio, publicMomentPhotoDraw } from './moment-scenery.js';
 import {
   WEIBO_MOMENT_MATERIAL_PORT,
   type WeiboMomentMaterial,
@@ -185,7 +186,7 @@ export class MomentsAiService {
     /** H3：图片描述存档（角色评论用户朋友圈时也看图）。 */
     @Optional() @Inject(ImageCaptionStore) private readonly captions?: ImageCaptionStore,
     @Optional() @Inject(ImagePublicSearch) private readonly imageSearch?: ImagePublicSearch,
-    @Optional() @Inject(MomentSceneryService) private readonly scenery?: MomentSceneryService,
+    @Optional() @Inject(PublicMomentPhotos) private readonly publicPhotos?: PublicMomentPhotos,
     /**
      * 3.29：微博同步朋友圈的图片素材代理（e0fac 实现）。未提供时只消费已同步的文字动态，
      * 绝不用 AI/随机风景图补图。
@@ -263,8 +264,16 @@ export class MomentsAiService {
       ownerUserId: userId,
       characterId,
       text: draft.text,
-      imageMediaIds: [],
-      link: null,
+      imageMediaIds: draft.photo ? [draft.photo.mediaId] : [],
+      link: draft.photo
+        ? {
+            url: draft.photo.sourceUrl,
+            title: `配图出处 · ${draft.photo.title} · ${draft.photo.creator}`.slice(0, 100),
+            source: draft.photo.license,
+            coverMediaId: null,
+            appHint: 'web',
+          }
+        : null,
       sourceRef: { kind: draft.sourceKind, id: draft.sourceId },
       idempotencyKey: `public-post-${date}`,
     });
@@ -281,6 +290,7 @@ export class MomentsAiService {
     text: string;
     sourceKind: 'daily_event' | 'public_update' | 'holiday';
     sourceId: string;
+    photo: PublicMomentPhoto | null;
   } | null> {
     const moments = roleMoments(characterView(role));
     const find = async () =>
@@ -301,6 +311,7 @@ export class MomentsAiService {
             text: row.text,
             sourceKind: row.sourceKind as 'daily_event' | 'public_update' | 'holiday',
             sourceId: row.sourceId,
+            photo: row.photo,
           }
         : null;
     const existing = await find();
@@ -373,22 +384,47 @@ export class MomentsAiService {
         source.kind !== 'public_update' &&
         MOMENTS_FORBIDDEN_REAL.test(text)
       );
-    await this.db.db
-      .update(publicMomentDrafts)
-      .set({
-        status: ok ? 'ready' : 'dropped',
-        text: ok ? text : null,
-        sourceKind: source.kind,
-        sourceId: source.id,
-        chargedMicros: result.ok ? result.value.chargedMicros : 0,
-      })
-      .where(
-        and(
-          eq(publicMomentDrafts.characterId, characterId),
-          eq(publicMomentDrafts.localDate, date),
-        ),
-      );
-    return ok ? { text, sourceKind: source.kind, sourceId: source.id } : null;
+    const draw = publicMomentPhotoDraw(characterId, date);
+    const ratio = publicMomentImageRatio(characterView(role).legacy?.momentProfileJson);
+    const candidate =
+      ok && draw.chance < ratio
+        ? await this.publicPhotos?.pick(draw.index).catch(() => null)
+        : null;
+    const row = await this.db.transaction(async (tx) => {
+      let photo = candidate ?? null;
+      if (photo) {
+        // Lock once per character so two dates finishing concurrently cannot both spend the same headroom.
+        await tx.query(
+          "SELECT pg_advisory_xact_lock(hashtextextended('public-moment-photo:' || $1,0))",
+          [characterId],
+        );
+        const { rows } = await tx.query<{ full: boolean }>(
+          `SELECT count(*) > 0 AND count(photo) * 10 >= count(*) * 3 AS full
+           FROM ai_runtime.public_moment_drafts WHERE character_id=$1 AND status='ready'`,
+          [characterId],
+        );
+        if (rows[0]?.full) photo = null;
+      }
+      const [saved] = await tx.db
+        .update(publicMomentDrafts)
+        .set({
+          status: ok ? 'ready' : 'dropped',
+          text: ok ? text : null,
+          sourceKind: source.kind,
+          sourceId: source.id,
+          chargedMicros: result.ok ? result.value.chargedMicros : 0,
+          photo,
+        })
+        .where(
+          and(
+            eq(publicMomentDrafts.characterId, characterId),
+            eq(publicMomentDrafts.localDate, date),
+          ),
+        )
+        .returning();
+      return saved;
+    });
+    return ready(row);
   }
 
   // =========================================================================

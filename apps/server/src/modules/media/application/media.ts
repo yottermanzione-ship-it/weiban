@@ -694,6 +694,23 @@ export class MediaService
     return this.toMedia(row, input.ownerUserId ?? PLATFORM_KEY_OWNER);
   }
 
+  /** Internal bundled gallery only. A digest-derived ID gives all published copies one platform-owned object. */
+  async storePublicMomentPhoto(id: string, bytes: Buffer, mime: string): Promise<void> {
+    try {
+      await this.store({
+        id,
+        ownerId: null,
+        purpose: 'card_template',
+        processed: await this.processImage(bytes, mime),
+        transcriptStatus: null,
+      });
+    } catch (error) {
+      // A second worker may have stored the same licensed file in the meantime.
+      const ready = await this.findReady(id);
+      if (!ready || ready.ownerId !== null || ready.purpose !== 'card_template') throw error;
+    }
+  }
+
   /** Offline migration only: deterministic identity, existing image/audio checks, owner-bound encryption. */
   async importLegacyObject(input: {
     id: string;

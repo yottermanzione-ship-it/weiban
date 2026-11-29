@@ -1,3 +1,4 @@
+export { PublicMomentPhotos, type PublicMomentPhoto } from './application/public-moment-photos.js';
 export { MediaModule } from './media.module.js';
 export {
   StickerAssetImporter,

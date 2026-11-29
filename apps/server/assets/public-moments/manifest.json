@@ -1,0 +1,80 @@
+[
+  {
+    "slug": "forest-waterfall",
+    "file": "forest-waterfall.webp",
+    "title": "林间瀑布",
+    "creator": "Martin Eklund",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Waterfall_in_forest.jpg",
+    "license": "CC0-1.0",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "width": 960,
+    "height": 620,
+    "sha256": "7acd979306941260177dec04ad24069dd1e199080d255bfd4e4500a8beb03170",
+    "kind": "landscape"
+  },
+  {
+    "slug": "mountain-lake",
+    "file": "mountain-lake.webp",
+    "title": "梦莲湖晨光",
+    "creator": "James Wheeler",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Pexels-james-wheeler-417074.jpg",
+    "license": "CC0-1.0",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "width": 960,
+    "height": 647,
+    "sha256": "201c39a78ae83ac786a2d9734606d1921d583d429c303ed69318b61c6e796bc9",
+    "kind": "landscape"
+  },
+  {
+    "slug": "sunset-shore",
+    "file": "sunset-shore.webp",
+    "title": "暮色海滩",
+    "creator": "Manuel Inglez",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Sand_beach_at_sunset_(Unsplash).jpg",
+    "license": "CC0-1.0",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "width": 960,
+    "height": 557,
+    "sha256": "39ef45119fb869c30fab7a98397250fac085dbef3dd12b9538f4c13d26a86f79",
+    "kind": "landscape"
+  },
+  {
+    "slug": "red-apples",
+    "file": "red-apples.webp",
+    "title": "布面上的红苹果",
+    "creator": "Roberta Sorge",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:An_Apple_A_Day_(Unsplash).jpg",
+    "license": "CC0-1.0",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "width": 640,
+    "height": 960,
+    "sha256": "11cb12c6faffbd0f9b4ad28a1b080c50d83d2d30d8fab7575398334f1c95053b",
+    "kind": "still_life"
+  },
+  {
+    "slug": "herbal-tea",
+    "file": "herbal-tea.webp",
+    "title": "青柠蜂蜜花草茶",
+    "creator": "Gaelle Marcel",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Herbal_Tea_(Unsplash).jpg",
+    "license": "CC0-1.0",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "width": 641,
+    "height": 960,
+    "sha256": "fa6a2e442f6c0f10edcc99bca3f7d6f3bfd6873014fabf438e64e2f1b49e230d",
+    "kind": "still_life"
+  },
+  {
+    "slug": "succulent-garden",
+    "file": "succulent-garden.webp",
+    "title": "陶盆里的多肉",
+    "creator": "Noom Peerapong",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Potted_Succulents_(Unsplash).jpg",
+    "license": "CC0-1.0",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "width": 960,
+    "height": 640,
+    "sha256": "17b33a205f973472a0a8bdd2c60eebb46af9a42a139401c03652b1850210c661",
+    "kind": "still_life"
+  }
+]

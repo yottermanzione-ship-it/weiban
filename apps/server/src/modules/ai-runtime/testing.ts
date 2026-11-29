@@ -45,4 +45,5 @@ export {
   type DepthInsert,
 } from './domain/prompt-assembly.js';
 export { MuseWeiboService } from './application/muse-weibo.js';
+export { publicMomentPhotoDraw } from './application/moment-scenery.js';
 export { MomentsAiService } from './application/moments-ai.js';

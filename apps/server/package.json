@@ -63,6 +63,7 @@
   },
   "files": [
     "dist",
-    "drizzle"
+    "drizzle",
+    "assets/public-moments"
   ]
 }
