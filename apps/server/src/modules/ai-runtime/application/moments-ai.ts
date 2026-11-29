@@ -38,6 +38,7 @@ import {
   DATABASE,
   JOB_QUEUE,
   OUTBOX,
+  P17_SIMULATION_PAUSE_AFTER_INACTIVE_MS,
   newId,
   type Clock,
   type Database,
@@ -129,6 +130,12 @@ export const MOMENTS_TICK_JOB = 'ai.moments_tick';
 export const MOMENTS_USER_JOB = 'ai.moments_user';
 export const MOMENTS_REACT_JOB = 'ai.moments_react';
 
+export interface MomentsUserJob {
+  userId: string;
+  /** 有时限的回访任务只投公共帖；旧任务及日常生态任务没有此字段。 */
+  publicOnlyUntil?: number;
+}
+
 export interface MomentsReactJob {
   userId: string;
   postId: string;
@@ -204,15 +211,26 @@ export class MomentsAiService {
     const users = await this.db.db
       .selectDistinct({ userId: simulationStates.userId })
       .from(simulationStates);
-    const candidates = new Set(users.map(({ userId }) => userId));
-    for (const userId of await this.ecology.enabledUserIds()) candidates.add(userId);
-    const hour = Math.floor(this.clock.nowMs() / 3600_000);
-    for (const userId of candidates)
-      await this.jobs.send(
-        MOMENTS_USER_JOB,
-        { userId },
-        { singletonKey: `moments-user:${userId}:${hour}`, retryLimit: 1 },
-      );
+    const candidates = new Map<string, MomentsUserJob>();
+    for (const { userId } of users) candidates.set(userId, { userId });
+    for (const userId of await this.ecology.enabledUserIds()) candidates.set(userId, { userId });
+    const now = this.clock.nowMs();
+    const recent = await this.moments.listRecentPublicFeedReaders(
+      new Date(now - P17_SIMULATION_PAUSE_AFTER_INACTIVE_MS).toISOString(),
+    );
+    for (const { userId, openedAt } of recent) {
+      if (!candidates.has(userId))
+        candidates.set(userId, {
+          userId,
+          publicOnlyUntil: Date.parse(openedAt) + P17_SIMULATION_PAUSE_AFTER_INACTIVE_MS,
+        });
+    }
+    const hour = Math.floor(now / 3600_000);
+    for (const data of candidates.values())
+      await this.jobs.send(MOMENTS_USER_JOB, data, {
+        singletonKey: `moments-user:${data.userId}:${hour}`,
+        retryLimit: 1,
+      });
   }
 
   /**
@@ -221,20 +239,29 @@ export class MomentsAiService {
    * - 私人朋友圈用角色生态的授权与现有独立排期，支持自定义角色。
    * - 共同事件（朋友圈和私聊都读它）只给开着生态的用户安排（扣用户积分）。
    */
-  async runForUser(userId: string): Promise<void> {
-    if ((await this.accounts.getAccountStatus(userId)) !== 'active') return;
-    await this.social.coordinateDay(userId).catch(() => undefined);
+  async runForUser(userId: string, publicOnlyUntil?: number): Promise<void> {
+    const publicOnly = publicOnlyUntil !== undefined;
+    if (publicOnly) {
+      if (this.clock.nowMs() >= publicOnlyUntil || !(await this.baseLayerAccountOk(userId))) return;
+    } else {
+      if ((await this.accounts.getAccountStatus(userId)) !== 'active') return;
+      await this.social.coordinateDay(userId).catch(() => undefined);
+    }
     const contacts = await this.contacts.listActiveContacts(userId).catch(() => []);
     for (const c of contacts) {
-      await this.postPublic(userId, c.characterId).catch(() => undefined);
-      await this.maybePost(userId, c.characterId).catch(() => undefined);
+      await this.postPublic(userId, c.characterId, publicOnly).catch(() => undefined);
+      if (!publicOnly) await this.maybePost(userId, c.characterId).catch(() => undefined);
     }
   }
 
   // =========================================================================
   // v5：官方角色公共朋友圈（平台承担，所有用户共用同一份文字）
   // =========================================================================
-  private async postPublic(userId: string, characterId: string): Promise<void> {
+  private async postPublic(
+    userId: string,
+    characterId: string,
+    publicOnly: boolean,
+  ): Promise<void> {
     if (!this.platform) return;
     const [profile] = await this.characters.getProfiles(userId, [characterId]).catch(() => []);
     if (profile?.kind !== 'preset') return;
@@ -276,6 +303,7 @@ export class MomentsAiService {
         : null,
       sourceRef: { kind: draft.sourceKind, id: draft.sourceId },
       idempotencyKey: `public-post-${date}`,
+      ...(publicOnly ? { publicFeedOnly: true as const } : {}),
     });
   }
 

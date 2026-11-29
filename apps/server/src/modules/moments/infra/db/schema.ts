@@ -113,5 +113,6 @@ export const comments = momentsSchema.table('comments', {
 export const badgeState = momentsSchema.table('badge_state', {
   userId: uuid('user_id').primaryKey(),
   postsSeenAt: time('posts_seen_at').notNull(),
+  publicFeedOpenedAt: time('public_feed_opened_at'),
   interactionsSeenAt: time('interactions_seen_at').notNull(),
 });

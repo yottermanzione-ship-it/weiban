@@ -14,6 +14,8 @@ import type { FocusSession, Reminder, WishlistItem } from '../http/play.js';
 // ---------- moments（提供方 moments，调用方 ai-runtime） ----------
 
 export interface MomentsReadPort {
+  /** 真实打开过朋友圈且打开时有好友的读者，排除导入的已读游标。 */
+  listRecentPublicFeedReaders(since: string): Promise<Array<{ userId: string; openedAt: string }>>;
   /** 3.13：同最终互动权限检查，未获可见权限不返回正文。 */
   getPostVisibleToCharacter(
     ownerUserId: string,
@@ -63,6 +65,8 @@ export interface MomentsCharacterPort {
       forwardedPublic?: boolean;
       /** 首次添加好友时补入历史，不触发逐帖事件或实时同步。 */
       museWeibo?: 'live' | 'history';
+      /** 近期回访者的公共动态只同步列表和红点，不触发后台社交互动。 */
+      publicFeedOnly?: true;
       idempotencyKey: string;
     },
   ): Promise<PortResult<MomentsPost, 'character_not_in_contacts'>>;
