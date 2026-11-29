@@ -64,6 +64,7 @@ import {
   MomentsAiService,
   MOMENTS_TICK_JOB,
   MOMENTS_USER_JOB,
+  type MomentsUserJob,
   MOMENTS_REACT_JOB,
   type MomentsReactJob,
 } from './moments-ai.js';
@@ -592,8 +593,8 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
     // T-066 朋友圈（SOC-07～SOC-09）：每小时检查发圈；互动由 moments 事件触发，P-29 两小时内。
     await this.jobs.work(MOMENTS_TICK_JOB, () => this.momentsAi.tick());
     await this.jobs.schedule(MOMENTS_TICK_JOB, '17 * * * *');
-    await this.jobs.work<{ userId: string }>(MOMENTS_USER_JOB, (j) =>
-      this.momentsAi.runForUser(j.data.userId),
+    await this.jobs.work<MomentsUserJob>(MOMENTS_USER_JOB, (j) =>
+      this.momentsAi.runForUser(j.data.userId, j.data.publicOnlyUntil),
     );
     await this.jobs.work<MomentsReactJob>(
       MOMENTS_REACT_JOB,

@@ -1157,6 +1157,13 @@
       "when": 1795740000000,
       "tag": "0177_muse_weibo_inbox",
       "breakpoints": true
+    },
+    {
+      "idx": 178,
+      "version": "7",
+      "when": 1795978800000,
+      "tag": "0178_public_moment_photos",
+      "breakpoints": true
     }
   ]
 }

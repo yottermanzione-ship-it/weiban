@@ -5,7 +5,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { ChatEndpoints, MEDIA_LIMITS } from '@weiban/contracts';
+import { ChatEndpoints } from '@weiban/contracts';
 import { useChat } from '../app/chat.js';
 import { api } from '../data/client.js';
 import { friendlyError } from '../data/use-remote.js';
@@ -72,20 +72,14 @@ function BackgroundEditor({
 
   async function choose(file: File) {
     if (busy) return;
-    if (
-      file.size > MEDIA_LIMITS.imageMaxBytes ||
-      !(MEDIA_LIMITS.imageMimeTypes as readonly string[]).includes(file.type)
-    ) {
-      setError('请选择10MB以内的JPEG、PNG、WebP或GIF图片');
-      return;
-    }
     setError('');
     setBusy(true);
     setProgress(null);
-    replacePreview(URL.createObjectURL(file));
     try {
       assertOwner();
       const prepared = await prepareImage(file);
+      assertOwner();
+      replacePreview(URL.createObjectURL(prepared.blob));
       const media = await uploadMedia('chat_background', prepared.blob, {
         onProgress: setProgress,
       });
@@ -151,7 +145,7 @@ function BackgroundEditor({
         ref={picker}
         type="file"
         aria-label="选择聊天背景图片"
-        accept={MEDIA_LIMITS.imageMimeTypes.join(',')}
+        accept="image/*"
         disabled={busy}
         onChange={(event) => {
           const file = event.target.files?.[0];

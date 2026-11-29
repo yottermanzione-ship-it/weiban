@@ -455,16 +455,18 @@ export class MomentsService implements MomentsReadPort, MomentsCharacterPort, On
     };
   }
   async markSeen(userId: string, scope: 'posts' | 'interactions' | 'all'): Promise<MomentsBadge> {
-    const active = await this.activeIds(userId);
     return this.db.transaction(async (tx) => {
+      const active = await this.activeIds(userId, tx);
       const at = this.clock.now();
+      const opened = active.size && scope !== 'interactions' ? { publicFeedOpenedAt: at } : {};
       const set = {
+        ...opened,
         ...(scope !== 'interactions' ? { postsSeenAt: at } : {}),
         ...(scope !== 'posts' ? { interactionsSeenAt: at } : {}),
       };
       await tx.db
         .insert(badgeState)
-        .values({ userId, postsSeenAt: at, interactionsSeenAt: at })
+        .values({ userId, postsSeenAt: at, interactionsSeenAt: at, ...opened })
         .onConflictDoUpdate({ target: badgeState.userId, set });
       const badge = await this.badge(tx.db, userId, active);
       await this.sync.appendUpdate(tx, userId, { type: 'moments.badge_updated', data: { badge } });
@@ -473,6 +475,14 @@ export class MomentsService implements MomentsReadPort, MomentsCharacterPort, On
   }
 
   // ---------- MomentsReadPort ----------
+
+  async listRecentPublicFeedReaders(since: string) {
+    const rows = await this.db.db
+      .select({ userId: badgeState.userId, openedAt: badgeState.publicFeedOpenedAt })
+      .from(badgeState)
+      .where(gt(badgeState.publicFeedOpenedAt, new Date(since)));
+    return rows.map(({ userId, openedAt }) => ({ userId, openedAt: openedAt!.toISOString() }));
+  }
 
   async getPostVisibleToCharacter(
     ownerUserId: string,
@@ -635,7 +645,7 @@ export class MomentsService implements MomentsReadPort, MomentsCharacterPort, On
             height: null,
           })),
         );
-      if (input.museWeibo !== 'history') {
+      if (input.museWeibo !== 'history' && !input.publicFeedOnly) {
         await this.outbox.publish(tx, 'moments.post_created', 'moments', {
           postId: id,
           ownerUserId: input.ownerUserId,
@@ -645,6 +655,8 @@ export class MomentsService implements MomentsReadPort, MomentsCharacterPort, On
           visibleCharacterIds: [],
           ...(input.museWeibo === 'live' ? { museWeibo: true as const } : {}),
         });
+      }
+      if (input.museWeibo !== 'history') {
         await this.postChanged(tx, input.ownerUserId, id, false);
         await this.pushBadge(tx, input.ownerUserId);
       }
@@ -1113,7 +1125,7 @@ export class MomentsService implements MomentsReadPort, MomentsCharacterPort, On
         .insert(badgeState)
         .values({ userId, postsSeenAt: at, interactionsSeenAt: at })
         .onConflictDoNothing();
-      state = { userId, postsSeenAt: at, interactionsSeenAt: at };
+      state = { userId, postsSeenAt: at, interactionsSeenAt: at, publicFeedOpenedAt: null };
     }
     const ids = [...active];
     let unseenPostCount = 0;

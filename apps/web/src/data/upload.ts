@@ -9,6 +9,7 @@ import {
   type UserMediaPurpose,
 } from '@weiban/contracts';
 import { localStore } from './client.js';
+export { prepareImage } from './picked-image.js';
 
 /*
  * 聊天图片 / 语音上传。ApiClient 的上传不支持进度和额外表单字段（语音要带 durationMs），
@@ -71,36 +72,6 @@ export async function uploadMedia(
     xhr.onabort = () => reject(new ApiFailure('request_cancelled', '请求已取消', 0));
     xhr.send(form);
   });
-}
-
-/** 长边超过 2048 时先压缩为 JPEG（GIF 保留动图不压缩）。返回文件与宽高。 */
-export async function prepareImage(
-  file: File,
-): Promise<{ blob: Blob; width: number | null; height: number | null }> {
-  let bitmap: ImageBitmap;
-  try {
-    bitmap = await createImageBitmap(file);
-  } catch {
-    return { blob: file, width: null, height: null };
-  }
-  const { width, height } = bitmap;
-  const longest = Math.max(width, height);
-  if (longest <= 2048 || file.type === 'image/gif') {
-    bitmap.close();
-    return { blob: file, width, height };
-  }
-  const scale = 2048 / longest;
-  const w = Math.round(width * scale);
-  const h = Math.round(height * scale);
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  canvas.getContext('2d')?.drawImage(bitmap, 0, 0, w, h);
-  bitmap.close();
-  const blob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob(resolve, 'image/jpeg', 0.86),
-  );
-  return { blob: blob ?? file, width: w, height: h };
 }
 
 /** 导入任务上传一份 .txt / .csv 或一张截图（契约 ImporterEndpoints.uploadFile，multipart 字段 file，保留原文件名）。 */

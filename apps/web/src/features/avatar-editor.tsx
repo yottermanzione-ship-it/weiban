@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import type { z } from 'zod';
-import { MediaEndpoints, MEDIA_LIMITS, type UserMediaPurpose } from '@weiban/contracts';
+import { MediaEndpoints, type UserMediaPurpose } from '@weiban/contracts';
 import { ApiFailure } from '@weiban/client-core';
 import { useAuth } from '../app/auth.js';
 import { api } from '../data/client.js';
+import { prepareImage } from '../data/picked-image.js';
 import { AvatarDialog } from './avatar-dialog.js';
 import { ActionSheet } from './shell-kit.js';
 import { showToast } from './toast.js';
@@ -118,29 +119,31 @@ export function AvatarEditor({
     },
     [source],
   );
-  function select(event: ChangeEvent<HTMLInputElement>) {
+  async function select(event: ChangeEvent<HTMLInputElement>) {
     if (pending) return;
     const file = event.target.files?.[0];
     if (!file) return;
-    if (
-      file.size > MEDIA_LIMITS.imageMaxBytes ||
-      !MEDIA_LIMITS.imageMimeTypes.some((mime) => mime === file.type)
-    ) {
-      setError('请选择10MB以内的JPEG、PNG、WebP或GIF图片');
+    event.target.value = '';
+    setPending(true);
+    try {
+      const { blob } = await prepareImage(file, { resize: false });
+      if (!gallery.current) return;
+      setChoosing(false);
+      setSource(URL.createObjectURL(blob));
+      setZoom(1);
+      setX(0);
+      setY(0);
+      setError('');
+    } catch (e) {
+      const message = friendlyError(e);
+      setError(message);
       if (sheet) {
-        showToast('请选择10MB以内的JPEG、PNG、WebP或GIF图片', 2500, 'warning');
+        showToast(message, 2500, 'warning');
         onClose?.();
       }
-      event.target.value = '';
-      return;
+    } finally {
+      setPending(false);
     }
-    setChoosing(false);
-    setSource(URL.createObjectURL(file));
-    setZoom(1);
-    setX(0);
-    setY(0);
-    setError('');
-    event.target.value = '';
   }
   async function save() {
     if (!canvas.current) return;
@@ -199,7 +202,7 @@ export function AvatarEditor({
         aria-label={label}
         type="file"
         disabled={pending}
-        accept={MEDIA_LIMITS.imageMimeTypes.join(',')}
+        accept="image/*"
         onChange={select}
       />
       <input
@@ -209,7 +212,7 @@ export function AvatarEditor({
         type="file"
         capture="user"
         disabled={pending}
-        accept={MEDIA_LIMITS.imageMimeTypes.join(',')}
+        accept="image/*"
         onChange={select}
       />
       {/* 26 号 §2：头像来源用微信式 Action Sheet（拍照 / 从相册选择 / 取消），不再是带边框按钮的居中框 */}

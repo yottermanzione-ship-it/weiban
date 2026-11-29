@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { S3Client } from '@aws-sdk/client-s3';
 import { APP_CONFIG, ConfigError, type AppConfig } from '../../platform/index.js';
 import { MediaService } from './application/media.js';
+import { PublicMomentPhotos } from './application/public-moment-photos.js';
 import { MediaAssetService } from './application/assets.js';
 import { LinkPreviewService } from './application/link-preview.js';
 import { DiskStorage, S3Storage } from './infra/storage.js';
@@ -33,6 +34,7 @@ import {
     AssetAdminController,
   ],
   providers: [
+    PublicMomentPhotos,
     MediaService,
     MediaAssetService,
     LinkPreviewService,
@@ -71,6 +73,7 @@ import {
     },
   ],
   exports: [
+    PublicMomentPhotos,
     MEDIA_READ_PORT,
     MEDIA_SYSTEM_PORT,
     MEDIA_TRANSCRIPT_PORT,

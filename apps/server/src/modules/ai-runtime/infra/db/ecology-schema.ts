@@ -3,6 +3,7 @@
  * 只用于查询，不参与 drizzle-kit 生成。说明见 docs/ai/ecology-v1.md。
  */
 import { sql } from 'drizzle-orm';
+import type { PublicMomentPhoto } from '../../../media/index.js';
 import {
   bigint,
   boolean,
@@ -154,6 +155,7 @@ export const publicMomentDrafts = ai.table(
     text: text('text'),
     sourceKind: text('source_kind'),
     sourceId: text('source_id'),
+    photo: jsonb('photo').$type<PublicMomentPhoto>(),
     chargedMicros: bigint('charged_micros', { mode: 'number' }).notNull().default(0),
     createdAt: tz('created_at').notNull(),
   },

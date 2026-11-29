@@ -38,6 +38,7 @@ import {
   DATABASE,
   JOB_QUEUE,
   OUTBOX,
+  P17_SIMULATION_PAUSE_AFTER_INACTIVE_MS,
   newId,
   type Clock,
   type Database,
@@ -80,7 +81,8 @@ import { PlannerService } from './planner.js';
 import { EcologySettingsService } from './ecology-settings.js';
 import { ImageCaptionStore, NO_CAPTIONS } from './image-captions.js';
 import { ImagePublicSearch } from './image-public-search.js';
-import { MomentSceneryService } from './moment-scenery.js';
+import { PublicMomentPhotos, type PublicMomentPhoto } from '../../media/index.js';
+import { publicMomentImageRatio, publicMomentPhotoDraw } from './moment-scenery.js';
 import {
   WEIBO_MOMENT_MATERIAL_PORT,
   type WeiboMomentMaterial,
@@ -127,6 +129,12 @@ export const MOMENTS_PET_READ_PORT = Symbol('AI_MOMENTS_PET_READ_PORT');
 export const MOMENTS_TICK_JOB = 'ai.moments_tick';
 export const MOMENTS_USER_JOB = 'ai.moments_user';
 export const MOMENTS_REACT_JOB = 'ai.moments_react';
+
+export interface MomentsUserJob {
+  userId: string;
+  /** 有时限的回访任务只投公共帖；旧任务及日常生态任务没有此字段。 */
+  publicOnlyUntil?: number;
+}
 
 export interface MomentsReactJob {
   userId: string;
@@ -185,7 +193,7 @@ export class MomentsAiService {
     /** H3：图片描述存档（角色评论用户朋友圈时也看图）。 */
     @Optional() @Inject(ImageCaptionStore) private readonly captions?: ImageCaptionStore,
     @Optional() @Inject(ImagePublicSearch) private readonly imageSearch?: ImagePublicSearch,
-    @Optional() @Inject(MomentSceneryService) private readonly scenery?: MomentSceneryService,
+    @Optional() @Inject(PublicMomentPhotos) private readonly publicPhotos?: PublicMomentPhotos,
     /**
      * 3.29：微博同步朋友圈的图片素材代理（e0fac 实现）。未提供时只消费已同步的文字动态，
      * 绝不用 AI/随机风景图补图。
@@ -203,15 +211,26 @@ export class MomentsAiService {
     const users = await this.db.db
       .selectDistinct({ userId: simulationStates.userId })
       .from(simulationStates);
-    const candidates = new Set(users.map(({ userId }) => userId));
-    for (const userId of await this.ecology.enabledUserIds()) candidates.add(userId);
-    const hour = Math.floor(this.clock.nowMs() / 3600_000);
-    for (const userId of candidates)
-      await this.jobs.send(
-        MOMENTS_USER_JOB,
-        { userId },
-        { singletonKey: `moments-user:${userId}:${hour}`, retryLimit: 1 },
-      );
+    const candidates = new Map<string, MomentsUserJob>();
+    for (const { userId } of users) candidates.set(userId, { userId });
+    for (const userId of await this.ecology.enabledUserIds()) candidates.set(userId, { userId });
+    const now = this.clock.nowMs();
+    const recent = await this.moments.listRecentPublicFeedReaders(
+      new Date(now - P17_SIMULATION_PAUSE_AFTER_INACTIVE_MS).toISOString(),
+    );
+    for (const { userId, openedAt } of recent) {
+      if (!candidates.has(userId))
+        candidates.set(userId, {
+          userId,
+          publicOnlyUntil: Date.parse(openedAt) + P17_SIMULATION_PAUSE_AFTER_INACTIVE_MS,
+        });
+    }
+    const hour = Math.floor(now / 3600_000);
+    for (const data of candidates.values())
+      await this.jobs.send(MOMENTS_USER_JOB, data, {
+        singletonKey: `moments-user:${data.userId}:${hour}`,
+        retryLimit: 1,
+      });
   }
 
   /**
@@ -220,20 +239,29 @@ export class MomentsAiService {
    * - 私人朋友圈用角色生态的授权与现有独立排期，支持自定义角色。
    * - 共同事件（朋友圈和私聊都读它）只给开着生态的用户安排（扣用户积分）。
    */
-  async runForUser(userId: string): Promise<void> {
-    if ((await this.accounts.getAccountStatus(userId)) !== 'active') return;
-    await this.social.coordinateDay(userId).catch(() => undefined);
+  async runForUser(userId: string, publicOnlyUntil?: number): Promise<void> {
+    const publicOnly = publicOnlyUntil !== undefined;
+    if (publicOnly) {
+      if (this.clock.nowMs() >= publicOnlyUntil || !(await this.baseLayerAccountOk(userId))) return;
+    } else {
+      if ((await this.accounts.getAccountStatus(userId)) !== 'active') return;
+      await this.social.coordinateDay(userId).catch(() => undefined);
+    }
     const contacts = await this.contacts.listActiveContacts(userId).catch(() => []);
     for (const c of contacts) {
-      await this.postPublic(userId, c.characterId).catch(() => undefined);
-      await this.maybePost(userId, c.characterId).catch(() => undefined);
+      await this.postPublic(userId, c.characterId, publicOnly).catch(() => undefined);
+      if (!publicOnly) await this.maybePost(userId, c.characterId).catch(() => undefined);
     }
   }
 
   // =========================================================================
   // v5：官方角色公共朋友圈（平台承担，所有用户共用同一份文字）
   // =========================================================================
-  private async postPublic(userId: string, characterId: string): Promise<void> {
+  private async postPublic(
+    userId: string,
+    characterId: string,
+    publicOnly: boolean,
+  ): Promise<void> {
     if (!this.platform) return;
     const [profile] = await this.characters.getProfiles(userId, [characterId]).catch(() => []);
     if (profile?.kind !== 'preset') return;
@@ -263,10 +291,19 @@ export class MomentsAiService {
       ownerUserId: userId,
       characterId,
       text: draft.text,
-      imageMediaIds: [],
-      link: null,
+      imageMediaIds: draft.photo ? [draft.photo.mediaId] : [],
+      link: draft.photo
+        ? {
+            url: draft.photo.sourceUrl,
+            title: `配图出处 · ${draft.photo.title} · ${draft.photo.creator}`.slice(0, 100),
+            source: draft.photo.license,
+            coverMediaId: null,
+            appHint: 'web',
+          }
+        : null,
       sourceRef: { kind: draft.sourceKind, id: draft.sourceId },
       idempotencyKey: `public-post-${date}`,
+      ...(publicOnly ? { publicFeedOnly: true as const } : {}),
     });
   }
 
@@ -281,6 +318,7 @@ export class MomentsAiService {
     text: string;
     sourceKind: 'daily_event' | 'public_update' | 'holiday';
     sourceId: string;
+    photo: PublicMomentPhoto | null;
   } | null> {
     const moments = roleMoments(characterView(role));
     const find = async () =>
@@ -301,6 +339,7 @@ export class MomentsAiService {
             text: row.text,
             sourceKind: row.sourceKind as 'daily_event' | 'public_update' | 'holiday',
             sourceId: row.sourceId,
+            photo: row.photo,
           }
         : null;
     const existing = await find();
@@ -373,22 +412,47 @@ export class MomentsAiService {
         source.kind !== 'public_update' &&
         MOMENTS_FORBIDDEN_REAL.test(text)
       );
-    await this.db.db
-      .update(publicMomentDrafts)
-      .set({
-        status: ok ? 'ready' : 'dropped',
-        text: ok ? text : null,
-        sourceKind: source.kind,
-        sourceId: source.id,
-        chargedMicros: result.ok ? result.value.chargedMicros : 0,
-      })
-      .where(
-        and(
-          eq(publicMomentDrafts.characterId, characterId),
-          eq(publicMomentDrafts.localDate, date),
-        ),
-      );
-    return ok ? { text, sourceKind: source.kind, sourceId: source.id } : null;
+    const draw = publicMomentPhotoDraw(characterId, date);
+    const ratio = publicMomentImageRatio(characterView(role).legacy?.momentProfileJson);
+    const candidate =
+      ok && draw.chance < ratio
+        ? await this.publicPhotos?.pick(draw.index).catch(() => null)
+        : null;
+    const row = await this.db.transaction(async (tx) => {
+      let photo = candidate ?? null;
+      if (photo) {
+        // Lock once per character so two dates finishing concurrently cannot both spend the same headroom.
+        await tx.query(
+          "SELECT pg_advisory_xact_lock(hashtextextended('public-moment-photo:' || $1,0))",
+          [characterId],
+        );
+        const { rows } = await tx.query<{ full: boolean }>(
+          `SELECT count(*) > 0 AND count(photo) * 10 >= count(*) * 3 AS full
+           FROM ai_runtime.public_moment_drafts WHERE character_id=$1 AND status='ready'`,
+          [characterId],
+        );
+        if (rows[0]?.full) photo = null;
+      }
+      const [saved] = await tx.db
+        .update(publicMomentDrafts)
+        .set({
+          status: ok ? 'ready' : 'dropped',
+          text: ok ? text : null,
+          sourceKind: source.kind,
+          sourceId: source.id,
+          chargedMicros: result.ok ? result.value.chargedMicros : 0,
+          photo,
+        })
+        .where(
+          and(
+            eq(publicMomentDrafts.characterId, characterId),
+            eq(publicMomentDrafts.localDate, date),
+          ),
+        )
+        .returning();
+      return saved;
+    });
+    return ready(row);
   }
 
   // =========================================================================

@@ -8,6 +8,8 @@ import {
   type BillingReadPort,
   type HolidayEventPort,
   type ModelGatewayPort,
+  type ModelGatewayPlatformPort,
+  type MediaReadPort,
 } from '@weiban/contracts';
 import request from 'supertest';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -15,13 +17,18 @@ import { AppModule } from '../src/app.module.js';
 import { configureHttpApp } from '../src/main.js';
 import {
   MomentsAiService,
+  publicMomentPhotoDraw,
   MuseWeiboService,
   PlannerService,
 } from '../src/modules/ai-runtime/testing.js';
 import { BILLING_READ_PORT } from '../src/modules/billing/index.js';
 import { AdminApiKeyService, IdentityCommands } from '../src/modules/identity/index.js';
 import { MomentsService } from '../src/modules/moments/testing.js';
-import { MODEL_GATEWAY_PORT } from '../src/modules/model-access/index.js';
+import { MEDIA_READ_PORT, PublicMomentPhotos } from '../src/modules/media/index.js';
+import {
+  MODEL_GATEWAY_PORT,
+  MODEL_PLATFORM_GATEWAY_PORT,
+} from '../src/modules/model-access/index.js';
 import { HOLIDAY_EVENT_PORT } from '../src/modules/proactive/index.js';
 import {
   DATABASE,
@@ -102,6 +109,7 @@ describeDb('Muse 公开微博：HTTP、PostgreSQL、朋友圈', () => {
       text: string;
       postId: string;
       textCiphertext?: string;
+      images: { mediaId: string }[];
       link?: { url: string; source: string };
     }>;
 
@@ -448,6 +456,107 @@ describeDb('Muse 公开微博：HTTP、PostgreSQL、朋友圈', () => {
     clock.advance(5 * 60_000);
     await muse.sweep();
     expect((await muse.get(receiptId)).state).toBe('published');
-    expect((await feed(friend.token)).some((item) => item.link?.url === post('AbD9'))).toBe(true);
+    const forwarded = (await feed(friend.token)).find((item) => item.link?.url === post('AbD9'));
+    expect(forwarded?.images).toEqual([]);
+  });
+
+  it('公共草稿按旧比例只选一次图，多位好友复用平台媒体，历史上限和图库失败都保留文字', async () => {
+    const characterId = 'e2f3ccbe-1e77-4fd5-b29c-8728ab4e89d2';
+    const profile = {
+      display_name: '风景合成角色',
+      moment_profile_json: { frequency_per_week: [7, 7], image_ratio: 0.3 },
+    };
+    await db.query(
+      `INSERT INTO characters.characters
+       (id,kind,status,name,search_text,basis,age_setting,child_appearance,child_features_detected,checks,legacy_card,created_at,updated_at)
+       SELECT $1,'preset','published',$2,$2,'original','adult',false,false,checks,$3,$4,$4 FROM characters.characters WHERE id=$5`,
+      [characterId, profile.display_name, JSON.stringify(profile), clock.now(), role],
+    );
+    const first = await account();
+    const second = await account();
+    await contact(first.id, characterId);
+    await contact(second.id, characterId);
+    const service = app.get(MomentsAiService);
+    const gallery = vi.spyOn(app.get(PublicMomentPhotos), 'pick');
+    const generator = vi
+      .spyOn(app.get<ModelGatewayPlatformPort>(MODEL_PLATFORM_GATEWAY_PORT), 'generatePlatformText')
+      .mockImplementation(async () => ({
+        ok: true,
+        value: {
+          text: '给今天的晚风记上一笔。' + clock.now().getUTCDate(),
+          modelKey: 'synthetic-model',
+          usage: { inputTokens: 10, cachedInputTokens: 0, outputTokens: 8, estimated: false },
+          chargedMicros: 0,
+          latencyMs: 1,
+          usageRecordId: randomUUID(),
+        },
+      }));
+    let cursor = Date.parse('2026-12-01T14:17:00Z'); // 22:17 上海时间，已到所有有效发帖窗口。
+    function nextDay(selected: boolean) {
+      for (;;) {
+        cursor += 86400_000;
+        const date = new Date(cursor).toISOString().slice(0, 10);
+        if (publicMomentPhotoDraw(characterId, date).chance < 0.3 === selected) {
+          clock.set(cursor);
+          return date;
+        }
+      }
+    }
+    async function draft(date: string) {
+      return (
+        await db.query<{ photo: { mediaId: string } | null }>(
+          "SELECT photo FROM ai_runtime.public_moment_drafts WHERE character_id=$1 AND local_date=$2 AND status='ready'",
+          [characterId, date],
+        )
+      ).rows[0];
+    }
+    try {
+      const selected = nextDay(true);
+      await service.runForUser(first.id);
+      await Promise.all([service.runForUser(first.id), service.runForUser(second.id)]);
+      const a = (await feed(first.token))[0]!;
+      const b = (await feed(second.token))[0]!;
+      expect(generator).toHaveBeenCalledTimes(1);
+      expect(gallery).toHaveBeenCalledTimes(1);
+      expect(a.images).toHaveLength(1);
+      const mediaId = a.images[0]!.mediaId;
+      expect(b.images[0]?.mediaId).toBe(mediaId);
+      expect(b.link).toEqual(a.link);
+      expect(a.link?.url).toMatch(/^https:\/\//);
+      expect(a.link?.source).toBe('CC0-1.0');
+      expect((await draft(selected))?.photo?.mediaId).toBe(mediaId);
+      const media = app.get<MediaReadPort>(MEDIA_READ_PORT);
+      for (const user of [first, second]) {
+        const image = await media.getMedia(user.id, mediaId);
+        const signed = new URL(image.url);
+        await request(url)
+          .get(signed.pathname + signed.search)
+          .expect(200)
+          .expect('Content-Type', /image\/webp/);
+      }
+      expect(
+        (await db.query('SELECT owner_id, purpose FROM media.objects WHERE id=$1', [mediaId])).rows,
+      ).toEqual([{ owner_id: null, purpose: 'card_template' }]);
+
+      const limited = nextDay(true); // 1/1 已带图，保护上限跳过本稿配图。
+      await service.runForUser(first.id);
+      expect((await draft(limited))?.photo).toBeNull();
+      const before = gallery.mock.calls.length;
+      const unselected = nextDay(false);
+      await service.runForUser(first.id);
+      expect((await draft(unselected))?.photo).toBeNull();
+      expect(gallery.mock.calls.length).toBe(before);
+      nextDay(false);
+      await service.runForUser(first.id); // 1/4 已带图，具备配图余额。
+      gallery.mockRejectedValueOnce(new Error('unavailable gallery'));
+      const missing = nextDay(true);
+      await service.runForUser(first.id);
+      expect((await draft(missing))?.photo).toBeNull();
+      await service.runForUser(second.id);
+      expect((await feed(second.token))[0]?.images).toEqual([]);
+    } finally {
+      generator.mockRestore();
+      gallery.mockRestore();
+    }
   });
 });
