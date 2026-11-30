@@ -171,7 +171,12 @@ export class LinkPreviewService implements LinkPreviewPort {
     }
   }
 
-  private requestOnce(url: URL, address: string, maxBytes: number): Promise<FetchResult> {
+  private requestOnce(
+    url: URL,
+    address: string,
+    maxBytes: number,
+    source?: 'weibo-image',
+  ): Promise<FetchResult> {
     return new Promise((resolve, reject) => {
       const mod = url.protocol === 'https:' ? https : http;
       const req = mod.request(
@@ -182,6 +187,7 @@ export class LinkPreviewService implements LinkPreviewPort {
             'User-Agent': 'Mozilla/5.0 (compatible; WeibanLinkPreview/1.0)',
             Accept: 'text/html,application/xhtml+xml,image/*;q=0.8,*/*;q=0.5',
             'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.5',
+            ...(source === 'weibo-image' ? { Referer: 'https://s.weibo.com/' } : {}),
           },
           timeout: TIMEOUT_MS,
           // 连接固定到已检查的地址；TLS 仍按域名校验证书。
@@ -228,7 +234,11 @@ export class LinkPreviewService implements LinkPreviewPort {
   }
 
   /** 安全地抓取（跟随最多 3 次跳转）。失败返回 null。 */
-  async safeFetch(raw: string, maxBytes: number): Promise<FetchResult | null> {
+  async safeFetch(
+    raw: string,
+    maxBytes: number,
+    source?: 'weibo-image',
+  ): Promise<FetchResult | null> {
     let url: URL;
     try {
       url = new URL(raw);
@@ -236,11 +246,26 @@ export class LinkPreviewService implements LinkPreviewPort {
       return null;
     }
     for (let i = 0; i <= MAX_REDIRECTS; i++) {
+      // A Weibo image's fixed Referer is only sent to its HTTPS image hosts, including redirects.
+      if (
+        source === 'weibo-image' &&
+        (url.protocol !== 'https:' ||
+          url.username ||
+          url.password ||
+          url.port ||
+          url.hash ||
+          !['.sinaimg.cn', '.weibo.com', '.weibo.cn'].some((suffix) =>
+            url.hostname.endsWith(suffix),
+          ) ||
+          (!url.hostname.endsWith('.sinaimg.cn') &&
+            !/\.(?:jpe?g|png|webp|gif)$/iu.test(url.pathname)))
+      )
+        return null;
       const address = await this.resolvePublic(url);
       if (!address) return null;
       let result: FetchResult;
       try {
-        result = await this.requestOnce(url, address, maxBytes);
+        result = await this.requestOnce(url, address, maxBytes, source);
       } catch {
         return null;
       }
