@@ -1,4 +1,8 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
+import {
+  generatedServiceError,
+  rejectedServiceOutput,
+} from '../../../platform/generated-service-error.js';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import {
@@ -800,6 +804,24 @@ export class ReplyEngine {
   }
   private async emit(row: ReplyPlan): Promise<void> {
     const result = Result.parse(await this.store.open(row, 'result'));
+    const savedText = result.bubbles.join('\n');
+    const badOutput = generatedServiceError(savedText)
+      ? savedText
+      : result.contents?.find(
+          (content) => content.type === 'text' && generatedServiceError(content.text),
+        );
+    if (badOutput) {
+      const text =
+        typeof badOutput === 'string' ? badOutput : badOutput.type === 'text' ? badOutput.text : '';
+      this.logger?.warn({
+        code: 'saved_reply_service_error',
+        characterId: row.characterId,
+        replyPlanId: row.id,
+        text: rejectedServiceOutput(text),
+      });
+      await this.store.fail(row.id, 'provider_unavailable');
+      return;
+    }
     const purpose =
       result.modelPurpose ??
       (result.care && result.snapshot.scope === 'adult' ? 'safety_followup' : 'chat_reply');

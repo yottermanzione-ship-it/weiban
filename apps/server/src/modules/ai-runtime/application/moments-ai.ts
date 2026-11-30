@@ -14,7 +14,11 @@
  * 说明见 docs/ai/runtime-overview.md 7.6 节。
  */
 import { stageLabel } from '../domain/relationship-stage.js';
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import {
+  generatedServiceError,
+  rejectedServiceOutput,
+} from '../../../platform/generated-service-error.js';
 import { AI_CHARACTER_READ } from './supplemented-character-read.js';
 import { and, eq, gte } from 'drizzle-orm';
 import {
@@ -159,6 +163,26 @@ const MOMENTS_FORBIDDEN_REAL =
 
 @Injectable()
 export class MomentsAiService {
+  private readonly logger = new Logger(MomentsAiService.name);
+
+  private invalidGeneratedPost(
+    text: string,
+    characterId: string,
+    result?: { modelKey: string; usageRecordId?: string },
+  ) {
+    const reason = generatedServiceError(text);
+    if (!reason) return false;
+    this.logger.warn({
+      code: 'generated_moment_service_error',
+      characterId,
+      modelKey: result?.modelKey ?? null,
+      usageRecordId: result?.usageRecordId ?? null,
+      reason,
+      text: rejectedServiceOutput(text),
+      stage: result ? 'generated' : 'saved_public_draft',
+    });
+    return true;
+  }
   constructor(
     @Inject(DATABASE) private readonly db: Database,
     @Inject(CLOCK) private readonly clock: Clock,
@@ -333,15 +357,29 @@ export class MomentsAiService {
             ),
           )
       )[0];
-    const ready = (row: Awaited<ReturnType<typeof find>>) =>
-      row?.status === 'ready' && row.text && row.sourceKind && row.sourceId
-        ? {
-            text: row.text,
-            sourceKind: row.sourceKind as 'daily_event' | 'public_update' | 'holiday',
-            sourceId: row.sourceId,
-            photo: row.photo,
-          }
-        : null;
+    const ready = async (row: Awaited<ReturnType<typeof find>>) => {
+      if (row?.status !== 'ready' || !row.text || !row.sourceKind || !row.sourceId) return null;
+      if (this.invalidGeneratedPost(row.text, characterId)) {
+        await this.db.db
+          .update(publicMomentDrafts)
+          .set({ status: 'dropped' })
+          .where(
+            and(
+              eq(publicMomentDrafts.characterId, characterId),
+              eq(publicMomentDrafts.localDate, date),
+              eq(publicMomentDrafts.status, 'ready'),
+              eq(publicMomentDrafts.text, row.text),
+            ),
+          );
+        return null;
+      }
+      return {
+        text: row.text,
+        sourceKind: row.sourceKind as 'daily_event' | 'public_update' | 'holiday',
+        sourceId: row.sourceId,
+        photo: row.photo,
+      };
+    };
     const existing = await find();
     if (existing) return ready(existing);
     const claimed = await this.db.db
@@ -397,12 +435,13 @@ export class MomentsAiService {
         { role: 'user', content: `素材：${source.brief}` },
       ],
     });
-    const text = result.ok
-      ? result.value.text
-          .trim()
-          .replace(/^["「『]|["」』]$/g, '')
-          .slice(0, 500)
-      : '';
+    const text =
+      result.ok && !this.invalidGeneratedPost(result.value.text, characterId, result.value)
+        ? result.value.text
+            .trim()
+            .replace(/^["「『]|["」』]$/g, '')
+            .slice(0, 500)
+        : '';
     const ok =
       !!text &&
       !healthPrivate(text) &&
@@ -708,7 +747,7 @@ export class MomentsAiService {
         { role: 'user', content: `今天要发的素材（${source.label}，事实）：${source.brief}` },
       ],
     });
-    if (!result.ok) {
+    if (!result.ok || this.invalidGeneratedPost(result.value.text, characterId, result.value)) {
       await drop();
       return;
     }
