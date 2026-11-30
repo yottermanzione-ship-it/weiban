@@ -10,6 +10,7 @@ import {
   type ModelGatewayPort,
   type ModelGatewayPlatformPort,
   type MediaReadPort,
+  type MediaSystemPort,
 } from '@weiban/contracts';
 import request from 'supertest';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -24,7 +25,12 @@ import {
 import { BILLING_READ_PORT } from '../src/modules/billing/index.js';
 import { AdminApiKeyService, IdentityCommands } from '../src/modules/identity/index.js';
 import { MomentsService } from '../src/modules/moments/testing.js';
-import { MEDIA_READ_PORT, PublicMomentPhotos } from '../src/modules/media/index.js';
+import {
+  MEDIA_READ_PORT,
+  PublicMomentPhotos,
+  LinkPreviewService,
+  MEDIA_SYSTEM_PORT,
+} from '../src/modules/media/index.js';
 import {
   MODEL_GATEWAY_PORT,
   MODEL_PLATFORM_GATEWAY_PORT,
@@ -233,7 +239,16 @@ describeDb('Muse 公开微博：HTTP、PostgreSQL、朋友圈', () => {
     const receipts = results.map((result) => MuseWeiboReceipt.parse(result.body));
     expect(receipts[0]?.receiptId).toBe(receipts[1]?.receiptId);
     expect(receipts[0]?.state).toBe('queued');
-    expect(Object.keys(receipts[0]!)).toEqual(['receiptId', 'characterId', 'state', 'acceptedAt']);
+    expect(Object.keys(receipts[0]!)).toEqual([
+      'receiptId',
+      'characterId',
+      'state',
+      'acceptedAt',
+      'imageCount',
+      'storedImageCount',
+      'lastError',
+      'failedImageIndex',
+    ]);
     await submit(key, { ...body, text: '修改了原稿' }).expect(409);
     await request(url)
       .get(path + '/' + receipts[0]!.receiptId)
@@ -458,6 +473,165 @@ describeDb('Muse 公开微博：HTTP、PostgreSQL、朋友圈', () => {
     expect((await muse.get(receiptId)).state).toBe('published');
     const forwarded = (await feed(friend.token)).find((item) => item.link?.url === post('AbD9'));
     expect(forwarded?.images).toEqual([]);
+  });
+
+  it('Muse 原图按顺序保存并共享，失败整稿等待，恢复后不重复下载或投递', async () => {
+    const images = [
+      { url: 'https://wx1.sinaimg.cn/large/synthetic-first.jpg' },
+      { url: 'https://wx2.sinaimg.cn/large/synthetic-second.png' },
+    ];
+    const sharp = (await import('sharp')).default;
+    const firstBytes = await sharp({
+      create: { width: 900, height: 700, channels: 3, background: '#235177' },
+    })
+      .jpeg()
+      .toBuffer();
+    const secondBytes = await sharp({
+      create: { width: 800, height: 650, channels: 3, background: '#628845' },
+    })
+      .png()
+      .toBuffer();
+    const packet = {
+      characterId: role,
+      authorNickname: author,
+      sourceUrl: post('Img2026'),
+      publishedOn,
+      text: '  今天的原文。\n第二段。 ',
+      images,
+    };
+    let failSecond = true;
+    const fetcher = app.get(LinkPreviewService);
+    const downloads: string[] = [];
+    const fetching = vi.spyOn(fetcher, 'safeFetch').mockImplementation(async (source) => {
+      downloads.push(source);
+      if (source === images[1]!.url && failSecond) return null;
+      const second = source === images[1]!.url;
+      return {
+        status: 200,
+        finalUrl: new URL(source),
+        contentType: second ? 'image/png' : 'image/jpeg',
+        body: second ? secondBytes : firstBytes,
+      };
+    });
+    try {
+      await submit(key, {
+        ...packet,
+        images: [
+          ...images,
+          ...Array.from({ length: 8 }, (_, i) => ({
+            url: 'https://wx1.sinaimg.cn/large/more' + i + '.jpg',
+          })),
+        ],
+      }).expect(400);
+      await submit(key, { ...packet, images: [{ url: 'http://127.0.0.1/private' }] }).expect(400);
+      await submit(key, { ...packet, images: [{ url: 'https://example.org/photo.jpg' }] }).expect(
+        400,
+      );
+      const accepted = (await submit(key, packet).expect(202)).body;
+      expect(accepted).toMatchObject({ imageCount: 2, storedImageCount: 0, lastError: null });
+      expect((await submit(key, packet).expect(202)).body.receiptId).toBe(accepted.receiptId);
+      await submit(key, { ...packet, images: [...images].reverse() }).expect(409);
+      await submit(key, { ...packet, images: [] }).expect(409);
+      await Promise.all([muse.sweep(), muse.sweep()]);
+      const waiting = await muse.get(accepted.receiptId);
+      expect(waiting).toMatchObject({
+        state: 'queued',
+        storedImageCount: 1,
+        lastError: 'image_fetch_failed',
+        failedImageIndex: 2,
+      });
+      expect((await feed(friend.token)).some((p) => p.link?.url === packet.sourceUrl)).toBe(false);
+      failSecond = false;
+      clock.advance(5 * 60_000);
+      await muse.sweep();
+      const completed = await muse.get(accepted.receiptId);
+      expect(completed).toMatchObject({ state: 'published', storedImageCount: 2, lastError: null });
+      const a = (await feed(friend.token)).find((p) => p.link?.url === packet.sourceUrl)!;
+      const b = (await feed(disabled.token)).find((p) => p.link?.url === packet.sourceUrl)!;
+      expect(a.text).toBe(packet.text);
+      expect(a.images).toHaveLength(2);
+      expect(a.images).toEqual(b.images);
+      expect(downloads.filter((x) => x === images[0]!.url)).toHaveLength(1);
+      expect(downloads.filter((x) => x === images[1]!.url)).toHaveLength(2);
+      const reader = app.get<MediaReadPort>(MEDIA_READ_PORT);
+      for (const user of [friend, disabled]) {
+        for (const [i, image] of a.images.entries()) {
+          const object = await reader.getMedia(user.id, image.mediaId);
+          const signed = new URL(object.url);
+          const main = await request(url)
+            .get(signed.pathname + signed.search)
+            .expect(200);
+          expect(Buffer.compare(main.body, i === 0 ? firstBytes : secondBytes)).toBe(0);
+          expect(object.width).toBe(i === 0 ? 900 : 800);
+          expect(object.height).toBe(i === 0 ? 700 : 650);
+          expect(object.thumbnailUrl).toBeTruthy();
+          const thumb = new URL(object.thumbnailUrl!);
+          await request(url)
+            .get(thumb.pathname + thumb.search)
+            .expect(200);
+        }
+      }
+      await muse.sweep();
+      await submit(key, packet).expect(202);
+      expect(
+        (await feed(friend.token)).filter((p) => p.link?.url === packet.sourceUrl),
+      ).toHaveLength(1);
+      expect(downloads).toHaveLength(3);
+    } finally {
+      fetching.mockRestore();
+    }
+  }, 60_000);
+
+  it('微博主图保留旋转 JPEG、动画 GIF 和 WebP 原字节，重试使用同一对象', async () => {
+    const sharp = (await import('sharp')).default;
+    const pixels = Buffer.concat([Buffer.alloc(40 * 30 * 3, 20), Buffer.alloc(40 * 30 * 3, 210)]);
+    const gif = await sharp(pixels, { raw: { width: 40, height: 60, channels: 3, pageHeight: 30 } })
+      .gif({ loop: 0, delay: [80, 120] })
+      .toBuffer();
+    expect((await sharp(gif, { animated: true }).metadata()).pages).toBe(2);
+    const jpeg = await sharp({
+      create: { width: 900, height: 700, channels: 3, background: '#316359' },
+    })
+      .withMetadata({ orientation: 6 })
+      .jpeg()
+      .toBuffer();
+    const webp = await sharp({
+      create: { width: 800, height: 500, channels: 3, background: '#453267' },
+    })
+      .webp()
+      .toBuffer();
+    const system = app.get<MediaSystemPort>(MEDIA_SYSTEM_PORT);
+    for (const [mime, bytes] of [
+      ['image/jpeg', jpeg],
+      ['image/gif', gif],
+      ['image/webp', webp],
+    ] as const) {
+      const input = {
+        ownerUserId: null,
+        purpose: 'weibo_material' as const,
+        bytes,
+        mimeType: mime,
+        originalWeiboImageKey: createHash('sha256').update(bytes).digest('hex'),
+      };
+      const made = await system.putObject(input);
+      expect((await system.putObject(input)).mediaId).toBe(made.mediaId);
+      const image = await app.get<MediaReadPort>(MEDIA_READ_PORT).getMedia(friend.id, made.mediaId);
+      const original = new URL(image.url);
+      const content = await request(url)
+        .get(original.pathname + original.search)
+        .expect(200);
+      expect(Buffer.compare(content.body, bytes)).toBe(0);
+      expect(content.headers['content-type']).toContain(mime);
+      if (mime === 'image/jpeg') {
+        expect([made.width, made.height]).toEqual([700, 900]);
+        const thumb = new URL(image.thumbnailUrl!);
+        const downloaded = await request(url)
+          .get(thumb.pathname + thumb.search)
+          .expect(200);
+        const dimensions = await sharp(downloaded.body).metadata();
+        expect(dimensions.width).toBeLessThan(dimensions.height!);
+      }
+    }
   });
 
   it('公共草稿按旧比例只选一次图，多位好友复用平台媒体，历史上限和图库失败都保留文字', async () => {

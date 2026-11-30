@@ -941,6 +941,17 @@ export const museWeiboInbox = aiRuntimeSchema.table(
     authorNickname: text('author_nickname').notNull(),
     authorWeiboId: text('author_weibo_id').notNull(),
     sourceUrl: text('source_url').notNull(),
+    imageUrls: text('image_urls')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    imageMediaIds: uuid('image_media_ids')
+      .array()
+      .notNull()
+      .default(sql`'{}'::uuid[]`),
+    imageLeaseId: uuid('image_lease_id'),
+    imageLeaseUntil: timestamp('image_lease_until', { withTimezone: true }),
+    lastError: text('last_error'),
     text: text('text').notNull(),
     publishedOn: date('published_on', { mode: 'string' }).notNull(),
     acceptedAt: timestamp('accepted_at', { withTimezone: true }).notNull(),

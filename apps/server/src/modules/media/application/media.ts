@@ -1,5 +1,6 @@
 import { Inject, Injectable, Optional, type OnModuleInit } from '@nestjs/common';
 import { createHash } from 'node:crypto';
+import { v5 as uuidV5 } from 'uuid';
 import sharp from 'sharp';
 import { and, count, eq, inArray, isNotNull, isNull, lt, or } from 'drizzle-orm';
 import {
@@ -664,7 +665,24 @@ export class MediaService
     bytes: Uint8Array;
     mimeType: string;
     durationMs?: number;
+    originalWeiboImageKey?: string;
   }): Promise<MediaObject> {
+    let id: string | undefined;
+    if (input.originalWeiboImageKey !== undefined) {
+      if (
+        input.ownerUserId !== null ||
+        input.purpose !== 'weibo_material' ||
+        !/^[a-f0-9]{64}$/.test(input.originalWeiboImageKey)
+      )
+        throw new AppError('bad_request', '原图身份或用途不正确');
+      id = uuidV5('weiban:muse-original:' + input.originalWeiboImageKey, uuidV5.URL);
+      const existing = await this.findReady(id);
+      if (existing) {
+        if (existing.ownerId !== null || existing.purpose !== 'weibo_material')
+          throw new AppError('conflict', '原图身份已被其他用途占用');
+        return this.toMedia(existing, PLATFORM_KEY_OWNER);
+      }
+    }
     const buffer = Buffer.from(input.bytes);
     const processed = isAudioPurpose(input.purpose)
       ? this.processAudio(
@@ -676,7 +694,13 @@ export class MediaService
           input.durationMs ?? null,
         )
       : await this.processImage(buffer, input.mimeType);
+    if (id) {
+      processed.body.fill(0);
+      processed.body = buffer;
+      processed.mimeType = input.mimeType;
+    }
     const row = await this.store({
+      id,
       ownerId: input.ownerUserId,
       purpose: input.purpose,
       processed,

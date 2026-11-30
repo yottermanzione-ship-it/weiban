@@ -12,8 +12,13 @@ export const MuseWeiboSubmission = z
       .optional(),
     sourceUrl: z.url().max(300),
     publishedOn: LocalDate,
-    /** 无文字的图片或视频原帖只展示原帖链接。 */
-    text: z.string().trim().max(2000).default(''),
+    /** 原文；保留段落及前后空白。 */
+    text: z.string().max(2000).default(''),
+    /** 按原帖顺序提交公开原图。缺省兼容既有文字投稿，超过九张明确拒绝。 */
+    images: z
+      .array(z.object({ url: z.url({ protocol: /^https$/ }).max(2000) }).strict())
+      .max(9)
+      .optional(),
   })
   .strict();
 export type MuseWeiboSubmission = z.infer<typeof MuseWeiboSubmission>;
@@ -23,6 +28,11 @@ export const MuseWeiboReceipt = z.object({
   characterId: Id,
   state: z.enum(['queued', 'publishing', 'published', 'blocked', 'withdrawn']),
   acceptedAt: Timestamp,
+  imageCount: z.number().int().min(0).max(9).optional(),
+  storedImageCount: z.number().int().min(0).max(9).optional(),
+  lastError: z.string().nullable().optional(),
+  /** 当前失败图片的位置，从 1 开始。 */
+  failedImageIndex: z.number().int().min(1).max(9).nullable().optional(),
 });
 export type MuseWeiboReceipt = z.infer<typeof MuseWeiboReceipt>;
 

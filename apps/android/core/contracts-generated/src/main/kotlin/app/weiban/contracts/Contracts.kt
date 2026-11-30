@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 7.21. Regenerate: pnpm android:generate
+// Contract 7.22. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "7.21"
+const val CONTRACT_VERSION: String = "7.22"
 
 @Serializable
 data class AccountAlias(
@@ -8448,6 +8448,10 @@ data class MuseWeiboReceipt(
     @SerialName("characterId") val `characterId`: Id,
     @SerialName("state") val `state`: String,
     @SerialName("acceptedAt") val `acceptedAt`: Timestamp,
+    @SerialName("imageCount") val `imageCount`: Long? = null,
+    @SerialName("storedImageCount") val `storedImageCount`: Long? = null,
+    @SerialName("lastError") val `lastError`: String? = null,
+    @SerialName("failedImageIndex") val `failedImageIndex`: Long? = null,
 )
 
 @Serializable
@@ -8458,6 +8462,7 @@ data class MuseWeiboSubmission(
     @SerialName("sourceUrl") val `sourceUrl`: String,
     @SerialName("publishedOn") val `publishedOn`: LocalDate,
     @SerialName("text") val `text`: String,
+    @SerialName("images") val `images`: List<MuseWeiboSubmissionImagesItem>? = null,
 )
 
 @Serializable
@@ -8468,6 +8473,7 @@ data class MuseWeiboSubmissionInput(
     @SerialName("sourceUrl") val `sourceUrl`: String,
     @SerialName("publishedOn") val `publishedOn`: LocalDate,
     @SerialName("text") val `text`: String? = null,
+    @SerialName("images") val `images`: List<MuseWeiboSubmissionInputImagesItem>? = null,
 )
 
 @Serializable
@@ -15583,6 +15589,16 @@ data class MomentsPostLink(
     @SerialName("description") val `description`: String?,
     @SerialName("coverMediaId") val `coverMediaId`: Id?,
     @SerialName("appHint") val `appHint`: String,
+)
+
+@Serializable
+data class MuseWeiboSubmissionImagesItem(
+    @SerialName("url") val `url`: String,
+)
+
+@Serializable
+data class MuseWeiboSubmissionInputImagesItem(
+    @SerialName("url") val `url`: String,
 )
 
 @Serializable
