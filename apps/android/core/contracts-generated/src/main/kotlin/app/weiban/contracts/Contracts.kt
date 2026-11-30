@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 7.22. Regenerate: pnpm android:generate
+// Contract 7.23. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "7.22"
+const val CONTRACT_VERSION: String = "7.23"
 
 @Serializable
 data class AccountAlias(
@@ -8451,6 +8451,9 @@ data class MuseWeiboReceipt(
     @SerialName("imageCount") val `imageCount`: Long? = null,
     @SerialName("storedImageCount") val `storedImageCount`: Long? = null,
     @SerialName("lastError") val `lastError`: String? = null,
+    @SerialName("imageAttempts") val `imageAttempts`: Long? = null,
+    @EncodeDefault
+    @SerialName("maxImageAttempts") val `maxImageAttempts`: Long? = 6,
     @SerialName("failedImageIndex") val `failedImageIndex`: Long? = null,
 )
 

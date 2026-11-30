@@ -952,6 +952,7 @@ export const museWeiboInbox = aiRuntimeSchema.table(
     imageLeaseId: uuid('image_lease_id'),
     imageLeaseUntil: timestamp('image_lease_until', { withTimezone: true }),
     lastError: text('last_error'),
+    imageAttempts: integer('image_attempts').notNull().default(0),
     text: text('text').notNull(),
     publishedOn: date('published_on', { mode: 'string' }).notNull(),
     acceptedAt: timestamp('accepted_at', { withTimezone: true }).notNull(),
@@ -964,7 +965,11 @@ export const museWeiboInbox = aiRuntimeSchema.table(
     unique('muse_weibo_inbox_character_id_source_url_key').on(t.characterId, t.sourceUrl),
     check(
       'muse_weibo_inbox_state_check',
-      sql`${t.state} IN ('queued','publishing','published','blocked','withdrawn')`,
+      sql`${t.state} IN ('queued','publishing','published','blocked','withdrawn','failed')`,
+    ),
+    check(
+      'muse_weibo_inbox_image_attempts_check',
+      sql`${t.imageAttempts} >= 0 AND ${t.imageAttempts} <= 6`,
     ),
     index('muse_weibo_due_idx')
       .on(t.nextAttemptAt, t.acceptedAt, t.id)

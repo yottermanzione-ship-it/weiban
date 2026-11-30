@@ -247,6 +247,8 @@ describeDb('Muse 公开微博：HTTP、PostgreSQL、朋友圈', () => {
       'imageCount',
       'storedImageCount',
       'lastError',
+      'imageAttempts',
+      'maxImageAttempts',
       'failedImageIndex',
     ]);
     await submit(key, { ...body, text: '修改了原稿' }).expect(409);
@@ -528,7 +530,13 @@ describeDb('Muse 公开微博：HTTP、PostgreSQL、朋友圈', () => {
         400,
       );
       const accepted = (await submit(key, packet).expect(202)).body;
-      expect(accepted).toMatchObject({ imageCount: 2, storedImageCount: 0, lastError: null });
+      expect(accepted).toMatchObject({
+        imageCount: 2,
+        storedImageCount: 0,
+        lastError: null,
+        imageAttempts: 0,
+        maxImageAttempts: 6,
+      });
       expect((await submit(key, packet).expect(202)).body.receiptId).toBe(accepted.receiptId);
       await submit(key, { ...packet, images: [...images].reverse() }).expect(409);
       await submit(key, { ...packet, images: [] }).expect(409);
@@ -539,13 +547,19 @@ describeDb('Muse 公开微博：HTTP、PostgreSQL、朋友圈', () => {
         storedImageCount: 1,
         lastError: 'image_fetch_failed',
         failedImageIndex: 2,
+        imageAttempts: 1,
       });
       expect((await feed(friend.token)).some((p) => p.link?.url === packet.sourceUrl)).toBe(false);
       failSecond = false;
       clock.advance(5 * 60_000);
       await muse.sweep();
       const completed = await muse.get(accepted.receiptId);
-      expect(completed).toMatchObject({ state: 'published', storedImageCount: 2, lastError: null });
+      expect(completed).toMatchObject({
+        state: 'published',
+        storedImageCount: 2,
+        lastError: null,
+        imageAttempts: 2,
+      });
       const a = (await feed(friend.token)).find((p) => p.link?.url === packet.sourceUrl)!;
       const b = (await feed(disabled.token)).find((p) => p.link?.url === packet.sourceUrl)!;
       expect(a.text).toBe(packet.text);
@@ -581,6 +595,140 @@ describeDb('Muse 公开微博：HTTP、PostgreSQL、朋友圈', () => {
       fetching.mockRestore();
     }
   }, 60_000);
+
+  it('图片按稿件最多六次尝试，暂停不计数，并发及重复投稿不会重开失败稿', async () => {
+    const packet = {
+      characterId: role,
+      authorNickname: author,
+      sourceUrl: post('AbE9'),
+      publishedOn,
+      text: '图片尚未准备好。',
+      images: [{ url: 'https://wx1.sinaimg.cn/large/permanent-missing.jpg' }],
+    };
+    const fetcher = app.get(LinkPreviewService);
+    const fetching = vi.spyOn(fetcher, 'safeFetch').mockResolvedValue({
+      status: 403,
+      finalUrl: new URL(packet.images[0]!.url),
+      contentType: 'text/plain',
+      body: Buffer.from('Forbidden'),
+    });
+    try {
+      const accepted = (await submit(key, packet).expect(202)).body;
+      expect(accepted).toMatchObject({ imageAttempts: 0, maxImageAttempts: 6 });
+      await db.query("UPDATE characters.characters SET status='unpublished' WHERE id=$1", [role]);
+      await muse.sweep();
+      clock.advance(5 * 60_000);
+      await muse.sweep();
+      expect(await muse.get(accepted.receiptId)).toMatchObject({
+        state: 'blocked',
+        imageAttempts: 0,
+      });
+      expect(fetching).not.toHaveBeenCalled();
+      await db.query("UPDATE characters.characters SET status='published' WHERE id=$1", [role]);
+      clock.advance(5 * 60_000);
+      for (let attempt = 1; attempt <= 6; attempt++) {
+        await Promise.all([muse.sweep(), muse.sweep()]);
+        const receipt = await request(url)
+          .get(path + '/' + accepted.receiptId)
+          .set('Authorization', 'Bearer ' + key)
+          .expect(200);
+        expect(MuseWeiboReceipt.parse(receipt.body)).toMatchObject({
+          state: attempt === 6 ? 'failed' : 'blocked',
+          imageAttempts: attempt,
+          maxImageAttempts: 6,
+          lastError: 'image_http_403',
+          failedImageIndex: 1,
+          storedImageCount: 0,
+        });
+        expect(fetching).toHaveBeenCalledTimes(attempt);
+        expect(fetching).toHaveBeenLastCalledWith(
+          packet.images[0]!.url,
+          10 * 1024 * 1024,
+          'weibo-image',
+        );
+        await muse.sweep();
+        expect(fetching).toHaveBeenCalledTimes(attempt);
+        clock.advance(5 * 60_000);
+      }
+      expect((await feed(friend.token)).some((p) => p.link?.url === packet.sourceUrl)).toBe(false);
+      expect(
+        (
+          await db.query('SELECT public_update_id FROM ai_runtime.muse_weibo_inbox WHERE id=$1', [
+            accepted.receiptId,
+          ])
+        ).rows[0]?.public_update_id,
+      ).toBeNull();
+      expect((await submit(key, packet).expect(202)).body).toMatchObject({
+        receiptId: accepted.receiptId,
+        state: 'failed',
+        imageAttempts: 6,
+      });
+      clock.advance(24 * 3600_000);
+      await muse.sweep();
+      expect(fetching).toHaveBeenCalledTimes(6);
+    } finally {
+      await db.query("UPDATE characters.characters SET status='published' WHERE id=$1", [role]);
+      fetching.mockRestore();
+    }
+  });
+
+  it('第六次图片任务崩溃后，租约到期明确失败并保留最后的具体错误', async () => {
+    const packet = {
+      characterId: role,
+      authorNickname: author,
+      sourceUrl: post('AbF9'),
+      publishedOn,
+      text: '等待原图。',
+      images: [{ url: 'https://wx1.sinaimg.cn/large/interrupted.jpg' }],
+    };
+    const accepted = (await submit(key, packet).expect(202)).body;
+    await db.query(
+      `UPDATE ai_runtime.muse_weibo_inbox SET image_attempts=6,image_lease_id=$2,
+       image_lease_until=$3,last_error='image_http_404' WHERE id=$1`,
+      [accepted.receiptId, randomUUID(), new Date(clock.nowMs() + 5 * 60_000)],
+    );
+    const fetching = vi.spyOn(app.get(LinkPreviewService), 'safeFetch');
+    try {
+      await muse.sweep();
+      expect(await muse.get(accepted.receiptId)).toMatchObject({
+        state: 'queued',
+        imageAttempts: 6,
+      });
+      clock.advance(5 * 60_000);
+      await Promise.all([muse.sweep(), muse.sweep()]);
+      expect(await muse.get(accepted.receiptId)).toMatchObject({
+        state: 'failed',
+        imageAttempts: 6,
+        lastError: 'image_http_404',
+        failedImageIndex: 1,
+      });
+      expect(fetching).not.toHaveBeenCalled();
+      expect(
+        (
+          await db.query(
+            'SELECT image_lease_id,image_lease_until FROM ai_runtime.muse_weibo_inbox WHERE id=$1',
+            [accepted.receiptId],
+          )
+        ).rows[0],
+      ).toEqual({ image_lease_id: null, image_lease_until: null });
+      const noError = (await submit(key, { ...packet, sourceUrl: post('AbG9') }).expect(202)).body;
+      await db.query(
+        `UPDATE ai_runtime.muse_weibo_inbox SET image_attempts=6,image_lease_id=$2,
+         image_lease_until=$3 WHERE id=$1`,
+        [noError.receiptId, randomUUID(), clock.now()],
+      );
+      await muse.sweep();
+      expect(await muse.get(noError.receiptId)).toMatchObject({
+        state: 'failed',
+        imageAttempts: 6,
+        lastError: 'image_attempt_interrupted',
+        failedImageIndex: 1,
+      });
+      expect(fetching).not.toHaveBeenCalled();
+    } finally {
+      fetching.mockRestore();
+    }
+  });
 
   it('微博主图保留旋转 JPEG、动画 GIF 和 WebP 原字节，重试使用同一对象', async () => {
     const sharp = (await import('sharp')).default;
