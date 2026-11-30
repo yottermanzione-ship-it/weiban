@@ -31,6 +31,7 @@ import { CharacterAvatar } from './character-avatar.js';
 import { UserAvatar } from './user-avatar.js';
 import { AvatarEditor } from './avatar-editor.js';
 import { MediaImg } from './media.js';
+import { Lightbox } from './lightbox.js';
 import { AlertDialog, showToast, Dialog } from './toast.js';
 import { OldIcon } from './old-icons.js';
 import {
@@ -105,13 +106,32 @@ function actorsOf(post: MomentsPost): string[] {
     .map((a) => a.refId);
 }
 
-function MomentImage({ mediaId, single }: { mediaId: string; single: boolean }) {
+function MomentImage({
+  mediaId,
+  single,
+  onOpen,
+}: {
+  mediaId: string;
+  single: boolean;
+  onOpen?(): void;
+}) {
   const media = useRemote(MediaEndpoints.getMedia, { params: { mediaId } });
   const url = single ? media.data?.url : (media.data?.thumbnailUrl ?? media.data?.url);
+  if (!onOpen)
+    return (
+      <span className={single ? 'moment-image single' : 'moment-image'}>
+        {url && <img src={url} alt="" loading="lazy" decoding="async" />}
+      </span>
+    );
   return (
-    <span className={single ? 'moment-image single' : 'moment-image'}>
+    <button
+      type="button"
+      aria-label="查看图片"
+      onClick={onOpen}
+      className={single ? 'moment-image single' : 'moment-image'}
+    >
       {url && <img src={url} alt="" loading="lazy" decoding="async" />}
-    </span>
+    </button>
   );
 }
 /** 列表加载器：游标原样回传；收到 moments.post_changed 时重拉单条。 */
@@ -349,6 +369,7 @@ export function MomentCard({
   const [menu, setMenu] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [commentMenu, setCommentMenu] = useState<MomentsComment | null>(null);
+  const [imageIndex, setImageIndex] = useState<number | null>(null);
   const { register } = actors;
   useEffect(() => register(actorsOf(post)), [post, register]);
   const mine = post.author.kind === 'user';
@@ -398,14 +419,18 @@ export function MomentCard({
         {post.text && <p className={`moment-text ${full ? '' : 'clamp-6'}`}>{post.text}</p>}
         {post.images.length > 0 && (
           <div className={`moment-images ${post.images.length === 1 ? 'single' : 'grid'}`}>
-            {post.images.map((image) => (
+            {post.images.map((image, index) => (
               <MomentImage
                 key={image.mediaId}
                 mediaId={image.mediaId}
                 single={post.images.length === 1}
+                onOpen={() => setImageIndex(index)}
               />
             ))}
           </div>
+        )}
+        {imageIndex !== null && (
+          <Lightbox items={post.images} index={imageIndex} onClose={() => setImageIndex(null)} />
         )}
         {post.link && (
           <a className="moment-link" href={post.link.url} target="_blank" rel="noreferrer noopener">
