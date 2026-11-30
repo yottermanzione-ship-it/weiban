@@ -44,6 +44,7 @@ interface ContactBackfill {
 const RECIPIENTS_PER_PASS = 50;
 const RECEIPTS_PER_PASS = 15;
 const RETRY_DELAY_MS = 5 * 60_000;
+const MAX_IMAGE_ATTEMPTS = 6;
 
 interface InboxRow {
   id: string;
@@ -54,6 +55,9 @@ interface InboxRow {
   image_urls: string[];
   image_media_ids: string[];
   last_error: string | null;
+  image_attempts: number;
+  image_lease_until: Date | null;
+  next_attempt_at: Date;
   text: string;
   published_on: string;
   accepted_at: Date;
@@ -71,6 +75,8 @@ function receipt(row: InboxRow): MuseWeiboReceipt {
     imageCount: row.image_urls.length,
     storedImageCount: row.image_media_ids.length,
     lastError: row.last_error,
+    imageAttempts: row.image_attempts,
+    maxImageAttempts: MAX_IMAGE_ATTEMPTS,
     failedImageIndex:
       row.last_error && row.image_media_ids.length < row.image_urls.length
         ? row.image_media_ids.length + 1
@@ -241,6 +247,7 @@ export class MuseWeiboService implements OnModuleInit {
     const due = await this.db.query<InboxRow>(
       `SELECT *,published_on::text FROM ai_runtime.muse_weibo_inbox
         WHERE state IN ('queued','publishing','blocked') AND next_attempt_at <= $1
+        AND (image_lease_until IS NULL OR image_lease_until <= $1)
         ORDER BY next_attempt_at,accepted_at,id LIMIT $2`,
       [this.clock.now(), RECEIPTS_PER_PASS],
     );
@@ -267,7 +274,7 @@ export class MuseWeiboService implements OnModuleInit {
       // 按角色彻底删除的加锁顺序，先锁角色，再锁投稿。
       const eligible = await this.sourceMatches(tx, candidate);
       const item = await this.lock(tx, id);
-      if (!item || item.state === 'published' || item.state === 'withdrawn') return null;
+      if (!item || ['published', 'withdrawn', 'failed'].includes(item.state)) return null;
       if (!eligible) {
         await this.defer(tx, id);
         return null;
@@ -385,29 +392,63 @@ export class MuseWeiboService implements OnModuleInit {
 
   private async prepareImages(candidate: InboxRow): Promise<boolean> {
     if (candidate.image_media_ids.length === candidate.image_urls.length) return true;
-    // Claim before network I/O, then persist each completed image. No DB lock is held while fetching.
+    // Count claims, including interrupted work. A stale sweep cannot skip the retry delay.
     const lease = newId();
     const now = this.clock.now();
-    const claimed = await this.db.query<InboxRow>(
-      `UPDATE ai_runtime.muse_weibo_inbox SET image_lease_id=$2,image_lease_until=$3
-       WHERE id=$1 AND state IN ('queued','blocked')
-       AND (image_lease_until IS NULL OR image_lease_until<=$4) RETURNING *`,
-      [candidate.id, lease, new Date(now.getTime() + 5 * 60_000), now],
-    );
-    const item = claimed.rows[0];
+    const item = await this.db.transaction(async (tx) => {
+      const eligible = await this.sourceMatches(tx, candidate);
+      const current = await this.lock(tx, candidate.id);
+      if (!current || !['queued', 'blocked'].includes(current.state)) return null;
+      if (current.image_media_ids.length === current.image_urls.length) return current;
+      if (
+        current.next_attempt_at > now ||
+        (current.image_lease_until && current.image_lease_until > now)
+      )
+        return null;
+      if (current.image_attempts >= MAX_IMAGE_ATTEMPTS) {
+        const reason = current.last_error ?? 'image_attempt_interrupted';
+        await tx.query(
+          `UPDATE ai_runtime.muse_weibo_inbox
+           SET state='failed',image_lease_id=NULL,image_lease_until=NULL,last_error=$2 WHERE id=$1`,
+          [current.id, reason],
+        );
+        this.logger.warn({
+          event: 'muse_weibo_images_exhausted',
+          receiptId: current.id,
+          characterId: current.character_id,
+          imagePosition: current.image_media_ids.length + 1,
+          attempts: current.image_attempts,
+          reason,
+        });
+        return null;
+      }
+      if (!eligible) {
+        await this.defer(tx, current.id);
+        return null;
+      }
+      const claimed = await tx.query<InboxRow>(
+        `UPDATE ai_runtime.muse_weibo_inbox
+         SET image_lease_id=$2,image_lease_until=$3,image_attempts=image_attempts+1 WHERE id=$1 RETURNING *`,
+        [current.id, lease, new Date(now.getTime() + RETRY_DELAY_MS)],
+      );
+      return claimed.rows[0] ?? null;
+    });
     if (!item) return false;
+    if (item.image_media_ids.length === item.image_urls.length) return true;
     const stored = [...item.image_media_ids];
     let reason = 'image_fetch_failed';
     try {
-      const eligible = await this.db.transaction((tx) => this.sourceMatches(tx, item));
-      if (!eligible) {
-        reason = 'character_not_available';
-        throw new Error(reason);
-      }
       for (let position = stored.length; position < item.image_urls.length; position++) {
         const sourceUrl = item.image_urls[position]!;
-        const response = await this.fetcher.safeFetch(sourceUrl, MEDIA_LIMITS.imageMaxBytes);
-        if (!response || response.status !== 200) throw new Error(reason);
+        const response = await this.fetcher.safeFetch(
+          sourceUrl,
+          MEDIA_LIMITS.imageMaxBytes,
+          'weibo-image',
+        );
+        if (!response || response.status !== 200) {
+          if (response) reason = `image_http_${response.status}`;
+          throw new Error(reason);
+        }
         const mime = response.contentType.split(';')[0]!.trim().toLowerCase();
         reason = 'image_invalid';
         if (
@@ -430,9 +471,9 @@ export class MuseWeiboService implements OnModuleInit {
         });
         stored.push(object.mediaId);
         const saved = await this.db.query(
-          `UPDATE ai_runtime.muse_weibo_inbox SET image_media_ids=$3
+          `UPDATE ai_runtime.muse_weibo_inbox SET image_media_ids=$3,image_lease_until=$4
            WHERE id=$1 AND image_lease_id=$2 AND state IN ('queued','blocked')`,
-          [item.id, lease, stored],
+          [item.id, lease, stored, new Date(this.clock.nowMs() + RETRY_DELAY_MS)],
         );
         if (!saved.rowCount) return false;
         reason = 'image_fetch_failed';
@@ -444,19 +485,25 @@ export class MuseWeiboService implements OnModuleInit {
       );
       return true;
     } catch {
-      await this.db.query(
+      const saved = await this.db.query(
         `UPDATE ai_runtime.muse_weibo_inbox
-         SET image_lease_id=NULL,image_lease_until=NULL,last_error=$3,next_attempt_at=$4
+         SET image_lease_id=NULL,image_lease_until=NULL,last_error=$3,next_attempt_at=$4,
+             state=CASE WHEN image_attempts >= $5 THEN 'failed' ELSE state END
          WHERE id=$1 AND image_lease_id=$2`,
-        [item.id, lease, reason, new Date(this.clock.nowMs() + RETRY_DELAY_MS)],
+        [item.id, lease, reason, new Date(this.clock.nowMs() + RETRY_DELAY_MS), MAX_IMAGE_ATTEMPTS],
       );
-      this.logger.warn({
-        event: 'muse_weibo_image_failed',
-        receiptId: item.id,
-        characterId: item.character_id,
-        imagePosition: stored.length + 1,
-        reason,
-      });
+      if (saved.rowCount)
+        this.logger.warn({
+          event:
+            item.image_attempts >= MAX_IMAGE_ATTEMPTS
+              ? 'muse_weibo_images_exhausted'
+              : 'muse_weibo_image_failed',
+          receiptId: item.id,
+          characterId: item.character_id,
+          imagePosition: stored.length + 1,
+          attempts: item.image_attempts,
+          reason,
+        });
       return false;
     }
   }
