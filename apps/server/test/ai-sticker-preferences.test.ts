@@ -272,4 +272,55 @@ describeDb('AI sticker preferences across settings, user feedback and locked del
     ).toBe(newId);
     expect((await qa.http(owner.token, path)).data.aiStickerFrequency).toBe('normal');
   });
+  it('saves legacy direct and group forms without rolling back newer sticker choices', async () => {
+    const role = roles[1]!;
+    const rolePath = roleSettings(role.id);
+    const groupPath = '/groups/' + group + '/companion-settings';
+    const patch = async (path: string, body: unknown) => {
+      const result = await qa.http(owner.token, path, 'PATCH', body);
+      expect(result.status).toBe(200);
+      return result.data;
+    };
+    await patch(defaults, { aiStickersEnabled: true });
+    await patch(rolePath, { aiStickerFrequency: 'high' });
+    await patch(groupPath, { aiStickerFrequency: 'high' });
+    const roleForm = (await qa.http(owner.token, rolePath)).data;
+    const groupForm = (await qa.http(owner.token, groupPath)).data;
+    for (const form of [roleForm, groupForm]) {
+      expect(form).toMatchObject({ aiStickersEnabled: true, aiStickerFrequency: 'high' });
+    }
+    await send(role.chat, '以后少发点表情包');
+    await send(group, '以后少发点表情包');
+    await patch(defaults, { aiStickersEnabled: false });
+
+    const voiceId = randomUUID();
+    await qa.db.query(
+      "INSERT INTO media.voices(id,name,provider_voice_key,model_key,enabled,created_at,updated_at) VALUES($1,'测试音色','synthetic','synthetic',true,now(),now())",
+      [voiceId],
+    );
+    const latest = { aiStickersEnabled: false, aiStickerFrequency: 'low' };
+    expect(
+      await patch(rolePath, { ...roleForm, scenarioMode: 'daily', personaFit: 4, voiceId }),
+    ).toMatchObject({
+      scenarioMode: 'daily',
+      personaFit: 4,
+      voiceId,
+      ...latest,
+    });
+    expect(await patch(groupPath, { ...groupForm, selfChatEnabled: false })).toMatchObject({
+      selfChatEnabled: false,
+      ...latest,
+    });
+    expect(await patch(rolePath, { personaFit: 2 })).toMatchObject({ personaFit: 2, ...latest });
+    expect(
+      await patch(rolePath, { aiStickerFrequency: 'normal', splitBubbles: false }),
+    ).toMatchObject({
+      aiStickerFrequency: 'normal',
+      splitBubbles: false,
+    });
+    expect(await patch(groupPath, { aiStickerFrequency: 'normal' })).toMatchObject({
+      aiStickerFrequency: 'normal',
+    });
+    expect((await qa.http(owner.token, defaults)).data.aiStickersEnabled).toBe(false);
+  });
 });

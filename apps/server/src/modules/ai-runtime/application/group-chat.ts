@@ -435,8 +435,15 @@ export class GroupChatService {
   ) {
     const conversation = await this.ownedGroup(userId, conversationId);
     const old = await this.loadSettings(conversationId);
+    // The contract strips response-only fields before this point. A complete legacy group form
+    // still includes the retired instantReply flag and all its ordinary settings.
+    const fullSettingsForm =
+      patch.instantReply === false &&
+      patch.selfChatEnabled !== undefined &&
+      patch.scenarioMode !== undefined &&
+      patch.scenarioPresetId !== undefined;
     const updateSticker = async (tx: DbTx) => {
-      if (patch.aiStickerFrequency === undefined) return;
+      if (patch.aiStickerFrequency === undefined || fullSettingsForm) return;
       await writeStickerOptions(tx, { userId, conversationId }, patch);
       await this.settingsSync!.appendUpdate(tx, userId, {
         type: 'settings.updated',

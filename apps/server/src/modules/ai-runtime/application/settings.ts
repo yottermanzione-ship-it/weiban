@@ -245,6 +245,17 @@ export class CompanionSettingsService {
     const patch = parseContract(UpdateCompanionSettingsRequest, input);
     if (patch.memoryMode && !characterId)
       throw new AppError('bad_request', '请在单个角色的聊天信息中选择记忆方式');
+    // Older forms post their whole settings response. The account switch is read-only here,
+    // and its accompanying frequency snapshot may predate feedback received in chat.
+    if (characterId && patch.aiStickersEnabled !== undefined) {
+      if (
+        patch.instantReply === false &&
+        patch.splitBubbles !== undefined &&
+        patch.scenarioMode !== undefined
+      )
+        delete patch.aiStickerFrequency;
+      if (Object.keys(patch).length > 1) delete patch.aiStickersEnabled;
+    }
     delete patch.instantReply;
     const stickerPatch = {
       aiStickersEnabled: patch.aiStickersEnabled,
