@@ -1230,6 +1230,9 @@ export class MomentsService implements MomentsReadPort, MomentsCharacterPort, On
         });
       }
       const selected = visRows.filter((v) => v.postId === row.id).map((v) => v.characterId);
+      const isPublicPhotoCredit =
+        row.createKey.startsWith(`character:${row.authorCharacterId}:public-post-`) &&
+        row.link?.title.startsWith('配图出处 · ');
       const sourceKind =
         row.sourceKind === 'daily_event' ||
         row.sourceKind === 'public_update' ||
@@ -1248,16 +1251,7 @@ export class MomentsService implements MomentsReadPort, MomentsCharacterPort, On
           images: mediaRows
             .filter((m) => m.postId === row.id)
             .map((m) => ({ mediaId: m.mediaId, width: m.width, height: m.height })),
-          link: row.link
-            ? {
-                url: row.link.url,
-                title: row.link.title,
-                source: row.link.source,
-                description: row.link.description,
-                coverMediaId: row.link.coverMediaId,
-                appHint: row.link.appHint,
-              }
-            : null,
+          link: isPublicPhotoCredit ? null : row.link,
           visibility:
             row.authorKind === 'user'
               ? row.visibilityKind === 'selected'

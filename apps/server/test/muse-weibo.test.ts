@@ -521,10 +521,14 @@ describeDb('Muse 公开微博：HTTP、PostgreSQL、朋友圈', () => {
       expect(a.images).toHaveLength(1);
       const mediaId = a.images[0]!.mediaId;
       expect(b.images[0]?.mediaId).toBe(mediaId);
-      expect(b.link).toEqual(a.link);
-      expect(a.link?.url).toMatch(/^https:\/\//);
-      expect(a.link?.source).toBe('CC0-1.0');
-      expect((await draft(selected))?.photo?.mediaId).toBe(mediaId);
+      expect(a.link).toBeNull();
+      expect(b.link).toBeNull();
+      expect((await draft(selected))?.photo).toMatchObject({
+        mediaId,
+        sourceUrl: expect.stringMatching(/^https:\/\//),
+        creator: expect.stringMatching(/\S/),
+        license: 'CC0-1.0',
+      });
       const media = app.get<MediaReadPort>(MEDIA_READ_PORT);
       for (const user of [first, second]) {
         const image = await media.getMedia(user.id, mediaId);
