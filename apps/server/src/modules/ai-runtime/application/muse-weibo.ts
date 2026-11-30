@@ -3,10 +3,13 @@ import type {
   ContactsReadPort,
   IdentityAccountStatusPort,
   MomentsCharacterPort,
+  MediaSystemPort,
   MuseWeiboReceipt,
   MuseWeiboSubmission,
   WeiboPublicationPort,
 } from '@weiban/contracts';
+import { MEDIA_LIMITS } from '@weiban/contracts';
+import { createHash } from 'node:crypto';
 import {
   AppError,
   CLOCK,
@@ -25,7 +28,9 @@ import { WEIBO_PUBLICATION_PORT } from '../../characters/index.js';
 import { CONTACTS_READ_PORT } from '../../contacts/index.js';
 import { IDENTITY_ACCOUNT_STATUS_PORT } from '../../identity/index.js';
 import { MOMENTS_CHARACTER_PORT } from '../../moments/index.js';
+import { LinkPreviewService, MEDIA_SYSTEM_PORT } from '../../media/index.js';
 import { publicWeiboTextAllowed, weiboPostIdentity } from '../domain/weibo.js';
+import { weiboImageKey } from '../domain/weibo-media.js';
 
 const JOB = 'ai.muse_weibo_publish';
 const CONTACT_JOB = 'ai.muse_weibo_contact';
@@ -46,6 +51,9 @@ interface InboxRow {
   author_nickname: string;
   author_weibo_id: string;
   source_url: string;
+  image_urls: string[];
+  image_media_ids: string[];
+  last_error: string | null;
   text: string;
   published_on: string;
   accepted_at: Date;
@@ -60,6 +68,13 @@ function receipt(row: InboxRow): MuseWeiboReceipt {
     characterId: row.character_id,
     state: row.state,
     acceptedAt: row.accepted_at.toISOString(),
+    imageCount: row.image_urls.length,
+    storedImageCount: row.image_media_ids.length,
+    lastError: row.last_error,
+    failedImageIndex:
+      row.last_error && row.image_media_ids.length < row.image_urls.length
+        ? row.image_media_ids.length + 1
+        : null,
   };
 }
 
@@ -76,6 +91,8 @@ export class MuseWeiboService implements OnModuleInit {
     @Inject(CONTACTS_READ_PORT) private readonly contacts: ContactsReadPort,
     @Inject(IDENTITY_ACCOUNT_STATUS_PORT) private readonly accounts: IdentityAccountStatusPort,
     @Inject(MOMENTS_CHARACTER_PORT) private readonly moments: MomentsCharacterPort,
+    @Inject(LinkPreviewService) private readonly fetcher: LinkPreviewService,
+    @Inject(MEDIA_SYSTEM_PORT) private readonly media: MediaSystemPort,
   ) {}
 
   async onModuleInit() {
@@ -146,6 +163,11 @@ export class MuseWeiboService implements OnModuleInit {
       throw new AppError('bad_request', '原帖日期不能在将来');
     if (!publicWeiboTextAllowed(input.text))
       throw new AppError('bad_request', '投稿含需清除的隐私或指令内容');
+    const imageUrls = (input.images ?? []).map(({ url }) => url);
+    if (imageUrls.some((url) => !weiboImageKey(url) || new URL(url).port || new URL(url).hash))
+      throw new AppError('bad_request', '图片须为新浪或微博图床的 HTTPS 原图地址');
+    if (new Set(imageUrls.map((url) => weiboImageKey(url))).size !== imageUrls.length)
+      throw new AppError('bad_request', '原帖图片列表含重复图片');
 
     return this.db.transaction(async (tx) => {
       const now = this.clock.now();
@@ -172,8 +194,8 @@ export class MuseWeiboService implements OnModuleInit {
       const inserted = (
         await tx.query<InboxRow>(
           `INSERT INTO ai_runtime.muse_weibo_inbox
-          (id,character_id,author_nickname,author_weibo_id,source_url,text,published_on,accepted_at,next_attempt_at)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8)
+          (id,character_id,author_nickname,author_weibo_id,source_url,text,published_on,accepted_at,next_attempt_at,image_urls)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8,$9)
           ON CONFLICT (character_id,source_url) DO NOTHING RETURNING *`,
           [
             newId(),
@@ -184,6 +206,7 @@ export class MuseWeiboService implements OnModuleInit {
             input.text,
             input.publishedOn,
             now,
+            imageUrls,
           ],
         )
       ).rows[0];
@@ -192,8 +215,15 @@ export class MuseWeiboService implements OnModuleInit {
   }
 
   private replay(row: InboxRow, input: MuseWeiboSubmission): MuseWeiboReceipt {
-    if (row.text !== input.text || row.published_on !== input.publishedOn)
-      throw new AppError('conflict', '同一角色的该条微博已经接受；重试时请保留原文与日期');
+    if (
+      row.text !== input.text ||
+      row.published_on !== input.publishedOn ||
+      JSON.stringify(row.image_urls) !== JSON.stringify((input.images ?? []).map(({ url }) => url))
+    )
+      throw new AppError(
+        'conflict',
+        '同一角色的该条微博已经接受；重试时请保留原文、日期及图片顺序',
+      );
     return receipt(row);
   }
 
@@ -232,6 +262,7 @@ export class MuseWeiboService implements OnModuleInit {
 
   private async advance(candidate: InboxRow): Promise<void> {
     const { id } = candidate;
+    if (!(await this.prepareImages(candidate))) return;
     const row = await this.db.transaction(async (tx) => {
       // 按角色彻底删除的加锁顺序，先锁角色，再锁投稿。
       const eligible = await this.sourceMatches(tx, candidate);
@@ -335,8 +366,8 @@ export class MuseWeiboService implements OnModuleInit {
     const posted = await this.moments.createPost(tx, {
       ownerUserId: userId,
       characterId: item.character_id,
-      text: item.text || '点击查看原帖图片或视频。',
-      imageMediaIds: [],
+      text: item.text || (item.image_media_ids.length ? '' : '点击查看原帖图片或视频。'),
+      imageMediaIds: item.image_media_ids,
       link: {
         url: item.source_url,
         title: `微博原帖 · ${item.published_on}`,
@@ -350,6 +381,84 @@ export class MuseWeiboService implements OnModuleInit {
       idempotencyKey: `muse-weibo:${item.id}`,
     });
     if (!posted.ok) throw new Error('active contact changed');
+  }
+
+  private async prepareImages(candidate: InboxRow): Promise<boolean> {
+    if (candidate.image_media_ids.length === candidate.image_urls.length) return true;
+    // Claim before network I/O, then persist each completed image. No DB lock is held while fetching.
+    const lease = newId();
+    const now = this.clock.now();
+    const claimed = await this.db.query<InboxRow>(
+      `UPDATE ai_runtime.muse_weibo_inbox SET image_lease_id=$2,image_lease_until=$3
+       WHERE id=$1 AND state IN ('queued','blocked')
+       AND (image_lease_until IS NULL OR image_lease_until<=$4) RETURNING *`,
+      [candidate.id, lease, new Date(now.getTime() + 5 * 60_000), now],
+    );
+    const item = claimed.rows[0];
+    if (!item) return false;
+    const stored = [...item.image_media_ids];
+    let reason = 'image_fetch_failed';
+    try {
+      const eligible = await this.db.transaction((tx) => this.sourceMatches(tx, item));
+      if (!eligible) {
+        reason = 'character_not_available';
+        throw new Error(reason);
+      }
+      for (let position = stored.length; position < item.image_urls.length; position++) {
+        const sourceUrl = item.image_urls[position]!;
+        const response = await this.fetcher.safeFetch(sourceUrl, MEDIA_LIMITS.imageMaxBytes);
+        if (!response || response.status !== 200) throw new Error(reason);
+        const mime = response.contentType.split(';')[0]!.trim().toLowerCase();
+        reason = 'image_invalid';
+        if (
+          !weiboImageKey(response.finalUrl.href) ||
+          response.finalUrl.port ||
+          response.finalUrl.hash ||
+          !(MEDIA_LIMITS.imageMimeTypes as readonly string[]).includes(mime)
+        )
+          throw new Error(reason);
+        // A receipt+position identity survives retries even if a worker loses its lease after storing.
+        const originalWeiboImageKey = createHash('sha256')
+          .update(item.id + ':' + position)
+          .digest('hex');
+        const object = await this.media.putObject({
+          ownerUserId: null,
+          purpose: 'weibo_material',
+          bytes: response.body,
+          mimeType: mime,
+          originalWeiboImageKey,
+        });
+        stored.push(object.mediaId);
+        const saved = await this.db.query(
+          `UPDATE ai_runtime.muse_weibo_inbox SET image_media_ids=$3
+           WHERE id=$1 AND image_lease_id=$2 AND state IN ('queued','blocked')`,
+          [item.id, lease, stored],
+        );
+        if (!saved.rowCount) return false;
+        reason = 'image_fetch_failed';
+      }
+      await this.db.query(
+        `UPDATE ai_runtime.muse_weibo_inbox SET image_lease_id=NULL,image_lease_until=NULL,last_error=NULL
+         WHERE id=$1 AND image_lease_id=$2`,
+        [item.id, lease],
+      );
+      return true;
+    } catch {
+      await this.db.query(
+        `UPDATE ai_runtime.muse_weibo_inbox
+         SET image_lease_id=NULL,image_lease_until=NULL,last_error=$3,next_attempt_at=$4
+         WHERE id=$1 AND image_lease_id=$2`,
+        [item.id, lease, reason, new Date(this.clock.nowMs() + RETRY_DELAY_MS)],
+      );
+      this.logger.warn({
+        event: 'muse_weibo_image_failed',
+        receiptId: item.id,
+        characterId: item.character_id,
+        imagePosition: stored.length + 1,
+        reason,
+      });
+      return false;
+    }
   }
 
   private async lock(tx: DbTx, id: string): Promise<InboxRow | undefined> {
