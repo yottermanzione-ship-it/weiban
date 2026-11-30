@@ -146,6 +146,57 @@ async function deliveredBubble(page: Page, text: string, action: () => Promise<v
   await expect(bubble.getByText('已送达', { exact: true })).toBeVisible();
   return bubble;
 }
+test('窄屏上的角色表情可以收藏到表情和引用并发送原话', async ({ page }) => {
+  const viewport = { width: 320, height: 568 };
+  await page.setViewportSize(viewport);
+  await openChat(page, 'browser_quote_sticker');
+
+  const sticker = page.locator('.wx-msg-bubble').filter({
+    has: page.getByRole('img', { name: '浏览器引用用角色表情', exact: true }),
+  });
+  await expect(sticker).toBeVisible();
+  await sticker.click({ delay: 650 });
+  const menu = page.getByRole('menu');
+  const quote = menu.getByRole('menuitem', { name: '引用', exact: true });
+  const saveSticker = menu.getByRole('menuitem', { name: '收藏到表情', exact: true });
+  await expect(quote).toBeVisible();
+  await expect(saveSticker).toBeVisible();
+  await expect(menu.locator('.bubble-menu-row')).toHaveCount(3);
+  const bounds = (await menu.boundingBox())!;
+  expect(bounds.x).toBeGreaterThanOrEqual(0);
+  expect(bounds.y).toBeGreaterThanOrEqual(0);
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(viewport.width);
+  expect(bounds.y + bounds.height).toBeLessThanOrEqual(viewport.height);
+
+  const [saved] = await Promise.all([
+    page.waitForResponse(
+      (r) => r.request().method() === 'POST' && r.url().endsWith('/me/stickers'),
+    ),
+    saveSticker.click(),
+  ]);
+  expect(saved.ok()).toBe(true);
+  const source = saved.request().postDataJSON();
+  expect(source).toMatchObject({ from: 'message', messageId: expect.any(String) });
+
+  await sticker.click({ delay: 650 });
+  await quote.click();
+  await expect(page.getByRole('button', { name: '取消引用' })).toBeVisible();
+  await page.getByLabel('消息', { exact: true }).fill('以后少发点');
+  const [sent] = await Promise.all([
+    page.waitForResponse(
+      (r) => r.request().method() === 'POST' && r.url().endsWith('/message-batches'),
+    ),
+    page.getByRole('button', { name: '发送', exact: true }).click(),
+  ]);
+  expect(sent.status()).toBe(200);
+  const batch = ChatEndpoints.sendBatch.response.parse(await sent.json());
+  expect(batch.items[0]?.message).toMatchObject({
+    content: { type: 'text', text: '以后少发点' },
+    quote: { messageId: source.messageId },
+  });
+  await page.getByRole('link', { name: '聊天信息', exact: true }).click();
+  await expect(page.getByRole('button', { name: /角色表情包频率/ })).toContainText('少发');
+});
 test('角色的聊天记忆可以在手机宽度切换并在刷新后保留', async ({ page }) => {
   await openChat(page);
   await page.getByRole('link', { name: '聊天信息', exact: true }).click();

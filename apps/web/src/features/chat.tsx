@@ -410,7 +410,7 @@ interface BubbleMenuItem {
 }
 
 /**
- * 气泡长按菜单（规格 3.8）：浅色块，两行每行 3 格；
+ * 气泡长按菜单（规格 3.8）：浅色块，每行 3 格；
  * 默认在气泡上方 6，空间不够时在下方 4；三角跟着手指横向位置。
  */
 function BubbleMenu({
@@ -440,7 +440,9 @@ function BubbleMenu({
     const left = Math.max(8, Math.min(center - w / 2, window.innerWidth - w - 8));
     const aboveTop = anchor.top - h - 6 - 7;
     const below = aboveTop < 64;
-    const top = below ? anchor.bottom + 4 + 7 : aboveTop;
+    const top = below
+      ? Math.max(64, Math.min(anchor.bottom + 4 + 7, window.innerHeight - h - 8))
+      : aboveTop;
     setPlace({ left, top, arrow: Math.max(12, Math.min(w - 12, center - left)), below });
   }, [anchor, x]);
   useEffect(() => {
@@ -1194,7 +1196,9 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
           { label: '保存', icon: 'drawn/save', onClick: () => void saveImage(c.mediaId) },
           shareSlot,
           fav,
-          canAddToStickers(message) ? stickerItem : quoteItem,
+          ...(message.senderKind === 'character' && c.source === 'library'
+            ? [quoteItem, { ...stickerItem, label: '收藏到表情' }]
+            : [canAddToStickers(message) ? stickerItem : quoteItem]),
           multi,
           del,
         ];

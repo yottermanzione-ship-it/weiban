@@ -109,6 +109,7 @@ let scenarioGuideUser = '';
 let importUser = '';
 let avatarUser = '';
 let layoutUser = '';
+let stickerQuoteUser = '';
 const isolatedChatAccounts = new Set([
   'browser_chat_album',
   'browser_chat_camera',
@@ -278,6 +279,7 @@ for (const [name, balance] of [
   ['browser_guide_offline', 1_000_000],
   ['browser_avatar', 1_000_000],
   ['browser_layout', 1_000_000],
+  ['browser_quote_sticker', 1_000_000],
   ...Array.from(isolatedChatAccounts, (name) => [name, 1_000_000] as const),
 ] as const) {
   const user = await commands.createAdmin(name, 'correct horse battery');
@@ -287,13 +289,14 @@ for (const [name, balance] of [
   if (name === 'browser_other') importUser = user;
   if (name === 'browser_avatar') avatarUser = user;
   if (name === 'browser_layout') layoutUser = user;
+  if (name === 'browser_quote_sticker') stickerQuoteUser = user;
   if (isolatedChatAccounts.has(name)) isolatedChatUsers.push(user);
   await commands.setRole(name, 'user');
   await app.get(ScenarioService).updateConfig(user, { chat: { modelKey: chatModel } });
   if (
     name.startsWith('browser_guide') ||
     isolatedChatAccounts.has(name) ||
-    ['browser_other', 'browser_avatar', 'browser_layout'].includes(name)
+    ['browser_other', 'browser_avatar', 'browser_layout', 'browser_quote_sticker'].includes(name)
   )
     await app.get(SettingsService).updateProfile(user, { nickname: '其他用户' });
   await app.get(BillingAdminService).adjust(admin, user, {
@@ -394,6 +397,7 @@ async function seedConversation(userId: string, count: number, character = role)
     });
     if (!posted.ok) throw new Error('browser message seed failed');
   }
+  return { conversationId, senderParticipantId: participant.participantId };
 }
 await seedConversation(chatUser, 70);
 await seedConversation(guideUser, 1);
@@ -401,6 +405,44 @@ await seedConversation(scenarioGuideUser, 1);
 await seedConversation(avatarUser, 1);
 // Each camera/album/batch test starts with its own real conversation and no pending user message.
 for (const userId of isolatedChatUsers) await seedConversation(userId, 0);
+// A stored library sticker makes both quoting and copying it to My Stickers testable over HTTP.
+const stickerConversation = await seedConversation(stickerQuoteUser, 0);
+const stickerAssets = app.get(MediaAssetService);
+const stickerPack = await stickerAssets.createPack(admin, {
+  name: '浏览器引用测试',
+  characterIds: [role.characterId],
+  userVisible: false,
+  enabled: true,
+});
+const stickerAsset = await app.get(MediaService).upload(
+  admin,
+  'sticker_library',
+  {
+    buffer: await sharp({ create: { width: 64, height: 64, channels: 4, background: '#579e78' } })
+      .png()
+      .toBuffer(),
+    mimetype: 'image/png',
+  },
+  { admin: true },
+);
+const librarySticker = await stickerAssets.addLibrarySticker(admin, stickerPack.packId, {
+  mediaId: stickerAsset.mediaId,
+  description: '浏览器引用用角色表情',
+  confirmNoRealPersonPortrait: true,
+});
+const seededSticker = await app.get<ChatParticipantPort>(CHAT_PARTICIPANT_PORT).postMessage({
+  ...stickerConversation,
+  content: {
+    type: 'sticker',
+    source: 'library',
+    stickerId: librarySticker.stickerId,
+    mediaId: librarySticker.mediaId,
+    description: librarySticker.description,
+  },
+  idempotencyKey: `reply:${newId()}:1`,
+  expectedScope: 'normal',
+});
+if (!seededSticker.ok) throw new Error('browser sticker message seed failed');
 // Dedicated long address book: real contact/profile APIs, no production records or provider calls.
 const layoutCharacters: string[] = [];
 for (let index = 0; index < 32; index++) {
