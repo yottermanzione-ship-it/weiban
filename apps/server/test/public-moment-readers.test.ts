@@ -130,4 +130,44 @@ describeDb('回访读者的公共朋友圈', () => {
       privatePost.mockRestore();
     }
   });
+  it('rejects a previously ready public draft before any new friend delivery', async () => {
+    const { app, db, user, http, clock } = env;
+    clock.set('2026-11-30T14:17:00Z');
+    const character = randomUUID(),
+      viewer = await user('public_error_reader');
+    const text = '本站仅限主流 Coding 客户端/CLI 使用，当前客户端不支持。';
+    await db.query(
+      `INSERT INTO characters.characters
+      (id,kind,status,name,search_text,basis,age_setting,child_appearance,child_features_detected,checks,legacy_card,created_at,updated_at)
+      VALUES($1,'preset','published','错误拦截合成角色','合成角色','original','adult',false,false,'{}',$2,$3,$3)`,
+      [
+        character,
+        JSON.stringify({ moment_profile_json: { frequency_per_week: [7, 7] } }),
+        clock.now(),
+      ],
+    );
+    await db.query(
+      `INSERT INTO contacts.contacts
+      (id,user_id,character_id,status,request_id,acceptance_mode,accept_after,known_since,added_at,relationship_type,conversation_id)
+      VALUES($1,$2,$3,'active',$4,'new',$5,'2026-11-01',$5,'friend',$6)`,
+      [randomUUID(), viewer.id, character, randomUUID(), clock.now(), randomUUID()],
+    );
+    await db.query(
+      `INSERT INTO ai_runtime.public_moment_drafts(character_id,local_date,status,text,source_kind,source_id,created_at)
+      VALUES($1,'2026-11-30','ready',$2,'daily_event','legacy-error',$3)`,
+      [character, text, clock.now()],
+    );
+    const service = app.get(MomentsAiService);
+    await service.runForUser(viewer.id, clock.nowMs() + 3600_000);
+    await service.runForUser(viewer.id, clock.nowMs() + 3600_000);
+    expect((await http(viewer.token, '/moments/feed')).data.items).toEqual([]);
+    expect(
+      (
+        await db.query(
+          'SELECT status,text FROM ai_runtime.public_moment_drafts WHERE character_id=$1',
+          [character],
+        )
+      ).rows,
+    ).toEqual([{ status: 'dropped', text }]);
+  });
 });
