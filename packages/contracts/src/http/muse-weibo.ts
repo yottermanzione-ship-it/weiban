@@ -26,11 +26,14 @@ export type MuseWeiboSubmission = z.infer<typeof MuseWeiboSubmission>;
 export const MuseWeiboReceipt = z.object({
   receiptId: Id,
   characterId: Id,
-  state: z.enum(['queued', 'publishing', 'published', 'blocked', 'withdrawn']),
+  state: z.enum(['queued', 'publishing', 'published', 'blocked', 'withdrawn', 'failed']),
   acceptedAt: Timestamp,
   imageCount: z.number().int().min(0).max(9).optional(),
   storedImageCount: z.number().int().min(0).max(9).optional(),
   lastError: z.string().nullable().optional(),
+  /** 一份稿件已领取的图片处理轮次，进程中断也计数。 */
+  imageAttempts: z.number().int().min(0).max(6).optional(),
+  maxImageAttempts: z.literal(6).optional(),
   /** 当前失败图片的位置，从 1 开始。 */
   failedImageIndex: z.number().int().min(1).max(9).nullable().optional(),
 });
