@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { stickerFeedback } from '../../../platform/sticker-feedback.js';
+import {
+  isStandaloneStickerReduction,
+  mentionsSendingOtherMedia,
+  stickerFeedback,
+} from '../../../platform/sticker-feedback.js';
 import { stickerBudgetOpen, stickerTurn } from './sticker-rules.js';
 
 describe('stickers only change for the user’s own, explicit preference', () => {
@@ -7,6 +11,7 @@ describe('stickers only change for the user’s own, explicit preference', () =>
     ['以后不要给我发表情包', 'off'],
     ['我不喜欢表情包', 'off'],
     ['表情包可以，但少发一点', 'low'],
+    ['表情包以后少发点', 'low'],
     ['以后你少发点表情包', 'low'],
     ['别老给我发表情包', 'low'],
     ['我现在很喜欢表情包', 'high'],
@@ -33,7 +38,31 @@ describe('stickers only change for the user’s own, explicit preference', () =>
   ])('%s', (text, result) => expect(stickerFeedback(String(text))).toBe(result));
   it('uses the topic from a quoted character sticker without reinterpreting unrelated text', () => {
     expect(stickerFeedback('少发一点', true)).toBe('low');
+    expect(stickerFeedback('以后少发点', true)).toBe('low');
     expect(stickerFeedback('少发点文字', true)).toBeUndefined();
+  });
+  it('only supplies a default topic for the exact standalone future request', () => {
+    for (const text of ['以后少发点', ' 以后，少发点。 ', '以后少发点！']) {
+      expect(isStandaloneStickerReduction(text), text).toBe(true);
+    }
+    for (const text of [
+      '少发点',
+      '这次少发点',
+      '“以后少发点”',
+      '朋友说以后少发点',
+      '以后少发点？',
+      '以后少发点消息',
+      '以后少发点照片',
+      '以后少发点语音',
+      '以后少发点文字',
+    ]) {
+      expect(isStandaloneStickerReduction(text), text).toBe(false);
+    }
+    expect(mentionsSendingOtherMedia('以后别总给我发这么多张照片')).toBe(true);
+    expect(mentionsSendingOtherMedia('可以多发语音消息')).toBe(true);
+    expect(mentionsSendingOtherMedia('我刚在整理照片')).toBe(false);
+    expect(mentionsSendingOtherMedia('我刚发现了一张照片')).toBe(false);
+    expect(mentionsSendingOtherMedia('可以发照片，也可以发表情包')).toBe(false);
   });
 });
 const row = (key: string, type = 'text') => ({ client_msg_id: key, content_type: type });

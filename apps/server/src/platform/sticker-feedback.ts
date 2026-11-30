@@ -11,6 +11,26 @@ const allow = '(?:可以|能|希望你|想让你)?';
 const send = '(?:给我)?(?:发|用)(?:给我)?';
 const matches = (pattern: string, text: string) => new RegExp(pattern, 'u').test(text);
 
+/** In a normal direct chat this exact future request can stand alone. */
+export function isStandaloneStickerReduction(raw: string): boolean {
+  return raw.length <= 32 && /^以后[，,]?\s*少发点[。.!！]?$/u.test(raw.trim());
+}
+
+const otherMedia = '(?:消息|照片|相片|图片|语音|文字|视频)';
+const sendOtherMedia = new RegExp(
+  '(?:发送?|传|分享)(?:过来|来|给我|给你)?(?:这么多|那么多|一些|一点|几|两|一|点|些)?(?:张|条|段|个)?(?:你的|我的)?' +
+    otherMedia +
+    '|' +
+    otherMedia +
+    '(?:以后)?(?:你)?(?:可以|不用|不要|别)?(?:再|多|少)?(?:发|传|分享)',
+  'u',
+);
+
+/** A neighbouring request to send a different kind of message supplies its own topic. */
+export function mentionsSendingOtherMedia(text: string): boolean {
+  return !matches(sticker, text) && sendOtherMedia.test(text);
+}
+
 /** Only a direct instruction about this chat's library stickers can change a lasting preference. */
 export function stickerFeedback(
   raw: string,

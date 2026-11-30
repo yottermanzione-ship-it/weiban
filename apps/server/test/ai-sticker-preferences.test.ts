@@ -75,6 +75,32 @@ describeDb('AI sticker preferences across settings, user feedback and locked del
     });
     expect(res.status).toBe(200);
   }
+  async function batch(chat: string, ...items: { text: string; quoteMessageId?: string }[]) {
+    const messages = items.map(({ text, quoteMessageId }) => ({
+      clientMsgId: randomUUID(),
+      content: { type: 'text', text },
+      quoteMessageId,
+    }));
+    const url = '/conversations/' + chat;
+    expect(
+      (
+        await qa.http(owner.token, url + '/edit-activity', 'POST', {
+          batchKey: messages[0]!.clientMsgId,
+        })
+      ).status,
+    ).toBe(204);
+    qa.clock.advance(5_000);
+    const result = await qa.http(owner.token, url + '/message-batches', 'POST', {
+      items: messages,
+    });
+    expect(result.status).toBe(200);
+    expect(
+      result.data.items.map(
+        (item: { message: { content: MessageContent } }) => item.message.content,
+      ),
+    ).toEqual(messages.map((item) => item.content));
+    return result.data.items[0].message.messageId as string;
+  }
   it('feedback is scoped, reversible, retry-safe and survives fresh reads; the account switch wins', async () => {
     const [first, other] = roles as [(typeof roles)[number], (typeof roles)[number]];
     const path = roleSettings(first.id),
@@ -157,4 +183,93 @@ describeDb('AI sticker preferences across settings, user feedback and locked del
     );
     expect((await qa.http(owner.token, path)).data.aiStickerFrequency).toBe(null);
   }, 60_000);
+  it('remembers a standalone future request in the direct chat that sent it through the quiet batch', async () => {
+    const [first, other] = roles as [(typeof roles)[number], (typeof roles)[number]];
+    const secondUser = await qa.user('qa_sticker_second');
+    const secondChat = await qa.db.transaction((tx) =>
+      qa.app.get<ChatAdminPort>(CHAT_ADMIN_PORT).ensureDirectConversation(tx, {
+        userId: secondUser.id,
+        characterId: first.id,
+        restoreHistory: true,
+      }),
+    );
+    const account = await qa.http(owner.token, defaults, 'PATCH', { aiStickerFrequency: 'high' });
+    expect(account.data.aiStickerFrequency).toBe('high');
+    const instructionId = await batch(first.chat, { text: '以后少发点' });
+    expect((await qa.http(owner.token, '/conversations/' + first.chat)).status).toBe(200);
+    expect((await qa.http(owner.token, roleSettings(first.id))).data.aiStickerFrequency).toBe(
+      'low',
+    );
+    expect((await qa.http(owner.token, defaults)).data.aiStickerFrequency).toBe('high');
+    expect((await qa.http(secondUser.token, defaults)).data.aiStickerFrequency).toBe('low');
+    expect(
+      (
+        await qa.db.query(
+          'SELECT ai_sticker_frequency FROM chat.conversations WHERE id=$1 AND owner_user_id=$2',
+          [secondChat.conversationId, secondUser.id],
+        )
+      ).rows,
+    ).toEqual([{ ai_sticker_frequency: null }]);
+    const otherPath = roleSettings(other.id);
+    const unchanged = async () =>
+      expect((await qa.http(owner.token, otherPath)).data.aiStickerFrequency).toBeNull();
+    await unchanged();
+    await batch(group, { text: '以后少发点' });
+    expect(
+      (await qa.http(owner.token, '/groups/' + group + '/companion-settings')).data
+        .aiStickerFrequency,
+    ).toBeNull();
+    const forward = await qa.http(
+      owner.token,
+      '/conversations/' + first.chat + '/forward',
+      'POST',
+      {
+        mode: 'individual',
+        clientRequestId: randomUUID(),
+        messageIds: [instructionId],
+        targetConversationIds: [other.chat],
+      },
+    );
+    expect(forward.data.results[0]).toMatchObject({ ok: true, conversationId: other.chat });
+    await unchanged();
+    const topic = await batch(other.chat, { text: '到家了吗？' });
+    await batch(other.chat, { text: '以后少发点', quoteMessageId: topic });
+    await unchanged();
+    await batch(other.chat, { text: '给我发些语音消息' }, { text: '以后，少发点。' });
+    await unchanged();
+    await batch(
+      other.chat,
+      ...['少发点', '她说“以后少发点”', '这次少发点', '以后少发点文字'].map((text) => ({ text })),
+    );
+    await unchanged();
+    const writer = qa.app.get<ChatParticipantPort>(CHAT_PARTICIPANT_PORT);
+    const roleSticker = await writer.postMessage({
+      conversationId: other.chat,
+      senderParticipantId: other.participant,
+      idempotencyKey: 'reply:' + randomUUID() + ':1',
+      content: sticker,
+      expectedScope: 'normal',
+    });
+    if (!roleSticker.ok) throw new Error(roleSticker.error);
+    await batch(other.chat, { text: '以后少发点', quoteMessageId: roleSticker.value.messageId });
+    expect((await qa.http(owner.token, otherPath)).data.aiStickerFrequency).toBe('low');
+  }, 60_000);
+  it('delivers the new text and keeps the existing preference when the preceding text is unreadable', async () => {
+    const role = roles[0]!;
+    const path = roleSettings(role.id);
+    expect(
+      (await qa.http(owner.token, path, 'PATCH', { aiStickerFrequency: 'normal' })).data
+        .aiStickerFrequency,
+    ).toBe('normal');
+    const previousId = await batch(role.chat, { text: '一条旧消息' });
+    await qa.db.query('UPDATE chat.messages SET content_ciphertext=$2 WHERE id=$1', [
+      previousId,
+      Buffer.from('unreadable synthetic fixture'),
+    ]);
+    const newId = await batch(role.chat, { text: '以后少发点' });
+    expect(
+      (await qa.http(owner.token, '/conversations/' + role.chat)).data.lastMessage.messageId,
+    ).toBe(newId);
+    expect((await qa.http(owner.token, path)).data.aiStickerFrequency).toBe('normal');
+  });
 });
