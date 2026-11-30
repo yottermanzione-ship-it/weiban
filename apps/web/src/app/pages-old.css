@@ -1093,6 +1093,11 @@ label.profile-field.multiline {
   gap: 4px;
   margin-top: 8px;
 }
+.moment-images .moment-image {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
 .moment-images.single {
   grid-template-columns: 180px;
 }
