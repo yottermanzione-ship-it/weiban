@@ -47,6 +47,7 @@ import {
 } from '../features/profile-edit.js';
 import { CharacterRemarkPage } from '../features/contact-edit.js';
 import { SettingsPage } from '../features/settings.js';
+import { AiStickerSettingsPage, aiStickerSettingsPath } from '../features/ai-sticker-settings.js';
 import { WalletPage, LedgerPage, PricesPage, RechargePage } from '../features/wallet.js';
 import { MembershipPage } from '../features/membership.js';
 import {
@@ -160,7 +161,7 @@ const ownHeader = [
   // 含「某场景用哪个模型」子页：它自己也挂了 NavBar，漏登记会出现两条返回箭头
   /^\/characters\/[^/]+\/model(\/[^/]+)?$/,
   // 旧版界面（06-old-ui-spec）改用 NavBar 的页面
-  /^\/settings\/(security|privacy|general)$/,
+  /^\/settings\/(security|privacy|general|ai-stickers)$/,
   /^\/services\/proactive$/,
   /^\/services\/ecology$/,
   // 10-25：好感度总览自带 NavBar；漏登记时通用顶栏会再画一条返回箭头（截图的「两个 <」）
@@ -394,6 +395,7 @@ function Shell() {
                   <Route path="/settings/security" element={<AccountSecurityPage />} />
                   <Route path="/settings/privacy" element={<PrivacySettingsPage />} />
                   <Route path="/settings/general" element={<GeneralSettingsPage />} />
+                  <Route path={aiStickerSettingsPath} element={<AiStickerSettingsPage />} />
                   {/* v5 角色生态：「主动消息与免打扰」由角色生态代替（17 号 §3 不做免打扰）。 */}
                   <Route
                     path="/services/proactive"

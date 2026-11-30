@@ -1,3 +1,4 @@
+import { stickerFeedback } from '../../../platform/sticker-feedback.js';
 import { voiceIntent } from './voice-request.js';
 
 /**
@@ -23,10 +24,6 @@ export interface FormSuppression {
 }
 
 const DISLIKE: ReadonlyArray<{ form: ChatForm; re: RegExp }> = [
-  {
-    form: 'sticker',
-    re: /别发(个|张|一[个张])?(表情包?|表情)|不要发(个|张)?(表情包?|表情)|别发表情|不喜欢(发)?表情|不要表情包|别用表情包/u,
-  },
   { form: 'nudge', re: /别拍(我|拍)?|不要拍(我)?|别拍一拍|不喜欢被拍|别拍我了/u },
   {
     form: 'photo',
@@ -35,7 +32,6 @@ const DISLIKE: ReadonlyArray<{ form: ChatForm; re: RegExp }> = [
 ];
 
 const REQUEST: ReadonlyArray<{ form: ChatForm; re: RegExp }> = [
-  { form: 'sticker', re: /发(个|张|一[个张])?(表情包?|表情)|来(个|张)表情包/u },
   { form: 'nudge', re: /拍(一)?拍我|拍我一下|拍一拍我|拍拍我/u },
   // 照片的「要」得说清是要角色发：「我给你发张照片」是用户自己要发，不算。
   {
@@ -55,6 +51,14 @@ export function detectFormSuppressions(userTexts: readonly string[]): {
   const active = new Map<ChatForm, FormSuppression>();
   userTexts.forEach((raw, index) => {
     const text = raw.normalize('NFKC');
+    const decision = stickerFeedback(text);
+    if (decision === 'off')
+      active.set('sticker', { form: 'sticker', text: text.slice(0, 60), index });
+    else if (
+      decision !== undefined ||
+      /^(?:请|给我)?发(?:个|张|一个|一张)?表情包[吧。！!]?$/u.test(text)
+    )
+      active.delete('sticker');
     const voice = voiceIntent(text);
     if (voice === 'avoid') active.set('voice', { form: 'voice', text: text.slice(0, 60), index });
     else if (voice === 'request') active.delete('voice');

@@ -33,6 +33,7 @@ private class InformationActions(
     fun change(
         after: () -> Unit = {},
         failed: () -> Unit = {},
+        synchronize: Boolean = true,
         operation: suspend () -> Unit,
     ) {
         if (pending) return
@@ -47,7 +48,7 @@ private class InformationActions(
                     failed()
                 }) {
                     operation()
-                    runtime.history.synchronize(owner)
+                    if (synchronize) runtime.history.synchronize(owner)
                     saved = true
                     after()
                 }
@@ -285,6 +286,16 @@ internal data class InformationNavigation(
         InformationToggle("拆条", settings.splitBubbles, !actions.pending) { value ->
             actions.change(after = companion::refresh) {
                 actions.call(Endpoints.companionEndpointsUpdateForCharacter, characterId, buildJsonObject { put("splitBubbles", value) })
+            }
+        }
+        ChatStickerFrequencyRow(settings.aiStickerFrequency, settings.aiStickersEnabled, actions.pending || companion.loading) { value ->
+            actions.change(synchronize = false) {
+                companion.data =
+                    actions.call(
+                        Endpoints.companionEndpointsUpdateForCharacter,
+                        characterId,
+                        buildJsonObject { put("aiStickerFrequency", value?.let(::JsonPrimitive) ?: JsonNull) },
+                    )
             }
         }
     }

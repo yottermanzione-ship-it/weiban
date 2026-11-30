@@ -1164,6 +1164,13 @@
       "when": 1795978800000,
       "tag": "0178_public_moment_photos",
       "breakpoints": true
+    },
+    {
+      "idx": 179,
+      "version": "7",
+      "when": 1795986000000,
+      "tag": "0179_ai_sticker_preferences",
+      "breakpoints": true
     }
   ]
 }

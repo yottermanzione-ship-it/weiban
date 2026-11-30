@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 7.20. Regenerate: pnpm android:generate
+// Contract 7.21. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "7.20"
+const val CONTRACT_VERSION: String = "7.21"
 
 @Serializable
 data class AccountAlias(
@@ -1566,6 +1566,8 @@ data class AdminVoiceWriteInput(
 )
 
 typealias AgeSetting = String
+
+typealias AiStickerFrequency = String
 
 typealias AndroidPushProvider = String
 
@@ -3569,6 +3571,8 @@ data class CompanionEndpointsGetForCharacterResponse(
     @SerialName("scenarioPresetId") val `scenarioPresetId`: ScenarioPresetId? = null,
     @SerialName("scenarioPresetName") val `scenarioPresetName`: String? = null,
     @SerialName("memoryMode") val `memoryMode`: ChatMemoryMode? = null,
+    @SerialName("aiStickersEnabled") val `aiStickersEnabled`: Boolean? = null,
+    @SerialName("aiStickerFrequency") val `aiStickerFrequency`: AiStickerFrequency? = null,
 )
 
 @Serializable
@@ -3602,6 +3606,8 @@ data class CompanionSettings(
     @SerialName("scenarioPresetId") val `scenarioPresetId`: ScenarioPresetId? = null,
     @SerialName("scenarioPresetName") val `scenarioPresetName`: String? = null,
     @SerialName("memoryMode") val `memoryMode`: ChatMemoryMode? = null,
+    @SerialName("aiStickersEnabled") val `aiStickersEnabled`: Boolean? = null,
+    @SerialName("aiStickerFrequency") val `aiStickerFrequency`: AiStickerFrequency? = null,
 )
 
 typealias ComplaintReason = String
@@ -6572,6 +6578,7 @@ data class GroupCompanionEndpointsListModesResponse(
 data class GroupCompanionEndpointsUpdateSettingsBody(
     @SerialName("instantReply") val `instantReply`: Boolean? = null,
     @SerialName("selfChatEnabled") val `selfChatEnabled`: Boolean? = null,
+    @SerialName("aiStickerFrequency") val `aiStickerFrequency`: AiStickerFrequency? = null,
     @SerialName("scenarioMode") val `scenarioMode`: ScenarioMode? = null,
     @SerialName("scenarioPresetId") val `scenarioPresetId`: ScenarioPresetId? = null,
 )
@@ -6585,6 +6592,8 @@ data class GroupCompanionSettings(
     @SerialName("updatedAt") val `updatedAt`: Timestamp,
     @SerialName("scenarioPresetId") val `scenarioPresetId`: ScenarioPresetId? = null,
     @SerialName("scenarioPresetName") val `scenarioPresetName`: String? = null,
+    @SerialName("aiStickersEnabled") val `aiStickersEnabled`: Boolean? = null,
+    @SerialName("aiStickerFrequency") val `aiStickerFrequency`: AiStickerFrequency? = null,
 )
 
 @Serializable
@@ -11999,6 +12008,8 @@ data class UpdateCompanionSettingsRequest(
     @SerialName("voiceId") val `voiceId`: Id? = null,
     @SerialName("scenarioPresetId") val `scenarioPresetId`: ScenarioPresetId? = null,
     @SerialName("memoryMode") val `memoryMode`: ChatMemoryMode? = null,
+    @SerialName("aiStickersEnabled") val `aiStickersEnabled`: Boolean? = null,
+    @SerialName("aiStickerFrequency") val `aiStickerFrequency`: AiStickerFrequency? = null,
 )
 
 @Serializable
@@ -12014,6 +12025,8 @@ data class UpdateCompanionSettingsRequestInput(
     @SerialName("voiceId") val `voiceId`: Id? = null,
     @SerialName("scenarioPresetId") val `scenarioPresetId`: ScenarioPresetId? = null,
     @SerialName("memoryMode") val `memoryMode`: ChatMemoryMode? = null,
+    @SerialName("aiStickersEnabled") val `aiStickersEnabled`: Boolean? = null,
+    @SerialName("aiStickerFrequency") val `aiStickerFrequency`: AiStickerFrequency? = null,
 )
 
 @Serializable
@@ -15748,6 +15761,7 @@ data class ReceivedUserUpdatePayloadContactRemovedData(
 data class ReceivedUserUpdatePayloadSettingsUpdatedData(
     @SerialName("section") val `section`: String,
     @SerialName("characterId") val `characterId`: Id?,
+    @SerialName("stickerPreferenceChange") val `stickerPreferenceChange`: ReceivedUserUpdatePayloadSettingsUpdatedDataStickerPreferenceChange? = null,
 )
 
 @Serializable
@@ -16238,6 +16252,7 @@ data class UserUpdateContactRemovedData(
 data class UserUpdateSettingsUpdatedData(
     @SerialName("section") val `section`: String,
     @SerialName("characterId") val `characterId`: Id?,
+    @SerialName("stickerPreferenceChange") val `stickerPreferenceChange`: UserUpdateSettingsUpdatedDataStickerPreferenceChange? = null,
 )
 
 @Serializable
@@ -16344,6 +16359,7 @@ data class UserUpdatePayloadContactRemovedData(
 data class UserUpdatePayloadSettingsUpdatedData(
     @SerialName("section") val `section`: String,
     @SerialName("characterId") val `characterId`: Id?,
+    @SerialName("stickerPreferenceChange") val `stickerPreferenceChange`: UserUpdatePayloadSettingsUpdatedDataStickerPreferenceChange? = null,
 )
 
 @Serializable
@@ -16610,6 +16626,12 @@ data class PetSpeciesWriteInputAppearancesItemImageMediaIds(
 )
 
 @Serializable
+data class ReceivedUserUpdatePayloadSettingsUpdatedDataStickerPreferenceChange(
+    @SerialName("conversationId") val `conversationId`: Id,
+    @SerialName("frequency") val `frequency`: AiStickerFrequency?,
+)
+
+@Serializable
 data class ScanPaymentAdminEndpointsReceiptDetailsResponseCandidatesItemsItem(
     @SerialName("id") val `id`: Id,
     @SerialName("userId") val `userId`: Id?,
@@ -16623,6 +16645,18 @@ data class ScanPaymentAdminEndpointsReceiptDetailsResponseCandidatesItemsItem(
     @SerialName("createdAt") val `createdAt`: Timestamp,
     @SerialName("expiresAt") val `expiresAt`: Timestamp,
     @SerialName("paidAt") val `paidAt`: Timestamp?,
+)
+
+@Serializable
+data class UserUpdateSettingsUpdatedDataStickerPreferenceChange(
+    @SerialName("conversationId") val `conversationId`: Id,
+    @SerialName("frequency") val `frequency`: AiStickerFrequency?,
+)
+
+@Serializable
+data class UserUpdatePayloadSettingsUpdatedDataStickerPreferenceChange(
+    @SerialName("conversationId") val `conversationId`: Id,
+    @SerialName("frequency") val `frequency`: AiStickerFrequency?,
 )
 
 @Serializable

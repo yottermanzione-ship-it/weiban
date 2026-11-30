@@ -8,6 +8,7 @@ import {
   Id,
   MessageContent,
   type Message,
+  type AiStickerFrequency,
   type PostMessageInput,
   type PostMessageError,
   type PortResult,
@@ -44,7 +45,14 @@ import {
   participants,
   userConversationStates,
 } from '../infra/db/schema.js';
-import { ChatStore, type ConversationRow } from './store.js';
+import { ChatStore, type ConversationRow, type MessageView } from './store.js';
+
+import { allowStickerDelivery, writeStickerOptions } from './sticker-preferences.js';
+import {
+  isStandaloneStickerReduction,
+  mentionsSendingOtherMedia,
+  stickerFeedback,
+} from '../../../platform/sticker-feedback.js';
 
 const LABEL_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
 
@@ -161,6 +169,14 @@ export class ChatWriteService {
       }
       return { ok: true, value };
     }
+    if (
+      sender?.kind === 'character' &&
+      content.type === 'sticker' &&
+      !(await allowStickerDelivery(tx, row.ownerUserId, row.id, idempotencyKey))
+    ) {
+      return { ok: false, error: 'ai_sticker_skipped', message: '已按当前表情包设置跳过附图' };
+    }
+    let repliesToRoleSticker = false;
     if (content.type === 'nudge') {
       const [target] = await tx.db
         .select({ id: participants.id, kind: participants.kind, refId: participants.refId })
@@ -218,6 +234,10 @@ export class ChatWriteService {
         view.hidden.has(source.id)
       )
         return { ok: false, error: 'invalid_content', message: '不能引用此消息' };
+      repliesToRoleSticker =
+        source.senderKind === 'character' &&
+        source.contentType === 'sticker' &&
+        source.scope === 'normal';
     }
     if (row.contentScope === 'adult') {
       const members = await tx.db
@@ -332,8 +352,93 @@ export class ChatWriteService {
       mentionedParticipantIds,
       userRecipientIds: [row.ownerUserId],
     });
+    if (
+      sender?.kind === 'user' &&
+      current.contentScope === 'normal' &&
+      !current.officialIdentityKey &&
+      !verifiedForward &&
+      content.type === 'text'
+    ) {
+      let choice = stickerFeedback(content.text, repliesToRoleSticker);
+      if (
+        choice === undefined &&
+        current.type === 'direct' &&
+        current.characterId &&
+        !current.trialExpiresAt &&
+        !input.quoteMessageId &&
+        isStandaloneStickerReduction(content.text) &&
+        (await this.canApplyStandaloneStickerReduction(tx, current, view))
+      ) {
+        choice = 'low';
+      }
+      const previous = current.previousAiStickerFrequency as AiStickerFrequency | 'inherit' | null;
+      const frequency =
+        choice === 'undo' ? (previous === 'inherit' ? null : (previous ?? undefined)) : choice;
+      if (frequency !== undefined && current.aiStickerFrequency !== frequency) {
+        if (choice === 'undo') {
+          await tx.query(
+            'UPDATE chat.conversations SET ai_sticker_frequency=$2, previous_ai_sticker_frequency=NULL WHERE id=$1',
+            [row.id, frequency],
+          );
+        } else {
+          await writeStickerOptions(
+            tx,
+            { userId: row.ownerUserId, conversationId: row.id },
+            { aiStickerFrequency: frequency },
+          );
+        }
+        await this.sync.appendUpdate(tx, row.ownerUserId, {
+          type: 'settings.updated',
+          data: {
+            section: 'companion',
+            characterId: row.characterId,
+            stickerPreferenceChange: { conversationId: row.id, frequency },
+          },
+        });
+      }
+    }
     return { ok: true, value };
   }
+  private async canApplyStandaloneStickerReduction(
+    tx: DbTx,
+    current: ConversationRow,
+    view: MessageView,
+  ): Promise<boolean> {
+    const seq = current.lastSeq - 1;
+    if (seq <= view.state.clearedThroughSeq) return true;
+    // Optional context must never prevent saving the user's message, even for unreadable old data.
+    await tx.query('SAVEPOINT sticker_feedback_context');
+    try {
+      const [previous] = await tx.db
+        .select()
+        .from(messages)
+        .where(and(eq(messages.conversationId, current.id), eq(messages.seq, seq)));
+      if (
+        !previous ||
+        previous.scope !== 'normal' ||
+        previous.status !== 'normal' ||
+        previous.labels?.includes('forwarded') ||
+        view.hidden.has(previous.id)
+      )
+        return true;
+      if (previous.contentType === 'image' || previous.contentType === 'voice')
+        return previous.senderKind !== 'character';
+      if (previous.contentType && previous.contentType !== 'text') return true;
+      const content = await this.store.content(tx, current, previous);
+      if (!content) return false;
+      if (content.type === 'text') return !mentionsSendingOtherMedia(content.text);
+      return (
+        previous.senderKind !== 'character' ||
+        (content.type !== 'image' && content.type !== 'voice')
+      );
+    } catch {
+      await tx.query('ROLLBACK TO SAVEPOINT sticker_feedback_context');
+      return false;
+    } finally {
+      await tx.query('RELEASE SAVEPOINT sticker_feedback_context');
+    }
+  }
+
   private async imageSize(ownerUserId: string, mediaId: string): Promise<number | null> {
     try {
       return (await this.mediaRead.getMedia(ownerUserId, mediaId)).sizeBytes;

@@ -438,18 +438,25 @@ private fun GroupMembers(
         }
     val update: (JsonObject) -> Unit = { body ->
         act {
-            repository.call(
-                Endpoints.groupCompanionEndpointsUpdateSettings,
-                params = mapOf("conversationId" to id),
-                body = body,
-                options = SessionCallOptions(owner = owner),
-            )
-            settings.refresh()
+            settings.data =
+                repository.call(
+                    Endpoints.groupCompanionEndpointsUpdateSettings,
+                    params = mapOf("conversationId" to id),
+                    body = body,
+                    options = SessionCallOptions(owner = owner),
+                )
         }
+    }
+    settings.error?.let {
+        Text(it, color = MaterialTheme.colorScheme.error)
+        TextButton(onClick = settings::refresh) { Text("重试聊天设置") }
     }
     val current = settings.data ?: return
     Text("微伴", style = MaterialTheme.typography.titleSmall)
     GroupToggle("角色自己聊天", current.selfChatEnabled, !pending) { value -> update(buildJsonObject { put("selfChatEnabled", value) }) }
+    ChatStickerFrequencyRow(current.aiStickerFrequency, current.aiStickersEnabled, pending || settings.loading) { value ->
+        update(buildJsonObject { put("aiStickerFrequency", value?.let(::JsonPrimitive) ?: JsonNull) })
+    }
 }
 
 @Composable private fun GroupDanger(

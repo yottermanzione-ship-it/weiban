@@ -1,6 +1,7 @@
 import { SupportRow } from './support.js';
 import { WebUpdatePanel } from './web-update-panel.js';
 import { HistoryRecoveryRow } from './history-recovery.js';
+import { aiStickerSettingsPath } from './ai-sticker-settings.js';
 /*
  * 设置（docs/refactor/06-old-ui-spec.md 4.10）：每组前有分组标题；普通行 MenuRow，带说明的开关用 SwitchRow；
  * 选择类（深色模式、字体大小、提示音）用单列单选弹层，选中项右侧绿色 ✓。
@@ -264,6 +265,7 @@ export function SettingsPage() {
       </MenuGroup>
       <GroupHeader>通用</GroupHeader>
       <MenuGroup>
+        <MenuRow to={aiStickerSettingsPath} label="角色表情包" />
         <SwitchRow
           label="角色状态表情"
           subtitle="在资料昵称和私聊标题旁显示当天已有的状态"

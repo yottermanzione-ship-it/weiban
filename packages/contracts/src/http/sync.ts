@@ -6,6 +6,7 @@
  * 所有更新都必须可以重复应用（幂等、带完整新状态），全量重建后的补拉依赖这一点（4.2 节）。
  */
 import { z } from 'zod';
+import { AiStickerFrequency } from './companion.js';
 import {
   API_PREFIX,
   Id,
@@ -105,6 +106,9 @@ const SettingsUpdated = z.object({
   data: z.object({
     section: tolerantEnum(SettingsSection),
     characterId: Id.nullable(),
+    stickerPreferenceChange: z
+      .object({ conversationId: Id, frequency: AiStickerFrequency.nullable() })
+      .optional(),
   }),
 });
 

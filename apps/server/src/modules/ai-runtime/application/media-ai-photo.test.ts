@@ -1,3 +1,4 @@
+import { eligibleStickerReader } from '../../../../test/support/sticker-reader.js';
 /**
  * T-20261103g：私聊分享照片（planExtras / photoPrompt / 聊天记录里的写法）与群聊表情包（groupStickerPrompt /
  * pickGroupSticker）。只用桩，不发起真实模型调用。
@@ -77,6 +78,7 @@ function setup(opts: { photos?: boolean; reachableLink?: boolean } = {}) {
   const decideBatch = vi.fn(async () => ({}));
   const service = new MediaAiService(
     ...([
+      eligibleStickerReader,
       { isServiceEnabled: async () => false },
       {},
       { listStickersForCharacter: async () => [happy], getVoice: async () => ({ enabled: false }) },
@@ -276,6 +278,7 @@ describe('聊天记录里角色发过的照片', () => {
 
 describe('群聊表情包', () => {
   const base = (history: Message[], roundAfterSeq: number) => ({
+    chat: { userId: 'user', conversationId: 'conversation' },
     characterId: 'character',
     participantId: 'char-a',
     history,

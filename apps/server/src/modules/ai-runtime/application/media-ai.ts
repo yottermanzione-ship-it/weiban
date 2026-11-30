@@ -49,7 +49,14 @@ import {
   type ModelImageRef,
   type UserQuietStatePort,
 } from '@weiban/contracts';
-import { CLOCK, P02_SPLIT_BUBBLES, type Clock } from '../../../platform/index.js';
+import { stickerAllowed } from '../../chat/index.js';
+import {
+  CLOCK,
+  DATABASE,
+  P02_SPLIT_BUBBLES,
+  type Clock,
+  type Database,
+} from '../../../platform/index.js';
 import {
   CHARACTER_NAME_READ_PORT,
   CHARACTER_REAL_PERSON_NAMES,
@@ -83,7 +90,6 @@ import {
   characterMessages,
   photoRoom,
   recentUserTexts,
-  STICKER_NUDGE_AFTER,
   stickerRoom,
 } from '../domain/reply-media-rules.js';
 
@@ -177,6 +183,7 @@ function stickerContent(sticker: StickerOption): MessageContent {
 @Injectable()
 export class MediaAiService {
   constructor(
+    @Inject(DATABASE) private readonly db: Database,
     @Inject(MODEL_GATEWAY_MEDIA_PORT) private readonly media: ModelGatewayMediaPort,
     @Inject(MEDIA_TRANSCRIPT_PORT) private readonly transcripts: MediaTranscriptPort,
     @Inject(MEDIA_ASSET_READ_PORT) private readonly assets: MediaAssetReadPort,
@@ -194,6 +201,17 @@ export class MediaAiService {
     @Optional() @Inject(ChatPhotoService) private readonly photos?: ChatPhotoService,
     @Optional() @Inject(GROWTH_SERVICE) private readonly growth?: GrowthService,
   ) {}
+
+  private async canOfferSticker(
+    ctx: { userId: string; conversationId: string },
+    proactive: boolean,
+  ) {
+    return stickerAllowed(this.db, {
+      userId: ctx.userId,
+      conversationId: ctx.conversationId,
+      proactive,
+    }).catch(() => false);
+  }
 
   // ---------------------------------------------------------------------------
   // 语音识别（用户语音 → 转文字，写回 media）
@@ -457,9 +475,10 @@ export class MediaAiService {
    * T-20261103d：这轮回复的提示词里要不要告诉角色「可以配表情包」，要的话返回说明文字（否则空串）。
    * 与 planExtras 同一套硬规则（stickerRoom）：用户说过不要、上一条就是表情、10 条里已有 3 个、
    * 私密 / 成人、涉及健康、树洞时都不给；只列该角色这轮挑得出图的情绪，严肃场景只列安慰；
-   * 连续 9 条角色消息没带表情且这轮不严肃时，加一句提醒（保底，不是服务端硬塞）。
+   * 账户与当前聊天许可、按轮冷却和独立主动冷却均通过后才给提示。
    */
   async stickerPrompt(input: {
+    proactive?: boolean;
     ctx: MediaCallContext;
     history: readonly Message[];
     userText: string;
@@ -467,15 +486,18 @@ export class MediaAiService {
     sensitive?: boolean;
   }): Promise<string> {
     if (input.quiet || input.sensitive || input.ctx.modelRole === 'adult') return '';
-    const room = stickerRoom(input.history, input.userText);
-    if (!room.open(1)) return '';
+    const allowance = await this.canOfferSticker(input.ctx, !!input.proactive);
+    const room = stickerRoom(input.history, input.userText, {
+      storedPreferences: allowance === 'saved',
+    });
+    if (!allowance || !room.open(1)) return '';
     const list = await this.assets.listStickersForCharacter(input.ctx.characterId).catch(() => []);
     const serious = replyTone(input.userText, '') === 'serious';
     const moods = availableStickerMoods(list, room.excludedIds, serious);
     return stickerPromptText({
       moods,
       serious,
-      nudge: !serious && room.sinceLast >= STICKER_NUDGE_AFTER,
+      nudge: false,
     });
   }
 
@@ -527,6 +549,8 @@ export class MediaAiService {
    * 最多 3 个、上一条是表情不给；用户说过不要表情包、树洞不给；严肃场景只列安慰；群聊不加保底提醒。
    */
   async groupStickerPrompt(input: {
+    chat: { userId: string; conversationId: string };
+    proactive?: boolean;
     characterId: string;
     participantId: string;
     history: readonly Message[];
@@ -535,7 +559,10 @@ export class MediaAiService {
     quiet?: boolean;
   }): Promise<string> {
     if (input.quiet) return '';
+    const allowance = await this.canOfferSticker(input.chat, !!input.proactive);
+    if (!allowance) return '';
     const room = stickerRoom(input.history, input.userText, {
+      storedPreferences: allowance === 'saved',
       participantId: input.participantId,
       roundAfterSeq: input.roundAfterSeq,
     });
@@ -551,6 +578,8 @@ export class MediaAiService {
    * textCount：这条发言的文字条数（群聊一次发言含表情最多 3 条，调用方据此合并文字）。
    */
   async pickGroupSticker(input: {
+    chat: { userId: string; conversationId: string };
+    proactive?: boolean;
     characterId: string;
     participantId: string;
     history: readonly Message[];
@@ -563,7 +592,10 @@ export class MediaAiService {
     quiet?: boolean;
   }): Promise<MessageContent | null> {
     if (input.quiet) return null;
+    const allowance = await this.canOfferSticker(input.chat, !!input.proactive);
+    if (!allowance) return null;
     const room = stickerRoom(input.history, input.userText, {
+      storedPreferences: allowance === 'saved',
       participantId: input.participantId,
       roundAfterSeq: input.roundAfterSeq,
     });
@@ -788,7 +820,11 @@ export class MediaAiService {
     // 可能被停用，所以在这里才读素材列表。
     const mood = input.stickerMood ?? null;
     if (mood && !attached && !input.quiet) {
-      const room = stickerRoom(input.history, input.userText);
+      const allowance = await this.canOfferSticker(ctx, path === 'proactive');
+      if (!allowance) return changed ? contents : null;
+      const room = stickerRoom(input.history, input.userText, {
+        storedPreferences: allowance === 'saved',
+      });
       const serious = replyTone(input.userText, joined) === 'serious';
       if (
         (!serious || mood === 'comfort') &&

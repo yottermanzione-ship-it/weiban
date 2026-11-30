@@ -675,6 +675,7 @@ export function ActionSheet({
         className="action-sheet"
         role={radio ? 'dialog' : 'menu'}
         aria-modal="true"
+        aria-label={typeof title === 'string' ? title : undefined}
         onClick={(event) => event.stopPropagation()}
       >
         <div className="action-group" role={radio ? 'radiogroup' : undefined}>

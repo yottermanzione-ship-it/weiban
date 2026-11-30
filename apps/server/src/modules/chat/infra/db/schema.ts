@@ -48,6 +48,8 @@ export const conversations = chatSchema.table(
     groupAvatarMediaId: uuid('group_avatar_media_id'),
     systemParticipantId: uuid('system_participant_id').notNull(),
     contentScope: text('content_scope').notNull().default('normal'),
+    aiStickerFrequency: text('ai_sticker_frequency'),
+    previousAiStickerFrequency: text('previous_ai_sticker_frequency'),
     replyBatchKey: text('reply_batch_key'),
     replyQuietUntil: time('reply_quiet_until'),
     lastSeq: seq('last_seq').notNull().default(0),
@@ -82,6 +84,11 @@ export const conversations = chatSchema.table(
     ),
   ],
 );
+export const stickerDefaults = chatSchema.table('sticker_defaults', {
+  userId: uuid('user_id').primaryKey(),
+  enabled: boolean('enabled').notNull().default(true),
+  frequency: text('frequency').notNull().default('low'),
+});
 export const replyBatchParts = chatSchema.table(
   'reply_batch_parts',
   {
@@ -145,6 +152,9 @@ export const messages = chatSchema.table(
     usageRecordId: uuid('usage_record_id'),
   },
   (t) => [
+    index('character_sticker_history_idx')
+      .on(t.conversationId, t.seq.desc())
+      .where(sql`${t.senderKind}='character' AND ${t.scope}='normal' AND ${t.status}='normal'`),
     index('chat_user_reply_seq_idx')
       .on(t.conversationId, t.seq.desc())
       .where(sql`${t.senderKind}='user' AND ${t.status}='normal'`),

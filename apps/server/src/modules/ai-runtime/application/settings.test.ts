@@ -104,7 +104,22 @@ function setup(
     enqueue: vi.fn(async (_tx: unknown, _input: { eventKey: string }) => undefined),
   };
   const tx = {
-    query: async () => ({ rows: [], rowCount: 0 }),
+    query: async (sql: string) => {
+      if (sql.includes('LEFT JOIN chat.sticker_defaults')) {
+        // The VALUES seed always returns one row even without sticker defaults or an override.
+        const result = {
+          enabled: null,
+          frequency: null,
+          previous: null,
+          local_frequency: null,
+          conversation_id: conversationId,
+          content_scope: row.scenarioMode === 'adult' ? 'adult' : 'normal',
+        };
+        return { rows: [result], rowCount: 1 };
+      }
+      if (sql.startsWith('SELECT pg_advisory_xact_lock')) return { rows: [{}], rowCount: 1 };
+      throw new Error('测试桩收到未实现的 SQL');
+    },
     db: {
       select: () => ({
         from: (table: unknown) => ({

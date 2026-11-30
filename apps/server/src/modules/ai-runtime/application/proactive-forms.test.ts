@@ -1,3 +1,4 @@
+import { eligibleStickerReader } from '../../../../test/support/sticker-reader.js';
 /**
  * T-20261103c：生态主动消息接回语音 / 表情包等形式（对照表 v3：这些是基础层，聊天里按场景自己斟酌）。
  *
@@ -82,6 +83,7 @@ function mediaAi(photos?: unknown) {
   );
   const service = new MediaAiService(
     ...([
+      eligibleStickerReader,
       { isServiceEnabled: async () => true, synthesizeSpeech },
       {},
       {

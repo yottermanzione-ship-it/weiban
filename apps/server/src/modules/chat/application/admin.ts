@@ -297,7 +297,14 @@ export class ChatAdminService implements ChatAdminPort {
     const now = this.clock.now();
     await tx.db
       .update(conversations)
-      .set({ archivedAt: null, updatedAt: now, replyBatchKey: null, replyQuietUntil: null })
+      .set({
+        archivedAt: null,
+        updatedAt: now,
+        replyBatchKey: null,
+        replyQuietUntil: null,
+        aiStickerFrequency: null,
+        previousAiStickerFrequency: null,
+      })
       .where(eq(conversations.id, row.id));
     const [state] = await tx.db
       .update(userConversationStates)

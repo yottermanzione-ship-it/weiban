@@ -1,3 +1,4 @@
+import { eligibleStickerReader } from '../../../../test/support/sticker-reader.js';
 /**
  * T-20261103g：群聊发言复用私聊 #47 的表情包做法。用真实的 MediaAiService（表情规则）+ 桩依赖跑一次群聊发言：
  * - 能配时提示里有群聊说法；模型写的「[表情:…]」在发出前剥掉，表情包跟在文字后面；
@@ -54,6 +55,7 @@ const other = { ...speaker, participantId: 'char-b', characterId: 'character-b',
 function mediaAi() {
   return new MediaAiService(
     ...([
+      eligibleStickerReader,
       {},
       {},
       { listStickersForCharacter: async () => [happy] },

@@ -1,3 +1,4 @@
+import { eligibleStickerReader } from '../../../../test/support/sticker-reader.js';
 import 'reflect-metadata';
 import { describe, expect, it, vi } from 'vitest';
 import type { Message, ModelGatewayMediaPort } from '@weiban/contracts';
@@ -91,6 +92,7 @@ function setup() {
   const preview = vi.fn();
   const service = new MediaAiService(
     ...([
+      eligibleStickerReader,
       { isServiceEnabled, synthesizeSpeech, webSearch },
       {},
       { listStickersForCharacter, getVoice },
@@ -334,7 +336,7 @@ describe('T-20261103d 提示词阶段：stickerPrompt 与发送阶段同一套�
     const text = await s.service.stickerPrompt(promptInput());
     expect(text).toContain('开心、安慰');
     expect(text).toContain('[表情:情绪]');
-    expect(text).toContain('你已经连着好几条没配表情了');
+    expect(text).not.toContain('你已经连着好几条没配表情了');
   });
   it('最近刚配过：不加保底提醒', async () => {
     const s = setup();

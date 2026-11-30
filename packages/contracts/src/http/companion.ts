@@ -53,6 +53,8 @@ export type ScenarioPresetOption = z.infer<typeof ScenarioPresetOption>;
 export const ProactiveFrequency = z.enum(['low', 'medium', 'high']);
 export const ChatMemoryMode = z.enum(['model_window', 'recent_summary']);
 export type ChatMemoryMode = z.infer<typeof ChatMemoryMode>;
+export const AiStickerFrequency = z.enum(['off', 'low', 'normal', 'high']);
+export type AiStickerFrequency = z.infer<typeof AiStickerFrequency>;
 export const CompanionSettings = z.object({
   /** 旧客户端兼容字段，服务端固定返回 false，修改时忽略。 */
   instantReply: z.boolean(),
@@ -72,6 +74,8 @@ export const CompanionSettings = z.object({
   scenarioPresetName: z.string().optional(),
   /** 单个角色的私聊记忆方式。旧账号和旧客户端默认使用模型窗口。 */
   memoryMode: ChatMemoryMode.optional(),
+  aiStickersEnabled: z.boolean().optional(),
+  aiStickerFrequency: AiStickerFrequency.nullable().optional(),
 });
 export type CompanionSettings = z.infer<typeof CompanionSettings>;
 

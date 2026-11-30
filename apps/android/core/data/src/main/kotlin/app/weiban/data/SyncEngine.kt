@@ -389,12 +389,14 @@ class SyncEngine(
                     state.copy(
                         contacts = state.contacts.filter { it.characterId != update.data.characterId },
                     )
-            is UserUpdateSettingsUpdated ->
+            is UserUpdateSettingsUpdated -> {
                 if (update.data.section !=
                     "unsupported"
                 ) {
                     effects += ClientSyncEffectSettings(section = update.data.section, characterId = update.data.characterId)
                 }
+                if (update.data.stickerPreferenceChange != null) AppUpdates.publish(update)
+            }
             is UserUpdateModelStatusUpdated -> effects += ClientSyncEffectModelStatus(status = update.data.status)
             // 3.0: card choices replace the stored message; the rest are not sync-core state and go to screens.
             is UserUpdateMessageUpdated -> upsert(update.data.message)
