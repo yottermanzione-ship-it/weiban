@@ -4,7 +4,11 @@ import { Test } from '@nestjs/testing';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import type { GenerateTextInput, ModelGatewayPort } from '@weiban/contracts';
+import type {
+  GenerateTextInput,
+  ModelGatewayPort,
+  ModelGatewayPlatformPort,
+} from '@weiban/contracts';
 import { AppModule } from '../src/app.module.js';
 import { DATABASE, TestClock, newId, type Database } from '../src/platform/index.js';
 import { IdentityCommands } from '../src/modules/identity/index.js';
@@ -14,7 +18,10 @@ import {
   PriceService,
   ReservationService,
 } from '../src/modules/billing/testing.js';
-import { MODEL_GATEWAY_PORT } from '../src/modules/model-access/index.js';
+import {
+  MODEL_GATEWAY_PORT,
+  MODEL_PLATFORM_GATEWAY_PORT,
+} from '../src/modules/model-access/index.js';
 import { SHARED_WEB_SEARCH_PORT } from '../src/modules/model-access/index.js';
 import { BILLING_SHARED_SEARCH_PORT } from '../src/modules/billing/index.js';
 import { WEIBO_PUBLICATION_PORT } from '../src/modules/characters/index.js';
@@ -173,6 +180,26 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
         prompt_tokens_details: { cached_tokens: 30 },
         completion_tokens: 20,
       };
+      if (mode === 'successful-error' || mode === 'streamed-successful-error') {
+        const text = '本站仅限主流 Coding 客户端/CLI 使用。当前客户端不支持。 api_key=' + key;
+        if (mode === 'streamed-successful-error') {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          for (const content of [text.slice(0, 8), text.slice(8)])
+            res.write('data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\n');
+          res.end(
+            'data: ' +
+              JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }], usage }) +
+              '\n\ndata: [DONE]\n\n',
+          );
+        } else
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(
+            JSON.stringify({
+              choices: [{ message: { content: text }, finish_reason: 'stop' }],
+              usage,
+            }),
+          );
+        return;
+      }
       if (mode === 'reasoning-model' || mode === 'reasoning-empty') {
         const limit = Number(requests.at(-1)?.max_tokens);
         const exhausted = mode === 'reasoning-empty' || limit < 4096;
@@ -646,6 +673,93 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
   }, 10000);
   // ADR-0032（上游账号池）：限流 / 故障改为「当场换下一个账号」，不再在同一账号上等待重试。
   // 测试只有一个账号，所以 429 一次就失败；失败不向用户扣款、不留冻结。
+  it.each([
+    ['successful-error', 'chat_reply'],
+    ['streamed-successful-error', 'chat_reply'],
+    ['successful-error', 'moments'],
+    ['streamed-successful-error', 'moments'],
+  ] as const)(
+    'HTTP 200 technical errors fail before charging or delivery (%s, %s)',
+    async (responseMode, purpose) => {
+      mode = responseMode;
+      const before = (
+        await db.query('SELECT balance_micros FROM billing.accounts WHERE user_id=$1', [user])
+      ).rows[0];
+      const request = input();
+      const generate = () =>
+        purpose === 'moments'
+          ? app
+              .get<ModelGatewayPlatformPort>(MODEL_PLATFORM_GATEWAY_PORT)
+              .generatePlatformText({ ...request, purpose })
+          : gateway.generateText(request);
+      const result = await generate();
+      expect(result).toMatchObject({ ok: false, error: 'provider_unavailable' });
+      expect(await generate()).toEqual(result);
+      expect(calls).toBe(1);
+      expect(
+        (
+          await db.query(
+            'SELECT balance_micros, held_micros FROM billing.accounts WHERE user_id=$1',
+            [user],
+          )
+        ).rows[0],
+      ).toEqual({ ...before, held_micros: '0' });
+      const evidence = (
+        await db.query<{
+          output: { reason: string; text: string };
+          error_code: string;
+          status: string;
+          charged_micros: string;
+          cost_micros: string;
+        }>(
+          `SELECT a.bound_snapshot->'providerDiagnostic'->'rejectedOutput' AS output,a.error_code,u.status,u.charged_micros,u.cost_micros
+      FROM model_access.generation_attempts a JOIN model_access.usage_records u ON u.id=a.usage_record_id
+      WHERE a.user_id=$1 AND a.error_code='provider_reported_error' ORDER BY a.created_at DESC,a.id DESC LIMIT 1`,
+          [user],
+        )
+      ).rows[0];
+      expect(evidence).toMatchObject({
+        error_code: 'provider_reported_error',
+        status: 'failed',
+        charged_micros: '0',
+        output: { reason: 'client_restriction' },
+      });
+      expect(Number(evidence!.cost_micros)).toBeGreaterThan(0);
+      expect(evidence!.output.text).toContain('当前客户端不支持');
+      expect(JSON.stringify(evidence)).not.toContain(key);
+    },
+  );
+
+  it('a previously settled cached service error is blocked without another call or a new charge', async () => {
+    const request = input();
+    const result = await gateway.generateText(request);
+    if (!result.ok) throw new Error('fixture call failed');
+    const cache = app.get(GenerationCache);
+    const { row } = await cache.claim(request);
+    await cache.save(
+      row,
+      { ...result, value: { ...result.value, text: '当前客户端不支持。' } },
+      'complete',
+    );
+    const before = (
+      await db.query('SELECT balance_micros FROM billing.accounts WHERE user_id=$1', [user])
+    ).rows[0];
+    expect(await gateway.generateText(request)).toMatchObject({
+      ok: false,
+      error: 'provider_unavailable',
+    });
+    expect(await gateway.generateText(request)).toMatchObject({
+      ok: false,
+      error: 'provider_unavailable',
+    });
+    expect(calls).toBe(1);
+    expect(
+      (await db.query('SELECT balance_micros FROM billing.accounts WHERE user_id=$1', [user]))
+        .rows[0],
+    ).toEqual(before);
+    expect(await cache.open((await cache.get(row.id))!)).toMatchObject({ ok: false });
+  });
+
   it('429 当场换账号，不在同一账号上等待重试；只有一个账号时失败且不扣款', async () => {
     mode = '429';
     const before = (

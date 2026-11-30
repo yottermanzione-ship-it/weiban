@@ -15,6 +15,7 @@ export interface ProviderDiagnostic {
   firstProgressMs?: number;
   lastProgressMs?: number;
   emptyKind?: 'absent' | 'whitespace' | 'reasoning_only';
+  rejectedOutput?: { reason: string; text: string; characters: number };
   switchReason:
     | 'no_backup'
     | 'guard_armed'

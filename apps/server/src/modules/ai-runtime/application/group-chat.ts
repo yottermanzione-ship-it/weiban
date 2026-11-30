@@ -11,6 +11,10 @@ import { REPLY_QUIET_MS } from '@weiban/contracts';
  */
 import { stageLabel } from '../domain/relationship-stage.js';
 import { Inject, Injectable, Optional } from '@nestjs/common';
+import {
+  generatedServiceError,
+  rejectedServiceOutput,
+} from '../../../platform/generated-service-error.js';
 import { nudgeText, readableMessageText } from './content-text.js';
 import { ImageCaptionStore, NO_CAPTIONS } from './image-captions.js';
 import { ImagePublicSearch } from './image-public-search.js';
@@ -1303,6 +1307,15 @@ export class GroupChatService {
         (body.length > 300 && looksLikeMetaReasoning(withoutNames(body.slice(0, 300))))
       );
     };
+    if (result.ok && generatedServiceError(result.value.text)) {
+      this.logger?.warn({
+        code: 'saved_group_reply_service_error',
+        characterId: speaker.characterId,
+        conversationId: conversation.conversationId,
+        text: rejectedServiceOutput(result.value.text),
+      });
+      return 'skipped';
+    }
     let blockedMicros = 0;
     if (result.ok && hasMetaReasoning(result.value.text)) {
       this.logger?.warn({

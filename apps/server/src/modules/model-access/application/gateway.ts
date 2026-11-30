@@ -8,6 +8,10 @@ import {
 import { joinTextContinuation } from '../domain/text-continuation.js';
 import { providerDomain, type ProviderDiagnostic } from '../infra/provider-observation.js';
 import {
+  generatedServiceError,
+  rejectedServiceOutput,
+} from '../../../platform/generated-service-error.js';
+import {
   contextBudget,
   contextTokens,
   usableContextTokens,
@@ -1097,7 +1101,41 @@ export class ModelGateway implements ModelGatewayPort {
                   };
                   const adapterStart = performance.now();
                   try {
-                    return await this.adapter.generate(dispatch);
+                    const response = await this.adapter.generate(dispatch);
+                    const body = response.ok ? response.text : response.partialText;
+                    const reason = body ? generatedServiceError(body) : null;
+                    if (reason && body) {
+                      const rejectedOutput = {
+                        reason,
+                        text: rejectedServiceOutput(body, apiKey),
+                        characters: body.length,
+                      };
+                      providerDiagnostic = {
+                        stage: 'complete',
+                        failureDomain: providerDomain(route.baseUrl),
+                        switchReason: 'terminal_frame',
+                        ...providerDiagnostic,
+                        rejectedOutput,
+                      };
+                      this.logger.warn({
+                        code: 'provider_reported_error',
+                        characterId: input.characterId ?? null,
+                        modelKey: model.modelKey,
+                        upstreamId: route.upstreamId,
+                        upstreamModelId: route.upstreamModelId,
+                        usageRecordId: usage.record.id,
+                        purpose: input.purpose,
+                        ...rejectedOutput,
+                      });
+                      return {
+                        ok: false,
+                        category: 'provider_error',
+                        diagnostic: 'provider_reported_error',
+                        retryable: true,
+                        usage: response.usage,
+                      };
+                    }
+                    return response;
                   } finally {
                     dispatchTiming = {
                       ...granted,
@@ -1433,8 +1471,47 @@ export class ModelGateway implements ModelGatewayPort {
   private async replay(first: GenerationRow): Promise<CachedResult> {
     let row = first;
     for (let i = 0; i < 600; i++) {
-      if (row.phase === 'complete') return this.cache.open(row);
-      if (row.phase === 'result') return this.finalize(row, await this.cache.open(row));
+      if (row.phase === 'complete' || row.phase === 'result') {
+        const saved = await this.cache.open(row);
+        if (saved.ok && generatedServiceError(saved.value.text)) {
+          const record = await this.recorder.byId(saved.value.usageRecordId);
+          this.logger.warn({
+            code: 'cached_provider_reported_error',
+            characterId: record?.characterId ?? null,
+            modelKey: saved.value.modelKey,
+            upstreamId: row.upstreamId,
+            usageRecordId: saved.value.usageRecordId,
+            text: rejectedServiceOutput(saved.value.text),
+          });
+          if (row.phase === 'result' && row.holdId && row.upstreamId) {
+            const released = await this.billing.release({
+              holdId: row.holdId,
+              reason: 'call_failed',
+              upstreamUsage: billableUsage(saved.value.usage),
+              upstreamUsageEstimated: saved.value.usage.estimated,
+              usageRecordId: saved.value.usageRecordId,
+              startedAt: (record?.createdAt ?? row.createdAt).toISOString(),
+              upstreamId: row.upstreamId,
+            });
+            await this.recorder.writeReleaseSnapshot(saved.value.usageRecordId, released);
+            await this.recorder.finish(saved.value.usageRecordId, {
+              status: 'failed',
+              errorCode: 'provider_reported_error',
+              ...saved.value.usage,
+              latencyMs: record?.latencyMs ?? 0,
+              retryCount: record?.retryCount ?? 0,
+            });
+          }
+          const failure = {
+            ok: false as const,
+            error: 'provider_unavailable' as const,
+            message: 'provider_reported_error',
+          };
+          await this.cache.save(row, failure, 'complete');
+          return failure;
+        }
+        return row.phase === 'complete' ? saved : this.finalize(row, saved);
+      }
       // 不确定的在途调用不重发，避免进程崩溃后重复向供应商付费。
       if (this.clock.nowMs() - row.createdAt.getTime() > 90000)
         return { ok: false, error: 'provider_unavailable', message: 'interrupted' };

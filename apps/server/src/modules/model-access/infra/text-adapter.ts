@@ -100,6 +100,7 @@ export type TextResult =
         | 'timeout_progress'
         | 'timeout_deadline'
         | 'stream_incomplete'
+        | 'provider_reported_error'
         | 'response_parse_error'
         | 'response_too_large'
         | 'permission_denied'
