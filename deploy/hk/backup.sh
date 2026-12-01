@@ -215,8 +215,11 @@ fi
 
 # Startup may have recovered during media encryption. Retry the original container and
 # read its current health before reporting an outage or blocking a release.
-if ((!app_ok)) && ! resume_app; then
-  ops_alert backup_app_down:hk critical '备份已完成，但应用没能恢复健康，网站可能已停止，请立即处理' backup_failed
-  alerted=1
-  exit 1
+if ((!app_ok)); then
+  if ! resume_app; then
+    ops_alert backup_app_down:hk critical '备份已完成，但应用没能恢复健康，网站可能已停止，请立即处理' backup_failed
+    alerted=1
+    exit 1
+  fi
+  app_ok=1
 fi
