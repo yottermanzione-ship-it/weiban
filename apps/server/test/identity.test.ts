@@ -564,6 +564,27 @@ describeDb('identity 模块（真实 PostgreSQL）', () => {
       ).toBe('bad_request');
     });
 
+    it('账号行被其他事务占用时，并发正常读取仍可立即通过鉴权并延长普通会话', async () => {
+      const { user, session } = await register();
+      clock.advance(MINUTE);
+      await withClient(async (blocker) => {
+        await blocker.query('BEGIN');
+        try {
+          await blocker.query('SELECT id FROM identity.users WHERE id=$1 FOR SHARE', [user.userId]);
+          await Promise.all(
+            Array.from({ length: 3 }, () =>
+              http().get('/api/v1/me', session.token).timeout(3000).expect(200),
+            ),
+          );
+          expect((await q.sessionByToken(session.token))?.expiresAt.getTime()).toBe(
+            clock.nowMs() + 90 * DAY,
+          );
+        } finally {
+          await blocker.query('ROLLBACK');
+        }
+      });
+    });
+
     it('普通会话 90 天滑动续期：一直在用就不过期；90 天不用就失效并发 session_revoked(expired)', async () => {
       const { user, session } = await register();
       for (let i = 0; i < 3; i += 1) {

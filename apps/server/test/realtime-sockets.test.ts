@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { WebSocket } from 'ws';
 import request from 'supertest';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { AuthResponse, CONTRACT_VERSION, ServerFrame, type SyncPort } from '@weiban/contracts';
 import { createWorker } from '../src/main.js';
 import { AppModule } from '../src/app.module.js';
@@ -368,6 +368,46 @@ describeDb('realtime 真实 WS：鉴权、提交推送、替换、前台、超�
           subscriber.handle(event, tx),
         );
     expect(await sync.getLastUserActivityAt(userId)).toBe(newer.occurredAt);
+  });
+  it('空闲设备共用序号查询，漏掉通知时下一次巡检仍向每台设备补发', async () => {
+    const one = await open();
+    const two = await open();
+    const a = await authenticate(one);
+    const b = await authenticate(two, secondToken);
+    const pingBoth = async () => {
+      one.send('ping', {});
+      two.send('ping', {});
+      await Promise.all([one.next('pong'), two.next('pong')]);
+    };
+    await pingBoth();
+    const heads = vi.spyOn(app.get(PresenceService), 'connectionHeads');
+    const reads = vi.spyOn(log, 'getUpdates');
+    try {
+      await sockets.sweep();
+      await pingBoth();
+      expect(heads).toHaveBeenCalledWith([a.data.sessionId, b.data.sessionId]);
+      expect(reads).not.toHaveBeenCalled();
+      const seq = await db.transaction(async (tx) => {
+        // 提交真实更新，单独模拟通知未送达。
+        const query = tx.query.bind(tx);
+        tx.query = <Row>(sql: string, values?: unknown[]) =>
+          sql.startsWith('SELECT pg_notify(')
+            ? Promise.resolve({ rows: [], rowCount: 0 })
+            : query<Row>(sql, values);
+        return sync.appendUpdate(tx, userId, {
+          type: 'contact.removed',
+          data: { characterId: newId() },
+        });
+      });
+      await sockets.sweep();
+      const frames = await Promise.all([one.next('update'), two.next('update')]);
+      expect(frames.map((f) => f.data.updateSeq)).toEqual([seq, seq]);
+    } finally {
+      heads.mockRestore();
+      reads.mockRestore();
+      await one.close();
+      await two.close();
+    }
   });
   it('45秒没有客户端心跳后关闭，不继续抑制推送', async () => {
     const c = await open();

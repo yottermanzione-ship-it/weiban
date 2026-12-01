@@ -282,9 +282,13 @@ export class ChatSearchService {
         )
         .orderBy(desc(messages.seq))
         .limit(BATCH);
-      for (const message of batch) {
-        if (view.hidden.has(message.id)) continue;
-        const content = await this.store.content(tx, row, message).catch(() => null);
+      const visible = batch.filter((message) => !view.hidden.has(message.id));
+      // 每批只读取一次数据密钥。历史记录损坏时逐条检查该批，其余可读取的消息仍可命中。
+      const contents = await this.store.pageContents(tx, row, visible).catch(() => undefined);
+      for (const message of visible) {
+        const content = contents
+          ? (contents.get(message.id) ?? null)
+          : await this.store.content(tx, row, message).catch(() => null);
         const text = searchableText(content, message.senderKind);
         if (!text || !text.toLowerCase().includes(needle)) continue;
         hits.push(

@@ -22,7 +22,14 @@ import {
   type ChatUserPort,
 } from '@weiban/contracts';
 import { AppModule } from '../src/app.module.js';
-import { DATABASE, TestClock, newId, type Database } from '../src/platform/index.js';
+import {
+  DATABASE,
+  ENVELOPE_CRYPTO,
+  TestClock,
+  newId,
+  type Database,
+  type EnvelopeCrypto,
+} from '../src/platform/index.js';
 import {
   CharacterService,
   CharacterCheckWorker,
@@ -669,6 +676,52 @@ describeDb('chat 真实事务、HTTP、隔离和历史负记录', () => {
       ),
     ).rejects.toMatchObject({ code: 'bad_request' });
     expect((await reader.getConversation(conversation.conversationId))?.lastSeq).toBe(3);
+  });
+  it('历史搜索每批只读一次密钥，隐藏或损坏的记录仍不影响其他结果', async () => {
+    const { conversationId } = await db.transaction((tx) =>
+      admin.ensureDirectConversation(tx, { userId, characterId: newId(), restoreHistory: true }),
+    );
+    const ids: string[] = [];
+    for (const word of ['one', 'hidden', 'damaged', 'last']) {
+      ids.push(
+        (await users.sendMessage(userId, conversationId, body(`search-fixture ${word}`))).message
+          .messageId,
+      );
+    }
+    const base = `/api/v1/conversations/${conversationId}`;
+    await http().post(`${base}/messages/${ids[1]}/hide`).set('Authorization', auth()).expect(204);
+    const search = () =>
+      http()
+        .get(`${base}/search`)
+        .query({ q: 'search-fixture' })
+        .set('Authorization', auth())
+        .expect(200);
+    const crypto = app.get<EnvelopeCrypto>(ENVELOPE_CRYPTO);
+    const batch = vi.spyOn(crypto, 'openMany');
+    try {
+      const healthy = await search();
+      expect(healthy.body.items.map((item: { messageId: string }) => item.messageId)).toEqual([
+        ids[3],
+        ids[2],
+        ids[0],
+      ]);
+      expect(batch).toHaveBeenCalledTimes(1);
+      const encrypted = batch.mock.calls[0]![1];
+      expect(encrypted.map((record) => record.aad)).toEqual(
+        [ids[3], ids[2], ids[0]].map((id) => `chat:message:${id}`),
+      );
+      await db.query('UPDATE chat.messages SET content_ciphertext=$2 WHERE id=$1', [
+        ids[2],
+        Buffer.from('broken'),
+      ]);
+      const damaged = await search();
+      expect(damaged.body.items.map((item: { messageId: string }) => item.messageId)).toEqual([
+        ids[3],
+        ids[0],
+      ]);
+    } finally {
+      batch.mockRestore();
+    }
   });
   it('删除清单物理清空所属数据且不误删其他账号；重复清理幂等', async () => {
     const other = await db.transaction((tx) =>

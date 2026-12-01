@@ -39,6 +39,7 @@ import {
   sessionExpiresAt,
   shouldTouchSession,
   APP_SESSION_TTL_MS,
+  SESSION_TOUCH_INTERVAL_MS,
 } from '../domain/rules.js';
 import { sessions, users } from '../infra/db/schema.js';
 import { isValidTimeZone } from '../domain/rules.js';
@@ -142,7 +143,7 @@ export class SessionService implements SessionVerifier, IdentitySessionReadPort 
     }
     if (row.status !== 'active' || row.bannedAt) return null;
     if (shouldTouchSession(row.lastActiveAt, now)) {
-      await this.touch(row.sessionId, row.userId, row.kind as SessionKind, now);
+      await this.touch(row.sessionId, now);
     }
     return {
       userId: row.userId,
@@ -152,18 +153,31 @@ export class SessionService implements SessionVerifier, IdentitySessionReadPort 
     };
   }
 
-  private async touch(sessionId: string, userId: string, kind: SessionKind, now: Date) {
-    // 普通会话：使用即续期 90 天；管理会话：只更新最近使用时间
-    const set =
-      kind === 'app'
-        ? { lastActiveAt: now, expiresAt: new Date(now.getTime() + APP_SESSION_TTL_MS) }
-        : { lastActiveAt: now };
-    await this.database.transaction(async (tx) => {
-      // 登录去重先锁用户再撤销会话；续期也保持相同顺序，避免并发登录/续期互等。
-      await tx.db.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update');
-      await tx.db.update(sessions).set(set).where(eq(sessions.id, sessionId));
-      await tx.db.update(users).set({ lastActiveAt: now }).where(eq(users.id, userId));
-    });
+  private async touch(sessionId: string, now: Date) {
+    // 同一分钟并发读取只续期一次。长业务事务持有用户锁时仍可续期，
+    // 最近活跃时间等下次再同步，避免这一项记账阻塞所有已通过校验的请求。
+    await this.database.query(
+      `WITH due AS (
+         SELECT id FROM identity.sessions
+         WHERE id=$1 AND last_active_at <= $2 AND expires_at > $3
+         FOR UPDATE SKIP LOCKED
+       ), touched AS (
+         UPDATE identity.sessions s
+         SET last_active_at=$3, expires_at=CASE WHEN s.kind='app' THEN $4::timestamptz ELSE s.expires_at END
+         FROM due WHERE s.id=due.id RETURNING s.user_id
+       ), available AS (
+         SELECT u.id FROM identity.users u JOIN touched t ON t.user_id=u.id
+         FOR NO KEY UPDATE OF u SKIP LOCKED
+       )
+       UPDATE identity.users u SET last_active_at=greatest(u.last_active_at,$3)
+       FROM available WHERE u.id=available.id`,
+      [
+        sessionId,
+        new Date(now.getTime() - SESSION_TOUCH_INTERVAL_MS),
+        now,
+        new Date(now.getTime() + APP_SESSION_TTL_MS),
+      ],
+    );
   }
 
   async isActiveAppSession(userId: string, sessionId: string, input?: Tx): Promise<boolean> {

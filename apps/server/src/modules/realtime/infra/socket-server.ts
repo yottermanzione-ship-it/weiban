@@ -284,13 +284,17 @@ export class SocketServer implements OnApplicationBootstrap, OnModuleDestroy {
     }
   }
 
-  private async valid(c: Connection): Promise<boolean> {
+  private async sessionValid(c: Connection): Promise<boolean> {
     const principal = c.token ? await this.verifier.verify(c.token, 'user') : null;
     if (!principal || principal.sessionId !== c.principal?.sessionId) {
       c.ws.close(WsCloseCode.unauthenticated, 'Session expired');
       return false;
     }
-    if (!(await this.presence.isCurrent(principal.sessionId, c.id))) {
+    return true;
+  }
+  private async valid(c: Connection): Promise<boolean> {
+    if (!c.principal || !(await this.sessionValid(c))) return false;
+    if (!(await this.presence.isCurrent(c.principal.sessionId, c.id))) {
       c.ws.close(WsCloseCode.replaced, 'Replaced');
       return false;
     }
@@ -321,18 +325,34 @@ export class SocketServer implements OnApplicationBootstrap, OnModuleDestroy {
     });
   }
   async sweep(): Promise<void> {
-    if (this.sweeping || this.stopping) return;
+    if (this.stopping) return;
+    const active: Connection[] = [];
+    const sessionIds: string[] = [];
+    for (const c of this.connections) {
+      if (c.ws.readyState !== WebSocket.OPEN) continue;
+      const limit = c.principal ? PRESENCE_TTL_MS : 10000;
+      if (this.clock.nowMs() - (c.principal ? c.seenAt : c.createdAt) >= limit) {
+        c.ws.close(c.principal ? 1001 : WsCloseCode.unauthenticated, 'Timeout');
+      } else if (c.principal) {
+        active.push(c);
+        sessionIds.push(c.principal.sessionId);
+      }
+    }
+    // 即使上一轮的数据库读取尚未完成，也按时关闭超时的连接。
+    if (this.sweeping) return;
     this.sweeping = true;
     try {
-      for (const c of this.connections) {
-        const limit = c.principal ? PRESENCE_TTL_MS : 10000;
-        if (this.clock.nowMs() - (c.principal ? c.seenAt : c.createdAt) >= limit) {
-          c.ws.close(c.principal ? 1001 : WsCloseCode.unauthenticated, 'Timeout');
-          continue;
-        }
-        if (c.principal) this.scheduleDrain(c); // 兜底轮询防 LISTEN 通知丢失；同时校验作废会话。
-      }
       if (!this.listener) await this.listenNotifications();
+      if (active.length) {
+        const heads = await this.presence.connectionHeads(sessionIds);
+        for (const c of active) {
+          if (heads.get(c.id) !== c.cursor) this.scheduleDrain(c);
+          else if (!c.queued)
+            this.enqueue(c, async () => {
+              await this.sessionValid(c);
+            });
+        }
+      }
     } catch {
       /* 不记录令牌或用户帧；下一轮重新建立通知连接。 */
     } finally {
