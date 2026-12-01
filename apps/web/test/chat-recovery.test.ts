@@ -1,6 +1,17 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { AuthResponse, SyncEndpoints, WsCloseCode } from '@weiban/contracts';
-import { freshSyncState, type ApiClient, type IndexedLocalStore } from '@weiban/client-core';
+import {
+  AuthResponse,
+  ChatEndpoints,
+  REPLY_QUIET_MS,
+  SyncEndpoints,
+  WsCloseCode,
+} from '@weiban/contracts';
+import {
+  freshSyncState,
+  type ApiClient,
+  type IndexedLocalStore,
+  type LocalSyncState,
+} from '@weiban/client-core';
 import { ChatDriver } from '../src/data/chat-driver.js';
 
 vi.mock('../src/data/runtime-logs.js', () => ({ runtimeLogs: { connection: vi.fn() } }));
@@ -88,8 +99,8 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
-async function start() {
-  const state = { ...freshSyncState(), initialized: true };
+async function start(outbox: LocalSyncState['outbox'] = []) {
+  const state = { ...freshSyncState(), initialized: true, outbox };
   const call = vi.fn(async (_endpoint: unknown, _options?: { signal?: AbortSignal }) => ({
     latestUpdateSeq: 0,
   }));
@@ -98,10 +109,11 @@ async function start() {
   const error = vi.fn();
   const owns = vi.fn(() => true);
   const api = { owns, call, forgetIf } as unknown as ApiClient;
+  const saveChatState = vi.fn(async () => true);
   const store = {
     get: async () => state,
     savedOutbox: async () => [],
-    saveChatState: async () => true,
+    saveChatState,
   } as unknown as IndexedLocalStore;
   driver = new ChatDriver(api, store, session, {
     state: () => {},
@@ -113,8 +125,55 @@ async function start() {
   Socket.instances.at(-1)!.authenticated();
   await vi.advanceTimersByTimeAsync(1);
   expect(connection).toHaveBeenLastCalledWith(true);
-  return { call, forgetIf, connection, error, owns };
+  return { call, forgetIf, connection, error, owns, saveChatState };
 }
+
+it('前一条发送失败时，后面排队的消息不触发空写盘；其他会话仍在静默期结束后发送', async () => {
+  const pending = {
+    conversationId: id,
+    body: { clientMsgId: id, content: { type: 'text' as const, text: 'fixture' } },
+    failures: 0,
+    retryAt: 0,
+  };
+  const { call, saveChatState } = await start([
+    { ...pending, state: 'failed' },
+    { ...pending, state: 'pending', body: { ...pending.body, clientMsgId: crypto.randomUUID() } },
+  ]);
+  saveChatState.mockClear();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(saveChatState.mock.calls.length).toBe(0);
+
+  const otherRoom = crypto.randomUUID();
+  call.mockImplementation(async (endpoint) => {
+    if (endpoint === ChatEndpoints.sendBatch) return new Promise<never>(() => {});
+    return { latestUpdateSeq: 0 };
+  });
+  await driver.dispatch({
+    type: 'enqueue',
+    conversationId: otherRoom,
+    body: { ...pending.body, clientMsgId: crypto.randomUUID(), quietBatch: true },
+    now: Date.now(),
+  });
+  const batches = () =>
+    call.mock.calls.filter(([endpoint]) => endpoint === ChatEndpoints.sendBatch);
+  await vi.advanceTimersByTimeAsync(REPLY_QUIET_MS - 1000);
+  await driver.dispatch({ type: 'edit', conversationId: otherRoom, now: Date.now() });
+  await vi.advanceTimersByTimeAsync(REPLY_QUIET_MS - 1);
+  expect(batches()).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(batches()).toHaveLength(1);
+  // 回执在途时，同一会话的下一条到期也不能绕过队首或反复写本机。
+  await driver.dispatch({
+    type: 'enqueue',
+    conversationId: otherRoom,
+    body: { ...pending.body, clientMsgId: crypto.randomUUID(), quietBatch: true },
+    now: Date.now(),
+  });
+  saveChatState.mockClear();
+  await vi.advanceTimersByTimeAsync(REPLY_QUIET_MS + 5000);
+  expect(saveChatState.mock.calls.length).toBe(0);
+  expect(batches()).toHaveLength(1);
+});
 
 it('长连接因发布断开后，HTTP对账成功即恢复在线显示，不等新消息或刷新', async () => {
   const { connection, call } = await start();

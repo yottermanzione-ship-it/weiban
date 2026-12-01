@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 7.23. Regenerate: pnpm android:generate
+// Contract 7.24. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "7.23"
+const val CONTRACT_VERSION: String = "7.24"
 
 @Serializable
 data class AccountAlias(
@@ -3136,6 +3136,8 @@ typealias ClientLogKind = String
 data class ClientLogListQuery(
     @SerialName("appKind") val `appKind`: ClientLogApp? = null,
     @SerialName("kind") val `kind`: ClientLogKind? = null,
+    @SerialName("kinds") val `kinds`: String? = null,
+    @SerialName("sort") val `sort`: String? = null,
     @SerialName("status") val `status`: ClientLogStatus? = null,
     @SerialName("version") val `version`: ClientLogVersion? = null,
     @SerialName("since") val `since`: Timestamp? = null,
@@ -3148,6 +3150,8 @@ data class ClientLogListQuery(
 data class ClientLogListQueryInput(
     @SerialName("appKind") val `appKind`: ClientLogApp? = null,
     @SerialName("kind") val `kind`: ClientLogKind? = null,
+    @SerialName("kinds") val `kinds`: String? = null,
+    @SerialName("sort") val `sort`: String? = null,
     @SerialName("status") val `status`: ClientLogStatus? = null,
     @SerialName("version") val `version`: ClientLogVersion? = null,
     @SerialName("since") val `since`: Timestamp? = null,

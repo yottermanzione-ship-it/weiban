@@ -4,10 +4,12 @@ import {
   ClientRuntimeEvent,
   clientLogRoute,
   clientLogCodeId,
+  clientLogResourceId,
   type ClientLogCode,
   type ClientLogEnvironment,
 } from '@weiban/contracts';
 import { z } from 'zod';
+import { shellVersion } from './device-info.js';
 import { microphoneFailureName, type MicrophoneStage } from '../features/microphone.js';
 import type { AuthFailureReason, AuthFailureStage } from '../features/auth-errors.js';
 
@@ -25,7 +27,7 @@ function environment(): Environment {
   const ua = navigator.userAgent;
   const os: Environment['os'] = /Android/.test(ua)
     ? 'android'
-    : /iPhone|iPad/.test(ua)
+    : /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)
       ? 'ios'
       : /Windows/.test(ua)
         ? 'windows'
@@ -34,17 +36,21 @@ function environment(): Environment {
           : /Linux/.test(ua)
             ? 'linux'
             : 'other';
-  const match = ua.match(/(Edg|Firefox|Chrome|Version)\/(\d{1,3})/);
-  const names: Record<string, Environment['browser']> = {
-    Edg: 'edge',
-    Firefox: 'firefox',
-    Chrome: 'chrome',
-    Version: 'safari',
-  };
+  // WebView 的 UA 同时含 Version/4.0 和 Chrome；Edge 同时含 Chrome 和 Edg。
+  const browsers: [Environment['browser'], RegExp][] = [
+    ['edge', /Edg(?:A|iOS)?\/(\d+)/],
+    ['firefox', /(?:Firefox|FxiOS)\/(\d+)/],
+    [
+      os === 'android' && (shellVersion(ua) || /; wv\)/.test(ua)) ? 'webview' : 'chrome',
+      /(?:Chrome|CriOS)\/(\d+)/,
+    ],
+    ['safari', /Version\/(\d+).*Safari\//],
+  ];
+  const browser = browsers.find(([, pattern]) => pattern.test(ua));
   return {
     os,
-    browser: match ? (names[match[1]!] ?? 'other') : 'other',
-    major: Math.min(999, Number(match?.[2] ?? 0)),
+    browser: browser?.[0] ?? 'other',
+    major: Math.min(999, Number(browser?.[1].exec(ua)?.[1] ?? 0)),
     screen: innerWidth < 480 ? 'small' : innerWidth < 1024 ? 'medium' : 'large',
     language: navigator.language.startsWith('zh')
       ? 'zh'
@@ -58,7 +64,9 @@ function environment(): Environment {
 function frames(error: unknown): ClientRuntimeEvent['frames'] {
   if (!(error instanceof Error) || typeof error.stack !== 'string') return [];
   const result: ClientRuntimeEvent['frames'] = [];
-  for (const line of error.stack.split('\n').slice(1, 31)) {
+  for (const line of error.stack.split('\n').slice(0, 31)) {
+    // Safari starts directly with function@file. V8 starts with the exception message.
+    if (!/^\s*at\s/.test(line) && !/^[^\s@]*@(?:https?:\/\/|\/)/.test(line)) continue;
     const m = line.match(
       /(\/assets\/[A-Za-z0-9_-]+\.js|\/src\/[A-Za-z0-9_./-]+\.tsx?)(?:\?[^\s:)]*)?:(\d{1,7}):(\d{1,6})/,
     );
@@ -72,6 +80,26 @@ function frames(error: unknown): ClientRuntimeEvent['frames'] {
     if (result.length === 20) break;
   }
   return result;
+}
+function eventFrames(event: ErrorEvent): ClientRuntimeEvent['frames'] {
+  const stack = frames(event.error);
+  if (stack.length || !event.filename || !event.lineno) return stack;
+  try {
+    const file = new URL(event.filename, location.href);
+    if (file.origin === location.origin && /^\/assets\/[\w-]+\.js$/.test(file.pathname)) {
+      return [
+        {
+          file: 'app.js',
+          asset: clientLogCodeId(file.pathname),
+          line: Math.min(10000000, event.lineno),
+          column: Math.min(1000000, event.colno),
+        },
+      ];
+    }
+  } catch {
+    /* Browsers may omit or mask the script location. */
+  }
+  return [];
 }
 function classify(error: unknown): Code {
   if (error instanceof TypeError) return 'type_error';
@@ -95,6 +123,7 @@ class RuntimeLogs {
   private writes: Promise<unknown> = Promise.resolve();
   private offlineAt = 0;
   private reconnects = 0;
+  private reportedDisconnect = false;
   private hour = { start: Date.now(), count: 0 };
   constructor() {
     try {
@@ -114,9 +143,19 @@ class RuntimeLogs {
     window.addEventListener(
       'error',
       (event) => {
-        if (event.target instanceof HTMLScriptElement || event.target instanceof HTMLLinkElement)
-          this.record('chunk_load_error', 'chunk_load_failed');
-        else this.record('js_error', classify(event.error), { frames: frames(event.error) });
+        if (event.target instanceof Element) {
+          this.record('chunk_load_error', 'chunk_load_failed', {
+            components: [clientLogResourceId(event.target.localName)],
+          });
+        } else if (event instanceof ErrorEvent) {
+          const resizeLoop =
+            event.message === 'ResizeObserver loop completed with undelivered notifications.' ||
+            event.message === 'ResizeObserver loop limit exceeded';
+          this.record('js_error', classify(event.error), {
+            frames: eventFrames(event),
+            ...(resizeLoop ? { components: [clientLogCodeId('browser:resize_observer')] } : {}),
+          });
+        }
       },
       true,
     );
@@ -128,15 +167,12 @@ class RuntimeLogs {
       if (document.visibilityState === 'hidden') void this.flush(true);
     });
     window.addEventListener('online', () => {
+      if (!this.owner) this.connection(true);
       void this.flush();
     });
     window.addEventListener('offline', () => this.connection(false));
     window.setInterval(() => {
-      if (this.offlineAt && Date.now() - this.offlineAt >= 60000)
-        this.record('realtime_issue', 'realtime_reconnect', {
-          reconnects: this.reconnects,
-          offlineSeconds: Math.min(86400, Math.floor((Date.now() - this.offlineAt) / 1000)),
-        });
+      if (this.offlineAt) this.reportDisconnect();
       void this.flush();
     }, 30000);
   }
@@ -155,6 +191,7 @@ class RuntimeLogs {
     this.sentSession = false;
     this.offlineAt = navigator.onLine ? 0 : Date.now();
     this.reconnects = 0;
+    this.reportedDisconnect = false;
     void Promise.resolve(this.storage?.get('queue'))
       .then((saved) => {
         if (generation !== this.generation) return;
@@ -297,15 +334,21 @@ class RuntimeLogs {
     if (connected) {
       this.offlineAt = 0;
       this.reconnects = 0;
+      this.reportedDisconnect = false;
       return;
     }
     this.offlineAt ||= Date.now();
     this.reconnects = Math.max(this.reconnects, attempts);
-    if (attempts >= 3)
-      this.record('realtime_issue', 'realtime_reconnect', {
-        reconnects: Math.min(10000, attempts),
-        offlineSeconds: Math.min(86400, Math.floor((Date.now() - this.offlineAt) / 1000)),
-      });
+    this.reportDisconnect();
+  }
+  private reportDisconnect() {
+    const seconds = Math.floor((Date.now() - this.offlineAt) / 1000);
+    if (this.reportedDisconnect || (this.reconnects < 3 && seconds < 60)) return;
+    this.reportedDisconnect = true;
+    this.record('realtime_issue', 'realtime_reconnect', {
+      reconnects: Math.min(10000, this.reconnects),
+      offlineSeconds: Math.max(0, Math.min(86400, seconds)),
+    });
   }
   snapshot() {
     return this.owner === undefined ? [] : structuredClone(this.recent.slice(-20));

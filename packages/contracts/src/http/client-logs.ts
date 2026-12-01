@@ -135,6 +135,15 @@ export const ClientLogSample = z.object({
 export const ClientLogListQuery = z.object({
   appKind: ClientLogApp.optional(),
   kind: ClientLogKind.optional(),
+  kinds: z
+    .string()
+    .max(180)
+    .refine(
+      (value) => value.split(',').every((kind) => ClientLogKind.safeParse(kind).success),
+      '异常分类无效',
+    )
+    .optional(),
+  sort: z.enum(['count_desc', 'count_asc']).optional(),
   status: ClientLogStatus.optional(),
   version: ClientLogVersion.optional(),
   since: Timestamp.optional(),

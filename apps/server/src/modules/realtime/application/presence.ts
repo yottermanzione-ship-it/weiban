@@ -93,6 +93,16 @@ export class PresenceService {
     );
     return result.rows.length > 0;
   }
+  /** 一次查询本进程仍在线的连接和更新序号，空闲连接无需开启补拉事务。 */
+  async connectionHeads(sessionIds: string[]): Promise<Map<string, number>> {
+    const { rows } = await this.db.query<{ connection_id: string; head: string }>(
+      `SELECT p.connection_id, COALESCE(c.last_update_seq,0) AS head
+       FROM realtime.device_presence p LEFT JOIN realtime.user_update_cursors c ON c.user_id=p.user_id
+       WHERE p.session_id=ANY($1::uuid[])`,
+      [sessionIds],
+    );
+    return new Map(rows.map((row) => [row.connection_id, Number(row.head)]));
+  }
   async recordUserActivity(tx: DbTx, userId: string, at: string): Promise<void> {
     if (!(await this.log.isActive(tx, userId))) return;
     await tx.query(

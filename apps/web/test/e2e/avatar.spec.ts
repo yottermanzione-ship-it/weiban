@@ -57,20 +57,34 @@ test('角色默认头像不随备注改变；实际私有头像裁剪、失败�
       document.querySelector('canvas')?.getContext('2d')?.getImageData(250, 250, 1, 1).data[3] ===
       255,
   );
+  const upload = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).searchParams.get('purpose') === 'contact_avatar',
+  );
   await page.getByRole('button', { name: '完成', exact: true }).click();
+  const { mediaId } = (await (await upload).json()) as { mediaId: string };
   await expect(page.getByRole('status')).toContainText('已设置，只有你能看到');
   expect(purposes).toEqual(['contact_avatar']);
   await expect(avatar.locator('img')).toHaveJSProperty('naturalWidth', 512);
-  let blockedPictures = 0;
-  await page.route('**/api/v1/media/*/content?**', (route) => {
-    blockedPictures++;
-    return route.abort('failed');
+  const content = `**/api/v1/media/${mediaId}/content?**`;
+  const failedUrls = new Set<string>();
+  await page.route(content, (route) => {
+    failedUrls.add(route.request().url());
+    return route.fulfill({ status: 404, body: '' });
   });
   await page.reload();
-  await expect.poll(() => blockedPictures).toBeGreaterThan(0);
+  await expect.poll(() => failedUrls.size).toBeGreaterThan(0);
   await expect(avatar).toContainText('测试');
   await expect(avatar.locator('img')).toHaveCount(0);
-  await page.unroute('**/api/v1/media/*/content?**');
+  // 完整等过一次正常同步，损坏图片也只尝试原签名和一次重新签名。
+  await page.waitForResponse(
+    (response) => new URL(response.url()).pathname === '/api/v1/sync/state',
+  );
+  expect(failedUrls.size).toBeLessThanOrEqual(2);
+  await page.unroute(content);
+  await page.reload();
+  await expect(avatar.locator('img')).toHaveJSProperty('naturalWidth', 512);
   await page.getByRole('button', { name: '设置头像', exact: true }).click();
   await expect(sources.getByRole('menuitem', { name: '从相册选择', exact: true })).toBeVisible();
   await expect(sources.getByRole('menuitem', { name: '拍照', exact: true })).toBeVisible();

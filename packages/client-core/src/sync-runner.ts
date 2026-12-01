@@ -65,6 +65,9 @@ export class SyncRunner {
   get isRebuilding(): boolean {
     return this.engine.isRebuilding;
   }
+  get nextSendAt(): number | undefined {
+    return this.engine.nextSendAt;
+  }
   get active(): boolean {
     return !this.stopped;
   }

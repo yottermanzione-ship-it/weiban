@@ -34,7 +34,7 @@ interface TodoState {
 const INITIAL = { counts: {}, clientIssuesHasMore: false, loading: true, partial: false };
 const TodoContext = createContext<TodoState>({ ...INITIAL, refresh: () => {} });
 
-/** 导航、提醒菜单和驾驶舱共用一份数据。异常列表只取最新一页。 */
+/** 导航徽标和驾驶舱共用待处理问题中发生次数最高的一页。 */
 export function TodoProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<Omit<TodoState, 'refresh'>>(INITIAL);
   const [revision, setRevision] = useState(0);
@@ -55,7 +55,11 @@ export function TodoProvider({ children }: { children: ReactNode }) {
             query: { status: 'open', view: 'actionable', limit: 1 },
           }),
         ),
-        settle(api.call(ClientLogAdminEndpoints.list, { query: { status: 'open', limit: 30 } })),
+        settle(
+          api.call(ClientLogAdminEndpoints.list, {
+            query: { status: 'open', sort: 'count_desc', limit: 30 },
+          }),
+        ),
       ]);
       if (!active) return;
       const partial = [requests, support, reports, deletions, alerts, issues].some(

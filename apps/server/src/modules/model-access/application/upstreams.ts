@@ -8,7 +8,7 @@
  */
 import { Inject, Injectable } from '@nestjs/common';
 import type { AdminAlertFacts, Upstream, UpstreamKind, UpstreamStatus } from '@weiban/contracts';
-import { and, asc, eq, gte, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import {
   APP_CONFIG,
@@ -159,15 +159,24 @@ export class UpstreamService {
 
   /** 今天（北京时间）各账号的调用次数与成本。 */
   private async todayStats(): Promise<Map<string, { calls: number; cost: number }>> {
-    const { from } = beijingDayRange(beijingDay(this.clock.now()));
+    const { from, to } = beijingDayRange(beijingDay(this.clock.now()));
     const rows = await this.database.db
       .select({
         upstreamId: usageRecords.upstreamId,
         calls: sql<string>`count(*)`,
-        cost: sql<string>`coalesce(sum(${usageRecords.costMicros} + ${usageRecords.absorbedCostMicros}), 0)`,
+        // 总成本已包含吸收额。仅失败行缺总额时回退到解冻吸收额，待核上界不算已发生成本。
+        cost: sql<string>`coalesce(sum(case
+          when ${usageRecords.status} = 'failed' and ${usageRecords.costMicros} = 0 then ${usageRecords.absorbedCostMicros}
+          else ${usageRecords.costMicros} end), 0)`,
       })
       .from(usageRecords)
-      .where(and(gte(usageRecords.createdAt, from), ne(usageRecords.status, 'pending')))
+      .where(
+        and(
+          gte(usageRecords.createdAt, from),
+          lt(usageRecords.createdAt, to),
+          ne(usageRecords.status, 'pending'),
+        ),
+      )
       .groupBy(usageRecords.upstreamId);
     return new Map(
       rows.map((r) => [r.upstreamId, { calls: Number(r.calls), cost: Number(r.cost) }]),

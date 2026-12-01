@@ -472,13 +472,25 @@ export class SyncEngine {
     this.pulling = true;
     this.effects.push({ type: 'updates', since: this.value.lastUpdateSeq, limit: 500 });
   }
-  private flush(now: number): void {
+  /** 同一会话只允许队首发送；失败或等待回执的队首会挡住后面的消息。 */
+  private *pendingHeads() {
     if (!this.online || this.pulling || this.rebuilding) return;
     const blocked = new Set<string>();
     for (const item of this.value.outbox) {
       if (blocked.has(item.conversationId)) continue;
       blocked.add(item.conversationId);
-      if (item.state === 'pending' && item.retryAt <= now) {
+      if (item.state === 'pending') yield item;
+    }
+  }
+  get nextSendAt(): number | undefined {
+    let earliest: number | undefined;
+    for (const item of this.pendingHeads())
+      if (earliest === undefined || item.retryAt < earliest) earliest = item.retryAt;
+    return earliest;
+  }
+  private flush(now: number): void {
+    for (const item of this.pendingHeads()) {
+      if (item.retryAt <= now) {
         if (item.body.quietBatch) {
           const pending = this.value.outbox.filter((p) => p.conversationId === item.conversationId);
           const items = [];

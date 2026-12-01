@@ -73,7 +73,17 @@ if [[ $1 == compose ]]; then
   exit 0
 fi
 case "$1 ${2:-}" in
-  "start "*) event start-app ;;
+  "start "*)
+    event start-app
+    if [[ -n ${STUB_START_FAIL_ONCE:-} && -f $STUB_START_FAIL_ONCE ]]; then
+      rm -- "$STUB_START_FAIL_ONCE"; exit 1
+    fi
+    if [[ -n ${STUB_MEDIA_ROOT:-} ]]; then
+      rm -- "$STUB_MEDIA_ROOT/removed.sealed"
+      printf 'new object' >"$STUB_MEDIA_ROOT/next.pending"
+      mv -- "$STUB_MEDIA_ROOT/next.pending" "$STUB_MEDIA_ROOT/replaced.sealed"
+      printf 'new upload' >"$STUB_MEDIA_ROOT/added.sealed"
+    fi ;;
   "tag "*)
     line=$(awk -v r="$2" '$1 == r || $2 == r' "$STUB_IMAGES" | head -n 1)
     [[ -n $line ]] || exit 1
@@ -83,6 +93,7 @@ case "$1 ${2:-}" in
   "inspect -f") echo "${STUB_HEALTH:-healthy}" ;;
   "inspect --format")
     format=$3
+    if [[ $format == *'/app/.data/media'* ]]; then printf '%s\n' "${STUB_MEDIA_ROOT:-}"; exit 0; fi
     shift 3
     for cid in "$@"; do
       IFS='|' read -r _ image config mount < <(awk -F'|' -v c="$cid" '$1 == c' "$STUB_CONTAINERS")
@@ -211,6 +222,22 @@ check '先停应用、后恢复应用' before 'EVENT stop-app' 'EVENT start-app'
 check '留下 1 份完整备份' equals "$(complete_count)" 1
 check '数据库导出写进加密文件' equals "$(cat "$backups"/weiban-*/database.dump.age)" 'database-bytes'
 
+echo 'backup.sh：恢复应用后替换或删除的对象仍能从备份恢复'
+if command -v flock >/dev/null; then
+  export STUB_MEDIA_ROOT="$work/live-media" WEIBAN_STATE_DIR="$work/backup-state"
+  mkdir -p "$STUB_MEDIA_ROOT"
+  printf 'original 1' >"$STUB_MEDIA_ROOT/removed.sealed"
+  printf 'original 2' >"$STUB_MEDIA_ROOT/replaced.sealed"
+  snapshot_bundle="$work/snapshot-bundle"
+  bash "$hk/backup.sh" "$snapshot_bundle" >"$work/out.log" 2>&1
+  check '恢复服务后归档固定的文件集' output_has '媒体快照已固定，提前恢复应用'
+  check '已删除的文件可以恢复' equals "$(tar -xOf "$snapshot_bundle"/weiban-*/media.tar.age ./removed.sealed)" 'original 1'
+  check '已替换的文件保留备份时的字节' equals "$(tar -xOf "$snapshot_bundle"/weiban-*/media.tar.age ./replaced.sealed)" 'original 2'
+  check '备份中没有后来的上传' equals "$(tar -tf "$snapshot_bundle"/weiban-*/media.tar.age | grep -c 'added.sealed' || true)" 0
+  check '备份结束后释放硬链接' equals "$(ls -A "$WEIBAN_STATE_DIR/backup-media-snapshots")" ''
+  unset STUB_MEDIA_ROOT WEIBAN_STATE_DIR
+fi
+
 echo 'backup.sh：备份盘空间不足'
 export STUB_AVAIL=10
 run_backup
@@ -256,6 +283,15 @@ check '失败退出' test "$rc" -ne 0
 check '尝试过启动应用' logged 'EVENT start-app'
 check '登记了严重提醒' logged 'severity=critical'
 check '备份本身仍完整保留' equals "$(complete_count)" 2
+
+echo 'backup.sh：首次启动短暂失败，归档结束后再次恢复'
+export STUB_START_FAIL_ONCE="$work/first-start-failure"
+touch "$STUB_START_FAIL_ONCE"
+run_backup
+unset STUB_START_FAIL_ONCE
+check '再次启动成功后正常退出' equals "$rc" 0
+check '尝试过两次启动' equals "$(count_logged 'EVENT start-app')" 2
+check '恢复后没有误报停站' not_logged 'severity=critical'
 
 echo 'backup.sh：导出时收到停止信号（systemd 超时或手动 stop）'
 : >"$STUB_LOG"

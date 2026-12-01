@@ -471,16 +471,21 @@ export class ModelGateway implements ModelGatewayPort {
   }
 
   /** 容量只读查询：使用核准线路的下界，不拿财务 ceiling 的上界作输入许可。 */
+  private selectedTextModel(
+    input: Parameters<NonNullable<ModelGatewayPort['getSelectedModelKey']>>[0],
+  ) {
+    return this.resolver.pick(input.userId, input.modelRole, input.characterId ?? null, {
+      purpose: input.purpose,
+      ...(input.scenario ? { scenario: input.scenario } : {}),
+    });
+  }
+  async getSelectedModelKey(
+    input: Parameters<NonNullable<ModelGatewayPort['getSelectedModelKey']>>[0],
+  ) {
+    return (await this.selectedTextModel(input))?.facts.modelKey ?? null;
+  }
   async getContextBudget(input: Parameters<NonNullable<ModelGatewayPort['getContextBudget']>>[0]) {
-    const selected = await this.resolver.pick(
-      input.userId,
-      input.modelRole,
-      input.characterId ?? null,
-      {
-        purpose: input.purpose,
-        ...(input.scenario ? { scenario: input.scenario } : {}),
-      },
-    );
+    const selected = await this.selectedTextModel(input);
     if (!selected?.facts.entry) return null;
     const realtime = input.scenario === 'voice_call' && isRealtimeCallEntry(selected.facts.entry);
     const profiles = realtime
@@ -1312,6 +1317,8 @@ export class ModelGateway implements ModelGatewayPort {
             answer.diagnostic ?? 'non_retryable_response',
           );
         const empty = answer.category === 'empty_output' || answer.category === 'truncated';
+        // Preserve the recorded output failure so a memory worker can retry with less input.
+        if (empty && input.purpose === 'memory') unavailableReason = errorCode ?? answer.category;
         // 3.26：缺用量不再等于「线路暂停、必须换线路」；只按错误类别决定是否切换线路。
         if (FAILOVER_CATEGORIES.includes(answer.category)) {
           await this.scheduler

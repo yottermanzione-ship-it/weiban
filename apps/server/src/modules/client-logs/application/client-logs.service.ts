@@ -6,6 +6,7 @@ import {
   ClientLogIssue,
   ClientRuntimeEvent,
   ClientLogAdminEndpoints as A,
+  clientLogDiagnosticLabel,
   clientLogRoute,
   type ClientLogsPort,
   type IdentityAccountStatusPort,
@@ -191,30 +192,33 @@ export class ClientLogsService implements OnModuleInit, ClientLogsPort {
         .filter((e) => Math.abs(new Date(e.occurredAt).getTime() - now.getTime()) <= 30 * 86400000);
       const candidates: Array<{ e: ClientRuntimeEvent; delta: number; id: string; fp: string }> =
         [];
+      const existing = events.length
+        ? (
+            await tx.query<{ client_id: string; id: string; count: number; fingerprint: string }>(
+              'SELECT client_id,id,count,fingerprint FROM client_logs.events WHERE owner_key=$1 AND client_id=ANY($2::uuid[])',
+              [owner, events.map((e) => e.clientEventId)],
+            )
+          ).rows
+        : [];
+      const byClientId = new Map(existing.map((row) => [row.client_id, row]));
       const seen = new Set<string>();
       for (const e of events) {
-        if (seen.has(e.clientEventId)) continue;
-        seen.add(e.clientEventId);
+        const clientId = e.clientEventId.toLowerCase();
+        if (seen.has(clientId)) continue;
+        seen.add(clientId);
         const fp = fingerprint(e);
-        const old = await tx.query<{ id: string; count: number; fingerprint: string }>(
-          'SELECT id,count,fingerprint FROM client_logs.events WHERE owner_key=$1 AND client_id=$2',
-          [owner, e.clientEventId],
-        );
-        const row = old.rows[0];
+        const row = byClientId.get(clientId);
         if (row && row.fingerprint !== fp) continue;
         const delta = Math.max(0, e.count - (row?.count ?? 0));
         if (delta) candidates.push({ e, delta, id: row?.id ?? newId(), fp });
       }
-      const units = Math.max(
-        1,
-        candidates.reduce((sum, c) => sum + c.delta, 0),
-      );
+      const eventUnits = candidates.reduce((sum, c) => sum + c.delta, 0);
+      const units = Math.max(1, eventUnits);
       const sessionExists = await tx.query(
         'SELECT 1 FROM client_logs.sessions WHERE owner_key=$1 AND session_id=$2',
         [owner, body.sessionId],
       );
-      const userUnits =
-        candidates.reduce((sum, c) => sum + c.delta, 0) + (sessionExists.rowCount ? 0 : 1);
+      const userUnits = eventUnits + (sessionExists.rowCount ? 0 : 1);
       if (!userId && !this.anonymousAllowance(ip, userUnits)) return;
       const minute = Math.floor(now.getTime() / 60000);
       if (
@@ -253,75 +257,102 @@ export class ClientLogsService implements OnModuleInit, ClientLogsPort {
         ))
       )
         return;
+      // A replay consumes the ingress quota but adds no new session, occurrence or alert evidence.
+      if (sessionExists.rowCount && !candidates.length && body.events.length) return;
       await tx.query(
-        `INSERT INTO client_logs.sessions(owner_key,session_id,user_id,app_kind,version,build,seen_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(owner_key,session_id) DO NOTHING`,
+        `INSERT INTO client_logs.sessions AS s(owner_key,session_id,user_id,app_kind,version,build,seen_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(owner_key,session_id)
+         DO UPDATE SET seen_at=EXCLUDED.seen_at WHERE s.seen_at<EXCLUDED.seen_at`,
         [owner, body.sessionId, userId, body.appKind, body.version, body.build, now],
       );
       await tx.query(
         `INSERT INTO client_logs.release_versions(app_kind,version,first_seen_at,last_seen_at) VALUES($1,$2,$3,$3) ON CONFLICT(app_kind,version) DO UPDATE SET last_seen_at=$3`,
         [body.appKind, body.version, now],
       );
-      for (const { e, delta, id, fp } of candidates) {
-        const title = redactString(
-          `${labels[e.kind]} · ${e.code}${e.api ? ' · ' + e.api.route : ''}`,
-        ).slice(0, 200);
+      if (candidates.length) {
+        const groups = new Map<
+          string,
+          { fp: string; kind: string; title: string; total: number }
+        >();
+        for (const { e, delta, fp } of candidates) {
+          const issue = groups.get(fp);
+          if (issue) {
+            issue.total += delta;
+          } else {
+            const status =
+              e.kind === 'api_failure' && e.api?.status ? ` · HTTP ${e.api.status}` : '';
+            const title = redactString(
+              `${clientLogDiagnosticLabel(e) ?? labels[e.kind]} · ${e.code}${status}${e.api ? ' · ' + e.api.route : ''}`,
+            ).slice(0, 200);
+            groups.set(fp, { fp, kind: e.kind, title, total: delta });
+          }
+        }
+        const versionParts = /^\d+\.\d+\.\d+$/.test(body.version)
+          ? body.version.split('.').map(Number)
+          : null;
+        const build = versionParts && /^\d+$/.test(body.build) ? Number(body.build) : null;
+        const batchGroups = JSON.stringify([...groups.values()]);
         await tx.query(
-          `INSERT INTO client_logs.issue_groups(fingerprint,kind,app_kind,title,first_seen_at,last_seen_at,total_count,first_version,last_version)
-          VALUES($1,$2,$3,$4,$5,$5,$6,$7,$7) ON CONFLICT(fingerprint) DO UPDATE SET
-          last_seen_at=$5,total_count=client_logs.issue_groups.total_count+$6,
-          status=CASE WHEN client_logs.issue_groups.status='resolved' AND $7 ~ '^[0-9]+[.][0-9]+[.][0-9]+$' AND
-            CASE WHEN client_logs.issue_groups.last_version ~ '^[0-9]+[.][0-9]+[.][0-9]+$'
-              THEN string_to_array($7,'.')::int[]>string_to_array(client_logs.issue_groups.last_version,'.')::int[] ELSE true END
-            THEN 'open' ELSE client_logs.issue_groups.status END,
-          last_version=CASE WHEN $7 ~ '^[0-9]+[.][0-9]+[.][0-9]+$' THEN
-            CASE WHEN client_logs.issue_groups.last_version ~ '^[0-9]+[.][0-9]+[.][0-9]+$' THEN
-              CASE WHEN string_to_array($7,'.')::int[]>=string_to_array(client_logs.issue_groups.last_version,'.')::int[] THEN $7 ELSE client_logs.issue_groups.last_version END
-            ELSE $7 END ELSE client_logs.issue_groups.last_version END`,
-          [fp, e.kind, e.appKind, title, now, delta, e.version],
+          `INSERT INTO client_logs.issue_groups AS stored
+            (fingerprint,kind,app_kind,title,first_seen_at,last_seen_at,total_count,first_version,last_version,last_numeric_build)
+           SELECT fp,kind,$2,title,$3,$3,total,$4,$4,$5 FROM jsonb_to_recordset($1::jsonb) AS g(fp text,kind text,title text,total int)
+           ON CONFLICT(fingerprint) DO UPDATE SET
+             title=EXCLUDED.title,last_seen_at=EXCLUDED.last_seen_at,total_count=stored.total_count+EXCLUDED.total_count,
+             (status,last_version,last_numeric_build)=(
+               SELECT CASE WHEN stored.status='resolved' AND ($6::int[]>previous.parts OR
+                        ($6::int[]=previous.parts AND EXCLUDED.last_numeric_build>stored.last_numeric_build))
+                      THEN 'open' ELSE stored.status END,
+                      CASE WHEN $6::int[]>=previous.parts THEN EXCLUDED.last_version ELSE stored.last_version END,
+                      CASE WHEN $6::int[]>previous.parts THEN EXCLUDED.last_numeric_build
+                           WHEN $6::int[]=previous.parts THEN greatest(EXCLUDED.last_numeric_build,stored.last_numeric_build)
+                           ELSE stored.last_numeric_build END
+               FROM (SELECT CASE WHEN stored.last_version ~ '^[0-9]+[.][0-9]+[.][0-9]+$'
+                            THEN string_to_array(stored.last_version,'.')::int[] ELSE '{}'::int[] END AS parts) AS previous)`,
+          [batchGroups, body.appKind, now, body.version, build, versionParts],
         );
         await tx.query(
           `INSERT INTO client_logs.events(id,fingerprint,owner_key,client_id,user_id,session_id,version,count,event,occurred_at,received_at)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11) ON CONFLICT(owner_key,client_id) DO UPDATE SET count=$8,event=$9::jsonb,received_at=$11`,
+           SELECT id,fp,$2,(e->>'clientEventId')::uuid,$3,$4,$5,(e->>'count')::int,e,(e->>'occurredAt')::timestamptz,$6
+           FROM jsonb_to_recordset($1::jsonb) AS batch(id uuid,fp text,e jsonb)
+           ON CONFLICT(owner_key,client_id) DO UPDATE SET count=EXCLUDED.count,event=EXCLUDED.event,received_at=EXCLUDED.received_at`,
           [
-            id,
-            fp,
+            JSON.stringify(candidates.map(({ id, fp, e }) => ({ id, fp, e }))),
             owner,
-            e.clientEventId,
             userId,
-            e.sessionId,
-            e.version,
-            e.count,
-            JSON.stringify(e),
-            new Date(e.occurredAt),
+            body.sessionId,
+            body.version,
             now,
           ],
         );
         await tx.query(
-          `INSERT INTO client_logs.issue_days(fingerprint,day,count) VALUES($1,$2::date,$3) ON CONFLICT(fingerprint,day) DO UPDATE SET count=client_logs.issue_days.count+$3`,
-          [fp, day, delta],
+          `INSERT INTO client_logs.issue_days(fingerprint,day,count)
+           SELECT fp,$2::date,total FROM jsonb_to_recordset($1::jsonb) AS g(fp text,total int)
+           ON CONFLICT(fingerprint,day) DO UPDATE SET count=client_logs.issue_days.count+EXCLUDED.count`,
+          [batchGroups, day],
         );
         if (userId) {
+          const fingerprints = [...groups.keys()];
           await tx.query(
-            `INSERT INTO client_logs.group_users(fingerprint,user_id,last_seen_at) VALUES($1,$2,$3) ON CONFLICT(fingerprint,user_id) DO UPDATE SET last_seen_at=$3`,
-            [fp, userId, now],
+            `INSERT INTO client_logs.group_users(fingerprint,user_id,last_seen_at)
+             SELECT fp,$2,$3 FROM unnest($1::text[]) AS g(fp)
+             ON CONFLICT(fingerprint,user_id) DO UPDATE SET last_seen_at=EXCLUDED.last_seen_at`,
+            [fingerprints, userId, now],
           );
-          const n = await tx.query<{ n: string }>(
-            'SELECT count(*) AS n FROM client_logs.group_users WHERE fingerprint=$1 AND last_seen_at>$2',
-            [fp, new Date(now.getTime() - 3600000)],
+          const spikes = await tx.query<{ fingerprint: string; kind: ClientRuntimeEvent['kind'] }>(
+            `UPDATE client_logs.issue_groups AS g SET alerted=true
+             WHERE fingerprint=ANY($1::text[]) AND NOT alerted AND EXISTS(
+               SELECT 1 FROM client_logs.group_users u WHERE u.fingerprint=g.fingerprint AND u.last_seen_at>$2
+               OFFSET 19 LIMIT 1)
+             RETURNING g.fingerprint,g.kind`,
+            [fingerprints, new Date(now.getTime() - 3600000)],
           );
-          if (Number(n.rows[0]?.n) >= 20) {
-            const changed = await tx.query(
-              'UPDATE client_logs.issue_groups SET alerted=true WHERE fingerprint=$1 AND alerted=false RETURNING fingerprint',
-              [fp],
-            );
-            if (changed.rowCount)
-              await this.outbox.publish(tx, 'platform.admin_alert_raised', 'client_logs', {
-                kind: 'client_error_spike',
-                severity: 'warning',
-                dedupeKey: `client_logs:${fp}`,
-                summary: `一个客户端问题在一小时内影响至少 20 名用户（${labels[e.kind]}）`,
-              });
-          }
+          for (const issue of spikes.rows)
+            await this.outbox.publish(tx, 'platform.admin_alert_raised', 'client_logs', {
+              kind: 'client_error_spike',
+              severity: 'warning',
+              dedupeKey: `client_logs:${issue.fingerprint}`,
+              summary: `一个客户端问题在一小时内影响至少 20 名用户（${labels[issue.kind]}）`,
+            });
         }
       }
       await this.releaseAlert(tx, body.appKind, now);
@@ -351,7 +382,7 @@ export class ClientLogsService implements OnModuleInit, ClientLogsPort {
     const [current, previous] = releases.rows;
     if (!current || !previous || now.getTime() - current.first_seen_at.getTime() > 3600000) return;
     const stats = await tx.query<{ version: string; sessions: string; affected: string }>(
-      `SELECT s.version,count(*) sessions,count(*) FILTER(WHERE EXISTS(SELECT 1 FROM client_logs.events e WHERE e.owner_key=s.owner_key AND e.session_id=s.session_id)) affected FROM client_logs.sessions s WHERE s.app_kind=$1 AND s.version=ANY($2::text[]) AND s.seen_at>=$3 GROUP BY s.version`,
+      `SELECT s.version,count(*) sessions,count(*) FILTER(WHERE EXISTS(SELECT 1 FROM client_logs.events e WHERE e.owner_key=s.owner_key AND e.session_id=s.session_id AND e.received_at>=$3)) affected FROM client_logs.sessions s WHERE s.app_kind=$1 AND s.version=ANY($2::text[]) AND s.seen_at>=$3 GROUP BY s.version`,
       [appKind, [current.version, previous.version], new Date(now.getTime() - 3600000)],
     );
     const a = stats.rows.find((r) => r.version === current.version),
@@ -394,34 +425,41 @@ export class ClientLogsService implements OnModuleInit, ClientLogsPort {
     };
     if (q.appKind) add('g.app_kind', q.appKind);
     if (q.kind) add('g.kind', q.kind);
+    if (q.kinds) {
+      values.push(q.kinds.split(','));
+      conditions.push(`g.kind=ANY($${values.length}::text[])`);
+    }
     if (q.status) add('g.status', q.status);
     if (q.version) {
       values.push(q.version);
+      const version = `$${values.length}`;
       conditions.push(
-        `EXISTS(SELECT 1 FROM client_logs.events e WHERE e.fingerprint=g.fingerprint AND e.version=$${values.length})`,
+        `(g.first_version=${version} OR g.last_version=${version} OR EXISTS(
+          SELECT 1 FROM client_logs.events e WHERE e.fingerprint=g.fingerprint AND e.version=${version}))`,
       );
     }
     if (q.since) add('g.last_seen_at', q.since, '>=');
-    if (q.until) add('g.first_seen_at', q.until, '<=');
+    if (q.until) add('g.last_seen_at', q.until, '<=');
+    const sortColumn = q.sort ? 'g.total_count' : 'g.last_seen_at';
+    const direction = q.sort === 'count_asc' ? 'ASC' : 'DESC';
     if (q.cursor) {
       const parts = Buffer.from(q.cursor, 'base64url').toString('utf8').split('|');
-      const at = parts[0] ?? '',
-        fp = parts[1] ?? '';
-      if (
-        parts.length !== 2 ||
-        !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(at) ||
-        !Number.isFinite(new Date(at).getTime()) ||
-        !/^[a-f0-9]{64}$/.test(fp)
-      )
+      if (q.sort && parts.shift() !== q.sort) throw new AppError('bad_request', '分页顺序已变更');
+      const [position = '', fp = ''] = parts;
+      const validPosition = q.sort
+        ? /^(0|[1-9]\d{0,18})$/.test(position) && BigInt(position) <= 9223372036854775807n
+        : /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(position) &&
+          Number.isFinite(Date.parse(position));
+      if (parts.length !== 2 || !validPosition || !/^[a-f0-9]{64}$/.test(fp))
         throw new AppError('bad_request', '分页参数无效');
-      values.push(at, fp);
+      values.push(position, fp);
       conditions.push(
-        `(g.last_seen_at,g.fingerprint)<($${values.length - 1}::timestamptz,$${values.length}::text)`,
+        `(${sortColumn},g.fingerprint)${direction === 'ASC' ? '>' : '<'}($${values.length - 1}::${q.sort ? 'bigint' : 'timestamptz'},$${values.length}::text)`,
       );
     }
     values.push(q.limit + 1);
     const rows = await this.db.query<GroupRow>(
-      `SELECT g.*,(SELECT count(*) FROM client_logs.group_users u WHERE u.fingerprint=g.fingerprint) affected_users FROM client_logs.issue_groups g ${conditions.length ? 'WHERE ' + conditions.join(' AND ') : ''} ORDER BY last_seen_at DESC,fingerprint DESC LIMIT $${values.length}`,
+      `SELECT g.*,(SELECT count(*) FROM client_logs.group_users u WHERE u.fingerprint=g.fingerprint) affected_users FROM client_logs.issue_groups g ${conditions.length ? 'WHERE ' + conditions.join(' AND ') : ''} ORDER BY ${sortColumn} ${direction},g.fingerprint ${direction} LIMIT $${values.length}`,
       values,
     );
     const start = dayOf(this.clock.now()) + 'T00:00:00+08:00';
@@ -434,16 +472,17 @@ export class ClientLogsService implements OnModuleInit, ClientLogsPort {
       sessions: string;
       affected_sessions: string;
     }>(
-      `SELECT s.version,count(*) sessions,count(*) FILTER(WHERE EXISTS(SELECT 1 FROM client_logs.events e WHERE e.owner_key=s.owner_key AND e.session_id=s.session_id)) affected_sessions FROM client_logs.sessions s WHERE seen_at>=$1::timestamptz GROUP BY s.version ORDER BY max(seen_at) DESC LIMIT 10`,
+      `SELECT s.version,count(*) sessions,count(*) FILTER(WHERE EXISTS(SELECT 1 FROM client_logs.events e WHERE e.owner_key=s.owner_key AND e.session_id=s.session_id AND e.received_at>=$1::timestamptz)) affected_sessions FROM client_logs.sessions s WHERE seen_at>=$1::timestamptz GROUP BY s.version ORDER BY max(seen_at) DESC,s.version LIMIT 10`,
       [start],
     );
+    const last = rows.rows[q.limit - 1];
+    const position =
+      last && (q.sort ? `${q.sort}|${last.total_count}` : last.last_seen_at.toISOString());
     return {
       items: rows.rows.slice(0, q.limit).map(group),
       nextCursor:
-        rows.rows.length > q.limit
-          ? Buffer.from(
-              `${rows.rows[q.limit - 1]!.last_seen_at.toISOString()}|${rows.rows[q.limit - 1]!.fingerprint}`,
-            ).toString('base64url')
+        rows.rows.length > q.limit && last
+          ? Buffer.from(`${position}|${last.fingerprint}`).toString('base64url')
           : null,
       todayIssues: Number(today.rows[0]?.n ?? 0),
       versions: versions.rows.map((v) => ({

@@ -408,6 +408,57 @@ describeDb('model-access 模块（真实 PostgreSQL）', () => {
       expect((await audits('upstream.created')).length).toBeGreaterThan(0);
     });
 
+    it('上游今日成本只计一次已入账金额，保留旧失败行并排除待核上界', async () => {
+      const { upstreamId } = await createUpstream('今日成本测试');
+      const today = '2026-10-05T00:00:00+08:00';
+      // 状态、付费方、时间、供应商总成本、平台吸收、成本是否完整、待核上界。
+      const samples = [
+        ['succeeded', 'user', today, 100, 25, true, 0], // 25 已含在 100 内。
+        ['failed', 'user', today, 90, 90, true, 0], // 解冻快照，两列记录同一笔。
+        ['failed', 'platform', today, 0, 35, false, 0], // 兼容仅有吸收额的记录。
+        ['succeeded', 'user', today, 70, 0, false, 0], // 早期记录没有已核标记，已计金额保留。
+        ['failed', 'platform', today, 12, 12, false, 500], // 部分已计，剩余上界另行展示。
+        ['failed', 'user', today, 0, 0, false, 900], // 完全未知，仅计调用。
+        ['succeeded', 'platform', today, 0, 40, true, 0], // 平台晚到结算被订正至零，历史吸收仍保留。
+        ['pending', 'user', today, 700, 0, false, 0],
+        ['succeeded', 'user', '2026-10-04T23:59:59.999+08:00', 1100, 0, true, 0],
+        ['succeeded', 'user', '2026-10-06T00:00:00+08:00', 1300, 0, true, 0],
+      ] as const;
+      try {
+        for (const [status, billingOwner, at, cost, absorbed, known, uncertain] of samples) {
+          const { record } = await recorder.start({
+            input: {
+              userId: adminId,
+              purpose: billingOwner === 'platform' ? 'admin_eval' : 'chat_reply',
+              billingOwner,
+              modelRole: 'chat',
+              idempotencyKey: newId(),
+            },
+            modelKey: 'fixture/today-cost',
+            upstreamId,
+            upstreamModelId: 'today-cost',
+            countsAsBackground: false,
+          });
+          await database.query(
+            `UPDATE model_access.usage_records
+             SET status=$2, created_at=$3, cost_micros=$4, absorbed_cost_micros=$5, cost_known=$6, uncertain_cost_micros=$7
+             WHERE id=$1`,
+            [record.id, status, at, cost, absorbed, known, uncertain],
+          );
+        }
+        const res = await http().get('/api/v1/admin/model/upstreams', adminToken).expect(200);
+        const { items } = z.object({ items: z.array(Upstream) }).parse(res.body);
+        expect(items.find((row) => row.upstreamId === upstreamId)).toMatchObject({
+          todayCalls: 7,
+          todayCostMicros: 307,
+        });
+      } finally {
+        await database.query('DELETE FROM model_access.usage_records WHERE upstream_id=$1', [
+          upstreamId,
+        ]);
+      }
+    });
+
     it('连通测试失败 422 upstream_test_failed，按原因分类，不保存', async () => {
       const before = (await upstreamsSvc.list()).length;
       const bad = canaryKey();

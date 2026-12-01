@@ -1185,6 +1185,13 @@
       "when": 1796050800000,
       "tag": "0181_muse_weibo_image_retries",
       "breakpoints": true
+    },
+    {
+      "idx": 182,
+      "version": "7",
+      "when": 1796169600000,
+      "tag": "0182_client_log_build",
+      "breakpoints": true
     }
   ]
 }

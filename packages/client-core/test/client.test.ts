@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
+import { IDBDatabase, IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import {
   emptyClientSyncState,
   type ClientPendingSend,
@@ -272,6 +272,42 @@ it('同步请求断网不能返回旧游标；networkOnly也不覆盖页面缓�
     code: 'network_error',
   });
   expect((await client.call(IdentityEndpoints.me)).profileCompleted).toBe(false);
+});
+it('可缓存响应在同一个已提交事务中写入和读回', async () => {
+  const auth = session();
+  const client = new ApiClient(store(), async () => Response.json(auth.user));
+  await client.authenticate(auth);
+  const transactions = vi.spyOn(IDBDatabase.prototype, 'transaction');
+  try {
+    expect(await client.call(IdentityEndpoints.me)).toEqual(auth.user);
+    expect(transactions.mock.calls.map(([, mode]) => mode)).toEqual(['readwrite']);
+  } finally {
+    transactions.mockRestore();
+  }
+});
+it('同一 GET 的实时和离线读取并发时，只允许普通读取回退缓存', async () => {
+  const auth = session();
+  let offline = false;
+  const fetcher = vi.fn(async () => {
+    if (offline) throw new TypeError('offline');
+    return Response.json(auth.user);
+  });
+  const client = new ApiClient(store(), fetcher);
+  await client.authenticate(auth);
+  await client.call(IdentityEndpoints.me);
+  offline = true;
+  fetcher.mockClear();
+  const results = await Promise.allSettled([
+    client.call(IdentityEndpoints.me),
+    client.call(IdentityEndpoints.me),
+    client.call(IdentityEndpoints.me, { networkOnly: true }),
+  ]);
+  expect(results).toMatchObject([
+    { status: 'fulfilled', value: auth.user },
+    { status: 'fulfilled', value: auth.user },
+    { status: 'rejected', reason: { code: 'network_error' } },
+  ]);
+  expect(fetcher).toHaveBeenCalledTimes(2);
 });
 it('停止同步驱动会取消请求，不回退缓存，也不保存迟到响应', async () => {
   const db = store();

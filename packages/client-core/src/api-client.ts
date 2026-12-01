@@ -266,7 +266,8 @@ export class ApiClient {
     if (endpoint.method !== 'GET' || options.signal) return this.request(endpoint, options);
     if (endpoint.auth !== 'none' && !this.auth)
       throw new ApiFailure('unauthenticated', '请先登录', 401);
-    const key = this.key(endpoint, this.url(endpoint, options));
+    // A caller requiring fresh server data must never join an offline-fallback request.
+    const key = `${options.networkOnly ? 'live' : 'cached'}:${this.key(endpoint, this.url(endpoint, options))}`;
     const running = this.inflight.get(key);
     if (running) return running as Promise<z.output<E['response']>>;
     const started = this.request(endpoint, options);
@@ -330,6 +331,8 @@ export class ApiClient {
       );
       if (endpoint.method === 'GET' && !options.networkOnly) {
         const local = await this.cached(endpoint, options);
+        if (endpoint.auth !== 'none' && this.auth !== auth)
+          throw new ApiFailure('session_changed', '登录状态已改变，请重新打开页面', 0);
         if (local !== undefined) return local;
       }
       throw new ApiFailure('network_error', '网络暂不可用，请稍后重试', 0);
@@ -374,8 +377,15 @@ export class ApiClient {
       return this.enqueue(async () => {
         if (this.auth !== auth)
           throw new ApiFailure('session_changed', '登录状态已改变，请重新打开页面', 0);
-        await this.store.set(localKey, data);
-        return endpoint.response.parse(await this.store.get(localKey)) as z.output<E['response']>;
+        let saved: unknown;
+        if (this.store.setAndGet) saved = await this.store.setAndGet(localKey, data);
+        else {
+          await this.store.set(localKey, data);
+          saved = await this.store.get(localKey);
+        }
+        if (this.auth !== auth)
+          throw new ApiFailure('session_changed', '登录状态已改变，请重新打开页面', 0);
+        return endpoint.response.parse(saved) as z.output<E['response']>;
       });
     }
     return data as z.output<E['response']>;
