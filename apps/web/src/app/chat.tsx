@@ -66,6 +66,20 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         : { text, fatal, closed: false },
     );
   const [rawTyping, setTyping] = useState<Record<string, number>>({});
+  useEffect(() => {
+    const expiries = Object.values(rawTyping);
+    if (!expiries.length) return;
+    const timer = window.setTimeout(
+      () => {
+        const now = Date.now();
+        setTyping((previous) =>
+          Object.fromEntries(Object.entries(previous).filter(([, expiry]) => expiry > now)),
+        );
+      },
+      Math.max(0, Math.min(...expiries) - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [rawTyping]);
   const userId = session?.user.userId;
   const sessionId = session?.session.sessionId;
   const ownerKey = userId && sessionId ? `${userId}:${sessionId}` : null;
@@ -116,7 +130,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           // 自动恢复的提示在连上后消失；需要重新打开的提示保留。
           if (value)
             setRawError((previous) =>
-              previous.fatal ? previous : { text: '', fatal: false, closed: false },
+              previous.fatal || !previous.text
+                ? previous
+                : { text: '', fatal: false, closed: false },
             );
         }
       },
@@ -124,11 +140,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         if (active) setError(value, kind === 'fatal');
       },
       typing: (id, participantId, value) => {
-        if (active)
-          setTyping((previous) => ({
-            ...previous,
-            [`${id}:${participantId}`]: value ? Date.now() + 6000 : 0,
-          }));
+        if (!active) return;
+        const key = `${id}:${participantId}`;
+        setTyping((previous) => {
+          if (value) return { ...previous, [key]: Date.now() + 6000 };
+          if (!(key in previous)) return previous;
+          const next = { ...previous };
+          delete next[key];
+          return next;
+        });
       },
     });
     driver.current = instance;
@@ -152,14 +172,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     void instance.start().catch(() => {
       if (active) setError('本机聊天数据无法读取，请重新打开微伴', true);
     });
-    const timer = window.setInterval(() => {
-      setTyping((previous) => {
-        const entries = Object.entries(previous).filter(([, expiry]) => expiry > Date.now());
-        return entries.length === Object.keys(previous).length
-          ? previous
-          : Object.fromEntries(entries);
-      });
-    }, 1000);
     return () => {
       window.clearInterval(noticeTimer);
       window.removeEventListener('weiban:native-notice-open', noticeOpened);
@@ -167,7 +179,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       instance.stop();
       window.removeEventListener('weiban:before-update', beforeUpdate);
       window.removeEventListener('weiban:update-failed', updateFailed);
-      window.clearInterval(timer);
       if (driver.current === instance) driver.current = null;
     };
     // 用户资料刷新不重启同一会话的驱动。

@@ -24,7 +24,9 @@ export function useRemote<E extends EndpointDef>(
   enabled = true,
   refreshEvent?: string,
 ) {
-  const key = JSON.stringify(options);
+  const requestKey = JSON.stringify(options);
+  const owner = api.ownerKey();
+  const key = `${owner}|${requestKey}`;
   const [state, setState] = useState<Result<z.output<E['response']>>>(() => seed());
   const [revision, setRevision] = useState(0);
   function seed(): Result<z.output<E['response']>> {
@@ -45,9 +47,8 @@ export function useRemote<E extends EndpointDef>(
     if (!enabled) return;
     let active = true;
     // 换账号后旧请求迟到返回，不能写进新账号的页面。
-    const owner = api.ownerKey();
     const live = () => active && api.ownerKey() === owner;
-    const request = JSON.parse(key) as RequestOptions<E>;
+    const request = JSON.parse(requestKey) as RequestOptions<E>;
     // 设置写入后重新读取时，不能复用写入前仍在途的 GET。
     const controller = refreshEvent ? new AbortController() : undefined;
     if (controller) request.signal = controller.signal;
@@ -82,7 +83,7 @@ export function useRemote<E extends EndpointDef>(
       active = false;
       controller?.abort();
     };
-  }, [endpoint, key, revision, enabled, refreshEvent]);
+  }, [endpoint, key, requestKey, owner, revision, enabled, refreshEvent]);
   const current = state.key === key ? state : seed();
   return {
     data: current.data,

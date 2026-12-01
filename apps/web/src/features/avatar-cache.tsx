@@ -21,7 +21,7 @@
  * - 第一次出现的图（eager + 可缓存）用一次 fetch 换 blob，避免「<img> 一次 + 缓存再一次」。
  * - 原图缺少 mimeType 时先取元信息，不把旧版 MP4 当图片画。
  */
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { MediaEndpoints, type MediaObject } from '@weiban/contracts';
 import { api } from '../data/client.js';
 import { useRemote } from '../data/use-remote.js';
@@ -521,9 +521,19 @@ export function CachedImage({
    * 只在探测还有效（url / mediaKey 没变）时才会调用，此时最新的回调与副作用开始时那个闭包的取值相同，行为不变。
    */
   const linkBroken = useRef(onLinkBroken);
+  const retried = useRef(false);
   useLayoutEffect(() => {
     linkBroken.current = onLinkBroken;
   });
+  useLayoutEffect(() => {
+    retried.current = false;
+  }, [identity]);
+  // 每次签名都会生成新的 URL。连续失败只补取一次，真正画成功后才开始下一轮。
+  const recoverLink = useCallback(() => {
+    if (api.ownerKey() !== owner || retried.current || !linkBroken.current) return;
+    retried.current = true;
+    linkBroken.current();
+  }, [owner]);
   // 首帧之后才到的新链接：先探测，确认能显示再换，避免把正在显示的图清空。
   useEffect(() => {
     if (!url) return;
@@ -558,21 +568,22 @@ export function CachedImage({
     let live = true;
     const probe = new Image();
     probe.onload = () => {
+      if (!live || api.ownerKey() !== owner) return;
       markPainted(mediaKey, url);
       if (cache) cacheBytes(mediaKey, url);
-      if (live) setState({ src: url, loaded: true, failed: false });
+      setState({ src: url, loaded: true, failed: false });
     };
     probe.onerror = () => {
       if (!live) return;
       // 新链接不能显示：保留还在显示的那张（如果有），同时让上层回源正式链接。
       setState((previous) => (previous.src ? previous : { ...previous, failed: true }));
-      linkBroken.current?.();
+      recoverLink();
     };
     probe.src = url;
     return () => {
       live = false;
     };
-  }, [url, state.src, mediaKey, cache, eager, owner]);
+  }, [url, state.src, mediaKey, cache, eager, owner, recoverLink]);
   if (state.failed) return <>{fallback}</>;
   if (!state.src) return null;
   const classes = [className, fade && state.loaded ? 'loaded' : ''].filter(Boolean).join(' ');
@@ -588,6 +599,8 @@ export function CachedImage({
       loading={eager || state.loaded ? 'eager' : 'lazy'}
       decoding="async"
       onLoad={() => {
+        if (api.ownerKey() !== owner) return;
+        retried.current = false;
         if (url) {
           markPainted(mediaKey, url);
           // blob 已经在内存里时 cacheBytes 会直接返回；懒加载的图在这里补一次字节缓存。
@@ -596,6 +609,7 @@ export function CachedImage({
         setState((previous) => (previous.loaded ? previous : { ...previous, loaded: true }));
       }}
       onError={() => {
+        if (api.ownerKey() !== owner) return;
         if (state.src?.startsWith('blob:')) {
           // 内存里的地址被回收了：清掉缓存，退回网络链接再试一次。
           forgetBytes(mediaKey);
@@ -609,7 +623,7 @@ export function CachedImage({
         forgetPicture(mediaKey);
         setState((previous) => ({ ...previous, failed: true }));
         onBroken?.();
-        onLinkBroken?.();
+        recoverLink();
       }}
     />
   );
@@ -618,7 +632,7 @@ export function CachedImage({
 /**
  * 头像 / 聊天图片共用的「按 mediaId 记住链接 + 字节」图片组件（头像入口）。
  * 链接与“图片加载失败 → 回源正式 getMedia”都在这里闭环：冷启动先画的旧资料 hint
- * 失效时，不需要用户刷新就能自己恢复；每个失败 URL 只补一次，避免无意义重试。
+ * 失效时，不需要用户刷新就能自己恢复；连续失败保留占位图。
  */
 export function CachedPicture({
   mediaId,
@@ -639,24 +653,15 @@ export function CachedPicture({
   fallback?: ReactNode;
 }) {
   const { link, reload } = useMediaLink(mediaId, hintUrl);
-  const url = link?.url;
-  // 同一个 URL 只回源一次；服务器给了新签名（URL 变化）后允许再试一次。
-  const retried = useRef<{ mediaId: string; url: string | null } | null>(null);
-  const recover = () => {
-    if (!url) return;
-    if (retried.current?.mediaId === mediaId && retried.current.url === url) return;
-    retried.current = { mediaId, url };
-    reload();
-  };
   return (
     <CachedImage
       mediaKey={`a:${mediaId}`}
-      url={url}
+      url={link?.url}
       className={className}
       width={width}
       height={height}
       fallback={fallback}
-      onLinkBroken={recover}
+      onLinkBroken={reload}
     />
   );
 }

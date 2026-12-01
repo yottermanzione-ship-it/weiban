@@ -51,6 +51,8 @@ export class ChatDriver {
   private reconnectAttempt = 0;
   private reconnectTimer: number | undefined;
   private timer: number | undefined;
+  private sendTimer: number | undefined;
+  private sendAt: number | undefined;
   private lastPing = 0;
   private lastPong = 0;
   private openedAt = 0;
@@ -101,6 +103,7 @@ export class ChatDriver {
       execute: (effect, signal) => syncHttp(this.api, effect, signal),
       changed: (state) => {
         this.view = state;
+        this.scheduleSend();
         for (const id of this.announced.keys())
           if (!state.outbox.some((p) => p.conversationId === id)) this.announced.delete(id);
         for (const [id, pulse] of this.editPulses)
@@ -135,7 +138,7 @@ export class ChatDriver {
     this.observer.state(this.view);
     this.connect();
     void this.poll();
-    this.timer = window.setInterval(() => this.tick(), 250);
+    this.timer = window.setInterval(() => this.tick(), 1000);
     window.addEventListener('online', this.online);
     window.addEventListener('offline', this.offline);
     window.addEventListener('pageshow', this.online);
@@ -151,6 +154,7 @@ export class ChatDriver {
     this.polling?.abort();
     this.polling = null;
     window.clearTimeout(this.reconnectTimer);
+    this.scheduleSend();
     window.clearInterval(this.timer);
     this.releaseSocket();
     window.removeEventListener('online', this.online);
@@ -164,6 +168,7 @@ export class ChatDriver {
     this.polling?.abort();
     this.polling = null;
     window.clearTimeout(this.reconnectTimer);
+    this.scheduleSend();
     const socket = this.socket;
     if (socket && socket.readyState !== WebSocket.CLOSED) {
       await new Promise<void>((resolve) => {
@@ -598,6 +603,7 @@ export class ChatDriver {
     if (!this.stopped && !this.paused && this.lifetime === lifetime && this.api.owns(this.owner)) {
       this.upToDate = this.runner.active;
       this.canSync = true;
+      this.scheduleSend();
       this.observer.connection(true);
     }
   }
@@ -673,17 +679,36 @@ export class ChatDriver {
       if (this.polling === polling) this.polling = null;
     }
   }
+  /** 只在可发送的队首到期时唤醒。每次状态提交（包括编辑、回执和重试）都重新核对期限。 */
+  private scheduleSend(): void {
+    const runner = this.runner;
+    const due =
+      runner?.active && this.canSync && navigator.onLine && !this.stopped && !this.paused
+        ? runner.nextSendAt
+        : undefined;
+    if (due === this.sendAt) return;
+    window.clearTimeout(this.sendTimer);
+    this.sendAt = due;
+    if (due === undefined || !runner) return;
+    this.sendTimer = window.setTimeout(
+      () => {
+        this.sendAt = undefined;
+        if (
+          this.stopped ||
+          this.paused ||
+          !this.canSync ||
+          !navigator.onLine ||
+          !this.api.owns(this.owner)
+        )
+          return;
+        void runner.dispatch({ type: 'tick', now: Date.now() }).catch(() => {});
+      },
+      Math.min(2_147_483_647, Math.max(0, due - Date.now())),
+    );
+  }
   private tick(): void {
     if (this.stopped || this.paused) return;
     const now = Date.now();
-    // U8：读缓存的 view，不读 runner.state（那是一次整份深拷贝，每秒 4 次）。
-    if (
-      this.runner &&
-      this.canSync &&
-      navigator.onLine &&
-      this.view?.outbox.some((item) => item.state === 'pending' && item.retryAt <= now)
-    )
-      void this.runner.dispatch({ type: 'tick', now }).catch(() => {});
     if (now - this.lastPoll >= 5000) void this.poll();
     if (this.staleSocket(now)) {
       this.releaseSocket();

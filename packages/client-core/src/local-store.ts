@@ -3,6 +3,7 @@ import { AuthResponse, type ClientPendingSend, type ClientSyncState } from '@wei
 export interface LocalStore {
   get(key: string): Promise<unknown>;
   set(key: string, value: unknown): Promise<void>;
+  setAndGet?(key: string, value: unknown): Promise<unknown>;
   clear(): Promise<void>;
 }
 export interface StoreOwner {
@@ -101,6 +102,13 @@ export class IndexedLocalStore implements LocalStore {
   }
   async set(key: string, value: unknown): Promise<void> {
     await this.run('readwrite', (store) => store.put(value, key));
+  }
+  /** Requests run in order; run() returns the stored value only after the transaction commits. */
+  setAndGet(key: string, value: unknown): Promise<unknown> {
+    return this.run('readwrite', (store) => {
+      store.put(value, key);
+      return store.get(key);
+    });
   }
   /** 登录前确认本机能提交写事务；不改会话、缓存或待发队列。 */
   async ensureWritable(): Promise<void> {
