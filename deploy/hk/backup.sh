@@ -7,7 +7,7 @@
 #
 # 执行顺序（2026-11-03 数据盘写满、停站约 10 分钟后改成这样）：
 #   1. 先查空间：上一份完整备份的大小加 20% 余量，再留 1G 底线。备份盘不够就直接失败退出，这时还没停应用。
-#   2. 停应用 → 导出数据库和媒体 → 马上恢复应用 → 写校验和与清单 → 按份数和合计上限清理旧备份。
+#   2. 停应用导出数据库、固定媒体文件集，恢复应用后从固定文件集加密归档。
 #   3. 中途任何一步失败或收到停止信号：先删掉本次半成品腾出空间，再把应用拉起来，并在后台「运行提醒」登记。
 # 默认写到系统盘 /var/backups/weiban，和数据盘（docker、数据库、媒体）分开。
 # 说明见 docs/ops/hk-server.md「六、磁盘、备份与清理」。
@@ -25,6 +25,8 @@ MARGIN_PERCENT=${BACKUP_SPACE_MARGIN_PERCENT:-20}
 RESERVE_BYTES=${BACKUP_RESERVE_BYTES:-1073741824}
 HEALTH_TIMEOUT=${APP_HEALTH_TIMEOUT_SECONDS:-120}
 LOCK_FILE=${BACKUP_LOCK_FILE:-/run/lock/weiban-backup.lock}
+snapshot_root="$WEIBAN_STATE_DIR/backup-media-snapshots"
+snapshot=''
 alerted=0
 
 # 备份没做成：登记提醒后退出。在停应用之前调用时，应用一直在运行。
@@ -55,6 +57,10 @@ mkdir -p -- "$BACKUP_ROOT" || fail "无法创建备份目录 $BACKUP_ROOT"
 if command -v flock >/dev/null; then
   exec 9>"$LOCK_FILE" || fail "无法打开锁文件 $LOCK_FILE"
   flock -n 9 || fail '已有另一个备份正在进行'
+  # Only this lock holder uses this private directory. Recover links left by a machine reboot.
+  if [[ -d $snapshot_root ]]; then
+    find "$snapshot_root" -mindepth 1 -maxdepth 1 -type d -name 'snapshot.????????' -exec rm -rf -- '{}' +
+  fi
 fi
 
 # ---------- 1. 空间预检（应用还在运行） ----------
@@ -92,6 +98,7 @@ done <<<"$running"
 bundle=$(mktemp -d "$BACKUP_ROOT/weiban-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX") || fail '无法创建本次备份目录'
 finished=0
 resumed=0
+app_ok=1
 
 # 只恢复本次暂停的原容器，不重新解析配置、重建依赖或回退已生效的域名环境。
 # 直接 docker start 原容器，不经 compose start（它会连带重跑 migrate 依赖；发布后若残留旧 migrate 容器
@@ -118,10 +125,11 @@ on_exit() {
   local rc=$?
   trap '' TERM INT HUP
   set +e
+  if [[ -n $snapshot ]]; then rm -rf -- "$snapshot"; fi
   if ((!finished)); then
     rm -rf -- "$bundle" && echo "已删除未完成的备份：$bundle" >&2
   fi
-  if ((!resumed)); then
+  if ((!resumed || (!app_ok && !alerted))); then
     resumed=1
     if ! resume_app; then
       ops_alert backup_app_down:hk critical '备份失败后应用没能恢复健康，网站可能已停止，请立即处理' backup_failed
@@ -143,14 +151,32 @@ echo "停止应用，开始导出到 $bundle"
 "${weiban_compose[@]}" exec -T postgres pg_dump -U weiban -d weiban --format=custom |
   age -R "$RECIPIENT_FILE" >"$bundle/database.dump.age.partial"
 mv -- "$bundle/database.dump.age.partial" "$bundle/database.dump.age"
-"${weiban_compose[@]}" run --rm --no-deps -T --entrypoint tar app -C /app/.data/media -cf - . |
-  age -R "$RECIPIENT_FILE" >"$bundle/media.tar.age.partial"
-mv -- "$bundle/media.tar.age.partial" "$bundle/media.tar.age"
 
-# 数据已经导出完，先恢复应用，校验和与清理放在后面，缩短停站时间。
+# DiskStorage publishes by atomic rename and deletes by unlink. While writes are stopped,
+# hard links pin those exact encrypted objects even when the app later replaces or deletes them.
+# If the mount cannot be identified or hard-linked, keep the consistent offline export.
+snapshot_media() {
+  ((${#was_running[@]} == 1)) && command -v flock >/dev/null || return 1
+  local media
+  media=$(docker inspect --format '{{range .Mounts}}{{if and (eq .Type "volume") (eq .Destination "/app/.data/media")}}{{.Source}}{{end}}{{end}}' "${was_running[0]}") || return 1
+  [[ $media == /* && -d $media && $snapshot_root/ != "$media/"* ]] || return 1
+  mkdir -p -m 700 -- "$snapshot_root" || return 1
+  snapshot=$(mktemp -d "$snapshot_root/snapshot.XXXXXXXX") || return 1
+  cp -al -- "$media/." "$snapshot/media"
+}
+if snapshot_media; then
+  echo '媒体快照已固定，提前恢复应用'
+  resume_app || app_ok=0
+  resumed=1
+  tar -C "$snapshot/media" -cf - . | age -R "$RECIPIENT_FILE" >"$bundle/media.tar.age.partial"
+else
+  echo '使用停站媒体导出'
+  "${weiban_compose[@]}" run --rm --no-deps -T --entrypoint tar app -C /app/.data/media -cf - . |
+    age -R "$RECIPIENT_FILE" >"$bundle/media.tar.age.partial"
+fi
+mv -- "$bundle/media.tar.age.partial" "$bundle/media.tar.age"
+if ((!resumed)); then resume_app || app_ok=0; fi
 resumed=1
-app_ok=1
-resume_app || app_ok=0
 (cd -- "$bundle" && sha256sum database.dump.age media.tar.age >SHA256SUMS)
 printf '%s\n' 'weiban-backup-v1' "created_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)" 'storage=disk' 'kek_backup=separate-required' >"$bundle/manifest.txt"
 finished=1
