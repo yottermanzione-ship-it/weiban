@@ -160,7 +160,7 @@ snapshot_media() {
   local media
   media=$(docker inspect --format '{{range .Mounts}}{{if and (eq .Type "volume") (eq .Destination "/app/.data/media")}}{{.Source}}{{end}}{{end}}' "${was_running[0]}") || return 1
   [[ $media == /* && -d $media && $snapshot_root/ != "$media/"* ]] || return 1
-  mkdir -p -m 700 -- "$snapshot_root" || return 1
+  install -d -m 700 -- "$snapshot_root" || return 1
   snapshot=$(mktemp -d "$snapshot_root/snapshot.XXXXXXXX") || return 1
   cp -al -- "$media/." "$snapshot/media"
 }
