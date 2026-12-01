@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import dayjs from 'dayjs';
 import { Link, useSearchParams } from 'react-router-dom';
 import { FacetFilter, FilterChips } from '../ui/grid-controls.js';
 import {
@@ -14,7 +15,10 @@ import {
 } from 'antd';
 import {
   ClientLogAdminEndpoints as E,
+  ClientLogKind,
   ClientLogListQuery,
+  ClientLogVersion,
+  clientLogDiagnosticLabel,
   type ClientLogIssue,
   type ClientRuntimeEvent,
 } from '@weiban/contracts';
@@ -55,7 +59,11 @@ export function RuntimeLogEvents({ events }: { events: ClientRuntimeEvent[] }) {
           dataIndex: 'occurredAt',
           render: (value: string) => formatDateTime(value),
         },
-        { title: '问题', render: (_, e: ClientRuntimeEvent) => `${kinds[e.kind]} · ${e.code}` },
+        {
+          title: '问题',
+          render: (_, e: ClientRuntimeEvent) =>
+            `${clientLogDiagnosticLabel(e) ?? kinds[e.kind]} · ${e.code}`,
+        },
         { title: '页面 / 接口', render: (_, e: ClientRuntimeEvent) => e.api?.route ?? e.page },
         {
           title: '版本 / 次数',
@@ -75,6 +83,13 @@ export function RuntimeLogEvents({ events }: { events: ClientRuntimeEvent[] }) {
               </span>
             )}
             {e.api?.requestId && <Typography.Text copyable>{e.api.requestId}</Typography.Text>}
+            {e.call && (
+              <span>
+                停止说话到首段声音 {e.call.stopToAudioMs} ms · 最长上行间隔 {e.call.uploadGapMs} ms
+              </span>
+            )}
+            {e.reconnects !== undefined && <span>重连 {e.reconnects} 次</span>}
+            {e.offlineSeconds !== undefined && <span>断开 {e.offlineSeconds} 秒</span>}
             <pre>
               {e.frames.map((f) => `${f.file}:${f.line}:${f.column}`).join('\n') ||
                 '没有可用代码坐标'}
@@ -119,8 +134,17 @@ export function ClientLogsPage() {
     limit: 30,
     status: params.get('status') === 'open' ? 'open' : undefined,
   });
-  const [categories, setCategories] = useState<string[]>([]);
-  const [page, setPage] = useState<List>();
+  const categories = filters.kinds?.split(',') ?? (filters.kind ? [filters.kind] : []);
+  function setCategories(values: string[]) {
+    setFilters((current) => ({
+      ...current,
+      kind: values.length === 1 ? ClientLogKind.parse(values[0]) : undefined,
+      kinds: values.length > 1 ? values.join(',') : undefined,
+    }));
+  }
+  const [versionSearch, setVersionSearch] = useState('');
+  const [page, setPage] = useState<List & { revision: number }>();
+  const [refreshIndex, setRefreshIndex] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [selected, setSelected] = useState<string>();
@@ -134,7 +158,17 @@ export function ClientLogsPage() {
       if (revision.current === generation)
         setPage((previous) => ({
           ...result,
-          items: cursor ? [...(previous?.items ?? []), ...result.items] : result.items,
+          revision: generation,
+          items: cursor
+            ? [
+                ...new Map(
+                  [...(previous?.items ?? []), ...result.items].map((item) => [
+                    item.fingerprint,
+                    item,
+                  ]),
+                ).values(),
+              ]
+            : result.items,
         }));
     } catch (e) {
       if (revision.current === generation) setError(errorText(e));
@@ -149,7 +183,7 @@ export function ClientLogsPage() {
     return () => {
       requestRevision.current++;
     };
-  }, [filters]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [filters, refreshIndex]); // eslint-disable-line react-hooks/exhaustive-deps
   const columns: ProColumns<ClientLogIssue>[] = [
     {
       title: '问题',
@@ -162,7 +196,11 @@ export function ClientLogsPage() {
     { title: '端', dataIndex: 'appKind', width: 90 },
     {
       title: '次数 / 近30天登录人数',
-      sorter: (a, b) => a.totalCount - b.totalCount,
+      key: 'totalCount',
+      sorter: true,
+      sortDirections: ['descend', 'ascend'],
+      sortOrder:
+        filters.sort === 'count_desc' ? 'descend' : filters.sort === 'count_asc' ? 'ascend' : null,
       align: 'right',
       render: (_, r) => (
         <code>
@@ -185,9 +223,19 @@ export function ClientLogsPage() {
     },
     { title: '状态', render: (_, r) => states[r.status], width: 90 },
   ];
-  const rows = (page?.items ?? []).filter(
-    (item) => !categories.length || categories.includes(item.kind),
+  const rows = page?.items ?? [];
+  const hasFilters = Boolean(
+    categories.length ||
+    filters.status ||
+    filters.appKind ||
+    filters.version ||
+    filters.since ||
+    filters.until,
   );
+  const versionOptions = new Set((page?.versions ?? []).map((v) => v.version));
+  if (filters.version) versionOptions.add(filters.version);
+  if (ClientLogVersion.safeParse(versionSearch.trim()).success)
+    versionOptions.add(versionSearch.trim());
   return (
     <Page title="客户端异常" desc="仅技术信息；明细 30 天、问题 180 天；同类问题按指纹合并。">
       <Space wrap>
@@ -203,12 +251,21 @@ export function ClientLogsPage() {
           aria-label="版本"
           placeholder="全部版本"
           allowClear
+          showSearch
+          onSearch={setVersionSearch}
           value={filters?.version}
-          options={(page?.versions ?? []).map((v) => ({ value: v.version, label: v.version }))}
-          onChange={(version) => setFilters((f) => ({ ...f, version }))}
+          options={[...versionOptions].map((version) => ({ value: version, label: version }))}
+          onChange={(version) => {
+            setVersionSearch('');
+            setFilters((f) => ({ ...f, version }));
+          }}
         />
         <DatePicker.RangePicker
-          aria-label="出现时间"
+          aria-label="最近出现时间"
+          placeholder={['最近出现起始时间', '最近出现结束时间']}
+          value={
+            filters.since && filters.until ? [dayjs(filters.since), dayjs(filters.until)] : null
+          }
           showTime
           onChange={(range) =>
             setFilters((f) => ({
@@ -246,6 +303,14 @@ export function ClientLogsPage() {
         loading={loading}
         error={error}
         onRefresh={() => void load()}
+        onSort={(key, order) => {
+          if (key === 'totalCount' || !order)
+            setFilters((current) => ({
+              ...current,
+              sort:
+                order === 'descend' ? 'count_desc' : order === 'ascend' ? 'count_asc' : undefined,
+            }));
+        }}
         onRowClick={(row) => setSelected(row.fingerprint)}
         views={
           <Segmented<string>
@@ -265,19 +330,18 @@ export function ClientLogsPage() {
         }
         filters={
           <FacetFilter
-            label="异常分类（已加载）"
+            label="异常分类"
             value={categories}
             onChange={setCategories}
             options={Object.entries(kinds).map(([value, label]) => ({
               value,
               label,
-              count: page?.items.filter((item) => item.kind === value).length,
             }))}
           />
         }
         chips={
           <FilterChips
-            count={rows.length}
+            count={page?.nextCursor ? undefined : rows.length}
             chips={categories.map((value) => ({
               key: value,
               label: kinds[value],
@@ -296,15 +360,12 @@ export function ClientLogsPage() {
             { title: '状态', value: (row) => states[row.status] },
           ],
         }}
-        emptyTitle={categories.length || filters.status ? '没有匹配的异常' : '暂无客户端异常'}
-        emptyHint={
-          categories.length || filters.status ? undefined : '收到新的客户端技术上报后会自动归类。'
-        }
+        emptyTitle={hasFilters ? '没有匹配的异常' : '暂无客户端异常'}
+        emptyHint={hasFilters ? undefined : '收到新的客户端技术上报后会自动归类。'}
         emptyAction={
-          (categories.length > 0 || !!filters.status) && (
+          hasFilters && (
             <Button
               onClick={() => {
-                setCategories([]);
                 setFilters({ limit: 30 });
               }}
             >
@@ -323,7 +384,22 @@ export function ClientLogsPage() {
           key={selected}
           fingerprint={selected}
           onClose={() => setSelected(undefined)}
-          onChanged={() => void load()}
+          onChanged={(updated) => {
+            if (!page || page.revision !== revision.current) {
+              setRefreshIndex((value) => value + 1);
+              return;
+            }
+            setPage((current) =>
+              current?.revision === page.revision
+                ? {
+                    ...current,
+                    items: current.items
+                      .map((item) => (item.fingerprint === updated.fingerprint ? updated : item))
+                      .filter((item) => !filters.status || item.status === filters.status),
+                  }
+                : current,
+            );
+          }}
         />
       )}
     </Page>
@@ -336,15 +412,17 @@ export function IssueDrawer({
 }: {
   fingerprint: string;
   onClose: () => void;
-  onChanged: () => void;
+  onChanged: (issue: ClientLogIssue) => void;
 }) {
   const remote = useRemote(E.get, { params: { fingerprint }, networkOnly: true });
+  const [saved, setSaved] = useState<ClientLogIssue>();
   const [status, setStatus] = useState<ClientLogIssue['status']>('open');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
     if (remote.data) {
+      setSaved(remote.data.issue);
       setStatus(remote.data.issue.status);
       setNote(remote.data.issue.note);
     }
@@ -353,16 +431,19 @@ export function IssueDrawer({
     setBusy(true);
     setError('');
     try {
-      await api.call(E.update, { params: { fingerprint }, body: { status, note } });
-      remote.refresh();
+      const updated = await api.call(E.update, { params: { fingerprint }, body: { status, note } });
+      setSaved(updated);
+      setStatus(updated.status);
+      setNote(updated.note);
       window.dispatchEvent(new Event('weiban-admin:client-issues-changed'));
-      onChanged();
+      onChanged(updated);
     } catch (e) {
       setError(errorText(e));
     } finally {
       setBusy(false);
     }
   }
+  const savedIssue = saved?.fingerprint === fingerprint ? saved : remote.data?.issue;
   return (
     <RecordDrawer
       open
@@ -384,9 +465,7 @@ export function IssueDrawer({
             <Button
               type="primary"
               loading={busy}
-              disabled={
-                status === remote.data.issue.status && note.trim() === remote.data.issue.note
-              }
+              disabled={status === savedIssue?.status && note.trim() === savedIssue.note}
               onClick={() => void save()}
             >
               保存

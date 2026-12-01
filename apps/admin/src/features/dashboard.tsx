@@ -589,9 +589,7 @@ function OperationsFeed() {
     { query: { status: 'completed', limit: 5 } },
     tab === 'requests',
   );
-  const issues = [...(todos.clientIssues ?? [])]
-    .sort((a, b) => b.totalCount - a.totalCount)
-    .slice(0, 5);
+  const issues = (todos.clientIssues ?? []).slice(0, 5);
   const rows =
     tab === 'issues'
       ? issues.map((item) => ({

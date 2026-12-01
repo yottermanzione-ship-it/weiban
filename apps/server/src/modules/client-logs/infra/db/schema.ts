@@ -28,6 +28,7 @@ export const issueGroups = schema.table(
     totalCount: bigint('total_count', { mode: 'number' }).notNull().default(0),
     firstVersion: text('first_version').notNull(),
     lastVersion: text('last_version').notNull(),
+    lastNumericBuild: bigint('last_numeric_build', { mode: 'number' }),
     status: text('status').notNull().default('open'),
     note: text('note').notNull().default(''),
     alerted: boolean('alerted').notNull().default(false),
