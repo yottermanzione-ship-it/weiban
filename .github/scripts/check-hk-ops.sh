@@ -75,6 +75,9 @@ fi
 case "$1 ${2:-}" in
   "start "*)
     event start-app
+    if [[ -n ${STUB_START_FAIL_ONCE:-} && -f $STUB_START_FAIL_ONCE ]]; then
+      rm -- "$STUB_START_FAIL_ONCE"; exit 1
+    fi
     if [[ -n ${STUB_MEDIA_ROOT:-} ]]; then
       rm -- "$STUB_MEDIA_ROOT/removed.sealed"
       printf 'new object' >"$STUB_MEDIA_ROOT/next.pending"
@@ -280,6 +283,15 @@ check '失败退出' test "$rc" -ne 0
 check '尝试过启动应用' logged 'EVENT start-app'
 check '登记了严重提醒' logged 'severity=critical'
 check '备份本身仍完整保留' equals "$(complete_count)" 2
+
+echo 'backup.sh：首次启动短暂失败，归档结束后再次恢复'
+export STUB_START_FAIL_ONCE="$work/first-start-failure"
+touch "$STUB_START_FAIL_ONCE"
+run_backup
+unset STUB_START_FAIL_ONCE
+check '再次启动成功后正常退出' equals "$rc" 0
+check '尝试过两次启动' equals "$(count_logged 'EVENT start-app')" 2
+check '恢复后没有误报停站' not_logged 'severity=critical'
 
 echo 'backup.sh：导出时收到停止信号（systemd 超时或手动 stop）'
 : >"$STUB_LOG"

@@ -213,7 +213,9 @@ if ((total > MAX_TOTAL_BYTES)); then
   ops_alert backup_over_cap:hk critical "备份已完成，但这一份就有 $(human_bytes "$total")，超过合计上限 $(human_bytes "$MAX_TOTAL_BYTES")；已保留这一份、删除其余旧备份。请检查媒体增长，或在 weiban-backup.service 调高 BACKUP_MAX_TOTAL" backup_failed
 fi
 
-if ((!app_ok)); then
+# Startup may have recovered during media encryption. Retry the original container and
+# read its current health before reporting an outage or blocking a release.
+if ((!app_ok)) && ! resume_app; then
   ops_alert backup_app_down:hk critical '备份已完成，但应用没能恢复健康，网站可能已停止，请立即处理' backup_failed
   alerted=1
   exit 1
