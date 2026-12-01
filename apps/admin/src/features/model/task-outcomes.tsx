@@ -392,6 +392,9 @@ function TaskDrawer({ task, close }: { task: AdminModelTask; close: () => void }
       {task.reason && (
         <p>{RECEIPT_REASONS[task.reason] ?? ERROR_LABELS[task.reason] ?? task.reason}</p>
       )}
+      {task.state === 'needs_review' && task.reason?.startsWith('group_memory_') && (
+        <p>群记忆进度已保留。更换该账号的文字聊天模型后，系统会从这里重新整理。</p>
+      )}
       <p>
         用户原扣 {points(task.chargedMicros)} 积分 · 已退 {points(task.refundedMicros)} 积分
       </p>

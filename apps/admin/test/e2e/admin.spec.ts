@@ -558,6 +558,72 @@ test('账号改名后旧名称搜索、模型线路和已有提醒使用正确�
   }
 });
 
+test('任务抽屉显示群记忆的具体诊断，只有暂停的批次提示换模型恢复', async ({ page }) => {
+  const timestamp = '2026-10-05T13:00:00Z';
+  const cases = [
+    ['group_memory_json', '完整的 JSON'],
+    ['group_memory_shape', '字段、类型或条数'],
+    ['group_memory_action', '无法识别的记忆操作'],
+    ['group_memory_target', '本批成员范围'],
+    ['group_memory_source', '本批用户消息引用'],
+    ['group_memory_memory_id', '无法更新的记忆'],
+    ['group_memory_restricted', '健康隐私检查'],
+    ['group_memory_truncated', '模型输出被截断'],
+    ['group_memory_fields', '旧回执未记录具体原因'],
+    ['group_memory_needs_review', '已缩到单条'],
+  ] as const;
+  await page.clock.setSystemTime(new Date(timestamp));
+  await login(page);
+  await page.route('**/admin/model/usage/tasks', (route) =>
+    route.fulfill({
+      json: {
+        nextCursor: null,
+        items: cases.map(([reason], i) => ({
+          taskKey: `11111111-1111-4111-8111-${String(i).padStart(12, '0')}`,
+          userId: '22222222-2222-4222-8222-222222222222',
+          userLabel: null,
+          conversationKind: 'group',
+          promptTemplateVersion: 'group-memory-fixture',
+          startedAt: timestamp,
+          updatedAt: timestamp,
+          purpose: 'memory',
+          state: i % 2 ? 'needs_review' : 'retry_pending',
+          reason,
+          retryAt: i % 2 ? null : '2026-10-05T14:00:00Z',
+          attemptCount: 1,
+          failedAttempts: 0,
+          modelCount: 1,
+          firstModel: `fixture/group-${i}`,
+          lastModel: `fixture/group-${i}`,
+          rescued: false,
+          chargedMicros: 0,
+          refundedMicros: 0,
+          reportedCostMicros: 0,
+          estimatedCostMicros: 0,
+          pendingCosts: 0,
+        })),
+      },
+    }),
+  );
+  await page.route('**/admin/model/usage/tasks/attempts', (route) =>
+    route.fulfill({ json: { items: [], nextCursor: null } }),
+  );
+  await page.goto('/usage?view=tasks');
+  const drawer = page.getByRole('dialog');
+  for (const [i, [, label]] of cases.entries()) {
+    const row = page.getByRole('row').filter({ hasText: `fixture/group-${i}` });
+    await row.getByRole('button', { name: '详情' }).click();
+    await expect(drawer).toContainText(label);
+    if (i % 2) await expect(drawer).toContainText('群记忆进度已保留');
+    else {
+      await expect(drawer).toContainText('下次重试');
+      await expect(drawer).not.toContainText('群记忆进度已保留');
+    }
+    await page.keyboard.press('Escape');
+    await expect(drawer).toBeHidden();
+  }
+});
+
 test('任务抽屉区分被拦截的报价与已取消的未派发语音段', async ({ page }) => {
   await page.clock.setSystemTime(new Date('2026-10-05T13:00:00Z'));
   await login(page);

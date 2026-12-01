@@ -14,6 +14,7 @@ import type {
   ModelGatewayPort,
 } from '@weiban/contracts';
 import {
+  AppError,
   CLOCK,
   AUDIT_LOG,
   DATABASE,
@@ -39,7 +40,15 @@ import { SharedEpisodesService } from './shared-episodes.js';
 import { ImageCaptionStore, NO_CAPTIONS } from './image-captions.js';
 import { readableMessageText } from './content-text.js';
 import { captionForMemory } from '../domain/image-caption.js';
-import { ExtractedMemory, healthPrivate } from '../domain/memory.js';
+import { healthPrivate } from '../domain/memory.js';
+import {
+  GROUP_MEMORY_OUTPUT_INSTRUCTION,
+  GroupMemoryRejected,
+  groupMemorySubmission,
+  parseGroupMemoryText,
+  parseGroupMemoryValue,
+  type GroupMemoryResult,
+} from '../domain/group-memory-result.js';
 import {
   CallMemoryResult as Result,
   CallMemoryRejected,
@@ -48,13 +57,16 @@ import {
   callMemoryOutputInstruction,
 } from '../domain/call-memory-result.js';
 
-const GroupResult = z.object({
-  characters: z
-    .array(z.object({ characterId: z.uuid(), operations: ExtractedMemory.shape.operations }))
-    .max(20),
-  episode: z.string().max(120),
+const SavedGroupReceipt = z.object({
+  characters: z.array(z.unknown()),
+  episode: z.string(),
+  usageRecordId: z.uuid().optional(),
 });
-const SavedGroupResult = GroupResult.extend({ usageRecordId: z.uuid().optional() });
+class InvalidGroupCache extends Error {
+  constructor(readonly part: 'input' | 'result') {
+    super(`group_memory_cached_${part}_invalid`);
+  }
+}
 const Target = z.object({
   id: z.uuid(),
   conversationId: z.uuid(),
@@ -74,6 +86,7 @@ const invalidGroupOutputs = new Set([
   'truncated_repeat',
 ]);
 const Prepared = z.object({
+  shortRefs: z.boolean().optional(),
   rowLimit: sourceRowCount.optional(),
   sourceRows: sourceRowCount.optional(),
   toSeq: z.number().int(),
@@ -244,10 +257,15 @@ export class ConversationMemoryService implements OnModuleInit {
     ciphertext: Buffer,
     schema: z.ZodType<T>,
     tx?: DbTx,
+    groupCache?: 'input' | 'result',
   ): Promise<T> {
     const bytes = await this.store.crypto.open(userId, aad, ciphertext, tx);
     try {
       return schema.parse(JSON.parse(bytes.toString('utf8')));
+    } catch (error) {
+      if (groupCache && (error instanceof SyntaxError || error instanceof z.ZodError))
+        throw new InvalidGroupCache(groupCache);
+      throw error;
     } finally {
       bytes.fill(0);
     }
@@ -343,7 +361,11 @@ export class ConversationMemoryService implements OnModuleInit {
     clear = false,
     reason?: string,
     nextLimit = MAX_GROUP_ROWS,
-    reviewModelKey?: string | null,
+    options: {
+      reviewModelKey?: string | null;
+      reviewReason?: string | undefined;
+      discardResult?: boolean;
+    } = {},
   ) {
     const held = reason === 'interrupted' || reason === GROUP_REVIEW;
     const at = held
@@ -364,13 +386,13 @@ export class ConversationMemoryService implements OnModuleInit {
         nextInput = await this.store.crypto.seal(
           state.user_id,
           `ai:group-memory-input:${state.id}`,
-          JSON.stringify({ retrySourceLimit: nextLimit, reviewModelKey }),
+          JSON.stringify({ retrySourceLimit: nextLimit, reviewModelKey: options.reviewModelKey }),
           tx,
         );
       }
       const changed = await tx.query(
-        `UPDATE ai_runtime.group_memory_states SET lease_id=NULL,lease_until=NULL,wait_reason=$5,retry_after=$3,prepared_ciphertext=CASE WHEN $4 THEN $6::bytea ELSE prepared_ciphertext END,result_ciphertext=CASE WHEN $4 THEN NULL ELSE result_ciphertext END,generation=generation+CASE WHEN $4 THEN 1 ELSE 0 END WHERE id=$1 AND lease_id=$2`,
-        [state.id, token, at, clear, reason ?? null, nextInput],
+        `UPDATE ai_runtime.group_memory_states SET lease_id=NULL,lease_until=NULL,wait_reason=$5,retry_after=$3,prepared_ciphertext=CASE WHEN $4 THEN $6::bytea ELSE prepared_ciphertext END,result_ciphertext=CASE WHEN $4 OR $7 THEN NULL ELSE result_ciphertext END,generation=generation+CASE WHEN $4 THEN 1 ELSE 0 END WHERE id=$1 AND lease_id=$2`,
+        [state.id, token, at, clear, reason ?? null, nextInput, options.discardResult ?? false],
       );
       // A model change can commit while the rejected single-message request is in flight.
       // Persist the read-only check with the hold so a crash or early selection event cannot lose it.
@@ -383,7 +405,7 @@ export class ConversationMemoryService implements OnModuleInit {
             taskKey: modelTaskKey(state.user_id, `group-memory:${state.id}:${state.cursor_seq}`),
             purpose: 'memory',
             state: held ? 'blocked' : 'deferred',
-            reason,
+            reason: options.reviewReason ?? reason,
             retryAt: at?.toISOString(),
           },
           tx,
@@ -439,16 +461,22 @@ export class ConversationMemoryService implements OnModuleInit {
     let limit = MAX_GROUP_ROWS;
     let sourceRows = 0;
     let selectedModel: string | null = null;
-    const rejectBatch = (reason: string) =>
-      this.deferGroup(
+    const rejectBatch = async (reason: string) => {
+      const held = sourceRows === 1 && limit === 1;
+      if (held && selectedModel === null) selectedModel = await this.groupModel(state.user_id);
+      return this.deferGroup(
         state,
         token,
         3600000,
         true,
-        sourceRows === 1 && limit === 1 ? GROUP_REVIEW : reason,
+        held ? GROUP_REVIEW : reason,
         Math.max(1, Math.floor(sourceRows / 2)),
-        selectedModel,
+        {
+          reviewModelKey: selectedModel,
+          reviewReason: held && reason.startsWith('group_memory_') ? reason : undefined,
+        },
       );
+    };
     try {
       const saved = state.prepared_ciphertext
         ? await this.open(
@@ -456,6 +484,8 @@ export class ConversationMemoryService implements OnModuleInit {
             `ai:group-memory-input:${id}`,
             state.prepared_ciphertext,
             SavedGroupInput,
+            undefined,
+            'input',
           )
         : null;
       let prepared = saved && 'batchId' in saved ? saved : null;
@@ -515,7 +545,8 @@ export class ConversationMemoryService implements OnModuleInit {
         let toSeq = Number(state.cursor_seq),
           userCount = 0;
         for (const row of rows) {
-          const text = readableMessageText(row, safe).slice(0, 1500);
+          const fullText = readableMessageText(row, safe);
+          const text = fullText.slice(0, 1500);
           if (messages.length && chars + text.length > 18000) break;
           sourceRows++;
           toSeq = row.seq;
@@ -524,7 +555,7 @@ export class ConversationMemoryService implements OnModuleInit {
             row.status !== 'normal' ||
             row.senderKind === 'system' ||
             !text.trim() ||
-            healthPrivate(text)
+            healthPrivate(fullText)
           )
             continue;
           if (
@@ -566,12 +597,15 @@ export class ConversationMemoryService implements OnModuleInit {
             conversationId: contact.conversationId,
             epoch: epoch.version,
             revision: memory.revision,
-            memories: memory.items.slice(0, 20).map((m) => ({
-              id: m.memoryId,
-              content: m.content.slice(0, 250),
-              category: m.category,
-              createdBy: m.createdBy,
-            })),
+            memories: memory.items
+              .filter((m) => !healthPrivate(m.content))
+              .slice(0, 20)
+              .map((m) => ({
+                id: m.memoryId,
+                content: m.content.slice(0, 250),
+                category: m.category,
+                createdBy: m.createdBy,
+              })),
           });
         }
         const signature = createHash('sha256')
@@ -579,6 +613,7 @@ export class ConversationMemoryService implements OnModuleInit {
           .digest('hex')
           .slice(0, 16);
         prepared = {
+          shortRefs: true,
           rowLimit: limit,
           sourceRows,
           toSeq,
@@ -587,7 +622,7 @@ export class ConversationMemoryService implements OnModuleInit {
           targets,
           messages,
           sourceIds,
-          batchId: `group:${id}:${state.cursor_seq}:${toSeq}:${state.generation}:${signature}`,
+          batchId: `group:v2:${id}:${state.cursor_seq}:${toSeq}:${state.generation}:${signature}`,
         };
         await this.db.query(
           'UPDATE ai_runtime.group_memory_states SET prepared_ciphertext=$3 WHERE id=$1 AND lease_id=$2',
@@ -605,18 +640,35 @@ export class ConversationMemoryService implements OnModuleInit {
       sourceRows =
         prepared.sourceRows ??
         Math.min(MAX_GROUP_ROWS, Math.max(1, prepared.toSeq - Number(state.cursor_seq)));
-      let result: z.infer<typeof GroupResult> = { characters: [], episode: '' };
+      let result: GroupMemoryResult = { characters: [], episode: '' };
       let usageRecordId: string | null = null;
       const taskKey = modelTaskKey(state.user_id, `group-memory:${id}:${state.cursor_seq}`);
       if (prepared.sourceIds.length && prepared.targets.length) {
+        // Saved output always uses database IDs. Older in-flight requests also keep their
+        // original prompt bytes so the gateway can replay the same idempotent request.
+        const submission = groupMemorySubmission(
+          state.result_ciphertext ? { ...prepared, shortRefs: false } : prepared,
+        );
         if (state.result_ciphertext) {
+          failureStage = 'group_memory_write_failed';
           const savedResult = await this.open(
             state.user_id,
             `ai:group-memory-result:${id}`,
             state.result_ciphertext,
-            SavedGroupResult,
+            SavedGroupReceipt,
+            undefined,
+            'result',
           );
-          result = savedResult;
+          try {
+            result = parseGroupMemoryValue(savedResult, submission.refs);
+          } catch (error) {
+            if (
+              error instanceof GroupMemoryRejected &&
+              ['group_memory_shape', 'group_memory_action'].includes(error.reason)
+            )
+              throw new InvalidGroupCache('result');
+            throw error;
+          }
           usageRecordId = savedResult.usageRecordId ?? null;
         } else {
           failureStage = 'group_memory_gateway_failed';
@@ -635,21 +687,19 @@ export class ConversationMemoryService implements OnModuleInit {
             messages: [
               {
                 role: 'system',
-                content: `${INSTRUCTION}对每个给定角色输出{characters:[{characterId,operations:[...]}],episode}。只提取当前用户所说的内容；角色只能更新属于自己的记忆，不将某角色记忆搬给另一个角色。每个角色最多8条操作，可无操作。`,
+                content: prepared.shortRefs
+                  ? GROUP_MEMORY_OUTPUT_INSTRUCTION
+                  : `${INSTRUCTION}对每个给定角色输出{characters:[{characterId,operations:[...]}],episode}。只提取当前用户所说的内容；角色只能更新属于自己的记忆，不将某角色记忆搬给另一个角色。每个角色最多8条操作，可无操作。`,
               },
               {
                 role: 'user',
-                content: JSON.stringify({
-                  targets: prepared.targets,
-                  messages: prepared.messages,
-                  allowedSourceIds: prepared.sourceIds,
-                }),
+                content: JSON.stringify(submission.payload),
               },
             ],
             meta: {
               conversationKind: 'group',
               scenarioMode: 'daily',
-              promptTemplateVersion: 'group-memory-v1',
+              promptTemplateVersion: prepared.shortRefs ? 'group-memory-v2' : 'group-memory-v1',
             },
           });
           if (!generated.ok) {
@@ -660,7 +710,13 @@ export class ConversationMemoryService implements OnModuleInit {
               (generated.error === 'provider_unavailable' &&
                 invalidGroupOutputs.has(generated.message ?? ''))
             ) {
-              await rejectBatch(reason === 'provider_unavailable' ? 'group_memory_fields' : reason);
+              await rejectBatch(
+                reason === 'provider_unavailable'
+                  ? generated.message?.startsWith('truncated')
+                    ? 'group_memory_truncated'
+                    : 'group_memory_shape'
+                  : reason,
+              );
               return;
             }
             // Rebuild from the still-pending cursor after recovery; do not replay a cached funding failure.
@@ -675,7 +731,8 @@ export class ConversationMemoryService implements OnModuleInit {
             return;
           }
           usageRecordId = generated.value.usageRecordId;
-          result = GroupResult.parse(JSON.parse(generated.value.text));
+          if (generated.value.truncated) throw new GroupMemoryRejected('group_memory_truncated');
+          result = parseGroupMemoryText(generated.value.text, submission.refs);
           failureStage = 'group_memory_write_failed';
           await this.db.query(
             'UPDATE ai_runtime.group_memory_states SET result_ciphertext=$3 WHERE id=$1 AND lease_id=$2',
@@ -691,23 +748,6 @@ export class ConversationMemoryService implements OnModuleInit {
           );
         }
       }
-      const allowedTargets = new Set(prepared.targets.map((t) => t.id));
-      const allowedSources = new Set(prepared.sourceIds);
-      if (
-        new Set(result.characters.map((c) => c.characterId)).size !== result.characters.length ||
-        result.characters.some(
-          (c) =>
-            !allowedTargets.has(c.characterId) ||
-            c.operations.length > 8 ||
-            c.operations.some(
-              (o) =>
-                !o.sourceMessageIds.every((source) => allowedSources.has(source)) ||
-                healthPrivate(o.content),
-            ),
-        ) ||
-        healthPrivate(result.episode)
-      )
-        throw new Error('group_memory_invalid_output');
       const frozen = prepared;
       failureStage = 'group_memory_write_failed';
       await this.db.transaction(async (tx) => {
@@ -727,26 +767,49 @@ export class ConversationMemoryService implements OnModuleInit {
           (await this.accounts.isBanned?.(state.user_id, tx))
         )
           throw new Error('group_memory_snapshot_changed');
+        const own = conversation.participants.find(
+          (p) => p.kind === 'user' && p.refId === state.user_id,
+        );
         for (const sourceId of frozen.sourceIds) {
           const source = await this.chat.getMessage(sourceId, ['normal'], tx);
-          if (!source || source.status !== 'normal' || source.labels?.includes('health'))
+          if (
+            !source ||
+            !own ||
+            source.conversationId !== state.conversation_id ||
+            source.senderKind !== 'user' ||
+            source.senderParticipantId !== own.participantId ||
+            source.status !== 'normal' ||
+            source.labels?.includes('health') ||
+            source.labels?.includes('quirk_draft')
+          )
             throw new Error('group_memory_snapshot_changed');
         }
         let hasChanges = false;
         for (const target of frozen.targets) {
-          const applied = await this.memory.applyExternal(tx, {
-            userId: state.user_id,
-            characterId: target.id,
-            conversationId: target.conversationId,
-            epoch: target.epoch,
-            revision: target.revision,
-            scope: 'normal',
-            origin: 'group',
-            batchId: frozen.batchId,
-            sourceIds: frozen.sourceIds,
-            operations:
-              result.characters.find((c) => c.characterId === target.id)?.operations ?? [],
-          });
+          const applied = await this.memory
+            .applyExternal(tx, {
+              userId: state.user_id,
+              characterId: target.id,
+              conversationId: target.conversationId,
+              epoch: target.epoch,
+              revision: target.revision,
+              scope: 'normal',
+              origin: 'group',
+              batchId: frozen.batchId,
+              sourceIds: frozen.sourceIds,
+              operations:
+                result.characters.find((c) => c.characterId === target.id)?.operations ?? [],
+            })
+            .catch(async (error: unknown) => {
+              if (
+                error instanceof AppError &&
+                error.code === 'not_found' &&
+                (await this.contacts.getActiveContactEpoch(state.user_id, target.id, tx))
+                  ?.version !== target.epoch
+              )
+                throw new Error('group_memory_snapshot_changed');
+              throw error;
+            });
           if (!applied) throw new Error('group_memory_snapshot_changed');
           hasChanges ||= applied.changed;
           if (result.episode) {
@@ -784,24 +847,34 @@ export class ConversationMemoryService implements OnModuleInit {
         }
       });
     } catch (error) {
-      const reset =
-        error instanceof z.ZodError ||
-        error instanceof SyntaxError ||
-        (error instanceof Error &&
-          [
-            'group_memory_invalid_output',
-            'group_memory_snapshot_changed',
-            'memory_external_invalid_source',
-          ].includes(error.message));
-      const reason =
-        error instanceof Error &&
-        ['group_memory_snapshot_changed', 'memory_external_invalid_source'].includes(error.message)
-          ? 'group_memory_source_changed'
-          : reset
-            ? 'group_memory_fields'
-            : failureStage;
-      if (reason === 'group_memory_fields' && sourceRows > 0) await rejectBatch(reason);
-      else await this.deferGroup(state, token, 3600000, reset, reason, limit);
+      if (error instanceof InvalidGroupCache) {
+        // A damaged local result can replay the original request without rotating its key.
+        await this.deferGroup(
+          state,
+          token,
+          3600000,
+          error.part === 'input',
+          error.message,
+          MAX_GROUP_ROWS,
+          { discardResult: error.part === 'result' },
+        );
+      } else if (error instanceof GroupMemoryRejected && sourceRows > 0) {
+        await rejectBatch(error.reason);
+      } else {
+        const sourceChanged =
+          error instanceof Error &&
+          ['group_memory_snapshot_changed', 'memory_external_invalid_source'].includes(
+            error.message,
+          );
+        await this.deferGroup(
+          state,
+          token,
+          3600000,
+          sourceChanged,
+          sourceChanged ? 'group_memory_source_changed' : failureStage,
+          limit,
+        );
+      }
     }
   }
   async call(id: string) {
