@@ -2,7 +2,6 @@ import { Inject, Injectable, Optional, type OnModuleInit } from '@nestjs/common'
 import { MODEL_TASK_OUTCOME_PORT, type ModelTaskOutcomePort } from '@weiban/contracts';
 import {
   isMemoryFundingBlock,
-  memoryOnHold,
   memoryFailureCode,
   memoryFundingCheckAt,
 } from '../domain/memory-funding.js';
@@ -55,6 +54,7 @@ const GroupResult = z.object({
     .max(20),
   episode: z.string().max(120),
 });
+const SavedGroupResult = GroupResult.extend({ usageRecordId: z.uuid().optional() });
 const Target = z.object({
   id: z.uuid(),
   conversationId: z.uuid(),
@@ -62,7 +62,20 @@ const Target = z.object({
   revision: z.number().int(),
   memories: z.array(z.unknown()),
 });
+const MAX_GROUP_ROWS = 100;
+const GROUP_REVIEW = 'group_memory_needs_review';
+const groupHolds = ['insufficient_balance', 'interrupted', GROUP_REVIEW];
+const sourceRowCount = z.number().int().min(1).max(MAX_GROUP_ROWS);
+const invalidGroupOutputs = new Set([
+  'empty_output',
+  'truncated',
+  'truncated_reasoning',
+  'truncated_whitespace',
+  'truncated_repeat',
+]);
 const Prepared = z.object({
+  rowLimit: sourceRowCount.optional(),
+  sourceRows: sourceRowCount.optional(),
   toSeq: z.number().int(),
   userCount: z.number().int(),
   roster: z.string(),
@@ -73,6 +86,13 @@ const Prepared = z.object({
   sourceIds: z.array(z.uuid()),
   batchId: z.string(),
 });
+// A failed batch may be rebuilt from its unchanged cursor with a smaller limit.
+// Existing encrypted batches contain the full Prepared shape without sourceRows.
+const GroupRetry = z.object({
+  retrySourceLimit: sourceRowCount,
+  reviewModelKey: z.string().nullable().optional(),
+});
+const SavedGroupInput = z.union([Prepared, GroupRetry]);
 type GroupState = {
   id: string;
   user_id: string;
@@ -137,6 +157,24 @@ export class ConversationMemoryService implements OnModuleInit {
     );
     await this.jobs.work('ai.recover_conversation_memory', () => this.recover());
     await this.jobs.schedule('ai.recover_conversation_memory', '* * * * *');
+    await this.jobs.workCoalesced<{ userId: string }>(
+      'ai.recheck_group_memory_model',
+      (job) => this.recheckGroupModel(job.data.userId),
+      (data) => data.userId,
+    );
+    this.bus.subscribe({
+      consumer: 'ai.group_memory_model_changed',
+      eventType: 'model_access.selection_changed',
+      handle: async (event, tx) => {
+        // The selection event also fires for unrelated scenarios and repeated saves.
+        if (event.payload.characterId !== null) return;
+        const held = await tx.query(
+          'SELECT 1 FROM ai_runtime.group_memory_states WHERE user_id=$1 AND wait_reason=$2 LIMIT 1',
+          [event.payload.userId, GROUP_REVIEW],
+        );
+        if (held.rowCount) await this.scheduleModelCheck(tx, event.payload.userId);
+      },
+    });
     this.bus.subscribe({
       consumer: 'ai.group_memory_dissolved',
       eventType: 'chat.group_dissolved',
@@ -183,7 +221,7 @@ export class ConversationMemoryService implements OnModuleInit {
         if (
           row &&
           (row.pending_count === 1 || row.pending_count === 20) &&
-          !memoryOnHold(row.wait_reason) &&
+          !groupHolds.includes(row.wait_reason ?? '') &&
           !(row.retry_after && row.retry_after > this.clock.now())
         )
           await this.jobs.sendCoalesced(
@@ -220,6 +258,43 @@ export class ConversationMemoryService implements OnModuleInit {
       .sort()
       .join(':');
   }
+  private async groupModel(userId: string) {
+    const modelKey = await this.gateway.getSelectedModelKey?.({
+      userId,
+      modelRole: 'background',
+      purpose: 'memory',
+    });
+    return modelKey ?? null;
+  }
+  private scheduleModelCheck(tx: DbTx, userId: string) {
+    return this.jobs.sendCoalesced(
+      'ai.recheck_group_memory_model',
+      { userId },
+      { tx, singletonKey: userId, retryLimit: 3, retryBackoff: true },
+    );
+  }
+  async recheckGroupModel(userId: string) {
+    const held = await this.db.query<{ id: string; prepared_ciphertext: Buffer }>(
+      'SELECT id,prepared_ciphertext FROM ai_runtime.group_memory_states WHERE user_id=$1 AND wait_reason=$2',
+      [userId, GROUP_REVIEW],
+    );
+    if (!held.rowCount) return;
+    const modelKey = await this.groupModel(userId);
+    if (!modelKey) return;
+    for (const row of held.rows) {
+      const saved = await this.open(
+        userId,
+        `ai:group-memory-input:${row.id}`,
+        row.prepared_ciphertext,
+        GroupRetry,
+      );
+      if (saved.reviewModelKey === modelKey) continue;
+      await this.db.query(
+        'UPDATE ai_runtime.group_memory_states SET wait_reason=NULL,retry_after=NULL WHERE id=$1 AND wait_reason=$2 AND prepared_ciphertext=$3',
+        [row.id, GROUP_REVIEW, row.prepared_ciphertext],
+      );
+    }
+  }
   async recover() {
     await this.db.query(
       "UPDATE ai_runtime.call_memory_jobs SET status='cancelled',ciphertext=NULL,result_ciphertext=NULL,lease_id=NULL,lease_until=NULL WHERE status='pending' AND created_at<$1",
@@ -229,11 +304,12 @@ export class ConversationMemoryService implements OnModuleInit {
     const now = this.clock.now();
     const groups = (
       await this.db.query<{ id: string }>(
-        `SELECT id FROM ai_runtime.group_memory_states WHERE pending_count>0 AND coalesce(wait_reason,'') NOT IN ('insufficient_balance','interrupted') AND (retry_after IS NULL OR retry_after<=$1) AND (lease_until IS NULL OR lease_until<=$1) AND (pending_count>=$2 OR last_user_at<=$3) ORDER BY last_user_at LIMIT 100`,
+        `SELECT id FROM ai_runtime.group_memory_states WHERE pending_count>0 AND coalesce(wait_reason,'') <> ALL($4::text[]) AND (retry_after IS NULL OR retry_after<=$1) AND (lease_until IS NULL OR lease_until<=$1) AND (pending_count>=$2 OR last_user_at<=$3) ORDER BY last_user_at LIMIT 100`,
         [
           now,
           config.groupMemoryMessageThreshold ?? 20,
           new Date(now.getTime() - (config.groupMemoryIdleMinutes ?? 10) * 60000),
+          groupHolds,
         ],
       )
     ).rows;
@@ -266,25 +342,47 @@ export class ConversationMemoryService implements OnModuleInit {
     delay: number,
     clear = false,
     reason?: string,
+    nextLimit = MAX_GROUP_ROWS,
+    reviewModelKey?: string | null,
   ) {
-    const at =
-      reason === 'interrupted'
-        ? null
-        : reason && isMemoryFundingBlock(reason)
-          ? memoryFundingCheckAt(reason, this.clock.now())
-          : new Date(this.clock.nowMs() + delay);
+    const held = reason === 'interrupted' || reason === GROUP_REVIEW;
+    const at = held
+      ? null
+      : reason && isMemoryFundingBlock(reason)
+        ? memoryFundingCheckAt(reason, this.clock.now())
+        : new Date(this.clock.nowMs() + delay);
     await this.db.transaction(async (tx) => {
+      let nextInput: Buffer | null = null;
+      if (clear && nextLimit < MAX_GROUP_ROWS) {
+        // Do not seal a retry marker for a revoked account or a lease that lost its cursor.
+        if (!(await this.store.lock(tx, state.user_id))) return;
+        const owned = await tx.query(
+          'SELECT 1 FROM ai_runtime.group_memory_states WHERE id=$1 AND lease_id=$2 FOR UPDATE',
+          [state.id, token],
+        );
+        if (!owned.rowCount) return;
+        nextInput = await this.store.crypto.seal(
+          state.user_id,
+          `ai:group-memory-input:${state.id}`,
+          JSON.stringify({ retrySourceLimit: nextLimit, reviewModelKey }),
+          tx,
+        );
+      }
       const changed = await tx.query(
-        `UPDATE ai_runtime.group_memory_states SET lease_id=NULL,lease_until=NULL,wait_reason=$5,retry_after=$3,prepared_ciphertext=CASE WHEN $4 THEN NULL ELSE prepared_ciphertext END,result_ciphertext=CASE WHEN $4 THEN NULL ELSE result_ciphertext END,generation=generation+CASE WHEN $4 THEN 1 ELSE 0 END WHERE id=$1 AND lease_id=$2`,
-        [state.id, token, at, clear, reason ?? null],
+        `UPDATE ai_runtime.group_memory_states SET lease_id=NULL,lease_until=NULL,wait_reason=$5,retry_after=$3,prepared_ciphertext=CASE WHEN $4 THEN $6::bytea ELSE prepared_ciphertext END,result_ciphertext=CASE WHEN $4 THEN NULL ELSE result_ciphertext END,generation=generation+CASE WHEN $4 THEN 1 ELSE 0 END WHERE id=$1 AND lease_id=$2`,
+        [state.id, token, at, clear, reason ?? null, nextInput],
       );
+      // A model change can commit while the rejected single-message request is in flight.
+      // Persist the read-only check with the hold so a crash or early selection event cannot lose it.
+      if (changed.rowCount && reason === GROUP_REVIEW)
+        await this.scheduleModelCheck(tx, state.user_id);
       if (changed.rowCount && reason)
         await this.outcomes?.record(
           {
             userId: state.user_id,
             taskKey: modelTaskKey(state.user_id, `group-memory:${state.id}:${state.cursor_seq}`),
             purpose: 'memory',
-            state: reason === 'interrupted' ? 'blocked' : 'deferred',
+            state: held ? 'blocked' : 'deferred',
             reason,
             retryAt: at?.toISOString(),
           },
@@ -312,7 +410,7 @@ export class ConversationMemoryService implements OnModuleInit {
       if (
         !row ||
         row.pending_count <= 0 ||
-        memoryOnHold(row.wait_reason) ||
+        groupHolds.includes(row.wait_reason ?? '') ||
         (row.lease_until && row.lease_until > this.clock.now()) ||
         (row.retry_after && row.retry_after > this.clock.now())
       )
@@ -338,15 +436,31 @@ export class ConversationMemoryService implements OnModuleInit {
     });
     if (!state) return;
     let failureStage = 'group_memory_prepare_failed';
+    let limit = MAX_GROUP_ROWS;
+    let sourceRows = 0;
+    let selectedModel: string | null = null;
+    const rejectBatch = (reason: string) =>
+      this.deferGroup(
+        state,
+        token,
+        3600000,
+        true,
+        sourceRows === 1 && limit === 1 ? GROUP_REVIEW : reason,
+        Math.max(1, Math.floor(sourceRows / 2)),
+        selectedModel,
+      );
     try {
-      let prepared = state.prepared_ciphertext
+      const saved = state.prepared_ciphertext
         ? await this.open(
             state.user_id,
             `ai:group-memory-input:${id}`,
             state.prepared_ciphertext,
-            Prepared,
+            SavedGroupInput,
           )
         : null;
+      let prepared = saved && 'batchId' in saved ? saved : null;
+      if (saved && 'retrySourceLimit' in saved) limit = saved.retrySourceLimit;
+      else if (prepared?.rowLimit) limit = prepared.rowLimit;
       let conversation = await this.chat.getConversation(state.conversation_id);
       if (
         !conversation ||
@@ -365,7 +479,7 @@ export class ConversationMemoryService implements OnModuleInit {
           conversationId: state.conversation_id,
           scopes: ['normal'],
           afterSeq: Number(state.cursor_seq),
-          limit: 100,
+          limit,
           excludeLabels: ['health', 'quirk_draft'],
         });
         if (!rows.length) {
@@ -403,6 +517,7 @@ export class ConversationMemoryService implements OnModuleInit {
         for (const row of rows) {
           const text = readableMessageText(row, safe).slice(0, 1500);
           if (messages.length && chars + text.length > 18000) break;
+          sourceRows++;
           toSeq = row.seq;
           if (row.senderParticipantId === own.participantId) userCount++;
           if (
@@ -464,6 +579,8 @@ export class ConversationMemoryService implements OnModuleInit {
           .digest('hex')
           .slice(0, 16);
         prepared = {
+          rowLimit: limit,
+          sourceRows,
           toSeq,
           userCount,
           roster: this.roster(conversation),
@@ -485,19 +602,25 @@ export class ConversationMemoryService implements OnModuleInit {
           ],
         );
       }
+      sourceRows =
+        prepared.sourceRows ??
+        Math.min(MAX_GROUP_ROWS, Math.max(1, prepared.toSeq - Number(state.cursor_seq)));
       let result: z.infer<typeof GroupResult> = { characters: [], episode: '' };
       let usageRecordId: string | null = null;
       const taskKey = modelTaskKey(state.user_id, `group-memory:${id}:${state.cursor_seq}`);
       if (prepared.sourceIds.length && prepared.targets.length) {
-        if (state.result_ciphertext)
-          result = await this.open(
+        if (state.result_ciphertext) {
+          const savedResult = await this.open(
             state.user_id,
             `ai:group-memory-result:${id}`,
             state.result_ciphertext,
-            GroupResult,
+            SavedGroupResult,
           );
-        else {
+          result = savedResult;
+          usageRecordId = savedResult.usageRecordId ?? null;
+        } else {
           failureStage = 'group_memory_gateway_failed';
+          if (limit === 1) selectedModel = await this.groupModel(state.user_id);
           const generated = await this.gateway.generateText({
             userId: state.user_id,
             purpose: 'memory',
@@ -531,6 +654,15 @@ export class ConversationMemoryService implements OnModuleInit {
           });
           if (!generated.ok) {
             const reason = memoryFailureCode(generated);
+            if (
+              reason === 'bad_request' ||
+              reason === 'request_too_large' ||
+              (generated.error === 'provider_unavailable' &&
+                invalidGroupOutputs.has(generated.message ?? ''))
+            ) {
+              await rejectBatch(reason === 'provider_unavailable' ? 'group_memory_fields' : reason);
+              return;
+            }
             // Rebuild from the still-pending cursor after recovery; do not replay a cached funding failure.
             await this.deferGroup(
               state,
@@ -538,6 +670,7 @@ export class ConversationMemoryService implements OnModuleInit {
               reason === 'not_configured' ? 86400000 : 3600000,
               reason !== 'interrupted',
               reason,
+              limit,
             );
             return;
           }
@@ -552,7 +685,7 @@ export class ConversationMemoryService implements OnModuleInit {
               await this.store.crypto.seal(
                 state.user_id,
                 `ai:group-memory-result:${id}`,
-                JSON.stringify(result),
+                JSON.stringify({ ...result, usageRecordId }),
               ),
             ],
           );
@@ -667,7 +800,8 @@ export class ConversationMemoryService implements OnModuleInit {
           : reset
             ? 'group_memory_fields'
             : failureStage;
-      await this.deferGroup(state, token, 3600000, reset, reason);
+      if (reason === 'group_memory_fields' && sourceRows > 0) await rejectBatch(reason);
+      else await this.deferGroup(state, token, 3600000, reset, reason, limit);
     }
   }
   async call(id: string) {

@@ -226,6 +226,10 @@ export interface ModelContextBudget {
 }
 export interface ModelGatewayPort {
   generateText(input: GenerateTextInput): Promise<PortResult<GenerateTextOutput, GenerateError>>;
+  /** 只读比较实际选中的文本模型，不依赖当前线路健康、容量或余额。 */
+  getSelectedModelKey?(
+    input: Pick<GenerateTextInput, 'userId' | 'modelRole' | 'purpose' | 'characterId' | 'scenario'>,
+  ): Promise<string | null>;
   /** 可选以兼容独立测试网关；正式网关始终实现，不调用上游、不收费。 */
   getContextBudget?(
     input: Pick<

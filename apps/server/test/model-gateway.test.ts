@@ -998,6 +998,39 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
 
   // ADM-08 验收标准第 3 条：本页「用户扣费」合计 = 余额明细中扣费类记录合计（同一口径）。
   // 这里用真实网关 + 真实 billing：跑几次成功与失败调用，再同时用两个口径求和比较。
+  it('核对群记忆有效选择时，临时线路故障不会使模型身份丢失', async () => {
+    const upstream = app.get(UpstreamService);
+    await upstream.reportStatus(upstreamId, 'unavailable', 'gateway', 'network_error');
+    try {
+      expect(
+        await gateway.getSelectedModelKey!({
+          userId: user,
+          modelRole: 'background',
+          purpose: 'memory',
+        }),
+      ).toBe(modelKey);
+      expect(calls).toBe(0);
+    } finally {
+      await upstream.reportStatus(upstreamId, 'active', 'probe');
+    }
+  });
+  it('记忆网关把服务商确认的思考截断返回给缩批逻辑', async () => {
+    mode = 'reasoning-empty';
+    const result = await gateway.generateText(
+      input({
+        purpose: 'memory',
+        modelRole: 'background',
+        countAsBackground: true,
+        responseFormat: 'json',
+        maxOutputTokens: 1000,
+      }),
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: 'provider_unavailable',
+      message: 'truncated_reasoning',
+    });
+  });
   it('批 EJ：后台整理开思考且另加预算；要求抢救时截断交回已写部分、只调一次、照常计费并单独记思考 token', async () => {
     mode = 'truncated';
     const result = await gateway.generateText(

@@ -120,6 +120,8 @@ export const RECEIPT_REASONS: Record<string, string> = {
   local_reply_fallback: '角色消息已入库，发送的是系统生成的本地兜底回复。',
   group_memory_source_changed: '群消息或参与成员已变更',
   group_memory_fields: '群记忆结果结构或引用不合规',
+  group_memory_needs_review:
+    '群记忆缩到单条仍未通过，进度已保留。更改账号的文字聊天模型后会重新整理。',
   memory_no_new_facts: '没有可保存的新记忆',
   delivery_unavailable: '角色消息未能写入会话',
   wait_expired: '超过本次回复的自动等待时限',

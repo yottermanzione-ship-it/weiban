@@ -36,11 +36,13 @@ import {
   type EnvelopeCrypto,
   JOB_QUEUE,
   EVENT_DISPATCHER,
+  OUTBOX,
   TestClock,
   newId,
   type Database,
   type JobQueue,
   type EventDispatcher,
+  type Outbox,
 } from '../src/platform/index.js';
 import { IDENTITY_MEMBERSHIP_WRITE_PORT, IdentityCommands } from '../src/modules/identity/index.js';
 import {
@@ -1030,5 +1032,173 @@ describeDb('滚动摘要失败恢复和记忆资金等待', () => {
       (await ctx.db.query("SELECT to_regclass('ai_runtime.summary_refund_jobs') ready")).rows[0]
         ?.ready,
     ).toBe('ai_runtime.summary_refund_jobs');
+  });
+  it('同一群记忆游标连续被拒时缩小批次，保留进度等待模型切换再处理', async () => {
+    const peer = await ctx.addCharacter('群记忆恢复测试');
+    const group = await ctx.app
+      .get<ChatGroupAdminPort>(CHAT_GROUP_ADMIN_PORT)
+      .createGroupConversation(null, {
+        ownerUserId: ctx.userId,
+        characterIds: [ctx.characterId, peer],
+        createdByCharacterId: null,
+        title: '群记忆恢复',
+        idempotencyKey: newId(),
+      });
+    if (!group.ok) throw Error('fixture_group_unavailable');
+    const conversationId = group.value.conversationId;
+    for (let i = 0; i < 8; i++) await send(`合成约定 ${i}`, conversationId);
+    await ctx.dispatch();
+    const groupState = async () =>
+      (
+        await ctx.db.query<{
+          id: string;
+          wait_reason: string | null;
+          retry_after: Date | null;
+          pending_count: number;
+          cursor_seq: string;
+        }>(
+          'SELECT id,wait_reason,retry_after,pending_count,cursor_seq FROM ai_runtime.group_memory_states WHERE conversation_id=$1',
+          [conversationId],
+        )
+      ).rows[0]!;
+    const { id } = await groupState();
+    const groups = ctx.app.get(ConversationMemoryService);
+    const calls = () =>
+      ctx.calls.filter(
+        (call) =>
+          call.conversationId === conversationId &&
+          call.meta?.promptTemplateVersion === 'group-memory-v1',
+      );
+    const gateway = ctx.app.get<ModelGatewayPort>(MODEL_GATEWAY_PORT);
+    const originalSelection = gateway.getSelectedModelKey;
+    let effectiveModel = 'test/original';
+    gateway.getSelectedModelKey = async () => effectiveModel;
+    const selectionChanged = async (characterId: string | null) => {
+      await ctx.db.transaction((tx) =>
+        ctx.app.get<Outbox>(OUTBOX).publish(tx, 'model_access.selection_changed', 'model_access', {
+          userId: ctx.userId,
+          characterId,
+        }),
+      );
+      await ctx.dispatch();
+    };
+    const runModelCheck = async () => {
+      const jobs = ctx.app.get<JobQueue>(JOB_QUEUE);
+      const queue = 'ai.recheck_group_memory_model_keyed';
+      const [check] = await jobs.boss.fetch<{ userId: string }>(queue, { ignoreStartAfter: true });
+      if (!check) return false;
+      await groups.recheckGroupModel(check.data.userId);
+      await jobs.boss.complete(queue, check.id);
+      return true;
+    };
+    const attemptedRows = () =>
+      (JSON.parse(calls().at(-1)!.messages[1]!.content) as { allowedSourceIds: string[] })
+        .allowedSourceIds.length;
+    const runDue = async () => {
+      const row = await groupState();
+      if (row.retry_after) waitUntil(row.retry_after);
+      await Promise.all([groups.group(id), groups.group(id)]);
+    };
+    clock.advance(11 * 60000);
+    const previousAnswer = response.answer;
+    try {
+      response.error = 'bad_request';
+      await runDue();
+      expect(calls()).toHaveLength(1);
+      const firstSize = attemptedRows();
+      // A transient outage keeps the smaller window for normal delayed retry.
+      response.error = 'provider_unavailable';
+      await runDue();
+      expect(attemptedRows()).toBeLessThan(firstSize);
+      expect((await groupState()).retry_after).not.toBeNull();
+      response.error = undefined;
+      response.answer = () => '{invalid';
+      for (
+        let i = 0;
+        i < 8 && (await groupState()).wait_reason !== 'group_memory_needs_review';
+        i++
+      )
+        await runDue();
+      const held = await groupState();
+      expect(held.wait_reason).toBe('group_memory_needs_review');
+      expect(held.pending_count).toBeGreaterThan(0);
+      expect(held.retry_after).toBeNull();
+      const frozenCount = calls().length;
+      const last = await send('新的合成群消息', conversationId);
+      await ctx.dispatch();
+      clock.advance(2 * 86400000);
+      await groups.recover();
+      await runDue();
+      expect(calls()).toHaveLength(frozenCount);
+      expect((await groupState()).cursor_seq).toBe(held.cursor_seq);
+      expect(
+        (
+          await ctx.db.query(
+            'SELECT state,reason FROM model_access.task_outcomes WHERE task_key=$1',
+            [calls().at(-1)!.taskKey],
+          )
+        ).rows[0],
+      ).toEqual({ state: 'blocked', reason: 'group_memory_needs_review' });
+      expect(await runModelCheck()).toBe(true);
+      expect((await groupState()).wait_reason).toBe('group_memory_needs_review');
+      response.answer = () => JSON.stringify({ characters: [], episode: '' });
+      await selectionChanged(null);
+      expect(await runModelCheck()).toBe(true);
+      expect((await groupState()).wait_reason).toBe('group_memory_needs_review');
+      effectiveModel = 'test/replacement';
+      await selectionChanged(ctx.characterId);
+      expect(await runModelCheck()).toBe(false);
+      expect((await groupState()).wait_reason).toBe('group_memory_needs_review');
+      await selectionChanged(null);
+      expect(await runModelCheck()).toBe(true);
+      expect((await groupState()).wait_reason).toBeNull();
+      const writer = vi
+        .spyOn(ctx.memory(), 'applyExternal')
+        .mockRejectedValueOnce(Error('fixture write failed'));
+      try {
+        await runDue();
+        expect((await groupState()).wait_reason).toBe('group_memory_write_failed');
+        const afterGeneration = calls().length;
+        await runDue();
+        expect(calls()).toHaveLength(afterGeneration);
+        const adopted = await ctx.db.query<{ usage_record_id: string | null }>(
+          'SELECT usage_record_id FROM model_access.task_outcomes WHERE task_key=$1',
+          [calls().at(-1)!.taskKey],
+        );
+        expect(adopted.rows[0]?.usage_record_id).toBeTruthy();
+      } finally {
+        writer.mockRestore();
+      }
+      for (let i = 0; i < 10 && (await groupState()).pending_count > 0; i++) await runDue();
+      expect(await groupState()).toMatchObject({
+        cursor_seq: String(last.seq),
+        pending_count: 0,
+        wait_reason: null,
+      });
+      const doneCount = calls().length;
+      await groups.group(id);
+      expect(calls()).toHaveLength(doneCount);
+      // The global selection event may already have completed before the old model returns.
+      await send('另一个单条的合成约定', conversationId);
+      await ctx.dispatch();
+      clock.advance(11 * 60000);
+      response.error = 'bad_request';
+      await runDue();
+      response.error = undefined;
+      response.answer = async () => {
+        effectiveModel = 'test/changed-in-flight';
+        await selectionChanged(null);
+        return '{invalid';
+      };
+      await runDue();
+      expect((await groupState()).wait_reason).toBe('group_memory_needs_review');
+      expect(await runModelCheck()).toBe(true);
+      expect((await groupState()).wait_reason).toBeNull();
+    } finally {
+      response.error = undefined;
+      response.answer = previousAnswer;
+      if (originalSelection) gateway.getSelectedModelKey = originalSelection;
+      else delete gateway.getSelectedModelKey;
+    }
   });
 });
