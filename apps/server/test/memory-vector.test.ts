@@ -75,7 +75,8 @@ const sample = JSON.parse(
 ) as { card: unknown };
 const isGroupMemory = (input: GenerateTextInput) =>
   input.meta?.promptTemplateVersion === 'group-memory-v1' ||
-  input.meta?.promptTemplateVersion === 'group-memory-v2';
+  input.meta?.promptTemplateVersion === 'group-memory-v2' ||
+  input.meta?.promptTemplateVersion === 'group-memory-v3';
 
 /** Helper: create a test app and seed common entities. */
 async function setupTestApp(
@@ -1293,7 +1294,7 @@ describeDb('群记忆从模型输出到可见事实', () => {
       manual: mine.memories.find((m) => m.content === manualText)!.memoryId,
     };
   }
-  async function run(cid: string, reply: (input: GenerateTextInput) => string) {
+  async function run(cid: string, reply: (input: GenerateTextInput) => string | Promise<string>) {
     const previous = ctx.calls.length;
     response.answer = reply;
     try {
@@ -1326,6 +1327,225 @@ describeDb('群记忆从模型输出到可见事实', () => {
         )
       ).rows[0]!.n,
     );
+
+  it('缩批成功后连续使用已验证的上限，写库重试免生成，到原积压终点恢复默认', async () => {
+    const cid = await conversation();
+    const messages: Awaited<ReturnType<typeof send>>[] = [];
+    for (let index = 1; index <= 12; index++)
+      messages.push(await send(cid, `批量核验条目 ${index}`));
+    await waitForExtraction();
+    const endOfBacklog = messages.at(-1)!.seq;
+    const worker = ctx.app.get(ConversationMemoryService);
+    const reads = vi.spyOn(ctx.app.get<ChatReadPort>(CHAT_READ_PORT), 'readMessages');
+    const actualLimits = () =>
+      reads.mock.calls
+        .filter(
+          ([query]) => query.conversationId === cid && query.excludeLabels?.includes('quirk_draft'),
+        )
+        .map(([query]) => query.limit);
+    const attempt = async (reply: (input: GenerateTextInput) => string | Promise<string>) => {
+      reads.mockClear();
+      const call = await run(cid, reply);
+      // Observe the real chat reader, including when fewer rows remain than the requested limit.
+      const limits = actualLimits();
+      expect(limits).toHaveLength(1);
+      return { limit: limits[0]!, call };
+    };
+    const advanceToRetry = async () => {
+      const stalled = await state(cid);
+      expect(stalled.retry_after).not.toBeNull();
+      clock.set(stalled.retry_after!);
+    };
+    const good = (input: GenerateTextInput) => {
+      const prompt = JSON.parse(input.messages[1]!.content) as Prompt;
+      const ids = prompt.allowedSourceIds;
+      const first = prompt.messages.find((message) => message.id === ids[0])!;
+      return JSON.stringify({
+        characters: [
+          forRole(prompt.targets[0]!.characterId, [
+            {
+              ...operation(ids[0]!, first.text),
+              sourceMessageIds: ids,
+            },
+          ]),
+        ],
+        episode: '',
+      });
+    };
+    try {
+      response.error = 'bad_request';
+      expect((await attempt(good)).limit).toBe(100);
+      await advanceToRetry();
+      const smaller = (await attempt(good)).limit;
+      expect(smaller).toBeLessThan(100);
+      delete response.error;
+      await advanceToRetry();
+      const confirmed = (await attempt(good)).limit;
+      expect(confirmed).toBeGreaterThan(1);
+      expect(confirmed).toBeLessThan(smaller);
+      const afterFirst = await state(cid);
+      expect(afterFirst.pending_count).toBeGreaterThan(confirmed);
+      const failedWrite = vi
+        .spyOn(ctx.memory(), 'applyExternal')
+        .mockRejectedValueOnce(new Error('synthetic batch write failure'));
+      let failedLimit: number;
+      try {
+        failedLimit = (await attempt(good)).limit;
+      } finally {
+        failedWrite.mockRestore();
+      }
+      expect(failedLimit).toBe(confirmed);
+      expect(await state(cid)).toMatchObject({
+        cursor_seq: afterFirst.cursor_seq,
+        pending_count: afterFirst.pending_count,
+        wait_reason: 'group_memory_write_failed',
+      });
+      await advanceToRetry();
+      const calls = ctx.calls.length;
+      reads.mockClear();
+      await worker.group(afterFirst.id);
+      expect(ctx.calls).toHaveLength(calls);
+      expect(actualLimits()).toEqual([]);
+      expect((await state(cid)).pending_count).toBeLessThan(afterFirst.pending_count);
+
+      let extraDuringLastBatch = false;
+      let completed = 2;
+      while (Number((await state(cid)).cursor_seq) < endOfBacklog && completed < 12) {
+        const before = await state(cid);
+        const { limit } = await attempt(async (input) => {
+          if (before.pending_count <= confirmed && !extraDuringLastBatch) {
+            extraDuringLastBatch = true;
+            messages.push(await send(cid, '批量核验在途新消息'));
+            await ctx.dispatch();
+          }
+          return good(input);
+        });
+        expect(limit).toBe(confirmed);
+        expect(Number((await state(cid)).cursor_seq)).toBeGreaterThan(Number(before.cursor_seq));
+        completed++;
+      }
+      expect(completed).toBeGreaterThanOrEqual(3);
+      expect(extraDuringLastBatch).toBe(true);
+      expect(await state(cid)).toMatchObject({
+        cursor_seq: String(endOfBacklog),
+        pending_count: 1,
+      });
+      clock.advance(11 * 60000);
+      expect((await attempt(good)).limit).toBe(100);
+      expect(await state(cid)).toMatchObject({
+        cursor_seq: String(messages.at(-1)!.seq),
+        pending_count: 0,
+        wait_reason: null,
+      });
+      messages.push(await send(cid, '批量核验另一轮'));
+      await waitForExtraction();
+      expect((await attempt(good)).limit).toBe(100);
+      expect(await state(cid)).toMatchObject({
+        cursor_seq: String(messages.at(-1)!.seq),
+        pending_count: 0,
+      });
+
+      const facts = (await Promise.all([list(ctx.characterId), list(peer)]))
+        .flat()
+        .filter((item) => item.content.startsWith('批量核验'));
+      expect(facts.flatMap((item) => item.sourceMessageIds).sort()).toEqual(
+        messages.map((message) => message.messageId).sort(),
+      );
+    } finally {
+      delete response.error;
+      reads.mockRestore();
+    }
+  });
+
+  it('上一版已准备的 v2 小批次沿用旧请求，成功后余量按同一上限进入新协议', async () => {
+    const cid = await conversation();
+    for (let i = 0; i < 5; i++) await send(cid, `旧版分批核验 ${i + 1}`);
+    await waitForExtraction();
+    const group = await state(cid);
+    const reader = ctx.app.get<ChatReadPort>(CHAT_READ_PORT);
+    const participants = await reader.getParticipants(cid);
+    const prefix = await reader.readMessages({
+      conversationId: cid,
+      afterSeq: 0,
+      scopes: ['normal'],
+      excludeLabels: ['health', 'quirk_draft'],
+      limit: 2,
+    });
+    const own = prefix.filter(
+      (item) => item.senderKind === 'user' && item.content?.type === 'text',
+    );
+    expect(own.length).toBeGreaterThan(0);
+    const context = await ctx.memory().context(ctx.userId, ctx.characterId, 'normal', '');
+    const batchId = `group:v2:${group.id}:0:${prefix.at(-1)!.seq}:0:abcdef0123456789`;
+    const oldPrepared = {
+      shortRefs: true,
+      rowLimit: 2,
+      sourceRows: prefix.length,
+      toSeq: prefix.at(-1)!.seq,
+      userCount: own.length,
+      roster: participants
+        .map((p) => p.participantId)
+        .sort()
+        .join(':'),
+      targets: [
+        {
+          id: ctx.characterId,
+          conversationId: ctx.cid,
+          epoch: (await ctx.jobFor()).epoch,
+          revision: context.revision,
+          memories: [],
+        },
+      ],
+      messages: own.map((m) => ({
+        id: m.messageId,
+        sender: '当前用户',
+        text: m.content?.type === 'text' ? m.content.text : '',
+        at: m.createdAt,
+      })),
+      sourceIds: own.map((m) => m.messageId),
+      batchId,
+    };
+    const sealed = await ctx.app
+      .get<EnvelopeCrypto>(ENVELOPE_CRYPTO)
+      .seal(ctx.userId, `ai:group-memory-input:${group.id}`, JSON.stringify(oldPrepared));
+    await ctx.db.query(
+      'UPDATE ai_runtime.group_memory_states SET prepared_ciphertext=$2 WHERE id=$1',
+      [group.id, sealed],
+    );
+    const reads = vi.spyOn(reader, 'readMessages');
+    try {
+      const oldCall = await run(cid, (input) => {
+        const prompt = JSON.parse(input.messages[1]!.content) as Prompt;
+        return JSON.stringify({
+          characters: [
+            forRole(prompt.targets[0]!.characterId, [
+              operation(prompt.allowedSourceIds[0]!, '旧版输入成功采用'),
+            ]),
+          ],
+          episode: '',
+        });
+      });
+      expect(oldCall.idempotencyKey).toBe(batchId);
+      expect(oldCall.meta?.promptTemplateVersion).toBe('group-memory-v2');
+      expect(reads.mock.calls.some(([query]) => query.conversationId === cid)).toBe(false);
+      expect(
+        (await list(ctx.characterId)).find((m) => m.content === '旧版输入成功采用'),
+      ).toMatchObject({ origin: 'group', sourceMessageIds: [own[0]!.messageId] });
+      expect(await state(cid)).toMatchObject({
+        cursor_seq: String(oldPrepared.toSeq),
+        pending_count: 5 - own.length,
+      });
+      const next = await run(cid, () => JSON.stringify({ characters: [], episode: '' }));
+      expect(next.meta?.promptTemplateVersion).toBe('group-memory-v3');
+      expect(
+        reads.mock.calls
+          .filter(([query]) => query.conversationId === cid)
+          .map(([query]) => query.limit),
+      ).toEqual([2]);
+    } finally {
+      reads.mockRestore();
+    }
+  });
 
   it('标准 JSON 可新增、更新真实记忆及写回经历，游标和成功用量同步关联', async () => {
     const cid = await conversation();
@@ -1443,7 +1663,7 @@ describeDb('群记忆从模型输出到可见事实', () => {
       return ['```json', modelJson, '```'].join('\n');
     });
     const { prompt, mine, manual, source } = refs(call);
-    expect(call.meta?.promptTemplateVersion).toBe('group-memory-v2');
+    expect(call.meta?.promptTemplateVersion).toBe('group-memory-v3');
     expect(mine.characterId).toMatch(/^r\d+$/);
     expect(manual).toMatch(/^m\d+$/);
     expect(mine.memories.find((m) => m.memoryId === manual)?.readOnly).toBe(true);

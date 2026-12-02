@@ -376,6 +376,24 @@ describeDb('管理任务结果：业务证据、账本与原始线路', () => {
       'group_memory_memory_id',
       'group_memory_restricted',
       'group_memory_truncated',
+      'group_memory_empty_output',
+      'group_memory_root_type',
+      'group_memory_root_operations',
+      'group_memory_characters_type',
+      'group_memory_characters_limit',
+      'group_memory_episode_type',
+      'group_memory_episode_missing',
+      'group_memory_character_type',
+      'group_memory_operations_type',
+      'group_memory_operations_limit',
+      'group_memory_operations_raw_limit',
+      'group_memory_operation_type',
+      'group_memory_content_required',
+      'group_memory_content_limit',
+      'group_memory_category',
+      'group_memory_importance',
+      'group_memory_due_at',
+      'group_memory_sharing_class',
     ];
     for (const reason of reasons) {
       for (const state of ['deferred', 'blocked'] as const) {
@@ -390,7 +408,10 @@ describeDb('管理任务结果：业务证据、账本与原始线路', () => {
       }
     }
     for (const state of ['retry_pending', 'needs_review'] as const) {
-      const result = await svc.list({ filter: { ...filter, userIds: [userId], state }, limit: 20 });
+      const result = await svc.list({
+        filter: { ...filter, userIds: [userId], state },
+        limit: reasons.length,
+      });
       expect(result.items.map((item) => item.reason).sort()).toEqual([...reasons].sort());
       expect(result.items.every((item) => item.state === state)).toBe(true);
       expect(

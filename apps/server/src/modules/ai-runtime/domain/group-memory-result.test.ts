@@ -1,5 +1,9 @@
 import { expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import {
+  GROUP_MEMORY_OUTPUT_INSTRUCTION,
+  GROUP_MEMORY_OUTPUT_INSTRUCTION_V3,
+  isGroupMemoryShapeRejection,
   groupMemorySubmission,
   parseGroupMemoryText,
   parseGroupMemoryValue,
@@ -124,7 +128,7 @@ it('新输出只能使用所提供的引用，已知角色的更新只改自己�
 });
 it('一条无效操作阻止整批，角色、来源、健康与格式原因可分辨', () => {
   rejected(result([add, { ...add, action: 'REMOVE' }]), 'group_memory_action');
-  rejected(result([add, { ...add, category: 'unknown' }]), 'group_memory_shape');
+  rejected(result([add, { ...add, category: 'unknown' }]), 'group_memory_category');
   rejected(result([add, { ...add, sourceMessageIds: [] }]), 'group_memory_source');
   rejected(result([add, { action: 'NOOP', content: '经期记录' }]), 'group_memory_restricted');
   rejected(
@@ -137,9 +141,9 @@ it('一条无效操作阻止整批，角色、来源、健康与格式原因可�
     },
     'group_memory_target',
   );
-  rejected({ characters: [{ characterId: 'r1' }], episode: '' }, 'group_memory_shape');
-  rejected({ characters: [] }, 'group_memory_shape');
-  rejected({ characters: [], episode: '', operations: [add] }, 'group_memory_shape');
+  rejected({ characters: [{ characterId: 'r1' }], episode: '' }, 'group_memory_operations_type');
+  rejected({ characters: [] }, 'group_memory_episode_missing');
+  rejected({ characters: [], episode: '', operations: [add] }, 'group_memory_root_operations');
   rejected(result([{ ...add, sourceIds: ['s9'] }]), 'group_memory_source');
   expect(() => parseGroupMemoryText('文字 ' + JSON.stringify(result([add])), refs)).toThrow(
     'group_memory_json',
@@ -147,6 +151,92 @@ it('一条无效操作阻止整批，角色、来源、健康与格式原因可�
   expect(() => parseGroupMemoryText(JSON.stringify(result([add])).slice(0, -1), refs)).toThrow(
     'group_memory_json',
   );
+});
+
+it('v2请求说明与已经分发的字节一致，v3说明给出数量、内容和可选字段边界', () => {
+  expect(createHash('sha256').update(GROUP_MEMORY_OUTPUT_INSTRUCTION).digest('hex')).toBe(
+    '93a28071c33c1574442f24083c1be808d2b742e9552dd4dc5990596d7ace8000',
+  );
+  for (const term of ['8项实际写入', '1000', '1到20', 'ISO', 'shareable', 'never', 'basic'])
+    expect(GROUP_MEMORY_OUTPUT_INSTRUCTION_V3).toContain(term);
+});
+
+it('只用固定类别指出顶层、角色、操作与各字段错误，不带原值', () => {
+  const cases: [unknown, GroupMemoryRejection][] = [
+    [null, 'group_memory_root_type'],
+    [{ characters: [], episode: '', operations: {} }, 'group_memory_root_operations'],
+    [{ characters: 'private value', episode: '' }, 'group_memory_characters_type'],
+    [{ characters: Array(21).fill({}), episode: '' }, 'group_memory_characters_limit'],
+    [{ characters: [], episode: {} }, 'group_memory_episode_type'],
+    [{ characters: [null], episode: '' }, 'group_memory_character_type'],
+    [result([null]), 'group_memory_operation_type'],
+    [result([{ ...add, content: '  ' }]), 'group_memory_content_required'],
+    [result([{ ...add, content: 'x'.repeat(1001) }]), 'group_memory_content_limit'],
+    [result([{ ...add, category: 'private sample' }]), 'group_memory_category'],
+    [result([{ ...add, importance: 10.5 }]), 'group_memory_importance'],
+    [result([{ ...add, dueAt: '明天' }]), 'group_memory_due_at'],
+    [result([{ ...add, sharingClass: 'unknown field value' }]), 'group_memory_sharing_class'],
+  ];
+  for (const [raw, reason] of cases) {
+    rejected(raw, reason);
+    expect(isGroupMemoryShapeRejection(reason)).toBe(true);
+  }
+  expect(isGroupMemoryShapeRejection('group_memory_source')).toBe(false);
+  expect(() => parseGroupMemoryText('  ', refs)).toThrow('group_memory_empty_output');
+});
+it('明确的UTC偏移、枚举大小写和空白可无损归一，不猜无时区日期', () => {
+  const parsed = parseGroupMemoryValue(
+    result([
+      {
+        ...add,
+        category: ' Preference ',
+        sharingClass: ' NEVER ',
+        dueAt: '2026-11-26T01:02:03.123456+08:00',
+      },
+    ]),
+    refs,
+  );
+  expect(parsed.characters[0]?.operations[0]).toMatchObject({
+    category: 'preference',
+    sharingClass: 'never',
+    dueAt: '2026-11-25T17:02:03.123456Z',
+  });
+  for (const date of ['2026-11-26', '2026-11-26T01:02:03', '2026-02-30T01:02:03+08:00'])
+    rejected(result([{ ...add, dueAt: date }]), 'group_memory_due_at');
+});
+it('有完整写入时可省略共同经历；只有空外壳时必须明确作出无变化回答', () => {
+  const { characters } = result([add]);
+  for (const raw of [
+    { characters },
+    { characters, episode: null },
+    { characters, operations: [] },
+  ]) {
+    expect(parseGroupMemoryValue(raw, refs)).toMatchObject({
+      episode: '',
+      characters: [{ operations: [{ action: 'ADD' }] }],
+    });
+  }
+  rejected(
+    { characters: [{ characterId: 'r1', operations: [{ action: 'NOOP' }] }] },
+    'group_memory_episode_missing',
+  );
+  rejected({ characters: [], episode: null }, 'group_memory_episode_missing');
+  rejected({ characters, episode: 42 }, 'group_memory_episode_type');
+  rejected({ characters, operations: [add] }, 'group_memory_root_operations');
+});
+it('8项上限只计实际写入；核对每条NOOP的来源和健康，即使它排在末尾', () => {
+  const writes = Array.from({ length: 8 }, (_, n) => ({ ...add, content: `合成事实${n}` }));
+  const noops = Array.from({ length: 12 }, () => ({ action: 'NOOP' }));
+  expect(
+    parseGroupMemoryValue(result([...writes, ...noops]), refs).characters[0]?.operations,
+  ).toHaveLength(8);
+  rejected(result([...writes, add]), 'group_memory_operations_limit');
+  rejected(result([...writes, ...noops, { action: 'NOOP' }]), 'group_memory_operations_raw_limit');
+  rejected(
+    result([...writes, { action: 'NOOP', sourceMessageIds: ['s9'] }]),
+    'group_memory_source',
+  );
+  rejected(result([...writes, { action: 'NOOP', content: '经期记录' }]), 'group_memory_restricted');
 });
 it('共同经历按保存规则折叠和限长，限制范围内外的原文都进行隐私验证', () => {
   const text = '  群里\n一起  '.repeat(55);

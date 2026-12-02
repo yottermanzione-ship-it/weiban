@@ -559,6 +559,7 @@ test('账号改名后旧名称搜索、模型线路和已有提醒使用正确�
 });
 
 test('任务抽屉显示群记忆的具体诊断，只有暂停的批次提示换模型恢复', async ({ page }) => {
+  test.setTimeout(60_000);
   const timestamp = '2026-10-05T13:00:00Z';
   const cases = [
     ['group_memory_json', '完整的 JSON'],
@@ -571,6 +572,24 @@ test('任务抽屉显示群记忆的具体诊断，只有暂停的批次提示�
     ['group_memory_truncated', '模型输出被截断'],
     ['group_memory_fields', '旧回执未记录具体原因'],
     ['group_memory_needs_review', '已缩到单条'],
+    ['group_memory_empty_output', '可用于群记忆的正文'],
+    ['group_memory_root_type', '最外层应为 JSON 对象'],
+    ['group_memory_root_operations', '记忆操作应归入对应角色'],
+    ['group_memory_characters_type', '角色列表缺失或格式有误'],
+    ['group_memory_characters_limit', '超过 20 个角色'],
+    ['group_memory_episode_type', '共同经历字段的值应为文字'],
+    ['group_memory_episode_missing', '缺少共同经历字段'],
+    ['group_memory_character_type', '包含角色编号和操作列表的对象'],
+    ['group_memory_operations_type', '记忆操作列表缺失或格式有误'],
+    ['group_memory_operations_limit', '记忆操作超过 8 条'],
+    ['group_memory_operations_raw_limit', '原始操作超过 20 条'],
+    ['group_memory_operation_type', '每项应为 JSON 对象'],
+    ['group_memory_content_required', '应为非空文字'],
+    ['group_memory_content_limit', '超过 1000 个字符'],
+    ['group_memory_category', '类别缺失或无法识别'],
+    ['group_memory_importance', '1 到 10 的整数'],
+    ['group_memory_due_at', '带时区的有效 ISO 日期时间'],
+    ['group_memory_sharing_class', '分享等级无法识别'],
   ] as const;
   await page.clock.setSystemTime(new Date(timestamp));
   await login(page);
@@ -611,7 +630,9 @@ test('任务抽屉显示群记忆的具体诊断，只有暂停的批次提示�
   await page.goto('/usage?view=tasks');
   const drawer = page.getByRole('dialog');
   for (const [i, [, label]] of cases.entries()) {
-    const row = page.getByRole('row').filter({ hasText: `fixture/group-${i}` });
+    const row = page
+      .getByRole('row')
+      .filter({ has: page.getByText(`fixture/group-${i}`, { exact: true }) });
     await row.getByRole('button', { name: '详情' }).click();
     await expect(drawer).toContainText(label);
     if (i % 2) await expect(drawer).toContainText('群记忆进度已保留');
