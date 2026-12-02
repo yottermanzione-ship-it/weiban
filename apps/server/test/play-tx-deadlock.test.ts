@@ -38,6 +38,7 @@ import {
   CHARACTER_EVALUATOR,
 } from '../src/modules/characters/testing.js';
 import { ContactsCommands, ContactsTestQueries } from '../src/modules/contacts/testing.js';
+import { PlayAiService } from '../src/modules/ai-runtime/testing.js';
 import { CHAT_READ_PORT } from '../src/modules/chat/index.js';
 import { MODEL_GATEWAY_PORT } from '../src/modules/model-access/index.js';
 import { describeDb, resetTestDatabase } from './support/db.js';
@@ -206,6 +207,50 @@ describeDb('事务内发聊天消息 / 玩法提示不卡死（真实 HTTP + PG�
       .letterId;
     expect((res.body as { letter: { messageId: string | null } }).letter.messageId).toBeTruthy();
     expect(await systemKeys(`play:letter_sent:${letterId}`)).toHaveLength(1);
+  });
+
+  it('慢信兜底只为到期或十五分钟内需要生成回信的用户各派一个任务', async () => {
+    const dueUser = newId();
+    const nearUser = newId();
+    const rows = [
+      [dueUser, 'in_transit', 'pending_body', -10, newId()],
+      [dueUser, 'in_transit', 'pending_body', 2, newId()],
+      [nearUser, 'in_transit', 'pending_body', 15, newId()],
+      [newId(), 'in_transit', 'pending_body', 16, newId()],
+      [newId(), 'in_transit', 'body_ready', 5, newId()],
+      [newId(), 'delivered', 'body_ready', -20, newId()],
+      [newId(), 'in_transit', 'pending_body', -5, null],
+    ] as const;
+    for (const [owner, status, state, minutes, originalId] of rows) {
+      if (originalId) {
+        await db.query(
+          `INSERT INTO play.letters (id,user_id,character_id,direction,status,created_at,updated_at)
+           VALUES ($1,$2,$3,'to_character','sent',$4,$4)`,
+          [originalId, owner, characterId, clock.now()],
+        );
+      }
+      await db.query(
+        `INSERT INTO play.letters
+          (id,user_id,character_id,direction,status,reply_state,deliver_at,created_at,updated_at,in_reply_to_letter_id)
+         VALUES ($1,$2,$3,'from_character',$4,$5,$6,$7,$7,$8)`,
+        [
+          newId(),
+          owner,
+          characterId,
+          status,
+          state,
+          new Date(clock.nowMs() + minutes * 60_000),
+          clock.now(),
+          originalId,
+        ],
+      );
+    }
+    await app.get(PlayAiService).letterSweep();
+    const { rows: queued } = await db.query<{ owner: string }>(
+      `SELECT data->>'userId' AS owner FROM pgboss.job
+       WHERE name='ai.play_letter_reply' AND singleton_key LIKE 'letter-sweep:%'`,
+    );
+    expect(queued.map((row) => row.owner).sort()).toEqual([dueUser, nearUser].sort());
   });
 
   it('心愿打勾：发瞬间卡（卡片提示先写私聊）后再发完成提示，不卡住', async () => {

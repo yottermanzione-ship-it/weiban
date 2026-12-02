@@ -340,20 +340,36 @@ export class LettersService implements PlayFeature, OnModuleInit {
 
   // ---------- 给 ai-runtime（PlayReadPort / PlayAgentPort） ----------
 
+  private pendingReplyCondition() {
+    return and(
+      eq(letters.direction, 'from_character'),
+      eq(letters.status, 'in_transit'),
+      eq(letters.replyState, 'pending_body'),
+      isNotNull(letters.inReplyToLetterId),
+      lte(letters.deliverAt, new Date(this.ctx.clock.nowMs() + PENDING_LOOKAHEAD_MS)),
+    );
+  }
+
+  async listPendingReplyUsers(): Promise<string[]> {
+    const users = await this.db.db
+      .selectDistinct({ userId: letters.userId })
+      .from(letters)
+      .where(this.pendingReplyCondition());
+    return users.map((row) => row.userId);
+  }
+
   /** 待生成的回信：送达前 15 分钟内或已过点（余额恢复后补生成）还没有正文的。 */
   async listPendingReplies(userId: string) {
-    const horizon = new Date(this.ctx.clock.nowMs() + PENDING_LOOKAHEAD_MS);
     const rows = await this.db.db
-      .select()
+      .select({
+        id: letters.id,
+        characterId: letters.characterId,
+        inReplyToLetterId: letters.inReplyToLetterId,
+        deliverAt: letters.deliverAt,
+        createdAt: letters.createdAt,
+      })
       .from(letters)
-      .where(
-        and(
-          eq(letters.userId, userId),
-          eq(letters.status, 'in_transit'),
-          eq(letters.replyState, 'pending_body'),
-          lte(letters.deliverAt, horizon),
-        ),
-      )
+      .where(and(eq(letters.userId, userId), this.pendingReplyCondition()))
       .orderBy(letters.deliverAt)
       .limit(20);
     return rows.map((r) => ({

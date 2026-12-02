@@ -73,7 +73,7 @@ export class PushLifecycle implements OnModuleInit, OnApplicationBootstrap {
       await this.store.prune();
       await this.alerts.prune();
     });
-    await this.jobs.schedule('push.prune', '*/5 * * * *');
+    await this.jobs.schedule('push.prune', '*/5 * * * *', { notify: true });
     await this.jobs.work<ModelNoticeJob>('push.model_notice', (job) => this.modelNotice(job.data));
     this.bus.subscribe({
       consumer: 'push.on_model_status',

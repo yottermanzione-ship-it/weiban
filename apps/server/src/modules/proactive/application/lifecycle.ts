@@ -48,7 +48,7 @@ export class ProactiveLifecycle implements OnModuleInit {
     await this.jobs.work('proactive.prune_daily_events', async () => {
       await this.events.pruneOldEvents();
     });
-    await this.jobs.schedule('proactive.prune_daily_events', '30 * * * *');
+    await this.jobs.schedule('proactive.prune_daily_events', '30 * * * *', { notify: true });
     this.bus.subscribe({
       consumer: 'proactive.on_user_message',
       eventType: 'chat.message_created',

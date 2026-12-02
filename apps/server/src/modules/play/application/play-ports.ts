@@ -45,6 +45,10 @@ export class PlayPortsService implements PlayReadPort, PlayAgentPort {
     return this.reminders.getReminder(reminderId);
   }
 
+  listPendingLetterReplyUsers(): Promise<string[]> {
+    return this.letters.listPendingReplyUsers();
+  }
+
   listPendingLetterReplies(userId: string): Promise<PendingReply[]> {
     return this.letters.listPendingReplies(userId);
   }

@@ -171,12 +171,16 @@ bash deploy/prod/scripts/restore.sh /var/backups/weiban/weiban-某份 /临时放
 |---|---|---|
 | `weiban-app` / `weiban-edge` 镜像 | `runtime.env` 里 `APP_IMAGE` / `EDGE_IMAGE` 指向的当前版本；按发版历史最近 2 个可回退版本（历史里不够 2 个时按构建时间补足）；任何容器（包括已停止的）在用的镜像 | 删除标签，再清悬空镜像 |
 | `:hk` 标签 | 每次清理都改指当前版本（它只是 `runtime.env.example` 的兜底名） | 原来指的旧镜像没有别的标签时作为悬空镜像清掉 |
-| 构建缓存 | 24 小时内用过的（下次构建更快） | `docker builder prune` 清掉；`BUILD_CACHE_UNTIL=`（设为空）则全清 |
+| 构建缓存 | 独立构建器按配置的容量与剩余空间保留磁盘缓存，下次构建可复用 | 已启用独立缓存时由 `build-cache.sh prune` 管理；旧环境继续使用 `docker builder prune` 和 `BUILD_CACHE_UNTIL` |
 | `/srv/weiban/releases/` 源码目录 | 当前版本和 2 个可回退版本的目录（历史不够时按修改时间补足）、被任何容器挂载的目录 | 删除 |
 | `releases/` 下的 `.tar` / `.tgz` 源码包 | 文件名里带保留版本目录名（前 12 位）的 | 删除；其他类型的文件不碰 |
 | `/srv/weiban/src.before-*` 软链接 | 指向保留目录的；指向 `releases` 以外、仍存在的目录的（人工判断） | 指向已删除或已不存在目录的删除（只删链接本身） |
 
 保留个数用环境变量 `KEEP_ROLLBACK_VERSIONS` 调（默认 2）。不碰：数据库、媒体卷、备份、postgres / caddy 等其他仓库的镜像、`/var/lib/weiban/releases`、`src.old*` 等历史目录（这些要人工判断）。
+
+独立发布构建器 `weiban-release` 空闲时可以停止。下次 Compose 构建会自动启动原容器并复用原缓存卷。正常发版在容量清理后停构建器。`--no-prune` 或构建失败时也释放内存，下一次定时巡检补做容量清理。已清理且磁盘空间充足的休眠构建器会保持停止。查看状态可运行 `bash /srv/weiban/ops/current/build-cache.sh status`。
+
+发布、回滚和构建缓存巡检共用 `/run/lock/weiban-release.lock`。单独手工使用该专用构建器时，用同一把锁包住整条构建命令，例如 `flock /run/lock/weiban-release.lock docker buildx build --builder weiban-release .`。维护脚本还会检查 BuildKit 正在执行的构建，活动状态无法确认时保留构建器。
 
 ### 磁盘告警
 

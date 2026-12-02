@@ -207,15 +207,13 @@ export class ConversationMemoryService implements OnModuleInit {
     this.bus.subscribe({
       consumer: 'ai.group_memory_observe',
       eventType: 'chat.message_created',
+      accepts: ({ payload }) =>
+        payload.conversationType === 'group' &&
+        payload.senderKind === 'user' &&
+        payload.scope === 'normal',
       handle: async (event, tx) => {
         const p = event.payload;
-        if (
-          p.conversationType !== 'group' ||
-          p.senderKind !== 'user' ||
-          !p.senderRefId ||
-          p.scope !== 'normal'
-        )
-          return;
+        if (!p.senderRefId) return;
         if (!(await this.store.lock(tx, p.senderRefId))) return;
         const source = await this.chat.getMessage(p.messageId, ['normal'], tx);
         if (

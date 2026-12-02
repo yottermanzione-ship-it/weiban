@@ -190,11 +190,21 @@ describeDb('事件发件箱与幂等收件箱（真实 PostgreSQL）', () => {
 
   it('订阅者失败：它的写入回滚、不记已处理；按平台时钟退避后重试，成功的订阅者不重复', async () => {
     const { bus, outbox, dispatcher, inbox } = setup();
+    const targetUser = newId();
+    bus.subscribe({
+      consumer: 'test.on_other_user',
+      eventType: 'identity.user_registered',
+      accepts: (event) => event.payload.userId !== targetUser,
+      handle: async () => {
+        throw new Error('不匹配的订阅应在事务前跳过');
+      },
+    });
     let okCalls = 0;
     let flakyCalls = 0;
     bus.subscribe({
       consumer: 'test.on_ok',
       eventType: 'identity.user_registered',
+      accepts: (event) => event.payload.userId === targetUser,
       handle: async () => {
         okCalls += 1;
       },
@@ -212,7 +222,7 @@ describeDb('事件发件箱与幂等收件箱（真实 PostgreSQL）', () => {
       },
     });
     const event = await database.transaction((tx) =>
-      outbox.publish(tx, 'identity.user_registered', 'identity', payload()),
+      outbox.publish(tx, 'identity.user_registered', 'identity', { userId: targetUser }),
     );
 
     expect(await dispatcher.dispatchOnce()).toMatchObject({ failed: 1 });
@@ -228,6 +238,7 @@ describeDb('事件发件箱与幂等收件箱（真实 PostgreSQL）', () => {
     expect((await dispatcher.dispatchOnce()).claimed).toBe(0);
     clock.advance(backoffMs(1));
     expect(await dispatcher.dispatchOnce()).toMatchObject({ dispatched: 1 });
+    expect(await inbox.hasProcessed('test.on_other_user', event.eventId)).toBe(false);
     expect(okCalls).toBe(1);
     expect(flakyCalls).toBe(2);
     expect(await count('SELECT count(*) AS n FROM kernel_test.effects')).toBe(1);

@@ -63,7 +63,7 @@ export class RealtimeLifecycle implements OnModuleInit {
       await this.log.pruneExpired();
       await this.presence.pruneExpired();
     });
-    await this.jobs.schedule('realtime.prune_updates', '17 * * * *');
+    await this.jobs.schedule('realtime.prune_updates', '17 * * * *', { notify: true });
   }
   private async settings(
     tx: DbTx,

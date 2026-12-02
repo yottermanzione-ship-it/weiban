@@ -18,6 +18,8 @@ function fixture(t, overrides = {}) {
   for (const dir of [bin, cache, dockerRoot]) mkdirSync(dir);
   const config = join(root, 'cache.env');
   const log = join(root, 'calls');
+  const state = join(root, 'builder.state');
+  writeFileSync(state, overrides.FAKE_STATE ?? 'running');
   writeFileSync(log, '');
   writeFileSync(
     config,
@@ -42,9 +44,13 @@ function fixture(t, overrides = {}) {
       '   echo "local|none|bind|$FAKE_VOLUME_PATH|build-cache";;',
       ' "buildx inspect")',
       '   [[ " $* " != *" --format "* ]] || { echo "unknown flag: --format" >&2; exit 97; }',
-      '   printf "Name: weiban-release\\nDriver: %s\\n" "$FAKE_DRIVER";;',
-      ' "inspect --format") echo "$FAKE_RUNNING|buildx_buildkit_weiban-release0_state";;',
-      ' "buildx prune") ;;',
+      '   if [[ " $* " == *" --bootstrap "* ]]; then echo running >"$FAKE_STATE_FILE"; fi',
+      '   printf "Name: weiban-release\\nDriver: %s\\nNodes:\\nName: %s\\n" "$FAKE_DRIVER" "$FAKE_NODE";;',
+      ' "inspect --format") echo "fixture|start-1|$(cat "$FAKE_STATE_FILE")|$FAKE_OOM|$FAKE_MOUNT";;',
+      ' "buildx history") [[ $FAKE_HISTORY_ERROR != 1 ]] || exit 1',
+      '   if [[ $FAKE_ACTIVE == 1 ]] || [[ $FAKE_BECOMES_ACTIVE == 1 && -e $FAKE_PRUNED ]]; then echo Running; fi;;',
+      ' "buildx stop") echo exited >"$FAKE_STATE_FILE";;',
+      ' "buildx prune") touch "$FAKE_PRUNED";;',
       ' *) echo "unexpected docker command" >&2; exit 97;;',
       'esac',
     ].join('\n'),
@@ -70,7 +76,11 @@ function fixture(t, overrides = {}) {
     FAKE_VOLUME_MISSING: '0',
     FAKE_SAME_DISK: '0',
     FAKE_AVAIL: '30000000000',
-    FAKE_RUNNING: 'true',
+    FAKE_STATE_FILE: state,
+    FAKE_PRUNED: join(root, 'pruned'),
+    FAKE_OOM: 'false',
+    FAKE_MOUNT: 'buildx_buildkit_weiban-release0_state',
+    FAKE_NODE: 'weiban-release0',
     FAKE_DRIVER: 'docker-container',
     FAKE_BUSY: '0',
     FAKE_DOCKER_INACTIVE: '0',
@@ -122,12 +132,19 @@ test('maintenance does not contact Docker or reactivate it while intentionally s
   assert.match(r.stdout, /not active; skipped/);
   assert.equal(f.calls(), '');
 });
-test('a missing volume or stopped builder fails before pruning', (t) => {
-  for (const overrides of [{ FAKE_VOLUME_MISSING: '1' }, { FAKE_RUNNING: 'false' }]) {
+test('unknown, paused, failed or incorrectly mounted builders fail before maintenance', (t) => {
+  for (const overrides of [
+    { FAKE_VOLUME_MISSING: '1' },
+    { FAKE_STATE: 'paused' },
+    { FAKE_STATE: 'dead' },
+    { FAKE_OOM: 'true' },
+    { FAKE_MOUNT: 'other' },
+    { FAKE_NODE: 'unrelated-node' },
+  ]) {
     const f = fixture(t, overrides);
     const r = f.run('prune');
     assert.notEqual(r.status, 0);
-    assert.doesNotMatch(f.calls(), /buildx prune/);
+    assert.doesNotMatch(f.calls(), /buildx (prune|stop)|--bootstrap/);
   }
 });
 test('an unexpected builder driver is rejected using the supported inspect output', (t) => {
@@ -135,6 +152,51 @@ test('an unexpected builder driver is rejected using the supported inspect outpu
   const r = f.run('prune');
   assert.notEqual(r.status, 0);
   assert.doesNotMatch(f.calls(), /buildx prune/);
+});
+test('a clean parked builder passes release preflight; ordinary checks and timers do not wake it', (t) => {
+  const f = fixture(t);
+  for (const mode of ['prune', 'check', 'builder', 'status', 'dry-run', 'prune']) {
+    const r = f.run(mode);
+    assert.equal(r.status, 0, r.stderr);
+    if (mode === 'status') assert.match(r.stdout, /state=stopped/);
+    if (mode === 'builder') assert.equal(r.stdout.trim(), 'weiban-release');
+  }
+  assert.equal((f.calls().match(/buildx stop weiban-release/g) ?? []).length, 1);
+  assert.equal((f.calls().match(/buildx prune --builder weiban-release/g) ?? []).length, 1);
+  assert.equal((f.calls().match(/buildx prune --builder default/g) ?? []).length, 2);
+  assert.doesNotMatch(f.calls(), /--bootstrap/);
+});
+test('parking without GC preserves data and the next timer wakes exactly once to bound the cache', (t) => {
+  const f = fixture(t);
+  assert.equal(f.run('park').status, 0);
+  assert.doesNotMatch(f.calls(), /buildx prune|volume (rm|prune)|container rm/);
+  assert.equal(f.run('prune').status, 0);
+  assert.equal(f.run('prune').status, 0);
+  assert.equal((f.calls().match(/--bootstrap/g) ?? []).length, 1);
+  assert.equal((f.calls().match(/buildx stop weiban-release/g) ?? []).length, 2);
+});
+test('disk pressure wakes an already cleaned cache for capacity maintenance', (t) => {
+  const f = fixture(t);
+  assert.equal(f.run('prune').status, 0);
+  f.env.FAKE_AVAIL = '10000000000';
+  assert.equal(f.run('prune').status, 0);
+  assert.match(f.calls(), /--bootstrap/);
+  assert.equal((f.calls().match(/buildx stop weiban-release/g) ?? []).length, 2);
+});
+test('active, newly started or unverifiable builds are never stopped', (t) => {
+  for (const vars of [
+    { FAKE_ACTIVE: '1' },
+    { FAKE_BECOMES_ACTIVE: '1' },
+    { FAKE_HISTORY_ERROR: '1' },
+  ]) {
+    const f = fixture(t, vars);
+    const r = f.run('prune');
+    assert.equal(r.status, vars.FAKE_HISTORY_ERROR ? 1 : 0, r.stderr);
+    assert.doesNotMatch(f.calls(), /buildx stop/);
+  }
+  const busy = fixture(t, { FAKE_BUSY: '1' });
+  assert.equal(busy.run('park').status, 0);
+  assert.equal(busy.calls(), '');
 });
 test('maintenance defers cache I/O while the production backup is running', (t) => {
   for (const state of ['activating', 'active', 'deactivating', 'reloading', '']) {

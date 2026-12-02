@@ -2,6 +2,7 @@
  * pg-boss 封装：与业务写入同一事务投递（回滚则任务不存在）、延迟按平台时钟计算、队列名校验。
  */
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { createHash, randomUUID } from 'node:crypto';
 import { TestClock } from '../src/platform/clock/clock.js';
 import { Database } from '../src/platform/db/database.js';
 import { JobQueue } from '../src/platform/jobs/job-queue.js';
@@ -98,6 +99,159 @@ describeDb('pg-boss 任务队列（真实 PostgreSQL）', () => {
     } finally {
       release();
       await fast.stop();
+    }
+  });
+  it('旧维护队列可启用通知，两名消费者仅领取一次；监听断线时持久任务仍可找回', async () => {
+    const name = 'test.notify_maintenance';
+    const schema = 'notify_test_' + randomUUID().slice(0, 8);
+    const options = {
+      databaseUrl: requireTestDatabaseUrl(),
+      schema,
+      clock,
+      logger: captureLogger().logger,
+    };
+    const worker = new JobQueue({ ...options, consume: true });
+    const competing = new JobQueue({ ...options, consume: true });
+    const sender = new JobQueue({ ...options, consume: false });
+    const previous = new JobQueue({ ...options, consume: false });
+    const delivered: string[] = [];
+    const handle = async (job: { data: { id: string } }) => void delivered.push(job.data.id);
+    try {
+      await previous.start();
+      await previous.boss.createQueue(name);
+      expect((await previous.boss.getQueue(name))?.notify).toBe(false);
+      await worker.schedule(name, '0 2 29 2 *', { tz: 'UTC', notify: true });
+      await worker.start();
+      const listener = (
+        await database.query<{ pid: number }>(
+          `SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND application_name='weiban-jobs' AND query=$1`,
+          [`LISTEN "pgboss_${createHash('sha224').update(schema).digest('hex').slice(0, 24)}"`],
+        )
+      ).rows[0];
+      expect(listener).toBeDefined();
+      expect((await worker.boss.getQueue(name))?.notify).toBe(true);
+      expect(await worker.boss.getSchedules(name)).toEqual([
+        expect.objectContaining({ cron: '0 2 29 2 *', timezone: 'UTC' }),
+      ]);
+      await worker.schedule('test.unspecified', '23 4 29 2 *');
+      expect((await worker.boss.getQueue('test.unspecified'))?.notify).toBe(false);
+      await competing.start();
+      await sender.start();
+      await worker.work(name, handle, { pollingIntervalSeconds: 10 });
+      await competing.work(name, handle, { pollingIntervalSeconds: 10 });
+      await expect(
+        database.transaction(async (tx) => {
+          await sender.send(name, { id: 'rolled_back' }, { tx });
+          throw new Error('synthetic rollback');
+        }),
+      ).rejects.toThrow('synthetic rollback');
+      await database.transaction((tx) => sender.send(name, { id: 'committed' }, { tx }));
+      await vi.waitFor(() => expect(delivered).toEqual(['committed']), {
+        timeout: 5000,
+        interval: 25,
+      });
+      await competing.stop();
+
+      // Terminate only this fixture's dedicated listener, then create work in the reconnect gap.
+      await database.transaction(async (tx) => {
+        const disconnected = await tx.query<{ closed: boolean }>(
+          `SELECT pg_terminate_backend(pid,2000) AS closed FROM pg_stat_activity WHERE pid=$1 AND datname=current_database() AND application_name='weiban-jobs'`,
+          [listener!.pid],
+        );
+        expect(disconnected.rows).toEqual([{ closed: true }]);
+        await sender.send(name, { id: 'during_disconnect' }, { tx });
+      });
+      await vi.waitFor(() => expect(delivered).toEqual(['committed', 'during_disconnect']), {
+        timeout: 8000,
+        interval: 50,
+      });
+    } finally {
+      await sender.stop();
+      await competing.stop();
+      await worker.stop();
+      await previous.stop();
+    }
+  }, 30_000);
+
+  it('遗漏通知、延迟任务和原生失败重试均会被维护队列的兜底轮询领取', async () => {
+    const options = {
+      databaseUrl: requireTestDatabaseUrl(),
+      clock,
+      logger: captureLogger().logger,
+    };
+    const worker = new JobQueue({ ...options, consume: true });
+    const delayed = 'test.notify_due';
+    const retry = 'test.notify_retry';
+    const legacy = 'test.notify_legacy_cache';
+    let deliveredAt = 0;
+    let attempts = 0;
+    let oldSenderDelivered = false;
+    try {
+      // The running producer's pre-upgrade queue cache still has notify=false.
+      await expect(
+        database.transaction(async (tx) => {
+          await jobs.send(legacy, { id: 'warm-cache' }, { tx });
+          throw new Error('warm producer cache only');
+        }),
+      ).rejects.toThrow('warm producer cache only');
+      await worker.start();
+      for (const name of [delayed, retry, legacy])
+        await worker.schedule(name, '0 2 29 2 *', { notify: true });
+      await worker.work(delayed, async () => {
+        deliveredAt = Date.now();
+      });
+      await worker.work(legacy, async () => {
+        oldSenderDelivered = true;
+      });
+      await worker.work(retry, async () => {
+        attempts++;
+        if (attempts === 1) throw new Error('synthetic first attempt');
+      });
+      const due = new Date(Date.now() + 1000);
+      await worker.send(delayed, { id: 'later' }, { startAfter: due });
+      await worker.send(retry, { id: 'again' }, { retryLimit: 1, retryDelaySeconds: 1 });
+      await vi.waitFor(() => expect(attempts).toBe(1), { timeout: 5000, interval: 50 });
+      await jobs.send(legacy, { id: 'old_sender' });
+      await vi.waitFor(
+        () => {
+          expect(deliveredAt).toBeGreaterThanOrEqual(due.getTime());
+          expect(attempts).toBe(2);
+          expect(oldSenderDelivered).toBe(true);
+        },
+        { timeout: 36_000, interval: 100 },
+      );
+    } finally {
+      await worker.stop();
+    }
+  }, 46_000);
+  it('监听连接建立失败时保留原来的轮询速度', async () => {
+    const worker = new JobQueue({
+      databaseUrl: requireTestDatabaseUrl(),
+      clock,
+      logger: captureLogger().logger,
+      consume: true,
+    });
+    const unavailable = vi
+      .spyOn(worker.boss.getDb(), 'listen')
+      .mockRejectedValueOnce(new Error('synthetic listener unavailable'));
+    const name = 'test.no_listener';
+    let consumed = false;
+    try {
+      await worker.start();
+      await worker.schedule(name, '0 2 29 2 *', { notify: true });
+      await worker.work(
+        name,
+        async () => {
+          consumed = true;
+        },
+        { pollingIntervalSeconds: 0.5 },
+      );
+      await worker.send(name, { id: 'due_soon' }, { startAfter: new Date(Date.now() + 250) });
+      await vi.waitFor(() => expect(consumed).toBe(true), { timeout: 3000, interval: 50 });
+      expect(unavailable).toHaveBeenCalledOnce();
+    } finally {
+      await worker.stop();
+      unavailable.mockRestore();
     }
   });
   it('轮询与本机并发配置拒绝非法/无穷值', async () => {

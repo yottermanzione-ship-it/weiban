@@ -90,7 +90,7 @@ export class SharedEpisodesService implements OnModuleInit {
   ) {}
   async onModuleInit() {
     await this.jobs.work('ai.archive_episodes', () => this.archive());
-    await this.jobs.schedule('ai.archive_episodes', '17 * * * *');
+    await this.jobs.schedule('ai.archive_episodes', '17 * * * *', { notify: true });
     this.bus.subscribe({
       consumer: 'ai.shared_episode_message',
       eventType: 'chat.message_created',

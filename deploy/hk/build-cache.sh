@@ -32,6 +32,9 @@ done
 ((reserve_bytes < max_bytes && free_bytes >= max_bytes)) || die 'invalid capacity relationship'
 volume=buildx_buildkit_${builder}0_state
 container=buildx_buildkit_${builder}0
+builder_state=
+clean_stamp=$config.parked-after-gc
+cache_generation=
 
 take_lock() {
   [[ ${WEIBAN_RELEASE_LOCK_HELD:-0} != 1 ]] || return 0
@@ -59,7 +62,7 @@ location_check() {
     die 'cache would still use the same filesystem as image storage'
 }
 check_builder() {
-  local actual builder_info driver
+  local actual builder_info driver nodes id started state oom mounted
   ((configured)) || die 'dedicated build cache is not configured'
   location_check
   volume_check
@@ -67,14 +70,50 @@ check_builder() {
   driver=$(sed -n 's/^Driver:[[:space:]]*//p' <<<"$builder_info")
   [[ $driver == docker-container ]] ||
     die 'unexpected builder driver'
-  actual=$(docker inspect --format '{{.State.Running}}|{{range .Mounts}}{{if eq .Destination "/var/lib/buildkit"}}{{.Name}}{{end}}{{end}}' "$container")
-  [[ $actual == "true|$volume" ]] || die 'builder is stopped or its storage is incorrect'
+  nodes=$(awk '/^Nodes:/{nodes=1;next} nodes && /^Name:/{print $2}' <<<"$builder_info")
+  [[ $nodes == "${builder}0" ]] || die 'unexpected builder nodes'
+  actual=$(docker inspect --format '{{.Id}}|{{.State.StartedAt}}|{{.State.Status}}|{{.State.OOMKilled}}|{{range .Mounts}}{{if eq .Destination "/var/lib/buildkit"}}{{.Name}}{{end}}{{end}}' "$container")
+  IFS='|' read -r id started state oom mounted <<<"$actual"
+  [[ -n $id && -n $started ]] || die 'missing builder identity'
+  case "$state|$oom|$mounted" in
+    "running|false|$volume") builder_state=running ;;
+    "exited|false|$volume") builder_state=stopped ;;
+    *) die 'builder state or storage is incorrect' ;;
+  esac
+  cache_generation="$id|$started|$max_bytes|$reserve_bytes|$free_bytes"
 }
-check_free() {
+available_bytes() {
   local available
   available=$(df -B1 --output=avail -- "$cache_path" | tail -n 1 | tr -dc '0-9')
   [[ $available =~ ^[0-9]+$ ]] || die 'cannot read build filesystem capacity'
+  printf '%s\n' "$available"
+}
+check_free() {
+  local available
+  available=$(available_bytes)
   ((available >= free_bytes)) || die "build filesystem has $available bytes free; requires $free_bytes"
+}
+# Manual builds can also use this builder. An unavailable activity signal must never stop it.
+builder_idle() {
+  local active
+  active=$(docker buildx history ls --builder "$builder" --filter status=running --format '{{.Status}}') ||
+    die 'cannot verify build activity; leaving the builder running'
+  [[ -z $active ]]
+}
+park_builder() {
+  [[ $builder_state == running ]] || return 0
+  if ! builder_idle; then
+    echo 'Build cache: build in progress; leaving builder running'
+    return 0
+  fi
+  # A failed or --no-prune release still releases memory. Let the next timer
+  # perform its usual capacity maintenance before considering this cache clean.
+  [[ ${1:-} == after-gc ]] || rm -f -- "$clean_stamp"
+  docker buildx stop "$builder"
+  if [[ ${1:-} == after-gc ]]; then
+    printf '%s\n' "$cache_generation" >"$clean_stamp"
+  fi
+  echo 'Build cache: stopped the idle builder; its cache volume is retained'
 }
 render_config() {
   cat <<EOF
@@ -103,7 +142,7 @@ insecure-entitlements = []
 EOF
 }
 prune_cache() {
-  local dry=${1:-0} backup_state
+  local dry=${1:-0} backup_state available
   ((configured)) || return 0
   if command -v systemctl >/dev/null; then
     if ! systemctl is-active --quiet docker.service; then
@@ -119,11 +158,28 @@ prune_cache() {
   check_builder
   local args=(--all --force --reserved-space "$reserve_bytes" --max-used-space "$max_bytes" --min-free-space "$free_bytes")
   if ((dry)); then
-    printf '[dry-run] dedicated cache: builder=%s max=%s reserve=%s free=%s\n' "$builder" "$max_bytes" "$reserve_bytes" "$free_bytes"
+    printf '[dry-run] dedicated cache: builder=%s state=%s max=%s reserve=%s free=%s; a running idle builder is stopped after pruning\n' "$builder" "$builder_state" "$max_bytes" "$reserve_bytes" "$free_bytes"
     printf '[dry-run] legacy cache: builder=default max=%s; running/rollback images are not deleted\n' "$legacy_bytes"
     return 0
   fi
-  docker buildx prune --builder "$builder" "${args[@]}"
+  if [[ $builder_state == stopped ]]; then
+    available=$(available_bytes)
+    if [[ ! -f $clean_stamp ]] || [[ $(cat -- "$clean_stamp") != "$cache_generation" ]] || ((available < free_bytes)); then
+      # The cache volume also shares its filesystem with backups. GC may still be
+      # needed when another writer consumed space while the builder was stopped.
+      docker buildx inspect --bootstrap "$builder" >/dev/null
+      check_builder
+      [[ $builder_state == running ]] || die 'could not wake the dedicated builder for capacity maintenance'
+    fi
+  fi
+  if [[ $builder_state == running ]]; then
+    if ! builder_idle; then
+      echo 'Build cache: build in progress; skipping maintenance'
+      return 0
+    fi
+    docker buildx prune --builder "$builder" "${args[@]}"
+    park_builder after-gc
+  fi
   docker buildx prune --builder default --all --force --reserved-space 0 --max-used-space "$legacy_bytes"
 }
 install_builder() {
@@ -181,13 +237,14 @@ case ${1:-status} in
   install) shift; install_builder "$@" ;;
   builder) check_builder; printf '%s\n' "$builder" ;;
   check) check_builder; check_free ;;
+  park) take_lock; check_builder; park_builder ;;
   prune) take_lock; prune_cache 0 ;;
   dry-run) prune_cache 1 ;;
   render-config) render_config ;;
   status)
     check_builder
-    printf 'builder=%s\ncache_path=%s\nmax_bytes=%s\nlegacy_max_bytes=%s\n' "$builder" "$cache_path" "$max_bytes" "$legacy_bytes"
+    printf 'builder=%s\nstate=%s\ncache_path=%s\nmax_bytes=%s\nlegacy_max_bytes=%s\n' "$builder" "$builder_state" "$cache_path" "$max_bytes" "$legacy_bytes"
     df -h -- "$cache_path" /srv/weiban
     ;;
-  *) die 'usage: build-cache.sh install SOURCE COMMIT | builder | check | prune | dry-run | status' ;;
+  *) die 'usage: build-cache.sh install SOURCE COMMIT | builder | check | park | prune | dry-run | status' ;;
 esac

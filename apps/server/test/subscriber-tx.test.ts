@@ -6,7 +6,7 @@
  * 契约 5.7 起 ChatReadPort 全部读方法接受可选 tx：传了就在调用方事务里读，毫秒级完成。
  *
  * 同时把真实订阅者（ai-runtime / growth / proactive / official 等）跑一遍：用户发一条私聊消息，
- * 所有 chat.message_created 订阅者都要在超时内处理成功（收件箱里都有记录）。
+ * 所有匹配这条消息的订阅者都要在超时内处理成功并写入收件箱。
  */
 import 'reflect-metadata';
 import { Test } from '@nestjs/testing';
@@ -481,6 +481,33 @@ describeDb('事件订阅者事务内写会话后经端口读同一会话不卡�
         [probe.eventId],
       )
     ).rows.map((r) => r.consumer);
-    expect(processed.sort()).toEqual([...registered].sort());
+    const skipped = ['ai.group_memory_observe', 'ai.group_on_user_message', 'ai.transcribe_voice'];
+    for (const consumer of skipped) expect(registered).toContain(consumer);
+    expect(processed.sort()).toEqual(registered.filter((name) => !skipped.includes(name)).sort());
+
+    const { rows } = await db.query<{ event: unknown }>(
+      'SELECT event FROM platform.outbox WHERE id=$1',
+      [probe.eventId],
+    );
+    const event = Events.MessageCreated.parse(rows[0]?.event);
+    const subscriptions = app.get<EventBus>(EVENT_BUS).subscribersOf(event.type);
+    const matches = (payload: Partial<typeof event.payload>) =>
+      subscriptions
+        .filter((sub) => sub.accepts?.({ ...event, payload: { ...event.payload, ...payload } }))
+        .map((sub) => sub.consumer);
+    expect(matches({ conversationType: 'group', contentType: 'voice' }).sort()).toEqual(
+      [
+        'ai.group_memory_observe',
+        'ai.group_on_user_message',
+        'ai.proactive_activity',
+        'ai.quiet_state',
+        'ai.transcribe_voice',
+      ].sort(),
+    );
+    expect(matches({ conversationType: 'group', scope: 'adult' })).not.toContain(
+      'ai.group_memory_observe',
+    );
+    expect(matches({ senderKind: 'character' })).toEqual(['ai.memory_on_message']);
+    expect(matches({ senderKind: 'system' })).toEqual([]);
   }, 60_000);
 });
