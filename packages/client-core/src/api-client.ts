@@ -187,27 +187,57 @@ export class ApiClient {
    * peek(..., { allowStale: true }) 同步画出来、再照常回源刷新。内存里已有就不覆盖。
    * 返回内存里是否已有可先画的结果。读库期间换了账号不写入。
    */
-  async prime<E extends EndpointDef>(
-    endpoint: E,
-    options: RequestOptions<E> = {},
+  prime<E extends EndpointDef>(endpoint: E, options: RequestOptions<E> = {}): Promise<boolean> {
+    return this.primeMany([[endpoint, options]]);
+  }
+  /** 一批 GET 共用一次只读事务；返回其中是否有可先画的结果。 */
+  async primeMany(
+    requests: readonly (readonly [EndpointDef, RequestOptions<EndpointDef>?])[],
   ): Promise<boolean> {
     const auth = this.auth;
-    if (!this.cacheResponses || !auth || endpoint.method !== 'GET' || endpoint.auth === 'none')
-      return false;
-    if (options.networkOnly) return false;
-    let key: string;
-    try {
-      key = this.key(endpoint, this.url(endpoint, options));
-    } catch {
-      return false;
+    if (!this.cacheResponses || !auth) return false;
+    let found = false;
+    const pending = new Map<string, EndpointDef>();
+    for (const [endpoint, options = {}] of requests) {
+      if (endpoint.method !== 'GET' || endpoint.auth === 'none' || options.networkOnly) continue;
+      try {
+        const key = this.key(endpoint, this.url(endpoint, options));
+        if (this.memory.has(key)) found = true;
+        else pending.set(key, endpoint);
+      } catch {
+        // 参数无效的请求不影响同批其他缓存。
+      }
     }
-    if (this.memory.has(key)) return true;
-    const value = await this.cached(endpoint, options).catch(() => undefined);
+    if (!pending.size) return found;
+    const keys = [...pending.keys()];
+    let values: readonly unknown[] = [];
+    try {
+      if (this.store.getMany) values = await this.store.getMany(keys);
+      else {
+        const reads = await Promise.allSettled(keys.map(async (key) => this.store.get(key)));
+        values = reads.map((row) => (row.status === 'fulfilled' ? row.value : undefined));
+      }
+    } catch {
+      // 存储暂不可用时仍可使用已到达的网络结果。
+    }
     if (this.auth !== auth) return false;
-    if (this.memory.has(key)) return true;
-    if (value === undefined || expiredLink(value)) return false;
-    this.remember(key, value, 0);
-    return true;
+    for (const [index, key] of keys.entries()) {
+      if (this.memory.has(key)) {
+        found = true; // 读盘期间到达的网络结果优先。
+        continue;
+      }
+      if (values[index] === undefined) continue;
+      try {
+        const parsed = pending.get(key)!.response.safeParse(values[index]);
+        if (parsed.success && parsed.data !== undefined && !expiredLink(parsed.data)) {
+          this.remember(key, parsed.data, 0);
+          found = true;
+        }
+      } catch {
+        // 沿用单条预热的容错，坏数据不会打断本批。
+      }
+    }
+    return found;
   }
   /** 旧WebSocket的失效通知不能退出刚切换的新会话。 */
   async forgetIf(owner: { userId: string; sessionId: string }): Promise<boolean> {

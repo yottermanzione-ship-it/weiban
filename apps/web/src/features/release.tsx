@@ -135,6 +135,10 @@ export function AboutPage() {
         <p className="hint">
           网页版本 {WEB_VERSION}（构建 {WEB_BUILD}）
         </p>
+        <p className="hint">
+          本应用使用小米 MiSans 字体。
+          <a href="/assets/old-ui/fonts/MiSans-License.pdf">字体许可协议</a>
+        </p>
       </div>
       <MenuGroup>
         <MenuRow to="/settings/announcements" label="公告" dot={unreadCount > 0} />

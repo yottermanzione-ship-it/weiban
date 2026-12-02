@@ -6,6 +6,7 @@ import {
   AnnouncementEndpoints,
   AuthResponse,
   IdentityEndpoints,
+  MediaEndpoints,
   ClientLogEndpoints,
 } from '@weiban/contracts';
 import {
@@ -467,6 +468,134 @@ it('U8：prime 把本机结果读进内存，只有 allowStale 才拿到；超�
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('批量预热只读有效的 GET，跳过坏缓存、失效签名和重复键', async () => {
+  const db = store(),
+    auth = session();
+  const fetcher = vi.fn();
+  const client = new ApiClient(db, fetcher);
+  await client.authenticate(auth);
+  const mediaId = crypto.randomUUID();
+  const media = { params: { mediaId } };
+  await db.set(`${id}:GET:/api/v1/me`, auth.user);
+  await db.set(`${id}:GET:/api/v1/me/alias`, { username: null });
+  await db.set(`${id}:GET:/api/v1/media/${mediaId}`, {
+    mediaId,
+    purpose: 'chat_image',
+    mimeType: 'image/png',
+    sizeBytes: 1,
+    width: 1,
+    height: 1,
+    url: 'https://fixture.invalid/image',
+    createdAt: new Date().toISOString(),
+    urlExpiresAt: new Date(Date.now() + 1000).toISOString(),
+  });
+  const batched = vi.spyOn(db, 'getMany');
+  await expect(
+    client.primeMany([
+      [IdentityEndpoints.getAlias],
+      [MediaEndpoints.getMedia, media],
+      [MediaEndpoints.getMedia],
+      [IdentityEndpoints.me],
+      [IdentityEndpoints.me],
+      [IdentityEndpoints.logout],
+      [IdentityEndpoints.login],
+      [{ ...IdentityEndpoints.getProfile, auth: 'none' }],
+      [IdentityEndpoints.getProfile, { networkOnly: true }],
+    ]),
+  ).resolves.toBe(true);
+  expect(batched.mock.calls).toEqual([
+    [[`${id}:GET:/api/v1/me/alias`, `${id}:GET:/api/v1/media/${mediaId}`, `${id}:GET:/api/v1/me`]],
+  ]);
+  expect(client.peek(IdentityEndpoints.me, {}, { allowStale: true })?.value).toEqual(auth.user);
+  expect(client.peek(IdentityEndpoints.getAlias, {}, { allowStale: true })).toBeUndefined();
+  expect(client.peek(MediaEndpoints.getMedia, media, { allowStale: true })).toBeUndefined();
+  await expect(client.prime(IdentityEndpoints.me)).resolves.toBe(true);
+  expect(batched).toHaveBeenCalledTimes(1);
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it('批量读盘中的网络更新和换会话优先于旧缓存', async () => {
+  const db = store(),
+    auth = session();
+  const newest = { ...auth.user, profileCompleted: true };
+  const client = new ApiClient(db, async () => Response.json(newest));
+  await client.authenticate(auth);
+  let finish!: (values: unknown[]) => void;
+  vi.spyOn(db, 'getMany').mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const warming = client.primeMany([[IdentityEndpoints.me]]);
+  await client.call(IdentityEndpoints.me);
+  finish([auth.user]);
+  await warming;
+  expect(client.peek(IdentityEndpoints.me)?.value).toEqual(newest);
+  const obsolete = client.primeMany([[IdentityEndpoints.getAlias]]);
+  await client.authenticate({
+    ...auth,
+    session: { ...auth.session, sessionId: crypto.randomUUID() },
+  });
+  finish([{ username: auth.user.username, nextChangeAt: null }]);
+  await expect(obsolete).resolves.toBe(false);
+  expect(client.peek(IdentityEndpoints.getAlias, {}, { allowStale: true })).toBeUndefined();
+});
+
+it('批量预热复用 300 项内存上限，且不把预热数据再写回本机', async () => {
+  const db = store(),
+    client = new ApiClient(db);
+  await client.authenticate(session());
+  const options = Array.from({ length: 301 }, () => ({ params: { mediaId: crypto.randomUUID() } }));
+  vi.spyOn(db, 'getMany').mockResolvedValue(
+    options.map(({ params }) => ({
+      ...params,
+      purpose: 'chat_image',
+      mimeType: 'image/png',
+      sizeBytes: 1,
+      width: 1,
+      height: 1,
+      url: 'https://fixture.invalid/image',
+      createdAt: new Date().toISOString(),
+      urlExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+    })),
+  );
+  const writes = vi.spyOn(IDBDatabase.prototype, 'transaction');
+  try {
+    await client.primeMany(options.map((item) => [MediaEndpoints.getMedia, item]));
+    const cached = options.map((item) =>
+      client.peek(MediaEndpoints.getMedia, item, { allowStale: true }),
+    );
+    expect(cached.filter(Boolean)).toHaveLength(300);
+    expect(cached[0]).toBeUndefined();
+    expect(cached.at(-1)?.value.mediaId).toBe(options.at(-1)?.params.mediaId);
+    expect(writes.mock.calls.some(([, mode]) => mode === 'readwrite')).toBe(false);
+  } finally {
+    writes.mockRestore();
+  }
+});
+
+it('没有批读接口的旧存储仍可按键预热，一项读取失败不影响另一项', async () => {
+  const db = store(),
+    auth = session();
+  const legacy = {
+    get: (key: string) => {
+      if (key.endsWith('/alias')) throw new Error('synthetic read failure');
+      return db.get(key);
+    },
+    set: db.set.bind(db),
+    clear: db.clear.bind(db),
+  };
+  const client = new ApiClient(legacy);
+  await client.authenticate(auth);
+  await db.set(`${id}:GET:/api/v1/me`, auth.user);
+  await expect(
+    client.primeMany([[IdentityEndpoints.getAlias], [IdentityEndpoints.me]]),
+  ).resolves.toBe(true);
+  expect(client.peek(IdentityEndpoints.me, {}, { allowStale: true })?.value).toEqual(auth.user);
+  expect(client.peek(IdentityEndpoints.getAlias, {}, { allowStale: true })).toBeUndefined();
 });
 
 it('两个标签保存各自的气泡后仍能重启恢复；一个标签的 ACK 不清除另一个标签的气泡', async () => {
