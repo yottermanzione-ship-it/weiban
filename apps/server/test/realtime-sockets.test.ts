@@ -363,10 +363,12 @@ describeDb('realtime 真实 WS：鉴权、提交推送、替换、前台、超�
     const older = await publish();
     clock.advance(1000);
     for (const event of [newer, older, newer])
-      for (const subscriber of bus.subscribersOf(event.type))
+      for (const subscriber of bus.subscribersOf(event.type)) {
+        if (subscriber.accepts && !subscriber.accepts(event)) continue;
         await inbox.processOnce(subscriber.consumer, event.eventId, (tx) =>
           subscriber.handle(event, tx),
         );
+      }
     expect(await sync.getLastUserActivityAt(userId)).toBe(newer.occurredAt);
   });
   it('空闲设备共用序号查询，漏掉通知时下一次巡检仍向每台设备补发', async () => {
@@ -445,10 +447,12 @@ describeDb('realtime 真实 WS：鉴权、提交推送、替换、前台、超�
     const event = await db.transaction((tx) =>
       outbox.publish(tx, 'identity.preferences_updated', 'identity', { userId }),
     );
-    for (const subscriber of bus.subscribersOf(event.type))
+    for (const subscriber of bus.subscribersOf(event.type)) {
+      if (subscriber.accepts && !subscriber.accepts(event)) continue;
       await inbox.processOnce(subscriber.consumer, event.eventId, (tx) =>
         subscriber.handle(event, tx),
       );
+    }
     expect(await log.countUserData(userId)).toBe(0);
     await expect(
       db.transaction((tx) =>

@@ -10,6 +10,7 @@ import {
   type CharacterPurgeRegistry,
   type DbTx,
   type EventBus,
+  type EventOf,
   type JobQueue,
   type UserDataRegistry,
 } from '../../../platform/index.js';
@@ -99,6 +100,15 @@ import {
   EcologyService,
   type EcologyRequestJob,
 } from './ecology.js';
+function isNormalDirectUserText({ payload }: EventOf<'chat.message_created'>): boolean {
+  return (
+    payload.conversationType === 'direct' &&
+    payload.senderKind === 'user' &&
+    payload.contentType === 'text' &&
+    payload.scope === 'normal'
+  );
+}
+
 const TRANSCRIBE_VOICE_JOB = 'ai.transcribe_voice';
 /** v5：角色主动来电停用（PRD P-10 / MED-07 主动部分）；用户主动打给角色不受影响。 */
 const PROACTIVE_CALLS_ENABLED = false;
@@ -233,7 +243,7 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
 
     // T-090 行为规划：决策记录保留 90 天，每天清理一次。
     await this.jobs.work(PLANNER_CLEANUP_JOB, () => this.planner.cleanup());
-    await this.jobs.schedule(PLANNER_CLEANUP_JOB, '41 3 * * *');
+    await this.jobs.schedule(PLANNER_CLEANUP_JOB, '41 3 * * *', { notify: true });
     // T-090：经期关怀经主动消息调度器登记，到点由 health-care 现取数据发送。
     this.proactive.registerPlanHandler(CARE_PLAN_PREFIX, (input) =>
       this.healthCare.sendPlanned(input),
@@ -374,7 +384,7 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
     await this.jobs.work(PROACTIVE_TICK_JOB, () => this.proactive.tick());
     await this.jobs.schedule(PROACTIVE_TICK_JOB, '*/10 * * * *');
     await this.jobs.work(PROACTIVE_CLEANUP_JOB, () => this.proactive.cleanup());
-    await this.jobs.schedule(PROACTIVE_CLEANUP_JOB, '23 * * * *');
+    await this.jobs.schedule(PROACTIVE_CLEANUP_JOB, '23 * * * *', { notify: true });
     // v5 角色生态 v1：每 10 分钟唤醒检查；用户在聊天里让角色做的动作；每天清理。
     await this.jobs.work<{ userId: string }>(ECOLOGY_USER_JOB, (j) =>
       this.ecology.runForUser(j.data.userId),
@@ -385,14 +395,14 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
       this.ecology.runRequest(j.data),
     );
     await this.jobs.work(ECOLOGY_CLEANUP_JOB, () => this.ecology.cleanup());
-    await this.jobs.schedule(ECOLOGY_CLEANUP_JOB, '37 * * * *');
+    await this.jobs.schedule(ECOLOGY_CLEANUP_JOB, '37 * * * *', { notify: true });
     this.bus.subscribe({
       consumer: 'ai.ecology_user_request',
       eventType: 'chat.message_created',
+      accepts: isNormalDirectUserText,
       handle: async (event, tx) => {
         const p = event.payload;
-        if (p.conversationType !== 'direct' || p.senderKind !== 'user' || !p.senderRefId) return;
-        if (p.contentType !== 'text' || p.scope !== 'normal') return;
+        if (!p.senderRefId) return;
         // T-20261104f：读会话、消息都在本事务里（kernel.md「事务与端口」）；只要参与者时用不锁会话行的 getParticipants。
         const participants = await this.chat.getParticipants(p.conversationId, tx);
         const role = participants.find((member) => member.kind === 'character');
@@ -433,9 +443,10 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
     this.bus.subscribe({
       consumer: 'ai.transcribe_voice',
       eventType: 'chat.message_created',
+      accepts: ({ payload }) => payload.senderKind === 'user' && payload.contentType === 'voice',
       handle: async (event) => {
         const p = event.payload;
-        if (p.senderKind !== 'user' || !p.senderRefId || p.contentType !== 'voice') return;
+        if (!p.senderRefId) return;
         await this.jobs.send(
           TRANSCRIBE_VOICE_JOB,
           { userId: p.senderRefId, messageId: p.messageId, conversationId: p.conversationId },
@@ -447,9 +458,10 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
     this.bus.subscribe({
       consumer: 'ai.quiet_state',
       eventType: 'chat.message_created',
+      accepts: ({ payload }) => payload.senderKind === 'user',
       handle: async (event, tx) => {
         const p = event.payload;
-        if (p.senderKind !== 'user' || !p.senderRefId) return;
+        if (!p.senderRefId) return;
         const message =
           p.contentType === 'text'
             ? await this.chat.getMessage(p.messageId, ['normal', 'adult'], tx)
@@ -499,9 +511,10 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
     this.bus.subscribe({
       consumer: 'ai.proactive_activity',
       eventType: 'chat.message_created',
+      accepts: ({ payload }) => payload.senderKind === 'user',
       handle: async (event, tx) => {
         const p = event.payload;
-        if (p.senderKind !== 'user' || !p.senderRefId) return;
+        if (!p.senderRefId) return;
         await this.proactive.recordUserActivity(tx, p.senderRefId, new Date(event.occurredAt));
       },
     });
@@ -539,9 +552,11 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
     this.bus.subscribe({
       consumer: 'ai.group_on_user_message',
       eventType: 'chat.message_created',
+      accepts: ({ payload }) =>
+        payload.conversationType === 'group' && payload.senderKind === 'user',
       handle: async (event, tx) => {
         const p = event.payload;
-        if (p.conversationType !== 'group' || p.senderKind !== 'user' || !p.senderRefId) return;
+        if (!p.senderRefId) return;
         await this.groupChat.onUserMessage(tx, {
           conversationId: p.conversationId,
           userId: p.senderRefId,
@@ -553,10 +568,10 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
     this.bus.subscribe({
       consumer: 'ai.group_invite_intent',
       eventType: 'chat.message_created',
+      accepts: isNormalDirectUserText,
       handle: async (event, tx) => {
         const p = event.payload;
-        if (p.conversationType !== 'direct' || p.senderKind !== 'user' || !p.senderRefId) return;
-        if (p.contentType !== 'text' || p.scope !== 'normal') return;
+        if (!p.senderRefId) return;
         // T-20261104f：读会话、消息都在本事务里（kernel.md「事务与端口」）；只要参与者时用不锁会话行的 getParticipants。
         const participants = await this.chat.getParticipants(p.conversationId, tx);
         const role = participants.find((member) => member.kind === 'character');
@@ -634,10 +649,10 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
     this.bus.subscribe({
       consumer: 'ai.card_on_user_message',
       eventType: 'chat.message_created',
+      accepts: isNormalDirectUserText,
       handle: async (event, tx) => {
         const p = event.payload;
-        if (p.conversationType !== 'direct' || p.senderKind !== 'user' || !p.senderRefId) return;
-        if (p.contentType !== 'text' || p.scope !== 'normal') return;
+        if (!p.senderRefId) return;
         // T-20261104f：读会话、消息都在本事务里（kernel.md「事务与端口」）；只要参与者时用不锁会话行的 getParticipants。
         const participants = await this.chat.getParticipants(p.conversationId, tx);
         const role = participants.find((member) => member.kind === 'character');
@@ -656,9 +671,11 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
     this.bus.subscribe({
       consumer: 'ai.on_user_message',
       eventType: 'chat.message_created',
+      accepts: ({ payload }) =>
+        payload.conversationType === 'direct' && payload.senderKind === 'user',
       handle: async (event, tx) => {
         const p = event.payload;
-        if (p.conversationType !== 'direct' || p.senderKind !== 'user' || !p.senderRefId) return;
+        if (!p.senderRefId) return;
         // T-20261104f：在本事务里读参与者（不锁会话行），再拿用户 / 会话咨询锁，与回复引擎「先咨询锁、后写会话」同序。
         const participants = await this.chat.getParticipants(p.conversationId, tx);
         const role = participants.find((member) => member.kind === 'character');
@@ -691,9 +708,10 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
     this.bus.subscribe({
       consumer: 'ai.memory_on_message',
       eventType: 'chat.message_created',
+      accepts: ({ payload }) =>
+        payload.conversationType === 'direct' && payload.senderKind !== 'system',
       handle: async (event, tx) => {
         const p = event.payload;
-        if (p.conversationType !== 'direct' || p.senderKind === 'system') return;
         // T-20261104f：全部在本事务里读。加锁顺序与记忆整理、回复引擎一致（kernel.md「事务与端口」）：
         // 参与者（不锁会话行）→ 用户 / 会话咨询锁 → 联系人版本（联系人行共享锁）→ 消息（锁会话行）。
         const participants = await this.chat.getParticipants(p.conversationId, tx);

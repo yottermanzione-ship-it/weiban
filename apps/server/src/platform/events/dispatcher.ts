@@ -152,6 +152,7 @@ export class EventDispatcher {
       const failures: string[] = [];
       for (const subscription of this.bus.subscribersOf(event.type)) {
         try {
+          if (subscription.accepts && !subscription.accepts(event)) continue;
           await this.inbox.processOnce(subscription.consumer, event.eventId, (tx) =>
             subscription.handle(event, tx),
           );

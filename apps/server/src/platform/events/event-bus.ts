@@ -23,6 +23,8 @@ export interface EventSubscription<T extends DomainEventType = DomainEventType> 
   /** 订阅者名：「模块.on_事件」，全局唯一。 */
   consumer: string;
   eventType: T;
+  /** 只检查事件本身的固定字段。匹配后才开启事务，涉及当前业务状态的判断放在 handle。 */
+  accepts?(event: EventOf<T>): boolean;
   handle(event: EventOf<T>, tx: DbTx): Promise<void>;
 }
 

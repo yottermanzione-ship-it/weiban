@@ -20,6 +20,7 @@ export {
 } from './application/model-blocked-messages.js';
 export { ReplySnapshot } from './application/reply-context.js';
 export { ImageCaptionStore } from './application/image-captions.js';
+export { PlayAiService } from './application/play-ai.js';
 export { PlayContinuityStore } from './application/play-continuity.js';
 export { QuirkService } from './application/quirk-service.js';
 export type { QuirkAction, QuirkKind } from './domain/quirks.js';

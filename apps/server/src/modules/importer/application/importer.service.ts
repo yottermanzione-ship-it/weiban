@@ -135,7 +135,7 @@ export class ImporterService implements OnModuleInit {
       this.analyze(job.data.jobId),
     );
     await this.jobs.work(IMPORTER_RAW_SWEEP_JOB, () => this.sweepRaw());
-    await this.jobs.schedule(IMPORTER_RAW_SWEEP_JOB, '17 * * * *');
+    await this.jobs.schedule(IMPORTER_RAW_SWEEP_JOB, '17 * * * *', { notify: true });
   }
 
   // ---------- 接口 ----------

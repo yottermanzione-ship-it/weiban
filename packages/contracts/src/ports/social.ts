@@ -294,6 +294,8 @@ export interface PlayReadPort {
   getActiveFocus(userId: string): Promise<FocusSession | null>;
   listWishlist(userId: string, characterId: string): Promise<WishlistItem[]>;
   getReminder(reminderId: string): Promise<Reminder | null>;
+  /** 慢信兜底只为有到期或即将到期的待生成回信的用户投递任务。 */
+  listPendingLetterReplyUsers(): Promise<string[]>;
   /** 待生成的回信（送达前约 10 分钟取，或余额恢复后补生成）。 */
   listPendingLetterReplies(userId: string): Promise<
     Array<{

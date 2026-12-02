@@ -147,6 +147,12 @@ build_compose=(docker compose --env-file "$WEIBAN_DEPLOY_ENV" -p "${WEIBAN_COMPO
 if [[ -n $(kv_get "$WEIBAN_DEPLOY_ENV" PUSH_CREDENTIALS_PATH) ]]; then
   build_compose+=(-f "$D/deploy/prod/push.override.yml")
 fi
+if ((${#build_options[@]})); then
+  # The parent retains the release lock until this EXIT hook finishes, including
+  # failed builds, failed releases and --no-prune. A successful prune already parks it.
+  [[ ${WEIBAN_RELEASE_LOCK_HELD:-0} == 1 ]] || die '独立构建器需要 flock 发布锁'
+  trap 'bash "$D/deploy/hk/build-cache.sh" park || echo "警告：构建器休眠未完成，交由缓存巡检重试" >&2' EXIT
+fi
 APP_IMAGE=$APP_NEW EDGE_IMAGE=$EDGE_NEW "${build_compose[@]}" build "${build_options[@]}" app caddy || die '构建失败，线上仍是原版本'
 { image_id "$APP_NEW" && image_id "$EDGE_NEW"; } >/dev/null || die '构建命令成功了，但找不到新镜像'
 if ((enable_webpush)); then

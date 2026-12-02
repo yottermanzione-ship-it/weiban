@@ -66,7 +66,7 @@ export class PlazaLifecycle implements OnModuleInit {
       purge: (tx, characterId) => this.purgeCharacter(tx, characterId),
     });
     await this.jobs.work(PLAZA_DRAFT_SWEEP_JOB, () => this.sweepDrafts());
-    await this.jobs.schedule(PLAZA_DRAFT_SWEEP_JOB, '23 * * * *');
+    await this.jobs.schedule(PLAZA_DRAFT_SWEEP_JOB, '23 * * * *', { notify: true });
     await this.jobs.work(PLAZA_ROLE_REQUEST_FEE_SWEEP_JOB, async () => {
       await this.roleRequests.sweepFees();
     });

@@ -736,11 +736,9 @@ export class PlayAiService {
 
   /** 每 5 分钟兜底：补上精确任务丢失、模型恢复后的回信。 */
   async letterSweep(): Promise<void> {
-    const rows = await this.db.db
-      .selectDistinct({ userId: simulationStates.userId })
-      .from(simulationStates);
+    const users = await this.playRead.listPendingLetterReplyUsers();
     const slot = Math.floor(this.clock.nowMs() / (5 * 60_000));
-    for (const { userId } of rows)
+    for (const userId of users)
       await this.jobs.send(
         PLAY_LETTER_REPLY_JOB,
         { userId },

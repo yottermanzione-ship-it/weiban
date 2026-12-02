@@ -154,7 +154,10 @@ export class ClientLogsService implements OnModuleInit, ClientLogsPort {
       countUserData: (id) => this.count(id),
     });
     await this.jobs.work('client_logs.retention', () => this.retention());
-    await this.jobs.schedule('client_logs.retention', '41 3 * * *', { tz: 'Asia/Shanghai' });
+    await this.jobs.schedule('client_logs.retention', '41 3 * * *', {
+      tz: 'Asia/Shanghai',
+      notify: true,
+    });
   }
   private anonymousAllowance(ip: string, n: number, request = false): boolean {
     const now = this.clock.nowMs();

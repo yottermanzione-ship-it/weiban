@@ -52,6 +52,12 @@ export interface JobWorkerOptions {
   localConcurrency?: number;
 }
 
+type ScheduleOptions = {
+  tz?: string;
+  /** Periodic maintenance may wait for pg-boss's 30-second backstop if a notification is missed. */
+  notify?: boolean;
+};
+
 export interface JobQueueOptions {
   databaseUrl: string;
   clock: Clock;
@@ -71,7 +77,11 @@ export class JobQueue {
     handler: JobHandler<unknown>;
     options: JobWorkerOptions;
   }> = [];
-  private readonly pendingSchedules: Array<{ name: string; cron: string; tz: string }> = [];
+  private readonly pendingSchedules: Array<{
+    name: string;
+    cron: string;
+    options: ScheduleOptions;
+  }> = [];
 
   constructor(private readonly options: JobQueueOptions) {
     this.bossInstance = this.createBoss();
@@ -100,8 +110,16 @@ export class JobQueue {
       // 只投递不消费的进程（APP_ROLE = web）不做维护和定时调度
       supervise: this.options.consume,
       schedule: this.options.consume,
+      useListenNotify: this.options.consume,
     });
     boss.on('error', (error) => this.options.logger.error({ err: error }, 'pg-boss 出错'));
+    boss.on('warning', ({ data }) => {
+      if ('type' in data && data.type === 'listen_notify_unavailable')
+        this.options.logger.warn(
+          { code: 'jobs_notify_unavailable' },
+          '任务通知连接不可用，继续轮询',
+        );
+    });
     return boss;
   }
 
@@ -119,8 +137,8 @@ export class JobQueue {
     for (const { name, handler, options } of this.pendingWorkers.splice(0)) {
       await this.startWorker(name, handler, options);
     }
-    for (const { name, cron, tz } of this.pendingSchedules.splice(0)) {
-      await this.startSchedule(name, cron, tz);
+    for (const { name, cron, options } of this.pendingSchedules.splice(0)) {
+      await this.startSchedule(name, cron, options);
     }
   }
 
@@ -239,19 +257,25 @@ export class JobQueue {
    * 处理函数仍用 work() 登记。只在消费任务的进程（APP_ROLE = worker / all）生效。
    * 注意：触发时刻由 pg-boss 按真实时间计算，不受平台时钟（TestClock）影响；处理函数里取「现在」仍用平台时钟。
    */
-  async schedule(name: string, cron: string, options: { tz?: string } = {}): Promise<void> {
+  async schedule(name: string, cron: string, options: ScheduleOptions = {}): Promise<void> {
     assertQueueName(name);
     if (!this.options.consume) return;
-    const tz = options.tz ?? 'Asia/Shanghai';
     if (!this.started) {
-      this.pendingSchedules.push({ name, cron, tz });
+      this.pendingSchedules.push({ name, cron, options: { ...options } });
       return;
     }
-    await this.startSchedule(name, cron, tz);
+    await this.startSchedule(name, cron, options);
   }
 
-  private async startSchedule(name: string, cron: string, tz: string): Promise<void> {
+  private async startSchedule(
+    name: string,
+    cron: string,
+    { tz = 'Asia/Shanghai', notify }: ScheduleOptions,
+  ): Promise<void> {
     await this.ensureQueue(name);
+    // Upgrade existing queues as well as new ones. Other queues retain their configured poll cadence.
+    if (notify !== undefined && (await this.boss.getQueue(name))?.notify !== notify)
+      await this.boss.updateQueue(name, { notify });
     await this.boss.schedule(name, cron, null, { tz });
   }
 

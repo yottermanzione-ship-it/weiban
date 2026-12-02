@@ -690,6 +690,7 @@ case $1 in
   check) echo 'EVENT cache-check' >>"$STUB_LOG"; [[ ${STUB_CACHE_BLOCKED:-0} != 1 ]] ;;
   builder) echo weiban-fixture ;;
   prune) echo 'EVENT cache-prune' >>"$STUB_LOG" ;;
+  park) echo "EVENT cache-park lock=${WEIBAN_RELEASE_LOCK_HELD:-0}" >>"$STUB_LOG" ;;
   *) exit 99 ;;
 esac
 CACHE
@@ -704,6 +705,7 @@ CACHE
   check '构建前核对缓存盘空间' before 'EVENT cache-check' "EVENT build weiban-app:release-$c3"
   check '显式使用独立打包环境' logged 'build --builder weiban-fixture app caddy'
   check '发版后执行容量回收' logged 'EVENT cache-prune'
+  check '发版收尾仍持有原发布锁' before 'EVENT cache-prune' 'EVENT cache-park lock=1'
   echo blocked >>"$tiny/README"
   g add -A
   g commit -qm cache-capacity-gate
@@ -713,6 +715,14 @@ CACHE
   check '打包盘空间不足时拒绝发版' test "$rc" -ne 0
   check '未启动构建' not_logged 'EVENT build'
   check '未切换应用' not_logged 'EVENT up'
+  STUB_BUILD_FAIL=1 run_srv "$remote/rel-$c4.release.sh" "$c4"
+  check '构建失败的原退出状态得以保留' test "$rc" -ne 0
+  check '失败构建也在发布锁内休眠' before 'EVENT build' 'EVENT cache-park lock=1'
+  check '失败构建未切换应用' not_logged 'EVENT up'
+  run_srv "$remote/rel-$c4.release.sh" --no-prune "$c4"
+  check '跳过清理仍可成功发布' equals "$rc" 0
+  check '跳过清理不会同步清理缓存' not_logged 'EVENT cache-prune'
+  check '跳过清理也释放空闲构建器' before 'EVENT build' 'EVENT cache-park lock=1'
   unset WEIBAN_BUILD_CACHE_CONFIG
 else
   echo 'release.sh / rollback.sh：本机不能建软链接，跳过（CI 会做）'
