@@ -164,7 +164,12 @@ const taskCte = `    WITH candidates AS MATERIALIZED (
          WHEN coalesce(t.reason,g.last_error) IN ('interrupted','group_memory_needs_review') THEN 'needs_review'
          WHEN t.state='blocked' AND t.purpose='memory' AND t.reason IN (
              'group_memory_json','group_memory_shape','group_memory_action','group_memory_target',
-             'group_memory_source','group_memory_memory_id','group_memory_restricted','group_memory_truncated'
+             'group_memory_source','group_memory_memory_id','group_memory_restricted','group_memory_truncated',
+             'group_memory_empty_output','group_memory_root_type','group_memory_root_operations',
+             'group_memory_characters_type','group_memory_characters_limit','group_memory_episode_type','group_memory_episode_missing',
+             'group_memory_character_type','group_memory_operations_type','group_memory_operations_limit','group_memory_operations_raw_limit',
+             'group_memory_operation_type','group_memory_content_required','group_memory_content_limit','group_memory_category',
+             'group_memory_importance','group_memory_due_at','group_memory_sharing_class'
            ) THEN 'needs_review'
          WHEN t.state='cancelled' THEN 'cancelled' WHEN t.state='deferred' THEN 'retry_pending'
          WHEN coalesce(t.state='blocked',false) OR (t.state IS NULL AND g.all_failed AND g.no_holds) THEN CASE coalesce(t.reason,g.last_error)

@@ -67,15 +67,20 @@ test('真实图片加载失败、脚本坐标和浏览器布局通知分组，�
 });
 
 test('持续断网只记一次，恢复后再次断网仍会记录', async ({ page }) => {
-  const counts: number[] = [];
+  // The server counts cumulative reports by event ID. A transport retry can resend the same
+  // receipt, especially when the simulated clock advances past an in-flight request's timeout.
+  const totals = new Map<string, number>();
+  const counts = () => [...totals.values()];
   const session = page.waitForResponse((response) => response.url().endsWith('/client-logs'));
   await page.route('**/client-logs', (route) => {
     const batch = route.request().postDataJSON() as { events: ClientRuntimeEvent[] };
-    counts.push(
-      ...batch.events
-        .filter((event) => event.kind === 'realtime_issue')
-        .map((event) => event.count),
-    );
+    for (const event of batch.events) {
+      if (event.kind === 'realtime_issue')
+        totals.set(
+          event.clientEventId,
+          Math.max(totals.get(event.clientEventId) ?? 0, event.count),
+        );
+    }
     return route.fulfill({ json: { accepted: true } });
   });
   await page.clock.install();
@@ -83,12 +88,12 @@ test('持续断网只记一次，恢复后再次断网仍会记录', async ({ pa
   await session;
   await page.evaluate(() => window.dispatchEvent(new Event('offline')));
   await page.clock.fastForward(90_000);
-  await expect.poll(() => counts).toEqual([1]);
+  await expect.poll(counts).toEqual([1]);
   await page.clock.fastForward(120_000);
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await page.clock.fastForward(90_000);
-  expect(counts).toEqual([1]);
+  expect(counts()).toEqual([1]);
   await page.evaluate(() => window.dispatchEvent(new Event('offline')));
   await page.clock.fastForward(90_000);
-  await expect.poll(() => counts).toEqual([1, 2]);
+  await expect.poll(counts).toEqual([2]);
 });

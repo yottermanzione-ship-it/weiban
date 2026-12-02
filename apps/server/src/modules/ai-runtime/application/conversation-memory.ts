@@ -43,8 +43,10 @@ import { captionForMemory } from '../domain/image-caption.js';
 import { healthPrivate } from '../domain/memory.js';
 import {
   GROUP_MEMORY_OUTPUT_INSTRUCTION,
+  GROUP_MEMORY_OUTPUT_INSTRUCTION_V3,
   GroupMemoryRejected,
   groupMemorySubmission,
+  isGroupMemoryShapeRejection,
   parseGroupMemoryText,
   parseGroupMemoryValue,
   type GroupMemoryResult,
@@ -87,7 +89,9 @@ const invalidGroupOutputs = new Set([
 ]);
 const Prepared = z.object({
   shortRefs: z.boolean().optional(),
+  promptVersion: z.literal(3).optional(),
   rowLimit: sourceRowCount.optional(),
+  limitThroughSeq: z.number().int().nonnegative().optional(),
   sourceRows: sourceRowCount.optional(),
   toSeq: z.number().int(),
   userCount: z.number().int(),
@@ -103,6 +107,7 @@ const Prepared = z.object({
 // Existing encrypted batches contain the full Prepared shape without sourceRows.
 const GroupRetry = z.object({
   retrySourceLimit: sourceRowCount,
+  limitThroughSeq: z.number().int().nonnegative().optional(),
   reviewModelKey: z.string().nullable().optional(),
 });
 const SavedGroupInput = z.union([Prepared, GroupRetry]);
@@ -365,6 +370,7 @@ export class ConversationMemoryService implements OnModuleInit {
       reviewModelKey?: string | null;
       reviewReason?: string | undefined;
       discardResult?: boolean;
+      limitThroughSeq?: number;
     } = {},
   ) {
     const held = reason === 'interrupted' || reason === GROUP_REVIEW;
@@ -386,7 +392,11 @@ export class ConversationMemoryService implements OnModuleInit {
         nextInput = await this.store.crypto.seal(
           state.user_id,
           `ai:group-memory-input:${state.id}`,
-          JSON.stringify({ retrySourceLimit: nextLimit, reviewModelKey: options.reviewModelKey }),
+          JSON.stringify({
+            retrySourceLimit: nextLimit,
+            limitThroughSeq: options.limitThroughSeq ?? Number(state.last_user_seq),
+            reviewModelKey: options.reviewModelKey,
+          }),
           tx,
         );
       }
@@ -459,6 +469,7 @@ export class ConversationMemoryService implements OnModuleInit {
     if (!state) return;
     let failureStage = 'group_memory_prepare_failed';
     let limit = MAX_GROUP_ROWS;
+    let limitThroughSeq = Number(state.last_user_seq);
     let sourceRows = 0;
     let selectedModel: string | null = null;
     const rejectBatch = async (reason: string) => {
@@ -474,6 +485,7 @@ export class ConversationMemoryService implements OnModuleInit {
         {
           reviewModelKey: selectedModel,
           reviewReason: held && reason.startsWith('group_memory_') ? reason : undefined,
+          limitThroughSeq,
         },
       );
     };
@@ -489,6 +501,7 @@ export class ConversationMemoryService implements OnModuleInit {
           )
         : null;
       let prepared = saved && 'batchId' in saved ? saved : null;
+      limitThroughSeq = saved?.limitThroughSeq ?? limitThroughSeq;
       if (saved && 'retrySourceLimit' in saved) limit = saved.retrySourceLimit;
       else if (prepared?.rowLimit) limit = prepared.rowLimit;
       let conversation = await this.chat.getConversation(state.conversation_id);
@@ -614,7 +627,9 @@ export class ConversationMemoryService implements OnModuleInit {
           .slice(0, 16);
         prepared = {
           shortRefs: true,
+          promptVersion: 3,
           rowLimit: limit,
+          limitThroughSeq,
           sourceRows,
           toSeq,
           userCount,
@@ -622,7 +637,7 @@ export class ConversationMemoryService implements OnModuleInit {
           targets,
           messages,
           sourceIds,
-          batchId: `group:v2:${id}:${state.cursor_seq}:${toSeq}:${state.generation}:${signature}`,
+          batchId: `group:v3:${id}:${state.cursor_seq}:${toSeq}:${state.generation}:${signature}`,
         };
         await this.db.query(
           'UPDATE ai_runtime.group_memory_states SET prepared_ciphertext=$3 WHERE id=$1 AND lease_id=$2',
@@ -664,7 +679,7 @@ export class ConversationMemoryService implements OnModuleInit {
           } catch (error) {
             if (
               error instanceof GroupMemoryRejected &&
-              ['group_memory_shape', 'group_memory_action'].includes(error.reason)
+              (isGroupMemoryShapeRejection(error.reason) || error.reason === 'group_memory_action')
             )
               throw new InvalidGroupCache('result');
             throw error;
@@ -687,9 +702,12 @@ export class ConversationMemoryService implements OnModuleInit {
             messages: [
               {
                 role: 'system',
-                content: prepared.shortRefs
-                  ? GROUP_MEMORY_OUTPUT_INSTRUCTION
-                  : `${INSTRUCTION}对每个给定角色输出{characters:[{characterId,operations:[...]}],episode}。只提取当前用户所说的内容；角色只能更新属于自己的记忆，不将某角色记忆搬给另一个角色。每个角色最多8条操作，可无操作。`,
+                content:
+                  prepared.promptVersion === 3
+                    ? GROUP_MEMORY_OUTPUT_INSTRUCTION_V3
+                    : prepared.shortRefs
+                      ? GROUP_MEMORY_OUTPUT_INSTRUCTION
+                      : `${INSTRUCTION}对每个给定角色输出{characters:[{characterId,operations:[...]}],episode}。只提取当前用户所说的内容；角色只能更新属于自己的记忆，不将某角色记忆搬给另一个角色。每个角色最多8条操作，可无操作。`,
               },
               {
                 role: 'user',
@@ -699,7 +717,12 @@ export class ConversationMemoryService implements OnModuleInit {
             meta: {
               conversationKind: 'group',
               scenarioMode: 'daily',
-              promptTemplateVersion: prepared.shortRefs ? 'group-memory-v2' : 'group-memory-v1',
+              promptTemplateVersion:
+                prepared.promptVersion === 3
+                  ? 'group-memory-v3'
+                  : prepared.shortRefs
+                    ? 'group-memory-v2'
+                    : 'group-memory-v1',
             },
           });
           if (!generated.ok) {
@@ -714,7 +737,7 @@ export class ConversationMemoryService implements OnModuleInit {
                 reason === 'provider_unavailable'
                   ? generated.message?.startsWith('truncated')
                     ? 'group_memory_truncated'
-                    : 'group_memory_shape'
+                    : 'group_memory_empty_output'
                   : reason,
               );
               return;
@@ -727,6 +750,7 @@ export class ConversationMemoryService implements OnModuleInit {
               reason !== 'interrupted',
               reason,
               limit,
+              { limitThroughSeq },
             );
             return;
           }
@@ -828,9 +852,22 @@ export class ConversationMemoryService implements OnModuleInit {
             hasChanges ||= !!episode;
           }
         }
+        // Carry a successful reduced limit only through the messages that formed this backlog.
+        // A fresh conversation burst starts at the regular size, even if new messages arrived mid-run.
+        const nextInput =
+          limit < MAX_GROUP_ROWS &&
+          current.pending_count > frozen.userCount &&
+          frozen.toSeq < limitThroughSeq
+            ? await this.store.crypto.seal(
+                state.user_id,
+                `ai:group-memory-input:${id}`,
+                JSON.stringify({ retrySourceLimit: Math.min(limit, sourceRows), limitThroughSeq }),
+                tx,
+              )
+            : null;
         await tx.query(
-          'UPDATE ai_runtime.group_memory_states SET cursor_seq=$3,pending_count=greatest(0,pending_count-$4),lease_id=NULL,lease_until=NULL,retry_after=NULL,wait_reason=NULL,prepared_ciphertext=NULL,result_ciphertext=NULL WHERE id=$1 AND lease_id=$2',
-          [id, token, frozen.toSeq, frozen.userCount],
+          'UPDATE ai_runtime.group_memory_states SET cursor_seq=$3,pending_count=greatest(0,pending_count-$4),lease_id=NULL,lease_until=NULL,retry_after=NULL,wait_reason=NULL,prepared_ciphertext=$5,result_ciphertext=NULL WHERE id=$1 AND lease_id=$2',
+          [id, token, frozen.toSeq, frozen.userCount, nextInput],
         );
         if (frozen.sourceIds.length && frozen.targets.length) {
           await this.outcomes?.record(
@@ -873,6 +910,7 @@ export class ConversationMemoryService implements OnModuleInit {
           sourceChanged,
           sourceChanged ? 'group_memory_source_changed' : failureStage,
           limit,
+          { limitThroughSeq },
         );
       }
     }
