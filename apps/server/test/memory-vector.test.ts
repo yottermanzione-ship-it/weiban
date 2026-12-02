@@ -1236,12 +1236,12 @@ describeDb('群记忆从模型输出到可见事实', () => {
     await ctx?.app.close();
   });
 
-  async function conversation() {
+  async function conversation(characterIds = [ctx.characterId, peer]) {
     const created = await ctx.app
       .get<ChatGroupAdminPort>(CHAT_GROUP_ADMIN_PORT)
       .createGroupConversation(null, {
         ownerUserId: ctx.userId,
-        characterIds: [ctx.characterId, peer],
+        characterIds,
         createdByCharacterId: null,
         title: '合成群聊',
         idempotencyKey: newId(),
@@ -1329,7 +1329,10 @@ describeDb('群记忆从模型输出到可见事实', () => {
     );
 
   it('缩批成功后连续使用已验证的上限，写库重试免生成，到原积压终点恢复默认', async () => {
-    const cid = await conversation();
+    // Use separate characters so these many saved facts do not displace another test's
+    // hand-written memory from the bounded context supplied to that character.
+    const characters = [await ctx.addCharacter('连续分批甲'), await ctx.addCharacter('连续分批乙')];
+    const cid = await conversation(characters);
     const messages: Awaited<ReturnType<typeof send>>[] = [];
     for (let index = 1; index <= 12; index++)
       messages.push(await send(cid, `批量核验条目 ${index}`));
@@ -1445,7 +1448,7 @@ describeDb('群记忆从模型输出到可见事实', () => {
         pending_count: 0,
       });
 
-      const facts = (await Promise.all([list(ctx.characterId), list(peer)]))
+      const facts = (await Promise.all(characters.map(list)))
         .flat()
         .filter((item) => item.content.startsWith('批量核验'));
       expect(facts.flatMap((item) => item.sourceMessageIds).sort()).toEqual(
@@ -1458,7 +1461,8 @@ describeDb('群记忆从模型输出到可见事实', () => {
   });
 
   it('上一版已准备的 v2 小批次沿用旧请求，成功后余量按同一上限进入新协议', async () => {
-    const cid = await conversation();
+    const characterId = await ctx.addCharacter('旧批次测试角色');
+    const cid = await conversation([characterId, peer]);
     for (let i = 0; i < 5; i++) await send(cid, `旧版分批核验 ${i + 1}`);
     await waitForExtraction();
     const group = await state(cid);
@@ -1475,7 +1479,8 @@ describeDb('群记忆从模型输出到可见事实', () => {
       (item) => item.senderKind === 'user' && item.content?.type === 'text',
     );
     expect(own.length).toBeGreaterThan(0);
-    const context = await ctx.memory().context(ctx.userId, ctx.characterId, 'normal', '');
+    const context = await ctx.memory().context(ctx.userId, characterId, 'normal', '');
+    const contact = (await new ContactsTestQueries(ctx.db).row(ctx.userId, characterId))!;
     const batchId = `group:v2:${group.id}:0:${prefix.at(-1)!.seq}:0:abcdef0123456789`;
     const oldPrepared = {
       shortRefs: true,
@@ -1489,9 +1494,10 @@ describeDb('群记忆从模型输出到可见事实', () => {
         .join(':'),
       targets: [
         {
-          id: ctx.characterId,
-          conversationId: ctx.cid,
-          epoch: (await ctx.jobFor()).epoch,
+          id: characterId,
+          conversationId: (await reader.findDirectConversation(ctx.userId, characterId))!
+            .conversationId,
+          epoch: contact.request_id,
           revision: context.revision,
           memories: [],
         },
@@ -1528,9 +1534,9 @@ describeDb('群记忆从模型输出到可见事实', () => {
       expect(oldCall.idempotencyKey).toBe(batchId);
       expect(oldCall.meta?.promptTemplateVersion).toBe('group-memory-v2');
       expect(reads.mock.calls.some(([query]) => query.conversationId === cid)).toBe(false);
-      expect(
-        (await list(ctx.characterId)).find((m) => m.content === '旧版输入成功采用'),
-      ).toMatchObject({ origin: 'group', sourceMessageIds: [own[0]!.messageId] });
+      expect((await list(characterId)).find((m) => m.content === '旧版输入成功采用')).toMatchObject(
+        { origin: 'group', sourceMessageIds: [own[0]!.messageId] },
+      );
       expect(await state(cid)).toMatchObject({
         cursor_seq: String(oldPrepared.toSeq),
         pending_count: 5 - own.length,
