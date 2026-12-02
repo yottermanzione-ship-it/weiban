@@ -394,56 +394,48 @@ export class ChannelStore {
       `UPDATE channels.bindings
           SET cursor=$3,
               context_token_sealed=COALESCE($4,context_token_sealed),
-              last_poll_at=$5, updated_at=$5
+              last_poll_at=$5, last_error=NULL, updated_at=$5
         WHERE id=$1 AND generation=$2 AND status='active'`,
       [input.bindingId, input.generation, input.cursor, input.contextTokenSealed, input.now],
     );
     return (result.rowCount ?? 0) === 1;
   }
 
-  async touchPollError(bindingId: string, message: string, now: Date): Promise<void> {
+  async recordConnectionCheck(
+    binding: BindingRow,
+    message: string | null,
+    now: Date,
+  ): Promise<void> {
     await this.db.query(
-      `UPDATE channels.bindings SET last_poll_at=$2, last_error=$3, updated_at=$2
-        WHERE id=$1 AND status='active'`,
-      [bindingId, now, message.slice(0, 200)],
+      `UPDATE channels.bindings SET last_poll_at=$3,last_error=$4,updated_at=$3
+        WHERE id=$1 AND generation=$2 AND status='active'`,
+      [binding.id, binding.generation, now, message?.slice(0, 200) ?? null],
     );
   }
 
   /** 会话永久失效（iLink errcode -14）：停轮询、清凭据、留 tombstone。 */
   async markRevoked(
-    tx: DbTx,
-    bindingId: string,
-    generation: number,
+    binding: Pick<BindingRow, 'id' | 'generation'>,
     reason: string,
     now: Date,
-  ): Promise<void> {
-    await tx.query(
+  ): Promise<boolean> {
+    const result = await this.db.query(
       `UPDATE channels.bindings
           SET status='revoked', account_id=NULL, account_name=NULL, bot_id=NULL, base_url='',
               cursor='', bot_token_sealed=NULL, weibo_app_id_sealed=NULL,
               weibo_app_secret_sealed=NULL, context_token_sealed=NULL,
-              unbound_at=$4, last_error=$3, updated_at=$4
-        WHERE id=$1 AND generation=$2`,
-      [bindingId, generation, reason.slice(0, 200), now],
+              unbound_at=$4, last_poll_at=$4, last_error=$3, updated_at=$4
+        WHERE id=$1 AND generation=$2 AND channel='wechat' AND status='active'`,
+      [binding.id, binding.generation, reason.slice(0, 200), now],
     );
+    return result.rowCount === 1;
   }
 
-  async markRevokedQuiet(bindingId: string, reason: string, now: Date): Promise<void> {
+  async touchEvent(binding: BindingRow, now: Date): Promise<void> {
     await this.db.query(
-      `UPDATE channels.bindings
-          SET status='revoked', account_id=NULL, account_name=NULL, bot_id=NULL, base_url='',
-              cursor='', bot_token_sealed=NULL, weibo_app_id_sealed=NULL,
-              weibo_app_secret_sealed=NULL, context_token_sealed=NULL,
-              unbound_at=$3, last_error=$2, updated_at=$3
-        WHERE id=$1`,
-      [bindingId, reason.slice(0, 200), now],
-    );
-  }
-
-  async touchEvent(bindingId: string, now: Date): Promise<void> {
-    await this.db.query(
-      'UPDATE channels.bindings SET last_event_at=$2, updated_at=$2 WHERE id=$1',
-      [bindingId, now],
+      `UPDATE channels.bindings SET last_event_at=GREATEST(last_event_at,$3),updated_at=GREATEST(updated_at,$3)
+        WHERE id=$1 AND generation=$2 AND status='active'`,
+      [binding.id, binding.generation, now],
     );
   }
 

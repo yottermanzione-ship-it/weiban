@@ -100,6 +100,19 @@ export { mergeDisabledActions };
 
 type SettingsRow = typeof ecologySettings.$inferSelect;
 
+/** 定时派发的候选集；消费时再核对会员、账号、角色和动作权限。 */
+export function unpausedEcologyUsers(db: Database) {
+  return db.db
+    .select({ userId: ecologySettings.userId })
+    .from(ecologySettings)
+    .where(
+      and(
+        eq(ecologySettings.enabled, true),
+        sql`coalesce(${ecologySettings.pausedReason}, '') = ''`,
+      ),
+    );
+}
+
 @Injectable()
 export class EcologySettingsService {
   private cache: { at: number; config: EcologyConfig } | null = null;

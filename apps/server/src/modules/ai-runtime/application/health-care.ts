@@ -22,11 +22,11 @@
  * - 只发私聊（scene 只用 proactive_direct / direct_reply），群聊永不调用本服务；
  * - 用了摘要生成的消息一律带 labels: ['health']。
  */
-import { EcologySettingsService } from './ecology-settings.js';
+import { EcologySettingsService, unpausedEcologyUsers } from './ecology-settings.js';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { userNickname, userNamingContext } from '../domain/user-naming.js';
 import { AI_CHARACTER_READ } from './supplemented-character-read.js';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import {
   type CharacterReadPort,
   type ChatParticipantPort,
@@ -149,12 +149,15 @@ export class HealthCareService {
   // 1. 主动关怀
   // -------------------------------------------------------------------------
 
-  /** 每小时调度：给每个有角色的用户入队一次检查（载荷只放 userId，health-data.md 第 3 节）。 */
+  /** 每小时为符合生态总开关的模拟用户投递检查，载荷只放 userId。 */
   async sweep(): Promise<void> {
     if (!this.health) return;
     const rows = await this.db.db
       .selectDistinct({ userId: simulationStates.userId })
-      .from(simulationStates);
+      .from(simulationStates)
+      .where(
+        this.ecology ? inArray(simulationStates.userId, unpausedEcologyUsers(this.db)) : undefined,
+      );
     const hour = Math.floor(this.clock.nowMs() / 3600_000);
     for (const { userId } of rows)
       await this.jobs.send(
@@ -171,12 +174,10 @@ export class HealthCareService {
     if ((await this.accounts.getAccountStatus(userId)) !== 'active')
       return { sent: false, reason: 'account_inactive' };
     const profile = await this.identity.getProfile(userId);
-    const notify = await this.identity.getNotificationSettings(userId);
     if (!profile) return { sent: false, reason: 'no_profile' };
     // v5 角色生态（17 号 §3、§4.4）：经期关怀是生态动作，旧「主动消息」开关与免打扰不再适用。
     // 2026-11-02 清理：care_period 已并入 message，门控查 message 开关（总开关与角色开关语义不变）；
     // 流程、账本上限（P-36=2）与隐私口径一律不变。
-    void notify;
     if (this.ecology && !(await this.ecology.isActive(userId, null, 'message')))
       return { sent: false, reason: 'ecology_off' };
     const now = this.clock.now();

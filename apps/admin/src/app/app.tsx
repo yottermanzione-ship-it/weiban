@@ -48,6 +48,9 @@ const TopupRecordsPage = lazyPage(() =>
 const ScanPaymentsPage = lazyPage(() =>
   import('../features/scan-payments.js').then((m) => ({ default: m.ScanPaymentsPage })),
 );
+const ChannelConnectionsPage = lazyPage(() =>
+  import('../features/channel-connections.js').then((m) => ({ default: m.ChannelConnectionsPage })),
+);
 const PlansPage = lazyPage(() =>
   import('../features/users/plans.js').then((m) => ({ default: m.PlansPage })),
 );
@@ -147,6 +150,7 @@ const ADMIN_PAGES = [
   ['/characters', CharactersPage],
   ['/prices', PricesPage],
   ['/accounts', UserListPage],
+  ['/channel-connections', ChannelConnectionsPage],
   ['/membership-records', MembershipRecordsPage],
   ['/recharge-records', TopupRecordsPage],
   ['/plans', PlansPage],

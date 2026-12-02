@@ -218,7 +218,7 @@ export class ChannelBridge {
         ack.message.messageId,
         this.clock.now(),
       );
-      await this.store.touchEvent(binding.id, this.clock.now());
+      await this.store.touchEvent(binding, this.clock.now());
       return 'accepted';
     } catch (error) {
       const code = (error as { code?: string } | null)?.code ?? 'send_failed';

@@ -44,6 +44,8 @@ interface Connection {
   ping: ReturnType<typeof setInterval> | null;
   retry: ReturnType<typeof setTimeout> | null;
   botUid: string;
+  lastCheck?: string | null;
+  pendingCheck: Promise<void>;
 }
 
 @Injectable()
@@ -112,9 +114,22 @@ export class WeiboRuntime implements OnApplicationShutdown {
       ping: null,
       retry: null,
       botUid: '',
+      pendingCheck: Promise.resolve(),
     };
     this.connections.set(binding.id, connection);
     void this.open(connection);
+  }
+
+  private recordCheck(connection: Connection, problem: string | null): void {
+    if (connection.stop || this.stopping || connection.lastCheck === problem) return;
+    connection.lastCheck = problem;
+    const now = this.clock.now();
+    connection.pendingCheck = connection.pendingCheck
+      .then(() => this.store.recordConnectionCheck(connection.binding, problem, now))
+      .catch(() => {
+        if (connection.lastCheck === problem) connection.lastCheck = undefined;
+        this.logger.warn({ bindingId: connection.binding.id }, '微博连接状态未写入');
+      });
   }
 
   private async open(connection: Connection): Promise<void> {
@@ -130,10 +145,12 @@ export class WeiboRuntime implements OnApplicationShutdown {
       credentials = await this.channels.weiboSecret(connection.binding);
     } catch (error) {
       this.logger.warn({ err: error, bindingId: connection.binding.id }, '微博凭据解密失败');
+      this.recordCheck(connection, '微博凭据暂不可用');
       connection.stop = true;
       return;
     }
     if (!credentials.appId || !credentials.appSecret) {
+      this.recordCheck(connection, '微博凭据不完整');
       connection.stop = true;
       return;
     }
@@ -153,6 +170,7 @@ export class WeiboRuntime implements OnApplicationShutdown {
         },
         '微博换 token 失败',
       );
+      this.recordCheck(connection, '微博授权检查失败，等待重试');
       this.scheduleReconnect(connection);
       return;
     }
@@ -177,11 +195,14 @@ export class WeiboRuntime implements OnApplicationShutdown {
         { bindingId: connection.binding.id, problem: 'weibo_bad_ws_url' },
         '微博长连地址无效',
       );
+      this.recordCheck(connection, '微博连接未建立，等待重试');
       this.scheduleReconnect(connection);
       return;
     }
     connection.socket = socket;
     socket.on('open', () => {
+      if (connection.stop || this.stopping || connection.socket !== socket) return;
+      this.recordCheck(connection, null);
       this.logger.info({ bindingId: connection.binding.id }, '微博长连已建立');
       connection.ping = setInterval(() => {
         try {
@@ -212,10 +233,12 @@ export class WeiboRuntime implements OnApplicationShutdown {
         );
     });
     socket.on('close', (code) => {
+      if (connection.socket !== socket) return;
       if (connection.ping) clearInterval(connection.ping);
       connection.ping = null;
       connection.socket = null;
       if (code === WEIBO_TOKEN_EXPIRED_CLOSE_CODE) connection.botUid = '';
+      this.recordCheck(connection, '微博连接已断开，等待重连');
       if (!connection.stop && !this.stopping) this.scheduleReconnect(connection);
     });
     socket.on('error', () => {

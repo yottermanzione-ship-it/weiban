@@ -1,5 +1,6 @@
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect } from 'react';
 import { callDevice } from '../features/call-device.js';
+import { isAppleMobile } from './device-info.js';
 /*
  * 每台设备自己的显示设置（深色模式、字体大小，PRD SVC-01：不跟账号同步），存本机。
  * 深色模式写 <html data-scheme>，字体大小写 --wb-font-scale（docs/design/tokens.css 头注）。
@@ -55,6 +56,7 @@ export function getFontScale(): number {
 }
 export function applyDisplayPrefs() {
   const root = document.documentElement;
+  if (isAppleMobile()) root.dataset.appleMobile = '';
   const scheme = getScheme();
   if (scheme === 'system') delete root.dataset.scheme;
   else root.dataset.scheme = scheme;
@@ -80,17 +82,20 @@ export function setPageSurface(value: PageSurface) {
  * 页面挂载时写 html[data-backdrop]，同步浏览器及安卓系统栏颜色。
  * 切页动画里新旧两页可能同时挂着：按挂载顺序记一个栈，卸载只摘掉自己那一项。
  */
-export type PageBackdrop = 'me' | 'status';
-const backdrops: { kind: PageBackdrop }[] = [];
+export type PageBackdrop = 'me' | 'status' | 'moments';
+const backdrops: { kind: PageBackdrop; edgeColor: string | undefined }[] = [];
 function syncBackdrop() {
   const top = backdrops[backdrops.length - 1];
   if (top) document.documentElement.dataset.backdrop = top.kind;
   else delete document.documentElement.dataset.backdrop;
+  if (top?.edgeColor) document.documentElement.style.setProperty('--wb-cover-edge', top.edgeColor);
+  else document.documentElement.style.removeProperty('--wb-cover-edge');
   syncThemeColor(getScheme());
 }
-export function usePageBackdrop(kind: PageBackdrop) {
-  useEffect(() => {
-    const entry = { kind };
+export function usePageBackdrop(kind: PageBackdrop, edgeColor?: string) {
+  useLayoutEffect(() => {
+    if (kind === 'moments' && !isAppleMobile()) return;
+    const entry = { kind, edgeColor };
     backdrops.push(entry);
     syncBackdrop();
     return () => {
@@ -98,7 +103,7 @@ export function usePageBackdrop(kind: PageBackdrop) {
       if (index >= 0) backdrops.splice(index, 1);
       syncBackdrop();
     };
-  }, [kind]);
+  }, [kind, edgeColor]);
 }
 /** 整页白底的页面调用：挂载时切白，离开时切回灰色。 */
 export function useWhiteSurface() {
@@ -118,7 +123,8 @@ export function setCallSurface(active: boolean) {
   syncThemeColor(getScheme());
 }
 function syncThemeColor(scheme: Scheme) {
-  const white = surface === 'white' || backdrops.at(-1)?.kind === 'me';
+  const backdrop = backdrops.at(-1);
+  const white = surface === 'white' || backdrop?.kind === 'me';
   // U8：启动页（html[data-boot]，index.html 写入、app/boot-splash.ts 移除）期间一律品牌绿，深色模式也一样。
   const booting = document.documentElement.hasAttribute('data-boot');
   document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
@@ -130,10 +136,8 @@ function syncThemeColor(scheme: Scheme) {
       scheme === 'dark' ||
       (scheme === 'system' && (meta.getAttribute('media') ?? '').includes('dark'));
     const light = white ? '#FFFFFF' : '#EDEDED';
-    meta.setAttribute(
-      'content',
-      callSurface ? '#252A30' : dark ? (white ? '#191919' : '#202020') : light,
-    );
+    const pageColor = dark ? (white ? '#191919' : '#202020') : light;
+    meta.setAttribute('content', callSurface ? '#252A30' : (backdrop?.edgeColor ?? pageColor));
   });
   const dark =
     callSurface ||

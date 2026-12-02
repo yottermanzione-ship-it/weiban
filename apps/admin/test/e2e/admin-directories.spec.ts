@@ -24,6 +24,21 @@ function observe(page: Page, path: string) {
   );
 }
 
+test('从用户资产查看渠道连接，按渠道和状态筛选', async ({ page }) => {
+  await signIn(page);
+  await page.getByRole('link', { name: '渠道连接', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '渠道连接' })).toBeVisible();
+  const row = page.getByRole('row').filter({ hasText: '渠道目录测试角色' });
+  await expect(row).toContainText('browser_admin');
+  await expect(row).toContainText('授权已失效');
+  await page.getByRole('combobox', { name: '筛选连接状态' }).click();
+  await page.locator('.ant-select-item-option').filter({ hasText: '授权已失效' }).click();
+  await expect(row).toBeVisible();
+  await page.getByRole('combobox', { name: '筛选渠道' }).click();
+  await page.locator('.ant-select-item-option').filter({ hasText: '微博' }).click();
+  await expect(page.getByText('没有符合条件的渠道连接', { exact: true })).toBeVisible();
+});
+
 test('user and character drawers fetch detail on demand and column controls change layout', async ({
   page,
 }) => {

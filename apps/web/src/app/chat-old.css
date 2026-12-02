@@ -14,6 +14,10 @@
 }
 
 /* 顶栏 */
+html[data-apple-mobile] .wx-chat {
+  /* Keep the message list as the scroller so the sticky header belongs to the viewport. */
+  overflow: clip;
+}
 .wx-chat-head {
   display: grid;
   flex: none;
@@ -21,6 +25,13 @@
   align-items: center;
   height: var(--wb-size-nav-bar);
   background: var(--wb-color-bg-nav-bar);
+}
+html[data-apple-mobile] .wx-chat-head {
+  position: sticky;
+  top: 0;
+  z-index: var(--wb-z-index-sticky);
+  height: calc(var(--wb-size-nav-bar) + env(safe-area-inset-top, 0px));
+  padding-top: env(safe-area-inset-top, 0px);
 }
 .wx-back {
   display: flex;
