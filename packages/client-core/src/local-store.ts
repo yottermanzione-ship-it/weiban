@@ -2,6 +2,8 @@ import { AuthResponse, type ClientPendingSend, type ClientSyncState } from '@wei
 /** 数据按应用和账号隔离；退出登录删除本机令牌、缓存及待发队列。 */
 export interface LocalStore {
   get(key: string): Promise<unknown>;
+  /** 按传入顺序读取同一快照；不存在或单条不可读的位置为 undefined。 */
+  getMany?(keys: readonly string[]): Promise<readonly unknown[]>;
   set(key: string, value: unknown): Promise<void>;
   setAndGet?(key: string, value: unknown): Promise<unknown>;
   clear(): Promise<void>;
@@ -99,6 +101,28 @@ export class IndexedLocalStore implements LocalStore {
   }
   get(key: string): Promise<unknown> {
     return this.run('readonly', (store) => store.get(key));
+  }
+  getMany(keys: readonly string[]): Promise<readonly unknown[]> {
+    if (!keys.length) return Promise.resolve([]);
+    return this.transaction(
+      'records',
+      'readonly',
+      (tx) =>
+        new Promise((resolve, reject) => {
+          const records = tx.objectStore('records');
+          const values = new Array<unknown>(keys.length);
+          for (const [index, key] of keys.entries()) {
+            const request = records.get(key);
+            request.onsuccess = () => {
+              values[index] = request.result;
+            };
+            // 单条记录读取失败只跳过该键，其余读取仍可在这个事务内完成。
+            request.onerror = (event) => event.preventDefault();
+          }
+          tx.oncomplete = () => resolve(values);
+          tx.onabort = () => reject(storeError('本机批量读取失败', tx));
+        }),
+    );
   }
   async set(key: string, value: unknown): Promise<void> {
     await this.run('readwrite', (store) => store.put(value, key));

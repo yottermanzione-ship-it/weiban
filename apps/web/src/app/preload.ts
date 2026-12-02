@@ -12,7 +12,7 @@
  *     - 常用接口回源刷新一次；
  *     - 最近 RECENT_AVATARS 个会话、通讯录首屏 CONTACT_AVATARS 个联系人的头像图片
  *       （下载进内存并解码），以及自己的头像；
- *     - 字体（MiSans 三个字重）、常用图标；
+ *     - 常用图标；
  *     - 表情商店列表与封面（读进内存，没缓存的下载并存本机）。
  *   后台（不等）：朋友圈第一页。
  * 主要页面的代码：网页版目前是一个整包（没有懒加载的路由分块），JS 下载完即全部就绪，并由
@@ -187,13 +187,6 @@ function until(at: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, Math.max(0, at - performance.now())));
 }
 
-function loadFonts(): Promise<unknown> {
-  if (typeof document === 'undefined' || !document.fonts?.load) return Promise.resolve();
-  return Promise.all(
-    ['400', '500', '600'].map((weight) => document.fonts.load(`${weight} 16px MiSans`, '微伴')),
-  );
-}
-
 /** 解码过的图标留着引用：浏览器才不会把解码结果丢掉，页面里同一地址的 <img> 首帧就能画出来。 */
 const decodedIcons: HTMLImageElement[] = [];
 function decodeImage(url: string): Promise<void> {
@@ -309,7 +302,7 @@ export type BootReport = {
 };
 
 /**
- * 启动预加载。owner 为空（未登录）时只准备字体和图标。
+ * 启动预加载。owner 为空（未登录）时只准备常用图标。
  * chatReady：本机聊天数据就绪（initialized）时给出当前状态；拿不到时给 null。
  */
 export async function preloadForBoot({
@@ -343,12 +336,11 @@ export async function preloadForBoot({
     all.push(job);
     return job;
   };
-  track('fonts', 1, false, loadFonts);
   track('icons', 1, false, (step) => pool(ICONS, 8, (name) => decodeImage(iconUrl(name)), step));
   if (owner) {
     const chat = track('chat', 3, true, () => chatReady);
     const cache = track('cache', 2, true, async (step) => {
-      await Promise.all(COMMON.map(([endpoint, options]) => api.prime(endpoint, options)));
+      await api.primeMany(COMMON);
       step(0.4);
       const state = await chat;
       if (!state || !api.owns(owner)) return;
@@ -357,15 +349,11 @@ export async function preloadForBoot({
       const ids = [
         ...new Set([...recent, ...state.contacts.map((contact) => contact.characterId)]),
       ].slice(0, PRIME_PROFILES);
-      await Promise.all([
-        ...ids.map((id) =>
-          api.prime(CharacterEndpoints.getProfile, { params: { characterId: id } }),
-        ),
+      await api.primeMany([
+        ...ids.map((id): Pair => [CharacterEndpoints.getProfile, { params: { characterId: id } }]),
         ...recent
           .slice(0, RECENT_AVATARS)
-          .map((id) =>
-            api.prime(ModelAccessEndpoints.getModelStatus, { query: { characterId: id } }),
-          ),
+          .map((id): Pair => [ModelAccessEndpoints.getModelStatus, { query: { characterId: id } }]),
       ]);
     });
     track('refresh', 1, false, (step) =>

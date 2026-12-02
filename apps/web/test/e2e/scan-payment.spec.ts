@@ -1,6 +1,7 @@
 import { generateKeyPairSync, sign, randomBytes, randomUUID, createHash } from 'node:crypto';
 import { expect, test } from './fixtures.js';
-import { ScanOrder } from '@weiban/contracts';
+import { BillingEndpoints, ScanOrder, pointsToMicros } from '@weiban/contracts';
+import { setAdminVisibility } from './admin-visibility.js';
 
 test('扫码收款：后台配置、手机签名到账、积分和会员页面显示真实结果', async ({ page, request }) => {
   test.setTimeout(105_000);
@@ -87,6 +88,27 @@ test('扫码收款：后台配置、手机签名到账、积分和会员页面�
   await page.getByLabel('密码', { exact: true }).fill('correct horse battery');
   await page.getByRole('button', { name: '同意并登录', exact: true }).click();
   await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible();
+  const accountLogin = await request.post('http://127.0.0.1:3000/api/v1/auth/login', {
+    data: { username: 'browser_other', password: 'correct horse battery', device, kind: 'app' },
+  });
+  expect(accountLogin.ok()).toBe(true);
+  const accountHeaders = { Authorization: `Bearer ${(await accountLogin.json()).session.token}` };
+  const balance = async () => {
+    const wallet = await request.get('http://127.0.0.1:3000' + BillingEndpoints.getWallet.path, {
+      headers: accountHeaders,
+    });
+    expect(wallet.ok()).toBe(true);
+    return BillingEndpoints.getWallet.response.parse(await wallet.json()).balanceMicros;
+  };
+  const beforeRecharge = await balance();
+  const adminTab = await page.context().newPage();
+  await adminTab.addInitScript(setAdminVisibility, 'hidden');
+  await adminTab.goto('http://127.0.0.1:5174/scan-payments');
+  await expect(adminTab.getByRole('button', { name: '收款设置', exact: true })).toBeVisible();
+  await page.bringToFront();
+  // The phone signs and reports directly to the server throughout the cashier's absence.
+  expect(await adminTab.evaluate(() => document.visibilityState)).toBe('hidden');
+  expect((await request.post(monitor + '/report', { data: heartbeat })).ok()).toBe(true);
   const paidOrders: ScanOrder[] = [];
   for (const purchase of ['recharge', 'membership'] as const) {
     await page.goto(purchase === 'recharge' ? '/wallet/recharge' : '/membership');
@@ -162,11 +184,30 @@ test('扫码收款：后台配置、手机签名到账、积分和会员页面�
     });
     // Also replay the notification after the initial response; the screen still reports one paid order.
     expect((await request.post(monitor + '/report', { data })).ok()).toBe(true);
+    if (purchase === 'recharge') {
+      expect(await adminTab.evaluate(() => document.visibilityState)).toBe('hidden');
+      const paid = await request.get('http://127.0.0.1:3000/api/v1/billing/scan/orders/' + o.id, {
+        headers: accountHeaders,
+      });
+      expect(ScanOrder.parse(await paid.json()).status).toBe('paid');
+      expect(await balance()).toBe(beforeRecharge + pointsToMicros(o.points));
+    }
     await page.getByRole('button', { name: '查询到账' }).click();
     await expect(page.getByText('已到账', { exact: true })).toBeVisible();
     paidOrders.push(o);
     await page.getByRole('button', { name: '关闭', exact: true }).click();
   }
+  const refreshed = adminTab.waitForResponse(
+    (r) => new URL(r.url()).pathname === '/api/v1/admin/scan-payments/receipts',
+  );
+  await adminTab.evaluate(setAdminVisibility, 'visible');
+  const receiptList = (await (await refreshed).json()) as {
+    items: { orderId: string | null; status: string }[];
+  };
+  expect(
+    receiptList.items.filter((item) => item.status === 'matched').map((item) => item.orderId),
+  ).toEqual(expect.arrayContaining(paidOrders.map((order) => order.id)));
+  await adminTab.close();
   await page.reload();
   await expect(page.getByText(/有效期至/)).toBeVisible();
   // A missed phone notification can be settled only through the explicit administrator bill check.
@@ -177,11 +218,6 @@ test('扫码收款：后台配置、手机签名到账、积分和会员页面�
   );
   await page.getByRole('button', { name: '微信扫码付款', exact: true }).click();
   const manualOrder = ScanOrder.parse(await (await manualCreated).json());
-  const accountLogin = await request.post('http://127.0.0.1:3000/api/v1/auth/login', {
-    data: { username: 'browser_other', password: 'correct horse battery', device, kind: 'app' },
-  });
-  expect(accountLogin.ok()).toBe(true);
-  const accountHeaders = { Authorization: `Bearer ${(await accountLogin.json()).session.token}` };
   const reviewCreated = await request.post('http://127.0.0.1:3000/api/v1/billing/scan/orders', {
     headers: accountHeaders,
     data: {

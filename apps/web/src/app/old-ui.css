@@ -6,19 +6,25 @@
   font-family: 'MiSans';
   font-weight: 400;
   font-display: swap;
-  src: url('/assets/old-ui/fonts/MiSans-Regular.subset.ttf') format('truetype');
+  src:
+    url('/assets/old-ui/fonts/MiSans-Regular.subset.woff2') format('woff2'),
+    url('/assets/old-ui/fonts/MiSans-Regular.subset.ttf') format('truetype');
 }
 @font-face {
   font-family: 'MiSans';
   font-weight: 500;
   font-display: swap;
-  src: url('/assets/old-ui/fonts/MiSans-Medium.subset.ttf') format('truetype');
+  src:
+    url('/assets/old-ui/fonts/MiSans-Medium.subset.woff2') format('woff2'),
+    url('/assets/old-ui/fonts/MiSans-Medium.subset.ttf') format('truetype');
 }
 @font-face {
   font-family: 'MiSans';
   font-weight: 600 700;
   font-display: swap;
-  src: url('/assets/old-ui/fonts/MiSans-Semibold.subset.ttf') format('truetype');
+  src:
+    url('/assets/old-ui/fonts/MiSans-Semibold.subset.woff2') format('woff2'),
+    url('/assets/old-ui/fonts/MiSans-Semibold.subset.ttf') format('truetype');
 }
 
 html {
