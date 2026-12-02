@@ -1413,6 +1413,7 @@ export class MemoryService {
     for (const [index, operation] of input.operations.entries()) {
       if (operation.action === 'NOOP') continue;
       if (
+        (operation.action === 'ADD' && !!operation.memoryId) ||
         !operation.sourceMessageIds.every((id) => sourceIds.has(id)) ||
         healthPrivate(operation.content)
       )

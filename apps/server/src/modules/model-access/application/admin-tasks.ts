@@ -162,6 +162,10 @@ const taskCte = `    WITH candidates AS MATERIALIZED (
          WHEN t.state='filtered' THEN CASE WHEN t.reason='jev_rules_fallback' OR starts_with(t.reason,'planning_rules_') THEN 'rules_used'
              WHEN t.purpose='behavior_planning' AND (t.reason IN ('display_filter','murmur_filtered') OR t.reason IS NULL) THEN 'thought_filtered' ELSE 'result_filtered' END
          WHEN coalesce(t.reason,g.last_error) IN ('interrupted','group_memory_needs_review') THEN 'needs_review'
+         WHEN t.state='blocked' AND t.purpose='memory' AND t.reason IN (
+             'group_memory_json','group_memory_shape','group_memory_action','group_memory_target',
+             'group_memory_source','group_memory_memory_id','group_memory_restricted','group_memory_truncated'
+           ) THEN 'needs_review'
          WHEN t.state='cancelled' THEN 'cancelled' WHEN t.state='deferred' THEN 'retry_pending'
          WHEN coalesce(t.state='blocked',false) OR (t.state IS NULL AND g.all_failed AND g.no_holds) THEN CASE coalesce(t.reason,g.last_error)
              WHEN 'insufficient_balance' THEN 'blocked_balance' WHEN 'concurrency_limited' THEN 'blocked_concurrency'

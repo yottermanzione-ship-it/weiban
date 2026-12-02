@@ -365,6 +365,39 @@ describeDb('管理任务结果：业务证据、账本与原始线路', () => {
       interrupted: 'needs_review',
     });
   });
+  it('群记忆的具体原因保留在回执中，暂停待核和缩批重试分别可筛选', async () => {
+    const userId = newId();
+    const reasons = [
+      'group_memory_json',
+      'group_memory_shape',
+      'group_memory_action',
+      'group_memory_target',
+      'group_memory_source',
+      'group_memory_memory_id',
+      'group_memory_restricted',
+      'group_memory_truncated',
+    ];
+    for (const reason of reasons) {
+      for (const state of ['deferred', 'blocked'] as const) {
+        await receipts.record({
+          taskKey: newId(),
+          userId,
+          purpose: 'memory',
+          state,
+          reason,
+          retryAt: state === 'deferred' ? filter.to : null,
+        });
+      }
+    }
+    for (const state of ['retry_pending', 'needs_review'] as const) {
+      const result = await svc.list({ filter: { ...filter, userIds: [userId], state }, limit: 20 });
+      expect(result.items.map((item) => item.reason).sort()).toEqual([...reasons].sort());
+      expect(result.items.every((item) => item.state === state)).toBe(true);
+      expect(
+        result.items.every((item) => (item.retryAt !== null) === (state === 'retry_pending')),
+      ).toBe(true);
+    }
+  });
   it('迁移按保留的真实幂等哈希关联跨模型旧尝试，仅采纳有展示证据的碎碎念', async () => {
     const owner = newId(),
       role = newId(),

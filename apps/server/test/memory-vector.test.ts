@@ -27,6 +27,8 @@ import {
   type GenerateError,
   type BillingUsageRefundPort,
   type ChatGroupAdminPort,
+  type ChatParticipantPort,
+  type ChatReadPort,
   type IdentityMembershipWritePort,
 } from '@weiban/contracts';
 import { AppModule } from '../src/app.module.js';
@@ -55,6 +57,7 @@ import {
   CHAT_READ_PORT,
   CHAT_USER_PORT,
   CHAT_GROUP_ADMIN_PORT,
+  CHAT_PARTICIPANT_PORT,
 } from '../src/modules/chat/index.js';
 import { type ChatUserPort } from '@weiban/contracts';
 import { MODEL_GATEWAY_PORT, ADULT_MODEL_READ_PORT } from '../src/modules/model-access/index.js';
@@ -70,6 +73,9 @@ const sample = JSON.parse(
     'utf8',
   ).match(/```json\s*([\s\S]*?)```/)![1]!,
 ) as { card: unknown };
+const isGroupMemory = (input: GenerateTextInput) =>
+  input.meta?.promptTemplateVersion === 'group-memory-v1' ||
+  input.meta?.promptTemplateVersion === 'group-memory-v2';
 
 /** Helper: create a test app and seed common entities. */
 async function setupTestApp(
@@ -886,7 +892,7 @@ describeDb('滚动摘要失败恢复和记忆资金等待', () => {
     ).toBeGreaterThan(0);
     response.error = undefined;
     response.answer = (input) =>
-      input.meta?.promptTemplateVersion === 'group-memory-v1'
+      isGroupMemory(input)
         ? JSON.stringify({ characters: [], episode: '' })
         : input.meta?.promptTemplateVersion === 'memory-facts-v2'
           ? JSON.stringify({ operations: [] })
@@ -1064,11 +1070,7 @@ describeDb('滚动摘要失败恢复和记忆资金等待', () => {
     const { id } = await groupState();
     const groups = ctx.app.get(ConversationMemoryService);
     const calls = () =>
-      ctx.calls.filter(
-        (call) =>
-          call.conversationId === conversationId &&
-          call.meta?.promptTemplateVersion === 'group-memory-v1',
-      );
+      ctx.calls.filter((call) => call.conversationId === conversationId && isGroupMemory(call));
     const gateway = ctx.app.get<ModelGatewayPort>(MODEL_GATEWAY_PORT);
     const originalSelection = gateway.getSelectedModelKey;
     let effectiveModel = 'test/original';
@@ -1138,7 +1140,7 @@ describeDb('滚动摘要失败恢复和记忆资金等待', () => {
             [calls().at(-1)!.taskKey],
           )
         ).rows[0],
-      ).toEqual({ state: 'blocked', reason: 'group_memory_needs_review' });
+      ).toEqual({ state: 'blocked', reason: 'group_memory_json' });
       expect(await runModelCheck()).toBe(true);
       expect((await groupState()).wait_reason).toBe('group_memory_needs_review');
       response.answer = () => JSON.stringify({ characters: [], episode: '' });
@@ -1200,5 +1202,493 @@ describeDb('滚动摘要失败恢复和记忆资金等待', () => {
       if (originalSelection) gateway.getSelectedModelKey = originalSelection;
       else delete gateway.getSelectedModelKey;
     }
+  });
+});
+
+describeDb('群记忆从模型输出到可见事实', () => {
+  const clock = new TestClock('2026-11-28T03:00:00Z');
+  const response: Parameters<typeof setupTestApp>[1] = { current: '' };
+  let ctx: Awaited<ReturnType<typeof setupTestApp>>;
+  let peer: string;
+  let manualId: string;
+  const manualText = '本人手动保存：周末喜欢看星图。';
+  const stated = '我读纸书时习惯用蓝色书签。';
+  const fact = '读纸书时使用蓝色书签';
+  beforeAll(async () => {
+    await resetTestDatabase();
+    ctx = await setupTestApp(clock, response);
+    peer = await ctx.addCharacter('群记忆写入核验角色');
+    await ctx.db.transaction((tx) =>
+      ctx.app
+        .get<IdentityMembershipWritePort>(IDENTITY_MEMBERSHIP_WRITE_PORT)
+        .extendProPlus({ userId: ctx.userId, months: 1, operatorUserId: ctx.adminId }, tx),
+    );
+    const manual = await ctx.memory().create(ctx.userId, ctx.characterId, {
+      clientMemoryId: newId(),
+      content: manualText,
+      category: 'preference',
+    });
+    manualId = manual.memoryId;
+    await ctx.dispatch();
+  });
+  afterAll(async () => {
+    await ctx?.app.close();
+  });
+
+  async function conversation() {
+    const created = await ctx.app
+      .get<ChatGroupAdminPort>(CHAT_GROUP_ADMIN_PORT)
+      .createGroupConversation(null, {
+        ownerUserId: ctx.userId,
+        characterIds: [ctx.characterId, peer],
+        createdByCharacterId: null,
+        title: '合成群聊',
+        idempotencyKey: newId(),
+      });
+    if (!created.ok) throw Error('fixture_group_unavailable');
+    return created.value.conversationId;
+  }
+  async function send(cid: string, text: string) {
+    return (
+      await ctx.app
+        .get<ChatUserPort>(CHAT_USER_PORT)
+        .sendMessage(ctx.userId, cid, { clientMsgId: newId(), content: { type: 'text', text } })
+    ).message;
+  }
+  async function waitForExtraction() {
+    await ctx.dispatch();
+    clock.advance(11 * 60000);
+  }
+  async function state(cid: string) {
+    return (
+      await ctx.db.query<{
+        id: string;
+        cursor_seq: string;
+        pending_count: number;
+        wait_reason: string | null;
+        retry_after: Date | null;
+      }>(
+        'SELECT id,cursor_seq,pending_count,wait_reason,retry_after FROM ai_runtime.group_memory_states WHERE conversation_id=$1',
+        [cid],
+      )
+    ).rows[0]!;
+  }
+  type PromptTarget = {
+    characterId: string;
+    memories: { memoryId: string; content: string; readOnly?: boolean }[];
+  };
+  type Prompt = {
+    targets: PromptTarget[];
+    messages: { id?: string; text: string }[];
+    allowedSourceIds: string[];
+  };
+  function refs(input: GenerateTextInput) {
+    const prompt = JSON.parse(input.messages[1]!.content) as Prompt;
+    const mine = prompt.targets.find((t) => t.memories.some((m) => m.content === manualText))!;
+    return {
+      prompt,
+      mine,
+      other: prompt.targets.find((t) => t !== mine)!,
+      source: prompt.allowedSourceIds[0]!,
+      manual: mine.memories.find((m) => m.content === manualText)!.memoryId,
+    };
+  }
+  async function run(cid: string, reply: (input: GenerateTextInput) => string) {
+    const previous = ctx.calls.length;
+    response.answer = reply;
+    try {
+      await ctx.app.get(ConversationMemoryService).group((await state(cid)).id);
+    } finally {
+      delete response.answer;
+    }
+    const calls = ctx.calls
+      .slice(previous)
+      .filter((call) => call.conversationId === cid && call.purpose === 'memory');
+    expect(calls).toHaveLength(1);
+    return calls[0]!;
+  }
+  const operation = (messageId: string, text = fact) => ({
+    action: 'ADD',
+    content: text,
+    category: 'preference',
+    importance: 6,
+    sourceMessageIds: [messageId],
+  });
+  const forRole = (characterId: string, operations: unknown[]) => ({ characterId, operations });
+  const list = async (character: string) =>
+    (await ctx.memory().list(ctx.userId, character, { limit: 100 })).items;
+  const episodeCount = async () =>
+    Number(
+      (
+        await ctx.db.query<{ n: string }>(
+          "SELECT count(*) n FROM ai_runtime.shared_episodes WHERE user_id=$1 AND kind='group_chat'",
+          [ctx.userId],
+        )
+      ).rows[0]!.n,
+    );
+
+  it('标准 JSON 可新增、更新真实记忆及写回经历，游标和成功用量同步关联', async () => {
+    const cid = await conversation();
+    const first = await send(cid, stated);
+    await waitForExtraction();
+    const beforeEpisodes = await episodeCount();
+    const call = await run(cid, (input) => {
+      const { mine, source } = refs(input);
+      return JSON.stringify({
+        characters: [forRole(mine.characterId, [operation(source)])],
+        episode: '大家讨论了纸书书签。',
+      });
+    });
+    const saved = (await list(ctx.characterId)).find((item) =>
+      item.sourceMessageIds.includes(first.messageId),
+    );
+    expect(saved).toMatchObject({
+      content: fact,
+      characterId: ctx.characterId,
+      origin: 'group',
+      scope: 'normal',
+      createdBy: 'extracted',
+      sourceMessageIds: [first.messageId],
+    });
+    expect((await list(peer)).some((item) => item.sourceMessageIds.includes(first.messageId))).toBe(
+      false,
+    );
+    expect(await episodeCount()).toBe(beforeEpisodes + 2);
+    expect(await state(cid)).toMatchObject({
+      cursor_seq: String(first.seq),
+      pending_count: 0,
+      wait_reason: null,
+    });
+    const adoption = async (taskKey: string | undefined) =>
+      (
+        await ctx.db.query(
+          `SELECT o.state,o.reason,u.status AS usage_status FROM model_access.task_outcomes o
+        JOIN model_access.usage_records u ON u.id=o.usage_record_id AND u.task_key=o.task_key AND u.user_id=o.user_id
+        WHERE o.task_key=$1 AND o.user_id=$2`,
+          [taskKey, ctx.userId],
+        )
+      ).rows[0];
+    expect(await adoption(call.taskKey)).toEqual({
+      state: 'saved',
+      reason: 'group_memory_saved',
+      usage_status: 'succeeded',
+    });
+    const second = await send(cid, '现在读纸书改用绿色书签。');
+    await waitForExtraction();
+    const writeFailure = vi
+      .spyOn(ctx.memory(), 'applyExternal')
+      .mockRejectedValueOnce(new Error('synthetic temporary write failure'));
+    const updated = await run(cid, (input) => {
+      const { mine, source } = refs(input);
+      const existing = mine.memories.find((memory) => memory.content === fact)!;
+      return JSON.stringify({
+        characters: [
+          forRole(mine.characterId, [
+            {
+              ...operation(source, '读纸书改用绿色书签'),
+              action: 'UPDATE',
+              memoryId: existing.memoryId,
+            },
+          ]),
+        ],
+        episode: '',
+      });
+    }).finally(() => writeFailure.mockRestore());
+    const waiting = await state(cid);
+    expect(waiting).toMatchObject({
+      cursor_seq: String(first.seq),
+      pending_count: 1,
+      wait_reason: 'group_memory_write_failed',
+    });
+    expect(
+      (await list(ctx.characterId)).find((item) => item.memoryId === saved!.memoryId)?.content,
+    ).toBe(fact);
+    const callsBeforeRetry = ctx.calls.length;
+    clock.set(waiting.retry_after!);
+    await ctx.app.get(ConversationMemoryService).group(waiting.id);
+    expect(ctx.calls).toHaveLength(callsBeforeRetry);
+    expect(
+      (await list(ctx.characterId)).find((item) => item.memoryId === saved!.memoryId),
+    ).toMatchObject({
+      content: '读纸书改用绿色书签',
+      sourceMessageIds: [first.messageId, second.messageId],
+    });
+    expect(await adoption(updated.taskKey)).toMatchObject({
+      state: 'saved',
+      usage_status: 'succeeded',
+    });
+    expect(await state(cid)).toMatchObject({ cursor_seq: String(second.seq), pending_count: 0 });
+    const beforeRecheck = ctx.calls.length;
+    await ctx.app.get(ConversationMemoryService).group((await state(cid)).id);
+    expect(ctx.calls).toHaveLength(beforeRecheck);
+  });
+
+  it('完整 JSON 围栏、角色 id 回显、大小写与仅有 action 的 NOOP 保留同批合法事实', async () => {
+    const cid = await conversation();
+    const message = await send(cid, '我每天记账时先记录公交支出。');
+    await waitForExtraction();
+    const text = '每日记账时先记公交支出';
+    const call = await run(cid, (input) => {
+      const { mine, other, source } = refs(input);
+      const modelJson = JSON.stringify({
+        characters: [
+          {
+            id: mine.characterId,
+            operations: [{ ...operation(source, text), action: ' add ', evidence: '用户明确说过' }],
+          },
+          forRole(other.characterId, [{ action: 'noop' }]),
+        ],
+        episode: '一起整理日常记账习惯。'.repeat(15),
+      });
+      return ['```json', modelJson, '```'].join('\n');
+    });
+    const { prompt, mine, manual, source } = refs(call);
+    expect(call.meta?.promptTemplateVersion).toBe('group-memory-v2');
+    expect(mine.characterId).toMatch(/^r\d+$/);
+    expect(manual).toMatch(/^m\d+$/);
+    expect(mine.memories.find((m) => m.memoryId === manual)?.readOnly).toBe(true);
+    expect(source).toMatch(/^s\d+$/);
+    expect(prompt.messages.find((m) => m.text === '我每天记账时先记录公交支出。')?.id).toBe(source);
+    for (const raw of [ctx.characterId, manualId, message.messageId])
+      expect(call.messages[1]!.content).not.toContain(raw);
+    expect((await list(ctx.characterId)).find((item) => item.content === text)).toMatchObject({
+      origin: 'group',
+      sourceMessageIds: [message.messageId],
+    });
+    expect(await state(cid)).toMatchObject({ cursor_seq: String(message.seq), pending_count: 0 });
+  });
+
+  it.each(['request', 'cached', 'cached_invalid', 'cached_stale_epoch'] as const)(
+    '升级前的加密准备与缓存结果按实际来源核对（%s）',
+    async (variant) => {
+      const cid = await conversation();
+      const text = {
+        request: '旅行前按清单核对雨具',
+        cached: '旅行前按清单核对车票',
+        cached_invalid: '旅行前按清单核对纸巾',
+        cached_stale_epoch: '旅行前按清单核对文具',
+      }[variant];
+      const message = await send(cid, text);
+      await waitForExtraction();
+      const row = await state(cid);
+      const readers = ctx.app.get<ChatReadPort>(CHAT_READ_PORT);
+      const participants = await readers.getParticipants(cid);
+      const contact = (await new ContactsTestQueries(ctx.db).row(ctx.userId, ctx.characterId))!;
+      const context = await ctx.memory().context(ctx.userId, ctx.characterId, 'normal', '');
+      const batchId = `group:${row.id}:0:${message.seq}:0:legacy`;
+      const prepared = {
+        toSeq: message.seq,
+        userCount: 1,
+        roster: participants
+          .map((p) => p.participantId)
+          .sort()
+          .join(':'),
+        targets: [
+          {
+            id: ctx.characterId,
+            conversationId: ctx.cid,
+            epoch: variant === 'cached_stale_epoch' ? newId() : contact.request_id,
+            revision: context.revision,
+            memories: [],
+          },
+        ],
+        messages: [{ id: message.messageId, sender: '当前用户', text, at: message.createdAt }],
+        sourceIds: [message.messageId],
+        batchId,
+      };
+      const op = operation(message.messageId, text);
+      const result = {
+        characters: [
+          forRole(ctx.characterId, [
+            variant === 'cached_invalid' ? { ...op, memoryId: manualId } : op,
+          ]),
+        ],
+        episode: '',
+      };
+      const crypto = ctx.app.get<EnvelopeCrypto>(ENVELOPE_CRYPTO);
+      await ctx.db.query(
+        'UPDATE ai_runtime.group_memory_states SET prepared_ciphertext=$2,result_ciphertext=$3 WHERE id=$1',
+        [
+          row.id,
+          await crypto.seal(
+            ctx.userId,
+            `ai:group-memory-input:${row.id}`,
+            JSON.stringify(prepared),
+          ),
+          variant === 'request'
+            ? null
+            : await crypto.seal(
+                ctx.userId,
+                `ai:group-memory-result:${row.id}`,
+                JSON.stringify(result),
+              ),
+        ],
+      );
+      if (variant !== 'request') {
+        const count = ctx.calls.length;
+        await ctx.app.get(ConversationMemoryService).group(row.id);
+        expect(ctx.calls).toHaveLength(count);
+      } else {
+        const call = await run(cid, () => JSON.stringify(result));
+        expect(call.idempotencyKey).toBe(batchId);
+        expect(call.meta?.promptTemplateVersion).toBe('group-memory-v1');
+        expect(JSON.parse(call.messages[1]!.content)).toEqual({
+          targets: prepared.targets,
+          messages: prepared.messages,
+          allowedSourceIds: prepared.sourceIds,
+        });
+      }
+      if (variant === 'cached_invalid') {
+        expect((await list(ctx.characterId)).find((m) => m.memoryId === manualId)).toMatchObject({
+          content: manualText,
+          createdBy: 'user_manual',
+        });
+        expect(await state(cid)).toMatchObject({
+          cursor_seq: row.cursor_seq,
+          pending_count: row.pending_count,
+        });
+        return;
+      }
+      if (variant === 'cached_stale_epoch') {
+        const stale = await state(cid);
+        expect(stale).toMatchObject({
+          cursor_seq: row.cursor_seq,
+          pending_count: row.pending_count,
+          wait_reason: 'group_memory_source_changed',
+        });
+        expect(
+          (await list(ctx.characterId)).some((m) => m.sourceMessageIds.includes(message.messageId)),
+        ).toBe(false);
+        clock.set(stale.retry_after!);
+        await run(cid, (input) => {
+          const { mine, source } = refs(input);
+          return JSON.stringify({
+            characters: [forRole(mine.characterId, [operation(source, text)])],
+            episode: '',
+          });
+        });
+      }
+      expect((await list(ctx.characterId)).find((item) => item.content === text)).toMatchObject({
+        sourceMessageIds: [message.messageId],
+        origin: 'group',
+      });
+      expect(await state(cid)).toMatchObject({ cursor_seq: String(message.seq), pending_count: 0 });
+    },
+  );
+
+  it.each(['call', 'moments'] as const)(
+    '共用记忆写入拒绝将 %s 的新增操作写到手工记忆编号',
+    async (origin) => {
+      const job = await ctx.jobFor();
+      const source = newId();
+      const before = await list(ctx.characterId);
+      await expect(
+        ctx.db.transaction(async (tx) => {
+          const revision = await ctx.memory().revision(tx, ctx.userId, ctx.characterId, ctx.cid);
+          return ctx.memory().applyExternal(tx, {
+            userId: ctx.userId,
+            characterId: ctx.characterId,
+            conversationId: ctx.cid,
+            epoch: job.epoch,
+            scope: 'normal',
+            origin,
+            batchId: newId(),
+            revision,
+            sourceIds: [source],
+            operations: [
+              {
+                action: 'ADD',
+                memoryId: manualId,
+                content: '不应覆盖用户的手工记录',
+                category: 'preference',
+                importance: 6,
+                sourceMessageIds: [source],
+              },
+            ],
+          });
+        }),
+      ).rejects.toThrow('memory_external_invalid_source');
+      expect(await list(ctx.characterId)).toEqual(before);
+    },
+  );
+
+  it.each([
+    'other_source',
+    'foreign_character',
+    'health',
+    'health_episode',
+    'manual_add',
+    'foreign_update',
+  ] as const)('含非法条目 %s 时整批不写、原有手工记忆和游标保留', async (invalid) => {
+    const cid = await conversation();
+    await send(cid, '我把读书笔记放在第三层书架。');
+    const participants = await ctx.app.get<ChatReadPort>(CHAT_READ_PORT).getParticipants(cid);
+    const speaker = participants.find((p) => p.refId === peer)!;
+    const posted = await ctx.app.get<ChatParticipantPort>(CHAT_PARTICIPANT_PORT).postMessage({
+      conversationId: cid,
+      senderParticipantId: speaker.participantId,
+      content: { type: 'text', text: '我猜这位朋友喜欢橙色。' },
+      idempotencyKey: newId(),
+    });
+    if (!posted.ok) throw Error('fixture_participant_failed');
+    await waitForExtraction();
+    const firstState = await state(cid);
+    const before = await Promise.all([list(ctx.characterId), list(peer), episodeCount()]);
+    const call = await run(cid, (input) => {
+      const { mine, other, source, manual } = refs(input);
+      const valid = operation(source, '读书笔记存放在第三层书架');
+      const characters = [forRole(other.characterId, [valid])];
+      const invalidOperation =
+        invalid === 'other_source'
+          ? { ...valid, sourceMessageIds: [posted.value.messageId] }
+          : invalid === 'health'
+            ? { ...valid, content: '用户记录了经期' }
+            : invalid === 'manual_add'
+              ? { ...valid, memoryId: manual }
+              : invalid === 'foreign_update'
+                ? { ...valid, action: 'UPDATE', memoryId: manual }
+                : valid;
+      if (invalid === 'foreign_update') characters[0]!.operations.push(invalidOperation);
+      else
+        characters.push(
+          forRole(invalid === 'foreign_character' ? 'r999' : mine.characterId, [invalidOperation]),
+        );
+      return JSON.stringify({
+        characters,
+        episode:
+          invalid === 'health_episode' ? '共同经历。'.repeat(30) + '经期' : '合成测试共同经历',
+      });
+    });
+    const { prompt, source } = refs(call);
+    expect(prompt.messages.find((m) => m.text === '我把读书笔记放在第三层书架。')?.id).toBe(source);
+    const otherMessage = prompt.messages.find((m) => m.text === '我猜这位朋友喜欢橙色。');
+    expect(otherMessage).toBeDefined();
+    expect(otherMessage?.id).toBeUndefined();
+    expect(prompt.allowedSourceIds).toEqual([source]);
+    expect(await Promise.all([list(ctx.characterId), list(peer), episodeCount()])).toEqual(before);
+    expect((await list(ctx.characterId)).find((item) => item.memoryId === manualId)).toMatchObject({
+      content: manualText,
+      createdBy: 'user_manual',
+    });
+    const after = await state(cid);
+    expect(after.cursor_seq).toEqual(firstState.cursor_seq);
+    expect(after.pending_count).toEqual(firstState.pending_count);
+    const reasons = {
+      other_source: 'group_memory_source',
+      foreign_character: 'group_memory_target',
+      health: 'group_memory_restricted',
+      health_episode: 'group_memory_restricted',
+      manual_add: 'group_memory_memory_id',
+      foreign_update: 'group_memory_memory_id',
+    };
+    expect(after.wait_reason).toBe(reasons[invalid]);
+    expect(
+      (
+        await ctx.db.query(
+          'SELECT state,reason FROM model_access.task_outcomes WHERE task_key=$1',
+          [call.taskKey],
+        )
+      ).rows[0],
+    ).toMatchObject({ state: 'deferred', reason: reasons[invalid] });
   });
 });
