@@ -1,6 +1,12 @@
 import { expect, test } from '@playwright/test';
 import { AuthResponse, ClientSyncState, emptyClientSyncState } from '@weiban/contracts';
 
+declare global {
+  interface Window {
+    bootCacheBatches?: () => number[];
+  }
+}
+
 test.use({ serviceWorkers: 'block' });
 
 test('已登录首页用两次只读事务预热 9 条常用缓存和 220 条角色缓存', async ({ page }) => {
@@ -65,8 +71,8 @@ test('已登录首页用两次只读事务预热 9 条常用缓存和 220 条角
   );
   await page.routeWebSocket('**/*', () => {});
   await page.goto('/boot-cache-fixture');
-  await page.evaluate(
-    async ({ auth, state }) => {
+  await page.evaluate<void, { auth: unknown; state: unknown; stateKey: string }>(
+    async ({ auth, state, stateKey }) => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const open = indexedDB.open('weiban-app', 1);
         open.onupgradeneeded = () => {
@@ -79,13 +85,13 @@ test('已登录首页用两次只读事务预热 9 条常用缓存和 220 条角
         const tx = db.transaction('records', 'readwrite');
         const records = tx.objectStore('records');
         records.put(auth, 'session');
-        records.put(state, `sync-state:${auth.user.userId}:${auth.session.sessionId}`);
+        records.put(state, stateKey);
         tx.oncomplete = () => resolve();
         tx.onabort = () => reject(tx.error);
       });
       db.close();
     },
-    { auth, state },
+    { auth, state, stateKey: `sync-state:${auth.user.userId}:${auth.session.sessionId}` },
   );
   // 页面仍有会话恢复等正常单项读取，只核对批量读取的事务及其中不同的键数。
   await page.addInitScript((user) => {
@@ -120,9 +126,5 @@ test('已登录首页用两次只读事务预热 9 条常用缓存和 220 条角
   await page.goto('/chat');
   await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible();
   await page.waitForFunction(() => performance.getEntriesByName('weiban:boot-ready').length > 0);
-  expect(
-    await page.evaluate(() =>
-      (window as Window & { bootCacheBatches(): number[] }).bootCacheBatches(),
-    ),
-  ).toEqual([9, 220]);
+  expect(await page.evaluate(() => window.bootCacheBatches?.())).toEqual([9, 220]);
 });
