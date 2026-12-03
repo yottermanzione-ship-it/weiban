@@ -86,6 +86,8 @@ export interface ChatReadPort {
   ): Promise<Conversation | null>;
   /** 结果按 seq 升序；不含正文被撤回的内容。5.7：可传 tx（锁会话行）。 */
   readMessages(input: ReadMessagesInput, tx?: Tx): Promise<ChatHistoryMessage[]>;
+  /** 最近一条正常日常用户消息的时间；只读时间，不解密消息。 */
+  lastNormalUserMessageAt(conversationId: string): Promise<string | null>;
   /** 第一条 createdAt >= at 的消息 seq；只读日期和序号，不解密正文、不锁会话行。 */
   firstSeqAtOrAfter(
     conversationId: string,

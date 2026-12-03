@@ -19,8 +19,8 @@ import { HelpTip, SectionCard, useToast } from '../../ui/page.js';
 import { SCENARIO_LABELS } from './shared.js';
 
 /**
- * 3.29：这里只保留平台内部的安全/平台内容/联网搜索，以及场景推荐。
- * 生态 Gate（Jev）在「角色生态」页唯一配置；行为规划跟随用户自己的 chat 模型，不再后台选模型。
+ * 此处配置平台内部的安全、内容生成、联网搜索以及场景推荐。
+ * 角色生态和行为规划跟随当前聊天模型；唤醒次数和时段在「角色生态」页配置。
  */
 type InternalUse = 'safety' | 'platform_content' | 'web_search';
 const INTERNAL_LABELS: Record<InternalUse, { label: string; help: string }> = {

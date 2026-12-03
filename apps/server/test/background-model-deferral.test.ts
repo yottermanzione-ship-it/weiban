@@ -44,7 +44,6 @@ describeDb('background model tasks keep one owner across eligible attempts', () 
         isActive: async () => true,
         characterEnabled: async () => true,
         row: async () => ({}),
-        decisionProblem: async () => null,
         pause: async () => {},
         actionAvailable: async () => null,
       },
@@ -84,7 +83,7 @@ describeDb('background model tasks keep one owner across eligible attempts', () 
           ],
           usageRecordId: newId(),
           chargedMicros: 1,
-          modelKey: 'jev',
+          modelKey: 'fixture/role-chat',
         },
       };
     });
@@ -111,8 +110,27 @@ describeDb('background model tasks keep one owner across eligible attempts', () 
         tools: ['message'],
         autoOff: false,
       }),
-      media: { decide: paidDecide },
-      gateway: { generateText: text },
+      gateway: {
+        generateText: async (input: GenerateTextInput) => {
+          if (input.meta?.promptTemplateVersion !== 'ecology-role-decision-v1') return text(input);
+          const result = await paidDecide({
+            idempotencyKey: input.idempotencyKey,
+            taskKey: input.taskKey!,
+          });
+          if (!result.ok || !result.value) return result;
+          return {
+            ok: true,
+            value: {
+              ...result.value,
+              text: JSON.stringify({
+                actions: result.value.answers
+                  .filter((a) => a.choice === 'act')
+                  .map((a) => ({ id: a.questionId, confidence: a.confidence })),
+              }),
+            },
+          };
+        },
+      },
       characters: { getForRuntime: async () => ({ profile: { name: '测试角色' } }) },
       policy: { getCharacterPolicy: async () => ({ isMinor: false, isRealPerson: false }) },
       murmurMaterial: async () => '今天喝茶',
@@ -209,7 +227,7 @@ describeDb('background model tasks keep one owner across eligible attempts', () 
     ]);
     expect(await f.receipt(calls[1]!.taskKey)).toMatchObject({
       state: 'saved',
-      reason: 'jev_approved',
+      reason: 'role_approved',
     });
     expect(f.action).toHaveBeenCalledTimes(1);
   });
@@ -240,7 +258,7 @@ describeDb('background model tasks keep one owner across eligible attempts', () 
     expect(c.paidDecide).toHaveBeenCalledTimes(1);
   });
 
-  it('labels a local fallback separately when Jev declined but ecology still applied its own message rule', async () => {
+  it('retains a paid decline without promoting it to a proactive message', async () => {
     const f = fixture('not_configured', 'murmur');
     f.paidDecide.mockResolvedValueOnce({
       ok: true,
@@ -259,10 +277,27 @@ describeDb('background model tasks keep one owner across eligible attempts', () 
       },
     });
     await f.run();
-    expect(f.action).toHaveBeenCalledTimes(1);
+    expect(f.action).not.toHaveBeenCalled();
     expect(
       await f.receipt(modelTaskKey(f.userId, 'eco:' + (await f.row()).id + ':jev')),
-    ).toMatchObject({ state: 'filtered', reason: 'jev_rules_fallback' });
+    ).toMatchObject({ state: 'saved', reason: 'role_declined' });
+  });
+
+  it('retains a legacy successful or unconfirmed wake across the model change', async () => {
+    const f = fixture('provider_unavailable', 'wake');
+    await f.run();
+    const id = (await f.row()).id;
+    // The old worker could have reached its upstream even if it crashed before saving the result.
+    for (const status of ['done', 'running']) {
+      await db.query(
+        "UPDATE ai_runtime.ecology_runs SET status=$1, model_key='jev/jev-latest', retry_kind=NULL WHERE id=$2",
+        [status, id],
+      );
+      f.paidDecide.mockClear();
+      await Promise.all([f.run(), f.run()]);
+      expect(f.paidDecide).not.toHaveBeenCalled();
+      expect((await f.row()).id).toBe(id);
+    }
   });
 
   it('limits repeated settled transient failures to two additional attempts', async () => {

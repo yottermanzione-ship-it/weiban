@@ -146,7 +146,7 @@ export function EcologyPage() {
                   ? 'PRO+ 会员专属'
                   : !data.runnable
                     ? '平台暂未开放，开启后会在开放时自动生效'
-                    : '会员专属，按角色做的事消耗积分'
+                    : '角色用当前聊天模型判断，按实际用量消耗积分'
               }
               checked={data.enabled}
               disabled={busy || (!data.eligible && !data.enabled)}
@@ -178,7 +178,9 @@ export function EcologyPage() {
               <MenuGroup className="ecology-total">
                 <span>按现在的设置，预计每天</span>
                 <strong>{points(data.estimatedPointsPerDay)}</strong>
-                <small>实际按角色做了什么扣积分；角色什么也不做时只花「想一想」的一点点。</small>
+                <small>
+                  参考你最近七天的实际唤醒费用。判断按角色当前模型的价目扣积分，最后没有行动也可能产生判断和碎碎念费用。
+                </small>
               </MenuGroup>
 
               <SegmentedTabs

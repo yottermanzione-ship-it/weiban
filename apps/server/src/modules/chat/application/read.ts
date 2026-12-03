@@ -359,6 +359,24 @@ export class ChatReadService implements ChatReadPort, ChatReplyTriggerReadPort {
     return transaction ? read(asDbTx(transaction)) : this.db.transaction(read);
   }
 
+  async lastNormalUserMessageAt(conversationId: string): Promise<string | null> {
+    parseContract(Id, conversationId);
+    const [last] = await this.db.db
+      .select({ at: messages.createdAt })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.conversationId, conversationId),
+          eq(messages.scope, 'normal'),
+          eq(messages.senderKind, 'user'),
+          eq(messages.status, 'normal'),
+        ),
+      )
+      .orderBy(desc(messages.seq))
+      .limit(1);
+    return last?.at.toISOString() ?? null;
+  }
+
   /** 免费档窗口边界：只查日期和序号，不解密正文。 */
   async firstSeqAtOrAfter(
     conversationId: string,

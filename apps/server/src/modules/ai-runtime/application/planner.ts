@@ -3,12 +3,11 @@
  *
  * - 决策层只做选择题：调用方（代码）先算出「这一次允许的选项」（上限、开关、P-45、安全关怀都已扣掉），
  *   决策层只能在其中挑一个，附置信度（0～1）和一句理由；挑出范围外的作废（invalid_choice → 规则版）。
- * - 按决策类型选实现（planner_config，管理员可切换）：rules / rules_model（规则 + 便宜模型）/ jev（假上游，待配置后验证）。
+ * - 按决策类型选实现（planner_config，管理员可切换）：rules / rules_model（规则 + 角色当前模型）；存量 jev 配置按 rules_model 读取。
  *   默认 rules（第 7.2 节：上线初期先用规则版，盲评通过后再逐类切换）。
  * - 置信度低于门槛 → 保守选项（low_confidence）；超时 / 故障 / 没钱 / 熔断 / 成本闸 → 规则版，用户无感、无横条。
  * - 用途 behavior_planning；为主动行为做的决策 countAsBackground = true（计入后台预算），聊天回复路径不计。
- * - 出境闸：带 periodHint、成人模式会话、play_slot 的请求永远不走 jev（改 rules_model）；发往 jev 的 state 只含白名单特征 +
- *   脱敏后的摘要（不含原文、经期、成人内容、图片语音）。
+ * - 批量判定只使用净化后的候选情境。
  * - 每次（选项 ≥ 2 时）写决策记录：决策、置信度、理由、实现、退回原因；涉及经期的理由只存固定代码 health_timing。
  */
 import { Inject, Injectable, Optional } from '@nestjs/common';
@@ -17,7 +16,6 @@ import { and, desc, eq, gte, inArray, lt, type SQL } from 'drizzle-orm';
 import { MODEL_TASK_OUTCOME_PORT, Id, type ModelTaskOutcomePort } from '@weiban/contracts';
 import type {
   GenerateError,
-  ModelGatewayMediaPort,
   ModelGatewayPort,
   PlanningDecisionType,
   BillingDailySpendReadPort,
@@ -37,7 +35,7 @@ import {
   type Database,
   type Logger,
 } from '../../../platform/index.js';
-import { MODEL_GATEWAY_MEDIA_PORT, MODEL_GATEWAY_PORT } from '../../model-access/index.js';
+import { MODEL_GATEWAY_PORT } from '../../model-access/index.js';
 import { BILLING_DAILY_SPEND_READ_PORT } from '../../billing/index.js';
 import { IDENTITY_READ_PORT } from '../../identity/index.js';
 import { plannerConfig, planningDecisions } from '../infra/db/schema.js';
@@ -296,7 +294,6 @@ export class PlannerService {
     @Inject(LOGGER) private readonly logger: Logger,
     @Inject(AUDIT_LOG) private readonly audit: AuditLog,
     @Inject(MODEL_GATEWAY_PORT) private readonly gateway: ModelGatewayPort,
-    @Inject(MODEL_GATEWAY_MEDIA_PORT) private readonly media: ModelGatewayMediaPort,
     @Inject(BILLING_DAILY_SPEND_READ_PORT) private readonly dailySpend: BillingDailySpendReadPort,
     @Inject(IDENTITY_READ_PORT) private readonly identity: IdentityReadPort,
     @Optional()
@@ -352,11 +349,7 @@ export class PlannerService {
 
     const started = this.clock.nowMs();
     const config = await this.config(req.decisionType);
-    let impl = config.implementation;
-    // 5.3 / 5.4 节出境闸：经期、成人会话、玩法时机永不走境外实现。
-    if (impl === 'jev' && (req.periodHint || req.adult || req.decisionType === 'play_slot'))
-      impl = 'rules_model';
-
+    const impl = config.implementation;
     let result: PlanResult;
     let source: string | null = null;
     let charged = 0;
@@ -369,16 +362,9 @@ export class PlannerService {
     } else {
       const timeoutMs =
         req.timeoutMs ?? (req.path === 'reply' ? REPLY_TIMEOUT_MS : PROACTIVE_TIMEOUT_MS);
-      if (impl !== 'jev' || config.modelKey)
-        source =
-          `${impl === 'jev' ? 'plan-jev' : 'plan'}:${req.decisionType}:${req.idempotencyKey}`.slice(
-            0,
-            200,
-          );
+      source = ('plan:' + req.decisionType + ':' + req.idempotencyKey).slice(0, 200);
       const outcome = await this.withTimeout(
-        impl === 'jev'
-          ? this.callJev(req, options, config, timeoutMs)
-          : this.callModel(req, options, config, timeoutMs),
+        this.callModel(req, options, config, timeoutMs),
         timeoutMs,
       );
       const now = this.clock.nowMs();
@@ -546,9 +532,9 @@ export class PlannerService {
       else {
         const timeoutMs =
           req.timeoutMs ?? (req.path === 'reply' ? REPLY_TIMEOUT_MS : PROACTIVE_TIMEOUT_MS);
-        if (impl !== 'jev' || config.modelKey) source = 'plan-batch:' + batchKey;
+        source = 'plan-batch:' + batchKey;
         outcome = await this.withTimeout(
-          this.callBatch(req, pending, config, batchKey, timeoutMs),
+          this.callBatch(req, pending, batchKey, timeoutMs),
           timeoutMs,
         );
         this.circuit(impl).record(this.clock.nowMs(), outcome.ok);
@@ -609,7 +595,6 @@ export class PlannerService {
   private async callBatch(
     req: PlanBatchRequest,
     items: Array<{ id: string; request: PlanRequest; options: string[] }>,
-    config: ConfigRow,
     batchKey: string,
     timeoutMs: number,
   ): Promise<BatchCallOutcome> {
@@ -617,35 +602,6 @@ export class PlannerService {
       questionId: item.id,
       ...this.sanitizeForOverseas(item.request),
     }));
-    if (config.implementation === 'jev') {
-      if (!config.modelKey) return { ok: false, fallback: 'error' };
-      const result = await this.media.decide({
-        userId: req.userId,
-        characterId: req.characterId ?? undefined,
-        conversationId: req.conversationId ?? undefined,
-        purpose: 'behavior_planning',
-        billingOwner: 'user',
-        modelKey: config.modelKey,
-        countAsBackground: req.path === 'proactive',
-        ecologyTask: req.path === 'proactive',
-        state: { decisions: states },
-        questions: items.map((item) => ({
-          questionId: item.id,
-          kind: 'choice',
-          prompt: item.request.question,
-          options: item.options,
-        })),
-        deadlineAt: new Date(this.clock.nowMs() + timeoutMs).toISOString(),
-        idempotencyKey: `plan-batch:${batchKey}`,
-      });
-      if (!result.ok) return { ok: false, fallback: mapError(result.error) };
-      return {
-        ok: true,
-        answers: result.value.answers,
-        usageRecordId: result.value.usageRecordId,
-        chargedMicros: result.value.chargedMicros,
-      };
-    }
     const result = await this.gateway.generateText({
       userId: req.userId,
       characterId: req.characterId ?? undefined,
@@ -836,44 +792,6 @@ export class PlannerService {
         choice: top[0],
         confidence: Math.max(0, Math.min(1, (top[1] - second) / sum)),
         reason: typeof o?.why === 'string' ? o.why : '',
-        usageRecordId: res.value.usageRecordId,
-        chargedMicros: res.value.chargedMicros,
-      },
-    };
-  }
-
-  /** 第 9 节 Jev：state 只含白名单特征 + 脱敏摘要；置信度直接用 Jev 返回值，理由由代码拼。 */
-  private async callJev(
-    req: PlanRequest,
-    options: string[],
-    config: ConfigRow,
-    timeoutMs: number,
-  ): Promise<CallOutcome> {
-    const state = this.sanitizeForOverseas(req);
-    if (!state || !config.modelKey) return { ok: false, fallback: 'error' };
-    const res = await this.media.decide({
-      userId: req.userId,
-      purpose: 'behavior_planning',
-      billingOwner: 'user',
-      countAsBackground: req.path === 'proactive',
-      ecologyTask: req.path === 'proactive',
-      modelKey: config.modelKey,
-      state,
-      questions: [{ questionId: 'q', kind: 'choice', prompt: req.question, options }],
-      deadlineAt: new Date(this.clock.nowMs() + timeoutMs).toISOString(),
-      idempotencyKey: `plan-jev:${req.decisionType}:${req.idempotencyKey}`.slice(0, 200),
-    });
-    if (!res.ok) return { ok: false, fallback: mapError(res.error) };
-    const a = res.value.answers.find((x) => x.questionId === 'q');
-    if (!a)
-      return { ok: false, fallback: 'invalid_choice', usageRecordId: res.value.usageRecordId };
-    const p = a.probabilities[a.choice];
-    return {
-      ok: true,
-      value: {
-        choice: a.choice,
-        confidence: Math.max(0, Math.min(1, a.confidence)),
-        reason: `${a.choice}${typeof p === 'number' ? ` p=${p.toFixed(2)}` : ''}`,
         usageRecordId: res.value.usageRecordId,
         chargedMicros: res.value.chargedMicros,
       },

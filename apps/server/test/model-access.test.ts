@@ -1041,6 +1041,17 @@ describeDb('model-access 模块（真实 PostgreSQL）', () => {
         .send({ recommended: {}, internal: {}, fixed: { private: 'dolphin/dolphin-24b' } })
         .expect(200);
       try {
+        const adultPlan = {
+          ...base,
+          purpose: 'behavior_planning' as const,
+          modelRole: 'adult' as const,
+          characterId: ELIGIBLE,
+        };
+        // CR-17 is checked even for a role otherwise allowed to use this private model for chat.
+        expect(await resolver.resolve(adultPlan)).toEqual({
+          ok: false,
+          error: 'model_not_allowed',
+        });
         expect(await resolver.resolve({ ...base, modelRole: 'adult', characterId: MINOR })).toEqual(
           {
             ok: false,
