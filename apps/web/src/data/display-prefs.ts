@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo } from 'react';
 import { callDevice } from '../features/call-device.js';
-import { isAppleMobile } from './device-info.js';
+import { isAppleMobile, isStandalone } from './device-info.js';
 /*
  * 每台设备自己的显示设置（深色模式、字体大小，PRD SVC-01：不跟账号同步），存本机。
  * 深色模式写 <html data-scheme>，字体大小写 --wb-font-scale（docs/design/tokens.css 头注）。
@@ -56,7 +56,10 @@ export function getFontScale(): number {
 }
 export function applyDisplayPrefs() {
   const root = document.documentElement;
-  if (isAppleMobile()) root.dataset.appleMobile = '';
+  if (isAppleMobile()) {
+    root.dataset.appleMobile = '';
+    root.toggleAttribute('data-apple-standalone', isStandalone());
+  }
   const scheme = getScheme();
   if (scheme === 'system') delete root.dataset.scheme;
   else root.dataset.scheme = scheme;

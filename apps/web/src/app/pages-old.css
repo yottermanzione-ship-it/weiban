@@ -945,21 +945,25 @@ label.profile-field.multiline {
   align-self: start;
   height: var(--wb-size-nav-bar);
 }
-/* Some Home Screen web views draw a gradient into the web viewport. Below it,
-   align all three glyphs on one row; retain the original tappable area above them. */
-@media (display-mode: standalone) {
-  html[data-apple-mobile] .moments-feed[data-header='solid'] {
-    --moments-title-clearance: 24px;
-  }
-  html[data-apple-mobile] .moments-feed[data-header='solid'] .nav-bar-side,
-  html[data-apple-mobile] .moments-feed[data-header='solid'] :is(.nav-bar-back, .nav-bar-icon) {
-    height: 100%;
-  }
-  html[data-apple-mobile]
-    .moments-feed[data-header='solid']
-    :is(.nav-bar-title, .nav-bar-back, .nav-bar-icon) {
-    padding-top: var(--moments-title-clearance);
-  }
+/* WebKit samples the sticky header's background for the system status bar.
+   Clipping the fill to text keeps the scrolling cover visible behind the controls. */
+html[data-apple-standalone] .moments-feed[data-header='cover'] > .virtual-list > .nav-bar {
+  background-color: var(--wb-cover-edge);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+/* Align the folded title and both controls below the system gradient. */
+html[data-apple-standalone] .moments-feed[data-header='solid'] {
+  --moments-title-clearance: 24px;
+}
+html[data-apple-standalone] .moments-feed[data-header='solid'] .nav-bar-side,
+html[data-apple-standalone] .moments-feed[data-header='solid'] :is(.nav-bar-back, .nav-bar-icon) {
+  height: 100%;
+}
+html[data-apple-standalone]
+  .moments-feed[data-header='solid']
+  :is(.nav-bar-title, .nav-bar-back, .nav-bar-icon) {
+  padding-top: var(--moments-title-clearance);
 }
 .moments-feed[data-header='solid'] > .virtual-list > .nav-bar {
   background: var(--wb-color-bg-surface);

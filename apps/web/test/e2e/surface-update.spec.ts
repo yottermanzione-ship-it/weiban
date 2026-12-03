@@ -1,4 +1,5 @@
 import { devices, type Page } from '@playwright/test';
+import sharp from 'sharp';
 import { expect, test } from './fixtures.js';
 
 async function login(page: Page) {
@@ -124,7 +125,7 @@ test.describe('苹果网页顶部', () => {
   });
 });
 
-test('朋友圈的同一封面随列表滚动，过分界才显示标题，深处返回仍能恢复', async ({ page }) => {
+async function mockLongFeed(page: Page) {
   await page.route('**/api/v1/moments/feed*', (route) =>
     route.fulfill({
       json: {
@@ -144,6 +145,10 @@ test('朋友圈的同一封面随列表滚动，过分界才显示标题，深�
       },
     }),
   );
+}
+
+test('朋友圈的同一封面随列表滚动，过分界才显示标题，深处返回仍能恢复', async ({ page }) => {
+  await mockLongFeed(page);
   await login(page);
   await page.goto('/moments');
   const feed = page.locator('.moments-feed');
@@ -186,3 +191,141 @@ test('朋友圈的同一封面随列表滚动，过分界才显示标题，深�
   await expect.poll(edge).toBe(initial);
   expect(await camera.boundingBox()).toEqual(button);
 });
+
+async function mockTwoColorCover(page: Page) {
+  const mediaId = '30000000-0000-4000-8000-000000000042';
+  const png = await sharp(
+    Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400">' +
+        '<rect width="200" height="400" fill="red"/>' +
+        '<rect x="200" width="200" height="400" fill="blue"/></svg>',
+    ),
+  )
+    .png()
+    .toBuffer();
+  await page.route('**/api/v1/me/profile', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: { ...(await response.json()), nickname: '我', momentsCoverMediaId: mediaId },
+    });
+  });
+  await page.route('**/api/v1/media/' + mediaId, (route) =>
+    route.fulfill({
+      json: {
+        mediaId,
+        purpose: 'moments_cover',
+        mimeType: 'image/png',
+        sizeBytes: png.length,
+        width: 400,
+        height: 400,
+        url: new URL('/two-color-cover.png', page.url()).href,
+        createdAt: '2026-12-03T00:00:00Z',
+        urlExpiresAt: '2030-01-01T00:00:00Z',
+      },
+    }),
+  );
+  await page.route('**/two-color-cover.png', (route) =>
+    route.fulfill({ contentType: 'image/png', body: png }),
+  );
+}
+
+// Examine actual web content pixels under the navigation controls. A browser screenshot
+// does not include the iPhone system clock or its background.
+async function readTopCoverPixels(page: Page) {
+  const width = await page.evaluate(() => innerWidth);
+  const row = await page.screenshot({ clip: { x: 0, y: 4, width, height: 1 }, scale: 'css' });
+  return [
+    ...(await sharp(row)
+      .resize(2, 1, { fit: 'fill', kernel: 'nearest' })
+      .removeAlpha()
+      .raw()
+      .toBuffer()),
+  ];
+}
+
+for (const mode of ['iPhone 主屏幕', 'iPhone 浏览器', '安卓应用'] as const) {
+  test.describe(mode, () => {
+    const installedApple = mode === 'iPhone 主屏幕';
+    test.use({
+      userAgent:
+        mode === '安卓应用'
+          ? devices['Pixel 7'].userAgent + ' WeibanShell/3.0.0'
+          : devices['iPhone 15 Pro'].userAgent,
+      colorScheme: 'light',
+      reducedMotion: 'reduce',
+    });
+
+    test('彩色照片在导航后方可见，顶部颜色随展开、收起和返回切换', async ({ page }) => {
+      if (installedApple) {
+        await page.addInitScript(() => {
+          Object.defineProperty(navigator, 'standalone', { value: true });
+        });
+      }
+      await login(page);
+      await mockTwoColorCover(page);
+      await mockLongFeed(page);
+      await page.goto('/me');
+      await expect(page.locator('.me-head')).toBeVisible();
+      await expect(page.locator('html')).not.toHaveAttribute('data-boot', /.*/);
+
+      // Observe each actual assignment, including transient colors overwritten within one frame.
+      const writes = await page.evaluateHandle(() => {
+        const values: string[] = [];
+        const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!;
+        const write = meta.setAttribute.bind(meta);
+        meta.setAttribute = (name, value) => {
+          if (name === 'content' && document.documentElement.dataset.backdrop === 'moments') {
+            values.push(value);
+          }
+          write(name, value);
+        };
+        return values;
+      });
+      await page.getByRole('link', { name: '朋友圈', exact: true }).click();
+      const feed = page.locator('.moments-feed');
+      const nav = feed.locator('.nav-bar');
+      const list = feed.getByRole('list', { name: '朋友圈', exact: true });
+      const meta = page.locator('meta[name="theme-color"]').first();
+      await expect(list.getByText('合成滚动测试 0', { exact: true })).toBeVisible();
+      await feed
+        .getByRole('img', { name: '朋友圈封面' })
+        .evaluate((img: HTMLImageElement) => img.decode());
+      // For the fixture nickname 我, the preset starts at #9A8C98 under a 5% black shade.
+      const firstCoverColor = 'rgb(146, 133, 144)';
+      expect((await writes.jsonValue())[0]).toBe(firstCoverColor);
+      await expect(meta).not.toHaveAttribute('content', firstCoverColor);
+      expect(await writes.jsonValue()).not.toContain('#EDEDED');
+      const photoTint = await meta.getAttribute('content');
+      expect(photoTint).toMatch(/^rgb\(/);
+      const expandedNav = installedApple ? photoTint! : 'rgba(0, 0, 0, 0)';
+      await expect(nav).toHaveCSS('background-color', expandedNav);
+      const colors = await readTopCoverPixels(page);
+      expect(colors[0]).toBeGreaterThan(200);
+      expect(colors[2]).toBeLessThan(30);
+      expect(colors[3]).toBeLessThan(30);
+      expect(colors[5]).toBeGreaterThan(200);
+
+      await list.evaluate((el) => {
+        el.scrollTop = 520;
+      });
+      await expect(nav.getByRole('heading', { name: '朋友圈' })).toBeVisible();
+      await expect(nav).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+      await expect(meta).toHaveAttribute('content', '#FFFFFF');
+      await list.evaluate((el) => {
+        el.scrollTop = 0;
+      });
+      await expect(nav.getByRole('heading', { name: '朋友圈' })).toHaveCount(0);
+      await expect(nav).toHaveCSS('background-color', expandedNav);
+      await expect(meta).toHaveAttribute('content', photoTint!);
+      expect(await readTopCoverPixels(page)).toEqual(colors);
+
+      await nav.getByRole('button', { name: '返回' }).click();
+      await expect(page.locator('html')).toHaveAttribute('data-backdrop', 'me');
+      await expect(meta).toHaveAttribute('content', '#FFFFFF');
+      await page.getByRole('link', { name: '通讯录', exact: true }).click();
+      await expect(meta).toHaveAttribute('content', '#EDEDED');
+      await writes.dispose();
+    });
+  });
+}
