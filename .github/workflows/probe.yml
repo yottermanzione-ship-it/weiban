@@ -5,17 +5,18 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ios-color-fixture
+  group: ios-color-fixture-27
   cancel-in-progress: true
 jobs:
   homescreen:
     strategy:
       fail-fast: false
       matrix:
-        ios: ['26-2','26-5']
+        ios: ['27-2']
     env:
       PROBE_IOS: ${{ matrix.ios }}
-    runs-on: macos-26
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    runs-on: xcode-27
     timeout-minutes: 23
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -30,7 +31,9 @@ jobs:
           UDID=$(python3 - <<'PY'
           import json,os
           a=json.load(open('evidence/devices.json'))['devices']
-          v=sorted(((tuple(map(int,k.rsplit('iOS-',1)[1].split('-'))),d['name'],d['udid']) for k,ds in a.items() if k.endswith('iOS-'+os.environ['PROBE_IOS']) for d in ds if 'iPhone' in d['name'] and d['isAvailable']),key=lambda r:(r[0],r[1] in ('iPhone 17 Pro','iPhone 16 Pro'),r[1]),reverse=True)
+          names=['iPhone 17 Pro','iPhone 17','iPhone 18 Pro','iPhone 16 Pro']
+          v=sorted(((tuple(map(int,k.rsplit('iOS-',1)[1].split('-'))),d['name'],d['udid']) for k,ds in a.items() if k.endswith(('iOS-'+os.environ['PROBE_IOS'],'iOS-'+os.environ['PROBE_IOS']+'-1')) for d in ds if 'iPhone' in d['name'] and d['isAvailable'] and 'Duo' not in d['name']),key=lambda r:(r[0],-names.index(r[1]) if r[1] in names else -100),reverse=True)
+          json.dump({'runtime':v[0][0],'device':v[0][1],'udid':v[0][2]},open('evidence/selected-device.json','w'))
           print(v[0][2])
           PY
           )
@@ -42,8 +45,7 @@ jobs:
           python3 project.py
           python3 server.py > evidence/server.log 2>&1 &
           echo $! > evidence/server.pid
-          sleep 1
-          curl -fsS http://127.0.0.1:8123/probe >/dev/null
+          curl --retry 24 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8123/probe >/dev/null
           # SpringBoard may answer bootstatus before its Safari scene is ready.
           for attempt in 1 2 3; do
             xcrun simctl openurl "$UDID" http://localhost:8123/probe && break
