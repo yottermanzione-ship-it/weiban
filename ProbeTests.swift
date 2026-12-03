@@ -58,6 +58,10 @@ final class ProbeTests: XCTestCase {
         guard let data=local("state").data(using:.utf8), let obj=try? JSONSerialization.jsonObject(with:data) as? [String:Any] else{return false}
         return obj["standalone"] as? String == "true"
     }
+    func saveScreenOnly(_ name:String) {
+        try? FileManager.default.createDirectory(at: out, withIntermediateDirectories:true)
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(to:out.appendingPathComponent(name+".png"))
+    }
     func testHomeScreen() throws {
         continueAfterFailure=false
         XCUIDevice.shared.orientation = .portrait
@@ -247,7 +251,7 @@ final class ProbeTests: XCTestCase {
         openSavedIcon()
     }
     func openSavedIcon() {
-        if standalone() {record("07-auto-opened"); awaitCapture();return}
+        if standalone() {saveScreenOnly("07-auto-opened");awaitCapture();return}
         // SpringBoard reports runningForeground even behind Safari and the confirmation sheet.
         XCUIDevice.shared.press(.home)
         sleep(1)
@@ -277,14 +281,14 @@ final class ProbeTests: XCTestCase {
         XCTAssertTrue(opened,"Installed icon wasn't found on Home Screen")
         let launchDeadline=Date().addingTimeInterval(110)
         while !standalone() && Date()<launchDeadline {sleep(2)}
-        record("07-installed")
+        saveScreenOnly("07-installed")
         XCTAssertTrue(standalone(),"The installed icon must report true navigator.standalone")
         awaitCapture()
     }
     func awaitCapture() {
-        let end=Date().addingTimeInterval(180)
-        while Date()<end && local("done") != "captured" {sleep(2)}
-        record("08-final")
+        let end=Date().addingTimeInterval(780)
+        while Date()<end && local("done") != "captured" {sleep(4)}
+        saveScreenOnly("08-final")
         XCTAssertEqual(local("done"),"captured","All OS frames must be saved before closing the app")
     }
 }

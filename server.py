@@ -10,6 +10,7 @@ import zlib
 import struct
 import threading
 import ssl
+import frames
 from urllib.parse import urlsplit,parse_qs
 state={}
 command={'key':'gray'}
@@ -36,16 +37,28 @@ def profile():
  return plistlib.dumps(dict(PayloadVersion=1,PayloadType='Configuration',PayloadIdentifier='test.fixture.topclip',PayloadUUID='29292BB0-EFD4-4E1F-9BB4-A51D18255ADA',PayloadDisplayName='TopProbe local fixture',PayloadContent=[clip]))
 class Handler(BaseHTTPRequestHandler):
  def log_request(self,code='-',size='-'):
-  if urlsplit(self.path).path not in ('/command','/state','/health','/done','/saved'): super().log_request(code,size)
+  if urlsplit(self.path).path not in ('/command','/state','/health','/done','/saved','/next'): super().log_request(code,size)
+ protocol_version='HTTP/1.1'
  def do_GET(self):
   url=urlsplit(self.path)
   if url.path in ('/before/','/after/'):
    variant=url.path.strip('/')
    html=gzip.decompress(Path('product/'+variant+'.html.gz').read_bytes()).decode()
-   html=html.replace("connect-src 'none'","connect-src 'self'").replace('./manifest.webmanifest','/manifest.webmanifest').replace('</body>','<script src="/control.js"></script></body>')
+   html=html.replace("connect-src 'none'","connect-src 'self'").replace('./manifest.webmanifest','/manifest.webmanifest').replace('</body>','<script src="/direct.js"></script></body>')
    typ='text/html';body=html.encode()
   elif url.path=='/control.js':
    typ='application/javascript';body=Path('product/control.js').read_bytes()
+  elif url.path=='/direct.js':
+   typ='application/javascript';body=Path('product/direct.js').read_bytes()
+  elif url.path=='/next':
+   typ='application/json';body=json.dumps({'key':frames.pending()}).encode()
+  elif url.path=='/frame':
+   sample={k:v[-1] for k,v in parse_qs(url.query).items()}
+   state.update(sample)
+   typ='application/json';body=json.dumps({'key':frames.capture(sample)}).encode()
+  elif url.path=='/stage-error':
+   print('REAL COMPONENT STATE ERROR '+str(parse_qs(url.query)),flush=True)
+   typ='text/plain';body=b'error captured'
   elif url.path in ('/assets/old-ui/icons/wechat/camera.svg','/assets/old-ui/icons/wechat/back_crop.svg'):
    typ='image/svg+xml';body=(Path('product')/url.path.rsplit('/',1)[1]).read_bytes()
   elif url.path=='/manifest.webmanifest':
@@ -84,12 +97,20 @@ class Handler(BaseHTTPRequestHandler):
    self.send_error(404);return
   else:
    typ='text/html';body=Path('fixture.html').read_bytes()
-  self.send_response(200);self.send_header('Content-Type',typ);self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(body)
+  self.send_response(200);self.send_header('Content-Type',typ);self.send_header('Content-Length',str(len(body)));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(body)
 if __name__=='__main__':
  directory=Path(os.environ['RUNNER_TEMP'])
  tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
  tls.load_cert_chain(directory/'topprobe.pem',directory/'topprobe.key')
- secure=ThreadingHTTPServer(('127.0.0.1',8443),Handler)
- secure.socket=tls.wrap_socket(secure.socket,server_side=True)
+ class SecureLocalServer(ThreadingHTTPServer):
+  def finish_request(self,request,addr):
+   request.settimeout(20)
+   try:
+    with tls.wrap_socket(request,server_side=True,do_handshake_on_connect=False) as connection:
+     connection.do_handshake()
+     connection.settimeout(240)
+     self.RequestHandlerClass(connection,addr,self)
+   except (TimeoutError,ssl.SSLError,ConnectionResetError,BrokenPipeError): pass
+ secure=SecureLocalServer(('127.0.0.1',8443),Handler)
  threading.Thread(target=secure.serve_forever,daemon=True).start()
  ThreadingHTTPServer(('127.0.0.1',8123),Handler).serve_forever()
