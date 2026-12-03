@@ -182,21 +182,37 @@ final class ProbeTests: XCTestCase {
         continueAfterFailure=false
         XCUIDevice.shared.orientation = .portrait
         safari.activate()
+        _=local("reopen")
+        XCTAssertTrue(waitForFixture(150),"Do not hand a profile to Safari before the browser is ready")
         let url=URL(string:"http://127.0.0.1:8123/openprofile")!
         _=try? Data(contentsOf:url)
+        var allowed=false
+        let allowDeadline=Date().addingTimeInterval(150)
+        while Date()<allowDeadline {
+            for app in [safari,board] {
+                let candidates=[app.alerts.buttons["Allow"].firstMatch,app.buttons["Allow"].firstMatch,app.alerts.buttons["Download"].firstMatch]
+                if let allow=candidates.first(where: {$0.exists && $0.isEnabled && $0.isHittable}) {allow.tap();allowed=true;break}
+            }
+            if allowed {break}
+            sleep(2)
+        }
+        record("profile-01a-authorized")
+        XCTAssertTrue(allowed,"Safari must show an enabled permission button for this disposable Web Clip")
         var downloaded=false
-        for _ in 0..<20 {
-            if tap(safari,["Allow","Download"]) || tap(board,["Allow","Download"]) {downloaded=true;break}
-            if contains(safari,"Profile Downloaded").exists {downloaded=true;break}
+        let receiptDeadline=Date().addingTimeInterval(90)
+        while Date()<receiptDeadline {
+            for app in [safari,board] {
+                if contains(app,"Profile Downloaded").exists || contains(app,"Review the profile in Settings").exists {downloaded=true;break}
+            }
+            if downloaded {break}
             sleep(2)
         }
         record("profile-01-download")
-        if downloaded {
-            sleep(1);_=tap(safari,["Close","Done"]);_=tap(board,["Close","Done"])
-        }
+        XCTAssertTrue(downloaded,"Safari must acknowledge the downloaded profile before opening Settings")
+        _=tap(safari,["Close","Done"]);_=tap(board,["Close","Done"])
         settings.activate();sleep(2)
         record("profile-02-settings")
-        var opened=tap(settings,["Profile Downloaded","Downloaded Profile","TopProbe local fixture"])
+        var opened=waitTap(settings,["Profile Downloaded","Downloaded Profile","TopProbe local fixture"],60)
         if !opened {
             let general=contains(settings,"General")
             if general.exists && general.isHittable {general.tap();sleep(1)}

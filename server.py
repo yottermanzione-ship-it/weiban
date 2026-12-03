@@ -66,7 +66,9 @@ class Handler(BaseHTTPRequestHandler):
   elif url.path=='/done':
    typ='text/plain';body=b'captured' if Path('evidence/native-complete').exists() else b'pending'
   elif url.path=='/openprofile':
-   subprocess.Popen(['xcrun','simctl','openurl',os.getenv('UDID','booted'),fixture_origin+'/fixture.mobileconfig'])
+   # The profile transport is the same loopback delivery already verified in the Settings flow.
+   # The installed Web Clip itself still points to the trusted HTTPS fixture.
+   subprocess.Popen(['xcrun','simctl','openurl',os.getenv('UDID','booted'),'http://127.0.0.1:8123/fixture.mobileconfig'])
    typ='text/plain';body=b'ok'
   elif url.path=='/fixture.mobileconfig':
    typ='application/x-apple-aspen-config';body=profile()
