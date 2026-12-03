@@ -38,11 +38,7 @@ export const conversations = chatSchema.table(
     ownerUserId: uuid('owner_user_id').notNull(),
     type: text('type').notNull(),
     characterId: uuid('character_id'),
-    /**
-     * 官方身份标记：小V同学官方会话为 'official:xiaov'，其余会话为 null。
-     * 官方会话一定是 direct 且 character_id 为空；每用户最多一个（部分唯一索引）。
-     * 迁移 0152。回退见 0152 的 .down.sql（删列即回退，官方会话随之不可再建）。
-     */
+    /** 兼容旧版导入格式；0183 迁移后所有新会话只允许空值。 */
     officialIdentityKey: text('official_identity_key'),
     title: text('title'),
     groupAvatarMediaId: uuid('group_avatar_media_id'),
@@ -71,6 +67,7 @@ export const conversations = chatSchema.table(
       .on(t.ownerUserId, t.officialIdentityKey)
       .where(sql`${t.officialIdentityKey} IS NOT NULL`),
     index('conversations_owner_idx').on(t.ownerUserId),
+    check('retired_official_conversations', sql`${t.officialIdentityKey} IS NULL`),
     check('conversation_type', sql`${t.type} IN ('direct','group')`),
     check('conversation_scope', sql`${t.contentScope} IN ('normal','adult')`),
     check('conversation_seq', sql`${t.lastSeq} >= 0 AND ${t.lastSeq} <= 9007199254740991`),

@@ -1,7 +1,7 @@
 /**
  * 3.22（批 E3）：模型管理页顶部「场景推荐模型」与「平台内部模型」。
  * - 场景推荐模型：只用于用户端首次引导的「一键选推荐」，不是兜底默认（用户没配置的场景就不可用）；
- * - 平台内部模型：安全检查、小V 答疑、角色生态决策等平台付费或后台自动运行的任务，用户不可选。
+ * - 平台内部模型：安全检查、角色生态决策等平台付费或后台自动运行的任务，用户不可选。
  *   「角色生态决策」仍存在生态配置里（与「模型与计费 › 角色生态」是同一个设置）。
  * 取代原来模型上的「默认给谁用」（defaultFor）。
  */
@@ -19,13 +19,12 @@ import { HelpTip, SectionCard, useToast } from '../../ui/page.js';
 import { SCENARIO_LABELS } from './shared.js';
 
 /**
- * 3.29：这里只保留平台内部的安全/小V/平台内容/联网搜索，以及场景推荐。
+ * 3.29：这里只保留平台内部的安全/平台内容/联网搜索，以及场景推荐。
  * 生态 Gate（Jev）在「角色生态」页唯一配置；行为规划跟随用户自己的 chat 模型，不再后台选模型。
  */
-type InternalUse = 'safety' | 'small_v' | 'platform_content' | 'web_search';
+type InternalUse = 'safety' | 'platform_content' | 'web_search';
 const INTERNAL_LABELS: Record<InternalUse, { label: string; help: string }> = {
   safety: { label: '安全检查', help: '安全关怀识别与次日跟进，平台付费。' },
-  small_v: { label: '小V 答疑', help: '用户问小V 时用，平台付费。' },
   platform_content: {
     label: '平台内容生成',
     help: '官方角色公共朋友圈（平台承担）。不选＝公共朋友圈关闭（功能保留，选回模型即恢复）；用户自己的微博同步朋友圈、生态私人朋友圈不经过它。',
@@ -41,7 +40,6 @@ const SCENARIO_ORDER: ModelScenario[] = [
 ];
 const INTERNAL_ORDER: InternalUse[] = [
   'safety',
-  'small_v',
   'platform_content',
   // 3.25：成人内容检查不再使用（私密模式不调用检查模型）
   'web_search',

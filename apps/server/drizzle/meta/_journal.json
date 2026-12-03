@@ -1192,6 +1192,13 @@
       "when": 1796169600000,
       "tag": "0182_client_log_build",
       "breakpoints": true
+    },
+    {
+      "idx": 183,
+      "version": "7",
+      "when": 1796342400000,
+      "tag": "0183_retire_official_assistant",
+      "breakpoints": true
     }
   ]
 }

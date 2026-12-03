@@ -217,7 +217,6 @@ export class ModelGateway implements ModelGatewayPort {
     const caps = {
       safety_check: 300,
       safety_followup: 400,
-      small_v: 800,
       search_candidates: 500,
       // 3.19：官方角色公共朋友圈（每角色每天一份，所有用户共用，平台承担）。
       moments: 200,
@@ -680,7 +679,7 @@ export class ModelGateway implements ModelGatewayPort {
       return result;
     }
     if (
-      (input.purpose === 'small_v' || input.purpose === 'search_candidates') &&
+      input.purpose === 'search_candidates' &&
       !(await this.bounds?.consumePurpose(input.userId, input.purpose))
     ) {
       const result: CachedResult = { ok: false, error: 'budget_exceeded' };
@@ -1383,11 +1382,9 @@ export class ModelGateway implements ModelGatewayPort {
               ? 300
               : input.purpose === 'safety_followup'
                 ? 400
-                : input.purpose === 'small_v'
-                  ? 800
-                  : input.purpose === 'moments'
-                    ? 200
-                    : 500;
+                : input.purpose === 'moments'
+                  ? 200
+                  : 500;
           outputBudget = Math.min(
             32000,
             Math.ceil(maximum * 1.5),
@@ -1572,6 +1569,7 @@ export class ModelGateway implements ModelGatewayPort {
     return (
       Id.safeParse(i.userId).success &&
       ModelPurpose.safeParse(i.purpose).success &&
+      i.purpose !== 'small_v' &&
       BillingOwner.safeParse(i.billingOwner).success &&
       ['chat', 'background', 'adult', 'adult_check'].includes(i.modelRole) &&
       (i.scenario === undefined ||
@@ -1607,10 +1605,10 @@ export class ModelGateway implements ModelGatewayPort {
       (i.billingOwner !== 'platform' ||
         i.purpose.startsWith('admin_') ||
         (trustedPlatform &&
-          ['safety_check', 'safety_followup', 'small_v', 'search_candidates', 'moments'].includes(
+          ['safety_check', 'safety_followup', 'search_candidates', 'moments'].includes(
             i.purpose,
           ))) &&
-      (!['safety_check', 'safety_followup', 'small_v', 'search_candidates'].includes(i.purpose) ||
+      (!['safety_check', 'safety_followup', 'search_candidates'].includes(i.purpose) ||
         trustedPlatform)
     );
   }

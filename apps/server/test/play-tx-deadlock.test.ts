@@ -273,24 +273,23 @@ describeDb('事务内发聊天消息 / 玩法提示不卡死（真实 HTTP + PG�
     expect(await systemKeys(`play:wishlist_item_completed:${itemId}:`)).toHaveLength(1);
   });
 
-  it('官方会话 ensure：首次创建发欢迎语；已有会话再次 ensure 不卡住', async () => {
-    const ensure = () =>
-      request(app.getHttpServer())
-        .post('/api/v1/official-assistant/conversation')
-        .set('Authorization', `Bearer ${token}`);
-    const first = await timed(ensure);
-    expect(first.value.status).toBe(200);
-    expect(first.ms).toBeLessThan(FAST_MS);
-    const officialId = (first.value.body as { conversationId: string }).conversationId;
-    const welcome = await db.query<{ n: string }>(
-      `SELECT count(*)::text AS n FROM chat.messages
-        WHERE conversation_id = $1 AND sender_kind = 'official'`,
-      [officialId],
+  it('官方资料、联系人、补齐与群发入口已退役，不再生成会话', async () => {
+    for (const path of ['profile', 'contact'])
+      await request(app.getHttpServer())
+        .get('/api/v1/official-assistant/' + path)
+        .set('Authorization', 'Bearer ' + token)
+        .expect(404);
+    await request(app.getHttpServer())
+      .post('/api/v1/admin/official-assistant/broadcast')
+      .set('Authorization', 'Bearer ' + token)
+      .expect(404);
+    await request(app.getHttpServer())
+      .post('/api/v1/official-assistant/conversation')
+      .set('Authorization', 'Bearer ' + token)
+      .expect(404);
+    const { rows } = await db.query<{ n: string }>(
+      "SELECT count(*)::text AS n FROM chat.conversations WHERE official_identity_key = 'official:xiaov'",
     );
-    expect(Number(welcome.rows[0]!.n)).toBe(1);
-    const second = await timed(ensure);
-    expect(second.value.status).toBe(200);
-    expect(second.ms).toBeLessThan(FAST_MS);
-    expect((second.value.body as { conversationId: string }).conversationId).toBe(officialId);
+    expect(rows[0]!.n).toBe('0');
   });
 });

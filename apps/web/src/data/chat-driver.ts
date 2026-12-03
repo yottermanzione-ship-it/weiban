@@ -14,6 +14,7 @@ import {
   LocalSyncState,
   SyncRunner,
   freshSyncState,
+  removeRetiredOfficialChats,
   linkedAbort,
   type ApiClient,
   type IndexedLocalStore,
@@ -85,10 +86,17 @@ export class ChatDriver {
         [...initial.outbox, ...journal].map((item) => [item.body.clientMsgId, item]),
       ).values(),
     );
+    const previousOutbox = initial.outbox;
+    const retired = removeRetiredOfficialChats(initial);
     // Migrate older single-record outboxes before a second tab can replace the legacy snapshot.
     if (
-      initial.outbox.length &&
-      !(await this.store.saveChatState(this.owner, this.key, initial, []))
+      (retired.size || initial.outbox.length) &&
+      !(await this.store.saveChatState(
+        this.owner,
+        this.key,
+        initial,
+        retired.size ? previousOutbox.filter((item) => retired.has(item.conversationId)) : [],
+      ))
     )
       return;
     if (typeof BroadcastChannel !== 'undefined') {

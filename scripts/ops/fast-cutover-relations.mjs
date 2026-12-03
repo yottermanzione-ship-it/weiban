@@ -11,10 +11,6 @@ import {
 import { fingerprint, invariant, utc } from './fast-cutover-core.mjs';
 import { assertFastExecution } from './fast-cutover-execution.mjs';
 import {
-  OFFICIAL_IDENTITY_KEY,
-  OFFICIAL_REF_ID,
-} from '../../packages/contracts/src/http/official-assistant.ts';
-import {
   GROUP_MEMBER_LIMIT,
   GROUP_MIN_CHARACTERS,
 } from '../../packages/contracts/src/http/chat-groups.ts';
@@ -164,10 +160,6 @@ export function planFastRelations({
     baseline.conversations.filter((row) => row.type === 'direct' && row.character_id),
     (row) => legacyContactKey(row.owner_user_id, row.character_id),
   );
-  const officials = indexBy(
-    baseline.conversations.filter((row) => row.official_identity_key),
-    (row) => legacyContactKey(row.owner_user_id, row.official_identity_key),
-  );
   const contacts = indexBy(baseline.contacts, (row) =>
     legacyContactKey(row.user_id, row.character_id),
   );
@@ -201,6 +193,10 @@ export function planFastRelations({
     seen.add(source.sourceKey);
     const conflict = (reason) => conflicts.push({ sourceKey: source.sourceKey, reason });
     const exclude = (reason) => excluded.push({ sourceKey: source.sourceKey, reason });
+    if (source.kind === 'official') {
+      exclude('official_assistant_retired');
+      continue;
+    }
     if (deletedOwners.has(source.ownerUserId) || purgedRelations.has(source.sourceKey)) {
       exclude('preserve_permanent_deletion');
       continue;
@@ -225,13 +221,6 @@ export function planFastRelations({
           ['active', 'absent'].includes(source.sourceFriendship),
           'SOURCE_FRIENDSHIP_REQUIRED',
         );
-      } else if (source.kind === 'official') {
-        invariant(
-          !source.characterCandidates?.length && !source.members?.length,
-          'OFFICIAL_NOT_A_CHARACTER',
-        );
-        existing = officials.get(legacyContactKey(source.ownerUserId, OFFICIAL_IDENTITY_KEY));
-        candidateId = legacyId('official-conversation', source.ownerUserId, OFFICIAL_IDENTITY_KEY);
       } else {
         invariant(
           (typeof source.sourceGroupId === 'number' &&
@@ -259,8 +248,7 @@ export function planFastRelations({
       (existing.owner_user_id !== source.ownerUserId ||
         existing.type !== (source.kind === 'group' ? 'group' : 'direct') ||
         existing.character_id !== characterId ||
-        (existing.official_identity_key ?? null) !==
-          (source.kind === 'official' ? OFFICIAL_IDENTITY_KEY : null))
+        existing.official_identity_key != null)
     ) {
       conflict('existing_conversation_identity_conflict');
       continue;
@@ -382,8 +370,8 @@ export function planFastRelations({
           source.ownerUserId,
         conversationId: id,
         systemParticipantId: systemId,
-        peerKind: source.kind === 'official' ? 'official' : 'character',
-        officialKey: source.kind === 'official' ? OFFICIAL_IDENTITY_KEY : null,
+        peerKind: 'character',
+        officialKey: null,
         characterParticipants: [],
       };
     function participant(kind, refId, leftAt = null, joinedAt = begin) {
@@ -407,8 +395,6 @@ export function planFastRelations({
       binding.userParticipantId = participant('user', source.ownerUserId, ownerLeft ? at : null);
       if (source.kind === 'direct')
         binding.peerParticipantId = participant('character', characterId);
-      if (source.kind === 'official')
-        binding.peerParticipantId = participant('official', OFFICIAL_REF_ID);
       for (const { member, memberId, mayBeActive } of memberRows) {
         const left = !mayBeActive || protectedExisting || archived;
         const memberParticipantId = participant(

@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 7.26. Regenerate: pnpm android:generate
+// Contract 8.0. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "7.26"
+const val CONTRACT_VERSION: String = "8.0"
 
 @Serializable
 data class AccountAlias(
@@ -8627,65 +8627,6 @@ data class NudgeContentInput(
     @SerialName("suffix") val `suffix`: String? = null,
 )
 
-@Serializable
-data class OfficialAssistantEndpointsEnsureConversationResponse(
-    @SerialName("conversationId") val `conversationId`: Id,
-)
-
-typealias OfficialBroadcastAudience = JsonElement
-
-typealias OfficialBroadcastAudienceInput = JsonElement
-
-@Serializable
-data class OfficialBroadcastRequest(
-    @SerialName("broadcastId") val `broadcastId`: Id,
-    @SerialName("title") val `title`: String? = null,
-    @SerialName("body") val `body`: String,
-    @SerialName("audience") val `audience`: OfficialBroadcastAudience,
-)
-
-@Serializable
-data class OfficialBroadcastRequestInput(
-    @SerialName("broadcastId") val `broadcastId`: Id,
-    @SerialName("title") val `title`: String? = null,
-    @SerialName("body") val `body`: String,
-    @SerialName("audience") val `audience`: OfficialBroadcastAudienceInput,
-)
-
-@Serializable
-data class OfficialBroadcastResponse(
-    @SerialName("broadcastId") val `broadcastId`: Id,
-    @SerialName("delivered") val `delivered`: Long,
-    @SerialName("skipped") val `skipped`: Long,
-)
-
-@Serializable
-data class OfficialContact(
-    @EncodeDefault
-    @SerialName("kind") val `kind`: String = "official",
-    @EncodeDefault
-    @SerialName("refId") val `refId`: String = "a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1",
-    @EncodeDefault
-    @SerialName("name") val `name`: String = "小V同学",
-    @SerialName("signature") val `signature`: String,
-    @SerialName("avatarPath") val `avatarPath`: String?,
-    @SerialName("conversationId") val `conversationId`: Id?,
-)
-
-@Serializable
-data class OfficialProfile(
-    @EncodeDefault
-    @SerialName("kind") val `kind`: String = "official",
-    @EncodeDefault
-    @SerialName("identityKey") val `identityKey`: String = "official:xiaov",
-    @EncodeDefault
-    @SerialName("refId") val `refId`: String = "a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1",
-    @EncodeDefault
-    @SerialName("name") val `name`: String = "小V同学",
-    @SerialName("signature") val `signature`: String,
-    @SerialName("avatarPath") val `avatarPath`: String?,
-)
-
 typealias OnboardingChapter = String
 
 @Serializable
@@ -15582,7 +15523,6 @@ data class ModelScenarioSettingsRecommended(
 @Serializable
 data class ModelScenarioSettingsInternal(
     @SerialName("safety") val `safety`: ModelKey? = null,
-    @SerialName("small_v") val `small_v`: ModelKey? = null,
     @SerialName("platform_content") val `platform_content`: ModelKey? = null,
     @SerialName("planner") val `planner`: ModelKey? = null,
     @SerialName("adult_check") val `adult_check`: ModelKey? = null,
@@ -15608,7 +15548,6 @@ data class ModelScenarioSettingsInputRecommended(
 @Serializable
 data class ModelScenarioSettingsInputInternal(
     @SerialName("safety") val `safety`: ModelKey? = null,
-    @SerialName("small_v") val `small_v`: ModelKey? = null,
     @SerialName("platform_content") val `platform_content`: ModelKey? = null,
     @SerialName("planner") val `planner`: ModelKey? = null,
     @SerialName("adult_check") val `adult_check`: ModelKey? = null,

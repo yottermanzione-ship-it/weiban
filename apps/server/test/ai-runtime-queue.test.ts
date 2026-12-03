@@ -200,7 +200,7 @@ describeDb('AI真实HTTP网关/计费与跨应用持久队列', () => {
     await app.get(ScenarioService).updateConfig(userId, { chat: { modelKey } });
     await app.get(CatalogService).setModelUses(userId, {
       recommended: { chat: modelKey },
-      internal: { safety: modelKey, small_v: modelKey, platform_content: modelKey },
+      internal: { safety: modelKey, platform_content: modelKey },
     });
     // 此场景核对队列恢复与一次扣费；贴合度1不启用随机延迟/撤回等小巧思。
     // 小巧思的高贴合度、配额和恢复由 quirks.test.ts 单独覆盖。

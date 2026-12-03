@@ -261,7 +261,7 @@ export function toWrite(m: AdminModel) {
 /** 3.23：平台内部模型用途（删除模型确认框里列出受影响的用途）。 */
 export const INTERNAL_USE_LABELS: Record<string, string> = {
   safety: '安全检查',
-  small_v: '小V 答疑',
+  small_v: '小V 答疑（历史）',
   platform_content: '平台内容生成',
   planner: '行为规划',
   adult_check: '成人内容检查',
