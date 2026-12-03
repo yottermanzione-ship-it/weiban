@@ -632,6 +632,8 @@ export interface ActionItem {
   /** 单选列表里的当前项：右侧固定位置显示绿色对号，不参与文字居中（10-21 G2）。 */
   checked?: boolean;
   disabled?: boolean;
+  /** 操作需要自行完成或放弃当前流程时，由操作负责关闭面板。 */
+  keepOpen?: boolean;
   onClick(): void;
 }
 
@@ -689,7 +691,7 @@ export function ActionSheet({
               className={`${item.danger ? 'danger' : ''} ${item.checked !== undefined ? 'choice' : ''}`}
               disabled={item.disabled}
               onClick={() => {
-                onClose();
+                if (!item.keepOpen) onClose();
                 item.onClick();
               }}
             >

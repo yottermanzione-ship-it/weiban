@@ -353,7 +353,7 @@ export class ChatReadService implements ChatReadPort, ChatReplyTriggerReadPort {
         .limit(query.limit);
       rows.sort((a, b) => a.seq - b.seq);
       const result: ChatHistoryMessage[] = [];
-      const contents = await this.store.pageContents(tx, row, rows);
+      const contents = await this.store.messageContents(tx, row.ownerUserId, rows);
       for (const message of rows) {
         const value = await this.store.message(
           tx,
@@ -424,15 +424,21 @@ export class ChatReadService implements ChatReadPort, ChatReplyTriggerReadPort {
       const rows = await tx.db
         .select()
         .from(conversations)
-        .where(eq(conversations.ownerUserId, userId))
+        .where(
+          and(
+            eq(conversations.ownerUserId, userId),
+            isNull(conversations.archivedAt),
+            isNull(conversations.trialExpiresAt),
+          ),
+        )
         .orderBy(conversations.id)
         .for('share');
+      // 保留手动隐藏的会话，客户端按 state.hidden 决定是否显示。
       const items: Conversation[] = [];
-      for (const row of rows) {
-        // 已归档、试聊会话不返回；用户手动隐藏的会话照常返回（state.hidden = true，
-        // 客户端在会话列表里过滤），否则全量同步后客户端会把它删掉，「通讯录 › 群聊」也找不到。
-        if (row.archivedAt || row.trialExpiresAt) continue;
-        items.push(await this.store.conversation(tx, row));
+      for (let offset = 0; offset < rows.length; offset += 128) {
+        items.push(
+          ...(await this.store.conversationBatch(tx, userId, rows.slice(offset, offset + 128))),
+        );
       }
       items.sort(
         (a, b) =>

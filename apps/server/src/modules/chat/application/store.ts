@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, desc, eq, gt, notInArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
   Conversation,
   GROUP_MEMBER_LIMIT,
@@ -123,10 +123,10 @@ export class ChatStore {
     }
   }
   /** 同一页共用一次 DEK 读取，每条密文仍使用自己的 AAD；撤回消息不解封。 */
-  async pageContents(
+  async messageContents(
     tx: DbTx,
-    row: ConversationRow,
-    rows: MessageRow[],
+    userId: string,
+    rows: Pick<MessageRow, 'id' | 'status' | 'contentCiphertext'>[],
   ): Promise<Map<string, MessageContent>> {
     const ids: string[] = [];
     const encrypted = rows.flatMap((m) => {
@@ -134,7 +134,8 @@ export class ChatStore {
       ids.push(m.id);
       return [{ aad: `chat:message:${m.id}`, sealed: m.contentCiphertext }];
     });
-    const plains = await this.crypto.openMany(row.ownerUserId, encrypted, tx);
+    if (!encrypted.length) return new Map();
+    const plains = await this.crypto.openMany(userId, encrypted, tx);
     try {
       return new Map(
         plains.map((plain, i) => [
@@ -206,105 +207,183 @@ export class ChatStore {
     });
   }
   async conversation(tx: DbTx, row: ConversationRow): Promise<Conversation> {
-    const view = await this.view(tx, row, row.ownerUserId);
-    const members = await tx.db
-      .select()
-      .from(participants)
-      .where(eq(participants.conversationId, row.id))
-      .orderBy(participants.joinedAt, participants.id);
-    const owner = members.find((p) => p.kind === 'user' && p.refId === row.ownerUserId);
-    const active = members.filter((p) => !p.leftAt);
-    const former = members.filter((p) => p.leftAt);
-    if (!owner) throw new AppError('internal_error', '会话状态不完整');
-    const visible = and(
-      eq(messages.conversationId, row.id),
-      gt(messages.seq, view.state.clearedThroughSeq),
-      view.hidden.size ? notInArray(messages.id, [...view.hidden]) : undefined,
-    );
-    const [last] = await tx.db
-      .select()
-      .from(messages)
-      .where(visible)
-      .orderBy(desc(messages.seq))
-      .limit(1);
-    let lastMessage: Conversation['lastMessage'] = null;
-    if (last) {
-      const content = await this.content(tx, row, last);
-      // 3.25（G1-3）：私密模式（成人范围）消息在会话列表一律显示「[私密消息]」，不露正文。
-      const text =
-        last.status === 'recalled'
-          ? last.senderKind === 'user'
-            ? '你撤回了一条消息'
-            : '对方撤回了一条消息'
-          : last.scope === 'adult'
-            ? PRIVATE_MESSAGE_PREVIEW
-            : content?.type === 'text'
-              ? previewText(content.text)
-              : content?.type === 'nudge'
-                ? '[拍一拍]'
-                : content?.type === 'system' && content.code === 'contact_accepted'
-                  ? '通过了你的好友申请'
-                  : content?.type === 'contact_card'
-                    ? previewText(`[名片] ${content.name}`)
-                    : content?.type === 'system'
-                      ? systemPreview(content.code, content.params)
-                      : '[消息]';
-      lastMessage = {
-        messageId: last.id,
-        seq: last.seq,
-        senderParticipantId: last.senderParticipantId,
-        text,
-        createdAt: last.createdAt.toISOString(),
-      };
-    }
-    const [count] = await tx.db
-      .select({ n: sql<number>`count(*)::int` })
-      .from(messages)
+    const [conversation] = await this.conversationBatch(tx, row.ownerUserId, [row]);
+    return conversation!;
+  }
+
+  /** 调用方已锁定会话行，列表与单会话同步共用可见性、预览和未读规则。 */
+  async conversationBatch(
+    tx: DbTx,
+    userId: string,
+    rows: ConversationRow[],
+  ): Promise<Conversation[]> {
+    if (!rows.length) return [];
+    if (rows.some((row) => row.ownerUserId !== userId))
+      throw new AppError('not_conversation_member', '不能访问此会话');
+    const ids = rows.map((row) => row.id);
+    // 单会话可用 (message_id, user_id) 主键逐条检查。列表共用同一用户的非空主键集合。
+    const notHidden =
+      rows.length === 1
+        ? sql`NOT EXISTS (SELECT 1 FROM chat.hidden_messages h WHERE h.message_id=m.id AND h.user_id=${userId})`
+        : sql`m.id NOT IN (SELECT h.message_id FROM chat.hidden_messages h WHERE h.user_id=${userId})`;
+    const visible = sql`m.conversation_id = ${userConversationStates.conversationId}
+      AND m.seq > ${userConversationStates.clearedThroughSeq}
+      AND ${notHidden}`;
+    const summaries = await tx.db
+      .select({
+        state: userConversationStates,
+        owner: participants.id,
+        lastId: sql<string | null>`(SELECT m.id FROM chat.messages m WHERE ${visible}
+          ORDER BY m.seq DESC LIMIT 1)`,
+        unread: sql<number>`(SELECT count(*)::int FROM chat.messages m WHERE ${visible}
+          AND m.seq > ${userConversationStates.readSeq} AND m.sender_participant_id <> ${participants.id})`,
+      })
+      .from(userConversationStates)
+      .leftJoin(
+        participants,
+        and(
+          eq(participants.conversationId, userConversationStates.conversationId),
+          eq(participants.kind, 'user'),
+          eq(participants.refId, userConversationStates.userId),
+        ),
+      )
       .where(
         and(
-          visible,
-          gt(messages.seq, view.state.readSeq),
-          sql`${messages.senderParticipantId} <> ${owner.id}`,
+          eq(userConversationStates.userId, userId),
+          inArray(userConversationStates.conversationId, ids),
         ),
       );
-    return Conversation.parse({
-      conversationId: row.id,
-      type: row.type,
-      title: row.title,
-      participants: active.map((p) => ({
-        participantId: p.id,
-        kind: p.kind,
-        refId: p.refId,
-        joinedAt: p.joinedAt.toISOString(),
-      })),
-      contentScope: row.contentScope,
-      lastSeq: row.lastSeq,
-      lastMessage,
-      state: view.state,
-      unreadCount: count?.n ?? 0,
-      peerReadSeq:
-        row.type === 'direct'
-          ? (members.find((p) => p.kind === 'character' || p.kind === 'official')?.readSeq ?? 0)
-          : null,
-      createdAt: row.createdAt.toISOString(),
-      updatedAt: row.updatedAt.toISOString(),
-      group:
-        row.type === 'group'
-          ? {
-              createdByCharacterId: row.createdByCharacterId,
-              titleCustomized: row.titleCustomized,
-              avatarMediaId: row.groupAvatarMediaId ?? null,
-              memberLimit: GROUP_MEMBER_LIMIT,
-              formerParticipants: former.map((p) => ({
-                participantId: p.id,
-                kind: p.kind,
-                refId: p.refId,
-                joinedAt: p.joinedAt.toISOString(),
-              })),
-            }
-          : null,
+
+    const memberRows = await tx.db
+      .select()
+      .from(participants)
+      .where(inArray(participants.conversationId, ids))
+      .orderBy(participants.joinedAt, participants.id);
+    const membersByConversation = new Map<string, ParticipantRow[]>();
+    for (const member of memberRows) {
+      const group = membersByConversation.get(member.conversationId);
+      if (group) group.push(member);
+      else membersByConversation.set(member.conversationId, [member]);
+    }
+    const lastIds = summaries.flatMap(({ lastId }) => (lastId ? [lastId] : []));
+    const previews = lastIds.length
+      ? await tx.db
+          .select({
+            id: messages.id,
+            seq: messages.seq,
+            senderParticipantId: messages.senderParticipantId,
+            senderKind: messages.senderKind,
+            status: messages.status,
+            scope: messages.scope,
+            createdAt: messages.createdAt,
+            // 私密和撤回摘要是固定文案，省去读取并解密正文。
+            contentCiphertext: sql<Buffer | null>`CASE WHEN ${messages.scope}='normal' AND ${messages.status}='normal'
+        THEN ${messages.contentCiphertext} END`,
+          })
+          .from(messages)
+          .where(inArray(messages.id, lastIds))
+      : [];
+    const contents = await this.messageContents(tx, userId, previews);
+    const previewsById = new Map(
+      previews.map((m) => [m.id, messagePreview(m, contents.get(m.id))]),
+    );
+    const summaryById = new Map(summaries.map((s) => [s.state.conversationId, s]));
+    return rows.map((row) => {
+      const summary = summaryById.get(row.id);
+      if (!summary) throw new AppError('not_conversation_member', '不能访问此会话');
+      if (!summary.owner) throw new AppError('internal_error', '会话状态不完整');
+      const state = UserConversationState.parse(summary.state);
+      if (row.trialExpiresAt) state.hidden = true;
+      const members = membersByConversation.get(row.id) ?? [];
+      const lastMessage = summary.lastId ? (previewsById.get(summary.lastId) ?? null) : null;
+      return conversationValue(row, state, members, lastMessage, summary.unread);
     });
   }
+}
+
+type ParticipantRow = typeof participants.$inferSelect;
+type LatestMessage = Pick<
+  MessageRow,
+  'id' | 'seq' | 'senderParticipantId' | 'senderKind' | 'scope' | 'status' | 'createdAt'
+>;
+
+function messagePreview(
+  last: LatestMessage,
+  content: MessageContent | undefined,
+): NonNullable<Conversation['lastMessage']> {
+  const text =
+    last.status === 'recalled'
+      ? last.senderKind === 'user'
+        ? '你撤回了一条消息'
+        : '对方撤回了一条消息'
+      : last.scope === 'adult'
+        ? PRIVATE_MESSAGE_PREVIEW
+        : content?.type === 'text'
+          ? previewText(content.text)
+          : content?.type === 'nudge'
+            ? '[拍一拍]'
+            : content?.type === 'system' && content.code === 'contact_accepted'
+              ? '通过了你的好友申请'
+              : content?.type === 'contact_card'
+                ? previewText(`[名片] ${content.name}`)
+                : content?.type === 'system'
+                  ? systemPreview(content.code, content.params)
+                  : '[消息]';
+  return {
+    messageId: last.id,
+    seq: last.seq,
+    senderParticipantId: last.senderParticipantId,
+    text,
+    createdAt: last.createdAt.toISOString(),
+  };
+}
+
+function conversationValue(
+  row: ConversationRow,
+  state: UserConversationState,
+  members: ParticipantRow[],
+  lastMessage: Conversation['lastMessage'],
+  unreadCount: number,
+): Conversation {
+  const active = members.filter((p) => !p.leftAt);
+  const former = members.filter((p) => p.leftAt);
+  return Conversation.parse({
+    conversationId: row.id,
+    type: row.type,
+    title: row.title,
+    participants: active.map((p) => ({
+      participantId: p.id,
+      kind: p.kind,
+      refId: p.refId,
+      joinedAt: p.joinedAt.toISOString(),
+    })),
+    contentScope: row.contentScope,
+    lastSeq: row.lastSeq,
+    lastMessage,
+    state,
+    unreadCount,
+    peerReadSeq:
+      row.type === 'direct'
+        ? (members.find((p) => p.kind === 'character' || p.kind === 'official')?.readSeq ?? 0)
+        : null,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+    group:
+      row.type === 'group'
+        ? {
+            createdByCharacterId: row.createdByCharacterId,
+            titleCustomized: row.titleCustomized,
+            avatarMediaId: row.groupAvatarMediaId ?? null,
+            memberLimit: GROUP_MEMBER_LIMIT,
+            formerParticipants: former.map((p) => ({
+              participantId: p.id,
+              kind: p.kind,
+              refId: p.refId,
+              joinedAt: p.joinedAt.toISOString(),
+            })),
+          }
+        : null,
+  });
 }
 
 /** 群系统提示在会话列表里的摘要（客户端按 code 渲染正文，这里只给列表一个可读的文字）。 */
