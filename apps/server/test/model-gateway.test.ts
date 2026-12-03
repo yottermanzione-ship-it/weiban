@@ -1242,19 +1242,25 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
     expect(first).toMatchObject({ ok: true, value: { modelKey: cheap, chargedMicros: 165 } });
     expect(concurrent).toEqual(first);
     if (!first.ok) throw Error('expected successful fallback');
+    expect(requests.map((request) => request.model)).toEqual([
+      original.upstreamModelId,
+      'cheap-working',
+    ]);
     const chain = await db.query<{
       model_key: string;
       task_key: string;
       timing: { crossModelReserveMs: number; deadlineMs: number };
     }>(
-      "SELECT u.model_key,u.task_key,a.bound_snapshot->'dispatchTiming' timing FROM model_access.usage_records u JOIN model_access.generation_attempts a ON a.usage_record_id=u.id WHERE u.task_key=(SELECT task_key FROM model_access.usage_records WHERE id=$1) ORDER BY u.created_at",
+      "SELECT u.model_key,u.task_key,a.bound_snapshot->'dispatchTiming' timing FROM model_access.usage_records u JOIN model_access.generation_attempts a ON a.usage_record_id=u.id WHERE u.task_key=(SELECT task_key FROM model_access.usage_records WHERE id=$1)",
       [first.value.usageRecordId],
     );
-    expect(chain.rows.map((r) => r.model_key)).toEqual([modelKey, cheap]);
+    expect(chain.rows).toHaveLength(2);
     expect(new Set(chain.rows.map((r) => r.task_key)).size).toBe(1);
-    expect(chain.rows[0]!.timing.crossModelReserveMs).toBeGreaterThanOrEqual(8000);
-    expect(chain.rows[0]!.timing.deadlineMs).toBeLessThan(40_000);
-    expect(chain.rows[1]!.timing.deadlineMs).toBeGreaterThan(8000);
+    const primaryTiming = chain.rows.find((r) => r.model_key === modelKey)?.timing;
+    const fallbackTiming = chain.rows.find((r) => r.model_key === cheap)?.timing;
+    expect(primaryTiming?.crossModelReserveMs).toBeGreaterThanOrEqual(8000);
+    expect(primaryTiming?.deadlineMs).toBeLessThan(40_000);
+    expect(fallbackTiming?.deadlineMs).toBeGreaterThan(8000);
     expect(requests.at(-1)).toMatchObject({
       model: 'cheap-working',
       response_format: { type: 'json_object' },
