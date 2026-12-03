@@ -38,17 +38,17 @@ jobs:
           PY
           )
           echo "UDID=$UDID" >> "$GITHUB_ENV"
+          python3 project.py
+          python3 server.py > evidence/server.log 2>&1 &
+          curl --retry 24 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8123/probe >/dev/null
+          xcodebuild build-for-testing -project Probe.xcodeproj -scheme Fixture -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/Derived" > evidence/build.log
           xcrun simctl boot "$UDID"
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl status_bar "$UDID" override --time '9:41'
           xcrun simctl ui "$UDID" appearance light
-          python3 project.py
-          python3 server.py > evidence/server.log 2>&1 &
-          echo $! > evidence/server.pid
-          curl --retry 24 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8123/probe >/dev/null
           # SpringBoard may answer bootstatus before its Safari scene is ready.
           for attempt in 1 2 3; do
-            xcrun simctl openurl "$UDID" http://localhost:8123/probe && break
+            xcrun simctl openurl "$UDID" http://127.0.0.1:8123/probe && break
             sleep 4
           done
       - name: Install with Safari and open the saved Home Screen icon
@@ -58,12 +58,19 @@ jobs:
           if ! curl -fsS http://127.0.0.1:8123/probe >/dev/null; then python3 server.py > evidence/server.log 2>&1 & fi
           python3 observe.py "$UDID" > evidence/observer.log 2>&1 &
           OBSERVER_PID=$!
-          xcodebuild test -project Probe.xcodeproj -scheme Fixture -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 -derivedDataPath "$RUNNER_TEMP/Derived" -resultBundlePath "$RUNNER_TEMP/Probe.xcresult" | tee evidence/xctest.log
+          set +e
+          xcodebuild test-without-building -project Probe.xcodeproj -scheme Fixture -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -enableCodeCoverage NO -maximum-concurrent-test-simulator-destinations 1 -derivedDataPath "$RUNNER_TEMP/Derived" -resultBundlePath "$RUNNER_TEMP/Probe.xcresult" | tee evidence/xctest.log
+          result=$?
+          kill "$OBSERVER_PID" 2>/dev/null || true
+          if [ "$result" -ne 0 ]; then exit "$result"; fi
           test -f evidence/native-complete
       - name: Collect simulator screenshots
         if: always()
         run: |
           if [ -n "${UDID:-}" ]; then
+            vm_stat > evidence/host-memory.txt || true
+            sysctl hw.memsize >> evidence/host-memory.txt || true
+            find "$HOME/Library/Logs/DiagnosticReports" -type f '(' -name '*WebContent*.ips' -o -name '*MobileSafari*.ips' -o -name '*Jetsam*.ips' ')' -print > evidence/content-crashes.txt || true
             xcrun simctl io "$UDID" screenshot evidence/final.png || true
             find "$HOME/Library/Developer/CoreSimulator/Devices/$UDID/data/Containers" -path '*/tmp/probe-evidence/*' -type f -exec cp '{}' evidence/ \; || true
           fi

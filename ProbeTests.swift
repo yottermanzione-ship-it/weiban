@@ -33,6 +33,16 @@ final class ProbeTests: XCTestCase {
         let from=app.coordinate(withNormalizedOffset:CGVector(dx:0.53,dy:0.86))
         from.press(forDuration:0.08,thenDragTo:app.coordinate(withNormalizedOffset:CGVector(dx:0.53,dy:0.40)))
     }
+    func waitForFixture(_ seconds: Int) -> Bool {
+        let deadline=Date().addingTimeInterval(Double(seconds))
+        let url=URL(string:"http://127.0.0.1:8123/health")!
+        while Date()<deadline {
+            let response=(try? String(contentsOf:url,encoding:.utf8)) ?? ""
+            if response=="ready" && contains(safari,"SAFARI gray").exists {return true}
+            sleep(2)
+        }
+        return false
+    }
     func testHomeScreen() throws {
         continueAfterFailure=false
         XCUIDevice.shared.orientation = .portrait
@@ -44,25 +54,50 @@ final class ProbeTests: XCTestCase {
             sleep(1)
         }
         // simctl opens the URL before tests. Re-open from the host once onboarding is gone.
-        let url=URL(string:"http://localhost:8123/reopen")!
+        let url=URL(string:"http://127.0.0.1:8123/reopen")!
         _ = try? Data(contentsOf:url)
         sleep(2)
         record("02-browser")
-        if !contains(safari,"SAFARI gray").exists {
+        if !waitForFixture(90) {
             let address=safari.textFields.matching(NSPredicate(format:"label CONTAINS[c] 'address' OR identifier CONTAINS[c] 'URL'")).firstMatch
             if address.exists && address.isHittable {
                 address.tap()
-                address.typeText("http://localhost:8123/probe\n")
+                address.typeText("http://127.0.0.1:8123/probe\n")
                 sleep(2)
                 record("02b-after-address")
             }
         }
-        _=tap(safari,["Dismiss Tip","Close Tip"])
+        XCTAssertTrue(waitForFixture(100),"Safari must paint the synthetic page before opening its menu")
+        record("02c-fixture-live")
+        _=tap(safari,["Dismiss Tip","Close Tip","Dismiss alert"])
         if !tap(safari,["Share","Share…","Share..."]) {
             XCTAssertTrue(tap(safari,["More","More Menu","More Options","Page Menu","PageMenuButton","TabBarMoreButton","ToolbarMoreButton"]), "Couldn't open browser's sharing menu")
             sleep(1)
             record("03-browser-menu")
-            XCTAssertTrue(tap(safari,["Share","Share…","Share..."]), "Couldn't open share sheet")
+            var sharing=tap(safari,["Share","Share…","Share...","ShareMenuItem","ShareButton","Share Page","Share This Page"])
+            if !sharing {
+                let e=contains(safari,"Share")
+                if e.exists && e.isHittable {e.tap(); sharing=true}
+            }
+            if !sharing && tap(safari,["Tab Actions"]) {
+                sleep(1); record("03a-tab-actions")
+                sharing=tap(safari,["Share","Share…","Share...","Share Tab","Share Page"])
+            }
+            if !sharing {
+                safari.coordinate(withNormalizedOffset:CGVector(dx:0.05,dy:0.32)).tap()
+                sleep(1)
+                let link=safari.links["Share this test page"].firstMatch
+                if link.exists && link.isHittable {
+                    link.press(forDuration:1.2);sleep(1);record("03b-link-actions")
+                    sharing=tap(safari,["Share","Share…","Share...","Share Link","Share Link…"])
+                }
+            }
+            if !sharing {
+                safari.coordinate(withNormalizedOffset:CGVector(dx:0.05,dy:0.32)).tap()
+                sleep(1)
+                sharing=tap(safari,["Open native share sheet"])
+            }
+            XCTAssertTrue(sharing,"Couldn't open Safari's native share sheet")
         }
         sleep(2)
         record("04-share")

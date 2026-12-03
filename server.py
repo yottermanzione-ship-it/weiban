@@ -4,10 +4,14 @@ import json
 import gzip
 import subprocess
 import os
+import time
 from urllib.parse import urlsplit,parse_qs
 state={}
 command={'key':'gray'}
+browser_ready={}
 class Handler(BaseHTTPRequestHandler):
+ def log_request(self,code='-',size='-'):
+  if urlsplit(self.path).path not in ('/command','/state','/health'): super().log_request(code,size)
  def do_GET(self):
   url=urlsplit(self.path)
   if url.path in ('/before/','/after/'):
@@ -24,15 +28,19 @@ class Handler(BaseHTTPRequestHandler):
   elif url.path=='/trace':
    sample={k:v[-1] for k,v in parse_qs(url.query).items()}
    if sample.get('standalone')=='true': state.clear();state.update(sample)
+   if sample.get('standalone')=='false' and sample.get('key')=='gray': browser_ready['at']=time.time()
    typ='text/plain';body=b'ok';print('FIXTURE '+str(sample),flush=True)
   elif url.path=='/state':
    typ='application/json';body=json.dumps(state.copy()).encode()
+  elif url.path=='/health':
+   typ='text/plain';body=(b'ready' if browser_ready else b'starting')
   elif url.path=='/command':
    value=parse_qs(url.query).get('set',[])
    if value: command['key']=value[0]
    typ='application/json';body=json.dumps(command.copy()).encode()
   elif url.path=='/reopen':
-   subprocess.Popen(['xcrun','simctl','openurl',os.getenv('UDID','booted'),'http://localhost:8123/probe'])
+   browser_ready.clear()
+   subprocess.Popen(['xcrun','simctl','openurl',os.getenv('UDID','booted'),'http://127.0.0.1:8123/probe'])
    typ='application/json';body=b'{}'
   elif url.path=='/favicon.ico':
    self.send_error(404);return
