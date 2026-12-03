@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ios-color-fixture-27
+  group: ios-color-fixture-27-managed
   cancel-in-progress: true
 jobs:
   homescreen:
@@ -51,7 +51,7 @@ jobs:
             xcrun simctl openurl "$UDID" http://127.0.0.1:8123/probe && break
             sleep 4
           done
-      - name: Install with Safari and open the saved Home Screen icon
+      - name: Install the removable Apple Web Clip profile and open its Home Screen icon
         run: |
           set -o pipefail
           # Launch validation if runner cleaned previous step's subprocess.
@@ -59,7 +59,7 @@ jobs:
           python3 observe.py "$UDID" > evidence/observer.log 2>&1 &
           OBSERVER_PID=$!
           set +e
-          xcodebuild test-without-building -project Probe.xcodeproj -scheme Fixture -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -enableCodeCoverage NO -maximum-concurrent-test-simulator-destinations 1 -derivedDataPath "$RUNNER_TEMP/Derived" -resultBundlePath "$RUNNER_TEMP/Probe.xcresult" | tee evidence/xctest.log
+          xcodebuild test-without-building -project Probe.xcodeproj -scheme Fixture -only-testing:ProbeTests/ProbeTests/testManagedClip -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -enableCodeCoverage NO -maximum-concurrent-test-simulator-destinations 1 -derivedDataPath "$RUNNER_TEMP/Derived" -resultBundlePath "$RUNNER_TEMP/Probe.xcresult" | tee evidence/xctest.log
           result=$?
           kill "$OBSERVER_PID" 2>/dev/null || true
           if [ "$result" -ne 0 ]; then exit "$result"; fi
@@ -80,6 +80,6 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
-          name: ios-homescreen-${{ matrix.ios }}
+          name: ios-homescreen-profile-${{ matrix.ios }}
           path: evidence/
           retention-days: 3

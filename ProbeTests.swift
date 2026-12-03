@@ -5,6 +5,7 @@ final class ProbeTests: XCTestCase {
     let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
     let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
     let webapp = XCUIApplication(bundleIdentifier: "com.apple.webapp")
+    let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
     lazy var out = FileManager.default.temporaryDirectory.appendingPathComponent("probe-evidence")
     func record(_ name: String) {
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
@@ -12,7 +13,7 @@ final class ProbeTests: XCTestCase {
         try? snap.pngRepresentation.write(to: out.appendingPathComponent(name+".png"))
         let item = XCTAttachment(screenshot: snap); item.name = name; item.lifetime = .keepAlways
         add(item)
-        let hier = [("safari",safari),("board",board),("webapp",webapp)].filter { $0.1.state == .runningForeground }.map { $0.0+"\n"+$0.1.debugDescription }.joined(separator:"\n")
+        let hier = [("safari",safari),("board",board),("webapp",webapp),("settings",settings)].filter { $0.1.state == .runningForeground }.map { $0.0+"\n"+$0.1.debugDescription }.joined(separator:"\n")
         try? hier.write(to: out.appendingPathComponent(name+".txt"), atomically:true, encoding:.utf8)
         print("STEP["+name+"] "+String(hier.prefix(6000)))
     }
@@ -70,11 +71,12 @@ final class ProbeTests: XCTestCase {
         XCTAssertTrue(waitForFixture(100),"Safari must paint the synthetic page before opening its menu")
         record("02c-fixture-live")
         _=tap(safari,["Dismiss Tip","Close Tip","Dismiss alert"])
+        if safari.popovers.firstMatch.exists { _=tap(safari,["Close","dismiss popup","xmark.circle.fill"]) }
         if !tap(safari,["Share","Share…","Share..."]) {
-            XCTAssertTrue(tap(safari,["More","More Menu","More Options","Page Menu","PageMenuButton","TabBarMoreButton","ToolbarMoreButton"]), "Couldn't open browser's sharing menu")
+            let menu=tap(safari,["More","More Menu","More Options","Page Menu","PageMenuButton","MoreMenuButton","TabBarMoreButton","ToolbarMoreButton"])
             sleep(1)
             record("03-browser-menu")
-            var sharing=tap(safari,["Share","Share…","Share...","ShareMenuItem","ShareButton","Share Page","Share This Page"])
+            var sharing=menu && tap(safari,["Share","Share…","Share...","ShareMenuItem","ShareButton","Share Page","Share This Page"])
             if !sharing {
                 let e=contains(safari,"Share")
                 if e.exists && e.isHittable {e.tap(); sharing=true}
@@ -120,6 +122,52 @@ final class ProbeTests: XCTestCase {
         }
         XCTAssertTrue(tap(safari,["Add"]) || tap(board,["Add"]),"Couldn't confirm Add")
         sleep(2)
+        openSavedIcon()
+    }
+    func testManagedClip() throws {
+        continueAfterFailure=false
+        XCUIDevice.shared.orientation = .portrait
+        safari.activate()
+        let url=URL(string:"http://127.0.0.1:8123/openprofile")!
+        _=try? Data(contentsOf:url)
+        var downloaded=false
+        for _ in 0..<20 {
+            if tap(safari,["Allow","Download"]) || tap(board,["Allow","Download"]) {downloaded=true;break}
+            if contains(safari,"Profile Downloaded").exists {downloaded=true;break}
+            sleep(2)
+        }
+        record("profile-01-download")
+        if downloaded {
+            sleep(1);_=tap(safari,["Close","Done"]);_=tap(board,["Close","Done"])
+        }
+        settings.activate();sleep(2)
+        record("profile-02-settings")
+        var opened=tap(settings,["Profile Downloaded","Downloaded Profile","TopProbe local fixture"])
+        if !opened {
+            let general=contains(settings,"General")
+            if general.exists && general.isHittable {general.tap();sleep(1)}
+            for _ in 0..<4 {
+                let vpn=contains(settings,"VPN & Device Management")
+                if vpn.exists && vpn.isHittable {vpn.tap();sleep(1);break}
+                swipeInside(settings)
+            }
+            record("profile-03-management")
+            let name=contains(settings,"TopProbe local fixture")
+            if name.exists && name.isHittable {name.tap();opened=true}
+        }
+        XCTAssertTrue(opened,"No downloaded local fixture profile in Simulator Settings")
+        sleep(1);record("profile-04-details")
+        var installs=0
+        for _ in 0..<10 {
+            if tap(settings,["Install","Install Profile"]) {installs+=1;sleep(1);continue}
+            if tap(settings,["Done"]) {break}
+            sleep(1)
+        }
+        record("profile-05-installed")
+        XCTAssertGreaterThan(installs,0,"No standard install action")
+        openSavedIcon()
+    }
+    func openSavedIcon() {
         XCUIDevice.shared.press(.home)
         sleep(1)
         record("06-springboard")

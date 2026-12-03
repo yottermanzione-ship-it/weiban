@@ -5,10 +5,20 @@ import gzip
 import subprocess
 import os
 import time
+import plistlib
+import zlib
+import struct
 from urllib.parse import urlsplit,parse_qs
 state={}
 command={'key':'gray'}
 browser_ready={}
+def profile():
+ def chunk(kind, data):
+  return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data))
+ rows=(b'\0'+b'\x68\x55\x73'*128)*128
+ icon=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>2I5B',128,128,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(rows))+chunk(b'IEND',b'')
+ clip=dict(PayloadVersion=1,PayloadType='com.apple.webClip.managed',PayloadIdentifier='test.fixture.topclip.payload',PayloadUUID='67B01E2B-1FC5-4B31-A23D-6F893AB2C38A',Label='TopProbe',URL='http://127.0.0.1:8123/probe',FullScreen=True,IsRemovable=True,Precomposed=True,Icon=icon)
+ return plistlib.dumps(dict(PayloadVersion=1,PayloadType='Configuration',PayloadIdentifier='test.fixture.topclip',PayloadUUID='29292BB0-EFD4-4E1F-9BB4-A51D18255ADA',PayloadDisplayName='TopProbe local fixture',PayloadContent=[clip]))
 class Handler(BaseHTTPRequestHandler):
  def log_request(self,code='-',size='-'):
   if urlsplit(self.path).path not in ('/command','/state','/health'): super().log_request(code,size)
@@ -34,6 +44,11 @@ class Handler(BaseHTTPRequestHandler):
    typ='application/json';body=json.dumps(state.copy()).encode()
   elif url.path=='/health':
    typ='text/plain';body=(b'ready' if browser_ready else b'starting')
+  elif url.path=='/openprofile':
+   subprocess.Popen(['xcrun','simctl','openurl',os.getenv('UDID','booted'),'http://127.0.0.1:8123/fixture.mobileconfig'])
+   typ='text/plain';body=b'ok'
+  elif url.path=='/fixture.mobileconfig':
+   typ='application/x-apple-aspen-config';body=profile()
   elif url.path=='/command':
    value=parse_qs(url.query).get('set',[])
    if value: command['key']=value[0]
