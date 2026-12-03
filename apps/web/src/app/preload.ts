@@ -130,9 +130,9 @@ function recentConversations(state: LocalSyncState) {
 }
 
 /** 最近会话里出现的角色（群聊取前 4 位，与群头像宫格一致），去重、保持顺序。 */
-function recentCharacters(state: LocalSyncState, limit: number): string[] {
+function recentCharacters(conversations: LocalSyncState['conversations'], limit: number): string[] {
   const ids: string[] = [];
-  for (const item of recentConversations(state)) {
+  for (const item of conversations) {
     const characters = item.participants
       .filter((participant) => participant.kind === 'character')
       .map((participant) => participant.refId);
@@ -242,29 +242,20 @@ function firstContacts(state: LocalSyncState, limit: number): string[] {
 async function preloadRecentAvatars(
   owner: Owner,
   state: LocalSyncState,
+  recentIds: string[],
+  groupMediaIds: string[],
   step: (fraction: number) => void,
 ): Promise<void> {
   const ids = [
-    ...new Set([
-      ...recentCharacters(state, RECENT_AVATARS),
-      ...firstContacts(state, CONTACT_AVATARS),
-    ]),
+    ...new Set([...recentIds.slice(0, RECENT_AVATARS), ...firstContacts(state, CONTACT_AVATARS)]),
   ];
   const custom = new Map(
     state.contacts
       .filter((contact) => contact.customAvatarMediaId)
       .map((contact) => [contact.characterId, contact.customAvatarMediaId!]),
   );
-  const groups = [
-    ...new Set(
-      recentConversations(state)
-        .slice(0, RECENT_AVATARS)
-        .filter((item) => item.type === 'group' && item.group?.avatarMediaId)
-        .map((item) => item.group!.avatarMediaId!),
-    ),
-  ];
   const work = [
-    ...groups.map((mediaId) => ({ kind: 'group' as const, id: mediaId })),
+    ...groupMediaIds.map((mediaId) => ({ kind: 'group' as const, id: mediaId })),
     ...ids.map((id) => ({ kind: 'character' as const, id })),
   ];
   await pool(
@@ -338,14 +329,33 @@ export async function preloadForBoot({
   };
   track('icons', 1, false, (step) => pool(ICONS, 8, (name) => decodeImage(iconUrl(name)), step));
   if (owner) {
-    const chat = track('chat', 3, true, () => chatReady);
+    const chat = track('chat', 3, true, async () => {
+      const state = await chatReady;
+      if (!state || !api.owns(owner)) return null;
+      const sorted = recentConversations(state);
+      return {
+        state,
+        recentIds: recentCharacters(sorted, RECENT_AVATARS * 2),
+        groupMediaIds: [
+          ...new Set(
+            sorted
+              .slice(0, RECENT_AVATARS)
+              .flatMap((item) =>
+                item.type === 'group' && item.group?.avatarMediaId
+                  ? [item.group.avatarMediaId]
+                  : [],
+              ),
+          ),
+        ],
+      };
+    });
     const cache = track('cache', 2, true, async (step) => {
       await api.primeMany(COMMON);
       step(0.4);
-      const state = await chat;
-      if (!state || !api.owns(owner)) return;
+      const snapshot = await chat;
+      if (!snapshot || !api.owns(owner)) return;
       // 最近会话 + 全部联系人的角色资料（只读本机库，不发请求）：会话列表、通讯录首帧就有名字和头像地址。
-      const recent = recentCharacters(state, RECENT_AVATARS * 2);
+      const { recentIds: recent, state } = snapshot;
       const ids = [
         ...new Set([...recent, ...state.contacts.map((contact) => contact.characterId)]),
       ].slice(0, PRIME_PROFILES);
@@ -368,9 +378,15 @@ export async function preloadForBoot({
     track('avatars', 4, false, async (step) => {
       // 等资料读进内存再挑通讯录首屏（按名字排序要用到名字）。
       await cache;
-      const state = await chat;
-      if (!state || !api.owns(owner)) return;
-      await preloadRecentAvatars(owner, state, step);
+      const snapshot = await chat;
+      if (!snapshot || !api.owns(owner)) return;
+      await preloadRecentAvatars(
+        owner,
+        snapshot.state,
+        snapshot.recentIds,
+        snapshot.groupMediaIds,
+        step,
+      );
     });
     track('me', 1, false, async () => {
       const profile = await api.call(IdentityEndpoints.getProfile);

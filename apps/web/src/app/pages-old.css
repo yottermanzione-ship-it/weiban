@@ -919,6 +919,13 @@ label.profile-field.multiline {
   position: absolute;
   z-index: 5;
 }
+html[data-apple-mobile] .moments-feed .nav-bar.transparent {
+  /* Pin the controls at the same coordinates while the feed and cover scroll underneath. */
+  position: sticky;
+  top: 0;
+  flex: none;
+  margin-bottom: calc(-1 * var(--wb-size-nav-bar));
+}
 .moments-album {
   position: relative;
   padding-top: 0 !important;

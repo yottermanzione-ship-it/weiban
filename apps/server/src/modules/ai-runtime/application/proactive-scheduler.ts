@@ -29,7 +29,7 @@ import { AI_CHARACTER_READ } from './supplemented-character-read.js';
 import { RECENT_CHAT_KEEP } from '../domain/recent-chat-window.js';
 import { BrainContextService, brainMessages, brainTail } from './brain.js';
 import { SharedEpisodesService } from './shared-episodes.js';
-import { and, asc, desc, eq, gte, lt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, lt, sql } from 'drizzle-orm';
 import {
   Id,
   type BillingReadPort,
@@ -93,6 +93,7 @@ import {
 import { takeStickerMarker } from '../domain/sticker-marker.js';
 import { takePhotoMarker } from '../domain/photo-marker.js';
 import {
+  pendingAnniversaryLetters,
   petProposals,
   proactivePlans,
   simulationStates,
@@ -107,7 +108,7 @@ import { CallSchedulerService } from './call-scheduler.js';
 import { QuietStateService } from './quiet-state.js';
 import { PlannerService } from './planner.js';
 import { PlayContinuityStore } from './play-continuity.js';
-import { EcologySettingsService } from './ecology-settings.js';
+import { EcologySettingsService, unpausedEcologyUsers } from './ecology-settings.js';
 import { characterView, roleDefaultVoiceId } from './character-view.js';
 import { withoutBlocked } from './model-blocked-messages.js';
 import { healthPrivate } from '../domain/memory.js';
@@ -591,11 +592,25 @@ export class ProactiveSchedulerService {
   // -------------------------------------------------------------------------
   // 定时入口
   // -------------------------------------------------------------------------
-  /** 每 10 分钟：为每个有角色的用户入队一个用户级调度任务。 */
+  /** 每十分钟为可能产生候选、已有计划需处理或有周年信待恢复的用户派发。 */
   async tick(): Promise<void> {
+    // 已关闭生态的用户也要处理旧计划、平台安全关怀和待寄周年信。
+    const withWork = unpausedEcologyUsers(this.db)
+      .unionAll(
+        this.db.db
+          .select({ userId: proactivePlans.userId })
+          .from(proactivePlans)
+          .where(eq(proactivePlans.status, 'planned')),
+      )
+      .unionAll(
+        this.db.db
+          .select({ userId: pendingAnniversaryLetters.userId })
+          .from(pendingAnniversaryLetters),
+      );
     const rows = await this.db.db
       .selectDistinct({ userId: simulationStates.userId })
       .from(simulationStates)
+      .where(LEGACY_RULE_CANDIDATES ? undefined : inArray(simulationStates.userId, withWork))
       .union(
         this.db.db
           .select({ userId: proactivePlans.userId })
@@ -639,7 +654,6 @@ export class ProactiveSchedulerService {
   async runForUser(userId: string): Promise<void> {
     if ((await this.accounts.getAccountStatus(userId)) !== 'active') return;
     const profile = await this.identity.getProfile(userId);
-    const notification = await this.identity.getNotificationSettings(userId);
     if (!profile) return;
     const now = this.clock.now();
     const local = localParts(now, profile.timeZone);
@@ -663,7 +677,6 @@ export class ProactiveSchedulerService {
     );
     // v5 角色生态（17 号）：角色自己发起、扣用户积分的主动行为只在生态开着时发生；旧的「主动消息」全局开关
     // 与免打扰不再适用（17 号 §3）。生态关闭时当天计划全部放弃，平台承担的安全关怀跟进除外。
-    void notification;
     if (!(await this.ecology.isActive(userId))) {
       // A balance pause may lift within the original window. Explicit disable still cancels.
       const balancePause =

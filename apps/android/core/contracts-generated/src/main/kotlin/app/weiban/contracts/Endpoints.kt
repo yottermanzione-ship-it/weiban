@@ -7,6 +7,7 @@ import kotlinx.serialization.serializer
 data class ContractEndpoint<T>(val id: String, val method: String, val path: String, val auth: String, val responseSchema: String, val bodySchema: String?, val response: KSerializer<T>)
 
 object Endpoints {
+    val adminChannelEndpointsList = ContractEndpoint<AdminChannelEndpointsListResponse>("AdminChannelEndpoints.list", "GET", "/api/v1/admin/channels/connections", "admin", "AdminChannelEndpoints.list.Response", null, serializer<AdminChannelEndpointsListResponse>())
     val adminUsersEndpointsLabels = ContractEndpoint<AdminUsersEndpointsLabelsResponse>("AdminUsersEndpoints.labels", "GET", "/api/v1/admin/users/labels", "admin", "AdminUsersEndpoints.labels.Response", null, serializer<AdminUsersEndpointsLabelsResponse>())
     val adminUsersEndpointsLookupLabels = ContractEndpoint<AdminUsersEndpointsLookupLabelsResponse>("AdminUsersEndpoints.lookupLabels", "GET", "/api/v1/admin/users/lookup-labels", "admin", "AdminUsersEndpoints.lookupLabels.Response", null, serializer<AdminUsersEndpointsLookupLabelsResponse>())
     val adminUsersEndpointsSelectableUsers = ContractEndpoint<AdminUsersEndpointsSelectableUsersResponse>("AdminUsersEndpoints.selectableUsers", "GET", "/api/v1/admin/users/selection", "admin", "AdminUsersEndpoints.selectableUsers.Response", null, serializer<AdminUsersEndpointsSelectableUsersResponse>())

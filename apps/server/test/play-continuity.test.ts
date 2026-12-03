@@ -9,8 +9,9 @@ import {
   PlayContinuityStore,
   proactivePlans,
   ProactiveSchedulerService,
+  HealthCareService,
 } from '../src/modules/ai-runtime/testing.js';
-import { TestClock, newId } from '../src/platform/index.js';
+import { JOB_QUEUE, type JobQueue, TestClock, newId } from '../src/platform/index.js';
 import { describeDb, resetTestDatabase } from './support/db.js';
 import { captureLogger, testConfig, testKekRing } from './support/fixtures.js';
 
@@ -42,6 +43,73 @@ describeDb('PLAY-03/05 连续性：真实数据库与用户密钥', () => {
   });
   afterAll(async () => {
     await moduleRef?.close();
+  });
+
+  it('定时派发跳过空账户，保留平台安全关怀、待寄周年信、旧计划清理和无模拟行的到期重试', async () => {
+    const enabled = newId(),
+      emptyReason = newId(),
+      idle = newId(),
+      paused = newId(),
+      letter = newId(),
+      safety = newId(),
+      expired = newId(),
+      retry = newId(),
+      futureRetry = newId();
+    const now = clock.now();
+    await store.db.query(
+      `INSERT INTO ai_runtime.simulation_states(id,user_id,character_id,last_active_at,updated_at)
+       SELECT gen_random_uuid(),u,gen_random_uuid(),$2,$2 FROM unnest($1::uuid[]) u`,
+      [[enabled, enabled, emptyReason, idle, paused, letter, safety, expired], now],
+    );
+    await store.db.query(
+      `INSERT INTO ai_runtime.ecology_settings(user_id,enabled,paused_reason,updated_at)
+       VALUES ($1,true,NULL,$4),($2,true,'insufficient_balance',$4),($3,true,'',$4)`,
+      [enabled, paused, emptyReason, now],
+    );
+    await store.db.query(
+      `INSERT INTO ai_runtime.pending_anniversary_letters(plan_id,user_id,character_id,payload_ciphertext,created_at,updated_at)
+       VALUES ($1,$2,$3,$4,$5,$5)`,
+      [newId(), letter, characterId, Buffer.from('fixture'), now],
+    );
+    const tomorrow = new Date(now.getTime() + 86_400_000);
+    for (const [owner, reason, day, due, retryReason] of [
+      [safety, 'safety_follow_up', '2026-10-11', now, null],
+      [expired, 'anniversary', '2026-10-10', now, null],
+      [retry, 'ecology', '2026-10-11', now, 'provider_unavailable'],
+      [futureRetry, 'ecology', '2026-10-12', tomorrow, 'provider_unavailable'],
+    ] as const) {
+      await store.db.db.insert(proactivePlans).values({
+        id: newId(),
+        userId: owner,
+        characterId,
+        reason,
+        sourceRef: 'test',
+        topicKey: 'test',
+        brief: 'test',
+        localDate: day,
+        status: 'planned',
+        dueAt: due,
+        retryReason,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    const send = vi.spyOn(moduleRef.get<JobQueue>(JOB_QUEUE), 'send').mockResolvedValue(null);
+    try {
+      await moduleRef.get(ProactiveSchedulerService).tick();
+      await moduleRef.get(HealthCareService).sweep();
+      const owners = (queue: string) =>
+        send.mock.calls
+          .filter(([name]) => name === queue)
+          .map(([, data]) => (data as { userId: string }).userId)
+          .sort();
+      expect(owners('ai.proactive_user')).toEqual(
+        [enabled, emptyReason, letter, safety, expired, retry].sort(),
+      );
+      expect(owners('ai.health_care_check')).toEqual([enabled, emptyReason].sort());
+    } finally {
+      send.mockRestore();
+    }
   });
 
   it('相同话题并发只有一种自述；正文加密、不串用户、不泄漏成人范围', async () => {

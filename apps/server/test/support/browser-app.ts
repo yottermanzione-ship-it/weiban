@@ -117,6 +117,12 @@ const isolatedChatAccounts = new Set([
 ]);
 const isolatedChatUsers: string[] = [];
 const admin = await commands.createAdmin('browser_admin', 'correct horse battery');
+// Synthetic channel metadata for the read-only admin directory; no credentials or transport.
+await app.get<Database>(DATABASE).query(
+  `INSERT INTO channels.bindings (id,user_id,channel,status,character_name,bound_at,last_event_at,created_at,updated_at)
+   VALUES ($1,$2,'wechat','revoked','渠道目录测试角色',$3,$3,$3,$3)`,
+  [newId(), admin, clock.now()],
+);
 await app.get(ScenarioModeService).create(
   admin,
   AdminScenarioModeCreate.parse({

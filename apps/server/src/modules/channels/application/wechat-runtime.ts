@@ -179,8 +179,8 @@ export class WechatRuntime implements OnApplicationShutdown {
       if (cfg.integration !== 'live') return;
       // 每轮都复核白名单：运行中撤下白名单，下一轮就停（不等到进程重启）。
       if (!isChannelUserAllowed(this.config, 'wechat', binding.user_id)) {
-        await this.store.touchPollError(
-          bindingId,
+        await this.store.recordConnectionCheck(
+          binding,
           '内测白名单已关闭，暂停接收微信消息',
           this.clock.now(),
         );
@@ -188,8 +188,8 @@ export class WechatRuntime implements OnApplicationShutdown {
       }
       // 公开渠道不设会员门槛；受限模式仍按原会员规则检查。
       if (!(await hasChannelAccess(this.config, 'wechat', this.membership, binding.user_id))) {
-        await this.store.touchPollError(
-          bindingId,
+        await this.store.recordConnectionCheck(
+          binding,
           'PRO+ 已到期，暂停接收微信消息',
           this.clock.now(),
         );
@@ -200,11 +200,7 @@ export class WechatRuntime implements OnApplicationShutdown {
         botToken = (await this.channels.wechatSecret(binding)).botToken;
       } catch (error) {
         this.logger.warn({ err: error, bindingId }, '微信凭据解密失败');
-        await this.store.markRevokedQuiet(
-          bindingId,
-          '凭据无法解密，请重新扫码绑定',
-          this.clock.now(),
-        );
+        await this.store.markRevoked(binding, '凭据无法解密，请重新扫码绑定', this.clock.now());
         return;
       }
       if (!botToken) return;
@@ -229,19 +225,15 @@ export class WechatRuntime implements OnApplicationShutdown {
       } catch (error) {
         const body = error instanceof IlinkHttpError ? error.body : null;
         if (isRevoked(body)) {
-          await this.store.markRevokedQuiet(
-            bindingId,
-            '微信会话已失效，请重新扫码绑定',
-            this.clock.now(),
-          );
+          await this.store.markRevoked(binding, '微信会话已失效，请重新扫码绑定', this.clock.now());
           return;
         }
         const name = (error as { name?: string } | null)?.name;
         if (name === 'TimeoutError' || name === 'AbortError') continue; // 长轮询无消息 = 正常
         const problem = describeIlinkError(error);
         this.logger.warn({ problem, bindingId }, '微信拉取消息失败，稍后重试');
-        await this.store.touchPollError(
-          bindingId,
+        await this.store.recordConnectionCheck(
+          binding,
           `拉取微信消息失败（${problem}）`,
           this.clock.now(),
         );
@@ -250,11 +242,7 @@ export class WechatRuntime implements OnApplicationShutdown {
       }
 
       if (updates.revoked) {
-        await this.store.markRevokedQuiet(
-          bindingId,
-          '微信会话已失效，请重新扫码绑定',
-          this.clock.now(),
-        );
+        await this.store.markRevoked(binding, '微信会话已失效，请重新扫码绑定', this.clock.now());
         return;
       }
 

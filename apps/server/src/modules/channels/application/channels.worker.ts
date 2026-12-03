@@ -195,7 +195,7 @@ export class ChannelsWorker implements OnModuleInit, UserDataOwner {
       if (!(await this.store.isOutboundCurrent(row.id, binding.id, binding.generation))) return;
       if (result === 'sent') {
         await this.store.finishOutbound(row.id, { status: 'sent', now: this.clock.now() });
-        await this.store.touchEvent(binding.id, this.clock.now());
+        await this.store.touchEvent(binding, this.clock.now());
       } else if (result === 'no_window')
         await this.store.finishOutbound(row.id, {
           status: 'skipped',
@@ -221,7 +221,7 @@ export class ChannelsWorker implements OnModuleInit, UserDataOwner {
       );
       if (ok) {
         await this.store.finishOutbound(row.id, { status: 'sent', now: this.clock.now() });
-        await this.store.touchEvent(binding.id, this.clock.now());
+        await this.store.touchEvent(binding, this.clock.now());
       } else {
         await this.retryOrFail(row, '微博长连未就绪');
       }
@@ -267,14 +267,14 @@ export class ChannelsWorker implements OnModuleInit, UserDataOwner {
     } catch (error) {
       const body = error instanceof IlinkHttpError ? error.body : null;
       if (isRevoked(body)) {
-        await this.store.markRevokedQuiet(
-          binding.id,
+        const revoked = await this.store.markRevoked(
+          binding,
           '微信会话已失效，请重新扫码绑定',
           this.clock.now(),
         );
         await this.store.finishOutbound(row.id, {
-          status: 'failed',
-          lastError: '会话已失效',
+          status: revoked ? 'failed' : 'skipped',
+          lastError: revoked ? '会话已失效' : '绑定已变化',
           now: this.clock.now(),
         });
         return;
@@ -283,14 +283,14 @@ export class ChannelsWorker implements OnModuleInit, UserDataOwner {
       return;
     }
     if (result.revoked) {
-      await this.store.markRevokedQuiet(
-        binding.id,
+      const revoked = await this.store.markRevoked(
+        binding,
         '微信会话已失效，请重新扫码绑定',
         this.clock.now(),
       );
       await this.store.finishOutbound(row.id, {
-        status: 'failed',
-        lastError: '会话已失效',
+        status: revoked ? 'failed' : 'skipped',
+        lastError: revoked ? '会话已失效' : '绑定已变化',
         now: this.clock.now(),
       });
       return;
@@ -305,7 +305,7 @@ export class ChannelsWorker implements OnModuleInit, UserDataOwner {
       return;
     }
     await this.store.finishOutbound(row.id, { status: 'sent', now: this.clock.now() });
-    await this.store.touchEvent(binding.id, this.clock.now());
+    await this.store.touchEvent(binding, this.clock.now());
   }
 
   private async retryOrFail(row: OutboundRow, reason: string, delayMs?: number): Promise<void> {

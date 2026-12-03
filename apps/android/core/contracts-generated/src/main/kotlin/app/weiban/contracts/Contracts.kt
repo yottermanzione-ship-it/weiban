@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 7.24. Regenerate: pnpm android:generate
+// Contract 7.25. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "7.24"
+const val CONTRACT_VERSION: String = "7.25"
 
 @Serializable
 data class AccountAlias(
@@ -253,6 +253,50 @@ data class AdminCatalogEntryWriteInput(
     @SerialName("systemMessageMode") val `systemMessageMode`: SystemMessageMode? = null,
     @SerialName("billingBounds") val `billingBounds`: RouteBillingBoundsInput? = null,
 )
+
+@Serializable
+data class AdminChannelConnection(
+    @SerialName("id") val `id`: Id,
+    @SerialName("userId") val `userId`: Id,
+    @SerialName("user") val `user`: AdminUserLabel?,
+    @SerialName("channel") val `channel`: String,
+    @SerialName("source") val `source`: String,
+    @SerialName("status") val `status`: String,
+    @SerialName("integration") val `integration`: String,
+    @SerialName("characterId") val `characterId`: Id?,
+    @SerialName("characterName") val `characterName`: String?,
+    @SerialName("lastCheckAt") val `lastCheckAt`: Timestamp?,
+    @SerialName("lastActivityAt") val `lastActivityAt`: Timestamp?,
+    @SerialName("updatedAt") val `updatedAt`: Timestamp,
+)
+
+@Serializable
+data class AdminChannelEndpointsListResponse(
+    @SerialName("items") val `items`: List<AdminChannelConnection>,
+    @SerialName("total") val `total`: Long,
+    @SerialName("boundUsers") val `boundUsers`: Long,
+    @SerialName("boundConnections") val `boundConnections`: Long,
+)
+
+@Serializable
+data class AdminChannelQuery(
+    @SerialName("channel") val `channel`: ChannelId? = null,
+    @SerialName("status") val `status`: AdminChannelStatus? = null,
+    @SerialName("userId") val `userId`: Id? = null,
+    @SerialName("page") val `page`: Long,
+    @SerialName("pageSize") val `pageSize`: Long,
+)
+
+@Serializable
+data class AdminChannelQueryInput(
+    @SerialName("channel") val `channel`: ChannelId? = null,
+    @SerialName("status") val `status`: AdminChannelStatus? = null,
+    @SerialName("userId") val `userId`: Id? = null,
+    @SerialName("page") val `page`: Long? = null,
+    @SerialName("pageSize") val `pageSize`: Long? = null,
+)
+
+typealias AdminChannelStatus = String
 
 @Serializable
 data class AdminCharacter(

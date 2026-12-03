@@ -15,6 +15,8 @@ import { CharactersModule } from '../characters/index.js';
 import { ContactsModule } from '../contacts/index.js';
 import { IdentityModule } from '../identity/index.js';
 import { ChannelBridge } from './application/channel-bridge.js';
+import { AdminChannelConnections } from './application/admin-connections.js';
+import { AdminChannelsController } from './http/admin-channels.controller.js';
 import { ChannelStore } from './application/channel-store.js';
 import { ChannelsService } from './application/channels.service.js';
 import { ChannelsWorker } from './application/channels.worker.js';
@@ -27,8 +29,14 @@ import { LegacyRelayService } from './application/legacy-relay.service.js';
 
 @Module({
   imports: [IdentityModule, ChatModule, ContactsModule, CharactersModule],
-  controllers: [ChannelsController, PluginsController, LegacyRelayController],
+  controllers: [
+    ChannelsController,
+    PluginsController,
+    LegacyRelayController,
+    AdminChannelsController,
+  ],
   providers: [
+    AdminChannelConnections,
     LegacyRelayService,
     ChannelStore,
     QqSessionStore,

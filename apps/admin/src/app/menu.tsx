@@ -10,6 +10,7 @@ import {
   GearSixIcon,
   HeadsetIcon,
   LayoutIcon,
+  LinkIcon,
   MicrophoneIcon,
   RobotIcon,
   ScanIcon,
@@ -39,6 +40,12 @@ export const NAV_GROUPS: { name: string; links: PageLink[] }[] = [
     name: '用户资产',
     links: [
       { name: '用户列表', path: '/accounts', icon: UsersIcon },
+      {
+        name: '渠道连接',
+        path: '/channel-connections',
+        icon: LinkIcon,
+        aliases: '微信 微博 QQ 渠道绑定 连接状态',
+      },
       {
         name: '会员订阅记录',
         path: '/membership-records',

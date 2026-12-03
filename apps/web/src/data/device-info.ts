@@ -12,6 +12,13 @@ export function shellBuild(userAgent = navigator.userAgent): number | undefined 
   return Number.isSafeInteger(code) && code > 0 && code <= 2_100_000_000 ? code : undefined;
 }
 
+export function isAppleMobile(userAgent = navigator.userAgent): boolean {
+  return (
+    /iPhone|iPad|iPod/.test(userAgent) ||
+    (/Macintosh/.test(userAgent) && navigator.maxTouchPoints > 1)
+  );
+}
+
 export function describeDevice(
   userAgent = navigator.userAgent,
   standalone = typeof window !== 'undefined' &&
@@ -19,9 +26,7 @@ export function describeDevice(
       ('standalone' in navigator && navigator.standalone === true)),
 ): DeviceInfo {
   const shell = shellVersion(userAgent);
-  const ios =
-    /iPhone|iPad|iPod/.test(userAgent) ||
-    (/Macintosh/.test(userAgent) && navigator.maxTouchPoints > 1);
+  const ios = isAppleMobile(userAgent);
   const system = /Android/.test(userAgent)
     ? '安卓'
     : ios
