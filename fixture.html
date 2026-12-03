@@ -12,6 +12,7 @@ setTimeout(()=>{for(let e of document.querySelectorAll('meta[name="theme-color"]
 let applied='gray';
 if(navigator.standalone || matchMedia('(display-mode: standalone)').matches) setInterval(async()=>{
   const {key}=await (await fetch('/command')).json();
+  if(key==='before-load'){location.replace('/before/');return;}
   if(applied===key)return;
   applied=key;
   change(key);

@@ -44,7 +44,11 @@ jobs:
           echo $! > evidence/server.pid
           sleep 1
           curl -fsS http://127.0.0.1:8123/probe >/dev/null
-          xcrun simctl openurl "$UDID" http://localhost:8123/probe
+          # SpringBoard may answer bootstatus before its Safari scene is ready.
+          for attempt in 1 2 3; do
+            xcrun simctl openurl "$UDID" http://localhost:8123/probe && break
+            sleep 4
+          done
       - name: Install with Safari and open the saved Home Screen icon
         run: |
           set -o pipefail
@@ -53,7 +57,7 @@ jobs:
           python3 observe.py "$UDID" > evidence/observer.log 2>&1 &
           OBSERVER_PID=$!
           xcodebuild test -project Probe.xcodeproj -scheme Fixture -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 -derivedDataPath "$RUNNER_TEMP/Derived" -resultBundlePath "$RUNNER_TEMP/Probe.xcresult" | tee evidence/xctest.log
-          test -f evidence/08-system-root.png
+          test -f evidence/native-complete
       - name: Collect simulator screenshots
         if: always()
         run: |

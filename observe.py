@@ -9,6 +9,8 @@ def get(s):
     with urlopen('http://localhost:8123/'+s,timeout=3) as r:
         return json.load(r)
 keys = ['gray','app','clip','white','clipBack','sentinel','solid','clipWhite','root']
+for variant in ['before','after']:
+    keys.extend(variant+'-'+action for action in ['load','open','collapse','top','back','selectPhoto','photoOpen','photoCollapse','photoTop','photoBack'])
 evidence=Path('evidence')
 for i,k in enumerate(keys):
     deadline=time.monotonic()+(1100 if i==0 else 15)
@@ -25,4 +27,5 @@ for i,k in enumerate(keys):
     dest=evidence/f'{i:02d}-system-{k}.png'
     subprocess.run(['xcrun','simctl','io',sys.argv[1],'screenshot',str(dest)],check=True)
     (dest.with_suffix('.json')).write_text(json.dumps(state,indent=2))
+Path('evidence/native-complete').write_text('captured')
 print('Native Home Screen capture complete',flush=True)

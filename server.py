@@ -1,6 +1,7 @@
 from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
 from pathlib import Path
 import json
+import gzip
 import subprocess
 import os
 from urllib.parse import urlsplit,parse_qs
@@ -9,7 +10,16 @@ command={'key':'gray'}
 class Handler(BaseHTTPRequestHandler):
  def do_GET(self):
   url=urlsplit(self.path)
-  if url.path=='/manifest.webmanifest':
+  if url.path in ('/before/','/after/'):
+   variant=url.path.strip('/')
+   html=gzip.decompress(Path('product/'+variant+'.html.gz').read_bytes()).decode()
+   html=html.replace("connect-src 'none'","connect-src 'self'").replace('./manifest.webmanifest','/manifest.webmanifest').replace('</body>','<script src="/control.js"></script></body>')
+   typ='text/html';body=html.encode()
+  elif url.path=='/control.js':
+   typ='application/javascript';body=Path('product/control.js').read_bytes()
+  elif url.path in ('/assets/old-ui/icons/wechat/camera.svg','/assets/old-ui/icons/wechat/back_crop.svg'):
+   typ='image/svg+xml';body=(Path('product')/url.path.rsplit('/',1)[1]).read_bytes()
+  elif url.path=='/manifest.webmanifest':
    typ='application/manifest+json'; body=json.dumps({'id':'/probe','name':'TopProbe','short_name':'TopProbe','start_url':'/probe','scope':'/','display':'standalone','theme_color':'#07c160','background_color':'#07c160'}).encode()
   elif url.path=='/trace':
    sample={k:v[-1] for k,v in parse_qs(url.query).items()}

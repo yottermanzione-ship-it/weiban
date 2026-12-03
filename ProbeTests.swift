@@ -18,12 +18,11 @@ final class ProbeTests: XCTestCase {
     }
     func tap(_ app: XCUIApplication, _ names: [String]) -> Bool {
         guard app.state == .runningForeground else { return false }
-        for name in names {
-            let match = NSPredicate(format:"label ==[c] %@ OR identifier ==[c] %@",name,name)
-            for type in [XCUIElement.ElementType.button,.menuItem,.cell,.staticText,.other] {
-                let e=app.descendants(matching:type).matching(match).firstMatch
-                if e.exists && e.isHittable { e.tap(); return true }
-            }
+        let match=NSCompoundPredicate(orPredicateWithSubpredicates:names.map {NSPredicate(format:"label ==[c] %@ OR identifier ==[c] %@",$0,$0)})
+        let options=app.descendants(matching:.any).matching(match).allElementsBoundByIndex
+        for e in options where e.isHittable {
+            e.tap()
+            return true
         }
         return false
     }
@@ -49,6 +48,16 @@ final class ProbeTests: XCTestCase {
         _ = try? Data(contentsOf:url)
         sleep(2)
         record("02-browser")
+        if !contains(safari,"SAFARI gray").exists {
+            let address=safari.textFields.matching(NSPredicate(format:"label CONTAINS[c] 'address' OR identifier CONTAINS[c] 'URL'")).firstMatch
+            if address.exists && address.isHittable {
+                address.tap()
+                address.typeText("http://localhost:8123/probe\n")
+                sleep(2)
+                record("02b-after-address")
+            }
+        }
+        _=tap(safari,["Dismiss Tip","Close Tip"])
         if !tap(safari,["Share","Share…","Share..."]) {
             XCTAssertTrue(tap(safari,["More","More Menu","More Options","Page Menu","PageMenuButton","TabBarMoreButton","ToolbarMoreButton"]), "Couldn't open browser's sharing menu")
             sleep(1)
@@ -89,7 +98,7 @@ final class ProbeTests: XCTestCase {
         sleep(2)
         record("07-installed")
         // The host steps through a fixed sequence only after navigator.standalone is true.
-        sleep(30)
+        sleep(90)
         record("08-final")
     }
 }
