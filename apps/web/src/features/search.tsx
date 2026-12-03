@@ -9,7 +9,6 @@ import {
   type Favorite,
   type MomentsPost,
   type Conversation,
-  type GlobalSearchResult,
   type Message,
   type MessageSearchHit,
 } from '@weiban/contracts';
@@ -94,6 +93,70 @@ function favoriteText(favorite: Favorite): string {
   );
 }
 
+type SectionResult<T> = { key: string; data?: T; failed: boolean };
+
+function useSearchSection<T>(
+  keyword: string,
+  search: (q: string, signal: AbortSignal) => Promise<T>,
+) {
+  const owner = api.ownerKey();
+  const [revision, setRevision] = useState(0);
+  const [result, setResult] = useState<SectionResult<T>>();
+  const key = JSON.stringify([owner, keyword, revision]);
+
+  useEffect(() => {
+    setResult(undefined);
+    if (!keyword) return;
+    const controller = new AbortController();
+    const current = () => !controller.signal.aborted && api.ownerKey() === owner;
+    void search(keyword, controller.signal).then(
+      (data) => {
+        if (current()) setResult({ key, data, failed: false });
+      },
+      () => {
+        if (current()) setResult({ key, failed: true });
+      },
+    );
+    return () => controller.abort();
+  }, [key, owner, keyword, search]);
+
+  const match = keyword && result?.key === key ? result : undefined;
+  return {
+    data: match?.data,
+    failed: match?.failed ?? false,
+    loading: !!keyword && !match,
+    retry: () => setRevision((n) => n + 1),
+  };
+}
+
+const searchChats = (q: string, signal: AbortSignal) =>
+  api.call(ChatSearchEndpoints.searchAll, { query: { q }, networkOnly: true, signal });
+
+async function searchMoments(q: string, signal: AbortSignal) {
+  const found: MomentsPost[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 2; page++) {
+    const feed = await api.call(MomentsEndpoints.listFeed, {
+      query: { cursor, limit: 30 },
+      networkOnly: true,
+      signal,
+    });
+    found.push(...feed.items.filter((post) => post.text.includes(q)));
+    if (!feed.nextCursor) break;
+    cursor = feed.nextCursor;
+  }
+  return found;
+}
+
+const searchFavorites = async (q: string, signal: AbortSignal) =>
+  (
+    await api.call(LibraryEndpoints.listFavorites, {
+      query: { q, limit: 20 },
+      networkOnly: true,
+      signal,
+    })
+  ).items;
+
 export function GlobalSearchPage() {
   const back = useBack('/chat');
   const { state } = useChat();
@@ -103,12 +166,31 @@ export function GlobalSearchPage() {
   const [scope, setScope] = useState<Scope>(isScope(fromUrl) ? fromUrl : 'all');
   const [input, setInput] = useState(initial);
   const [keyword, setKeyword] = useState(initial.trim());
-  const [result, setResult] = useState<GlobalSearchResult | null>(null);
-  const [moments, setMoments] = useState<MomentsPost[] | null>(null);
-  const [favorites, setFavorites] = useState<Favorite[] | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const [retry, setRetry] = useState(0);
+  const term = input.trim().slice(0, 50);
+  const query = term === keyword ? keyword : '';
+  const chatSection = useSearchSection(
+    scope !== 'moments' && scope !== 'favorites' ? query : '',
+    searchChats,
+  );
+  const momentsSection = useSearchSection(
+    scope === 'moments' || scope === 'all' ? query : '',
+    searchMoments,
+  );
+  const favoritesSection = useSearchSection(
+    scope === 'favorites' || scope === 'all' ? query : '',
+    searchFavorites,
+  );
+  const result = chatSection.data;
+  const moments = momentsSection.data;
+  const favorites = favoritesSection.data;
+  const scopeLabel = scopes.find((s) => s.key === scope)?.label;
+  const sections = [
+    { label: scopeLabel ?? '角色、群聊和聊天记录', ...chatSection },
+    { label: '朋友圈', ...momentsSection },
+    { label: '收藏', ...favoritesSection },
+  ];
+  const failures = sections.filter((section) => section.failed);
+  const loading = sections.some((section) => section.loading);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const inputRef = useRef<HTMLInputElement>(null);
   const names = useCharacterNames([
@@ -123,72 +205,10 @@ export function GlobalSearchPage() {
     const next: Record<string, string> = {};
     if (keyword) next.q = keyword;
     if (scope !== 'all') next.scope = scope;
-    setParams(next, { replace: true });
-    if (!keyword) {
-      setResult(null);
-      setMoments(null);
-      setFavorites(null);
-      return;
-    }
-    let active = true;
-    const controller = new AbortController();
-    const want = (s: Scope) => scope === 'all' || scope === s;
-    setLoading(true);
-    setFailed(false);
-    const jobs: Array<Promise<unknown>> = [];
-    if (want('characters') || want('groups') || want('messages'))
-      jobs.push(
-        api
-          .call(ChatSearchEndpoints.searchAll, {
-            query: { q: keyword },
-            networkOnly: true,
-            signal: controller.signal,
-          })
-          .then((r) => active && setResult(r)),
-      );
-    else setResult(null);
-    // 朋友圈没有服务器搜索：取最近 60 条动态在本机按文字筛选
-    if (want('moments'))
-      jobs.push(
-        (async () => {
-          const found: MomentsPost[] = [];
-          let cursor: string | undefined;
-          for (let page = 0; page < 2; page++) {
-            const r = await api.call(MomentsEndpoints.listFeed, {
-              query: { cursor, limit: 30 },
-              networkOnly: true,
-              signal: controller.signal,
-            });
-            found.push(...r.items.filter((p) => p.text.includes(keyword)));
-            if (!r.nextCursor) break;
-            cursor = r.nextCursor;
-          }
-          if (active) setMoments(found);
-        })(),
-      );
-    else setMoments(null);
-    if (want('favorites'))
-      jobs.push(
-        api
-          .call(LibraryEndpoints.listFavorites, {
-            query: { q: keyword, limit: 20 },
-            networkOnly: true,
-            signal: controller.signal,
-          })
-          .then((r) => active && setFavorites(r.items)),
-      );
-    else setFavorites(null);
+    if (new URLSearchParams(next).toString() !== params.toString())
+      setParams(next, { replace: true });
     setExpanded({});
-    void Promise.allSettled(jobs).then((settled) => {
-      if (!active) return;
-      setLoading(false);
-      if (settled.length > 0 && settled.every((s) => s.status === 'rejected')) setFailed(true);
-    });
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [keyword, retry, scope, setParams]);
+  }, [keyword, scope, params, setParams]);
   const conversation = (id: string) => state.conversations.find((c) => c.conversationId === id);
   const nameOf = (id: string) =>
     state.contacts.find((c) => c.characterId === id)?.remark || names[id] || '角色';
@@ -203,7 +223,10 @@ export function GlobalSearchPage() {
     favorites: favorites?.length ?? 0,
   };
   const empty =
-    !!keyword && !loading && !failed && Object.values(counts).every((count) => count === 0);
+    !!query &&
+    !loading &&
+    failures.length === 0 &&
+    Object.values(counts).every((count) => count === 0);
   const more = (key: string, total: number, label: string) =>
     scope === 'all' &&
     total > 3 &&
@@ -218,7 +241,6 @@ export function GlobalSearchPage() {
         <Chevron />
       </button>
     );
-  const scopeLabel = scopes.find((s) => s.key === scope)?.label;
   return (
     <main className="search-page wx-search">
       <form
@@ -293,12 +315,19 @@ export function GlobalSearchPage() {
       )}
       {!keyword && scope !== 'all' && <p className="wx-search-tip">搜索{scopeLabel}，输入关键词</p>}
       {loading && <span className="spinner" role="status" aria-label="正在搜索" />}
-      {failed && (
-        <button type="button" className="plain full" onClick={() => setRetry((v) => v + 1)}>
-          搜索失败，点击重试
-        </button>
+      {failures.length > 0 && (
+        <div className="wx-search-unavailable">
+          <span role="status">{failures.map((section) => section.label).join('、')}暂未加载</span>
+          <button type="button" onClick={() => failures.forEach((section) => section.retry())}>
+            重试
+          </button>
+        </div>
       )}
-      {empty && <p className="empty">没有找到「{keyword}」相关结果</p>}
+      {empty && (
+        <p className="empty" role="status">
+          {scope === 'moments' ? '最近 60 条朋友圈中' : ''}没有找到「{keyword}」相关结果
+        </p>
+      )}
       {result && counts.characters > 0 && (
         <section className="wx-search-group">
           <h2>角色</h2>

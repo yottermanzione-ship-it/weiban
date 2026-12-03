@@ -1522,10 +1522,13 @@ main > button.danger-row {
 .me-page {
   padding-top: 0;
 }
+.me-head-frame {
+  margin-bottom: var(--wb-size-group-gap);
+}
 .me-head {
   display: flex;
   align-items: center;
-  margin: 0 calc(-1 * var(--wb-space-5)) var(--wb-size-group-gap);
+  margin: 0 calc(-1 * var(--wb-space-5));
   padding: calc(env(safe-area-inset-top) + 30px) var(--wb-space-5) 26px var(--wb-space-6);
   background: var(--wb-color-bg-surface);
   color: var(--wb-color-text-primary);
@@ -1563,7 +1566,10 @@ main > button.danger-row {
 }
 /* F1-4：头卡整体可点（覆盖层链接），状态胶囊叠在上面独立可点（参照微信「我」页）。 */
 .me-head {
-  position: relative;
+  /* WebKit samples the top edge of a sticky element on tab changes. Its parent
+     ends with this card so the profile still scrolls away with the menu. */
+  position: sticky;
+  top: 0;
 }
 .me-head-cover {
   position: absolute;

@@ -1,8 +1,11 @@
 package app.weiban.shell
 
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.view.ViewGroup
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -14,6 +17,40 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [31])
 class ShellInsetsTest {
+    @Test
+    fun onlyMomentsOwnsTheTopInsetAndProfileRestoresTheWhiteStatusBar() {
+        val controller = Robolectric.buildActivity(ShellActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val root = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+            val barController = WindowCompat.getInsetsController(activity.window, root)
+            val insets =
+                WindowInsetsCompat
+                    .Builder()
+                    .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(3, 32, 4, 17))
+                    .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, 280))
+                    .build()
+            ViewCompat.dispatchApplyWindowInsets(root, insets)
+            activity.applySystemTheme(false, "moments", false)
+            assertEquals(0, root.paddingTop)
+            assertEquals(3, root.paddingLeft)
+            assertEquals(4, root.paddingRight)
+            assertEquals(280, root.paddingBottom)
+            assertEquals(false, barController.isAppearanceLightStatusBars)
+            activity.applySystemTheme(false, "moments", true)
+            assertEquals(0, root.paddingTop)
+            assertEquals(true, barController.isAppearanceLightStatusBars)
+            activity.applySystemTheme(true, "moments")
+            assertEquals(false, barController.isAppearanceLightStatusBars)
+            activity.applySystemTheme(false, "white")
+            assertEquals(32, root.paddingTop)
+            assertEquals(Color.WHITE, (root.background as ColorDrawable).color)
+            assertEquals(true, barController.isAppearanceLightStatusBars)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
     @Test
     fun nativePaddingIsAppliedOnceAndWebContentReceivesZeroesAfterKeyboardChanges() {
         val controller = Robolectric.buildActivity(ShellActivity::class.java).setup()

@@ -21,8 +21,7 @@ import {
 import { ApiFailure } from '@weiban/client-core';
 import { useChat } from '../app/chat.js';
 import { api } from '../data/client.js';
-import { isAppleMobile } from '../data/device-info.js';
-import { usePageBackdrop } from '../data/display-prefs.js';
+import { MomentsTimeline, useCoverStrip } from './moments-timeline.js';
 import { prepareImage } from '../data/picked-image.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import { useUpdates } from '../data/updates.js';
@@ -677,36 +676,6 @@ function coverFor(name: string) {
   return coverGradients[hash % coverGradients.length]!;
 }
 
-/** Match the cover's 5% top shade and the default cover's optional dark-mode filter. */
-function coverEdgeColor(r: number, g: number, b: number, dim = false) {
-  const luma = 0.213 * r + 0.715 * g + 0.072 * b;
-  const channels = [r, g, b].map((n) =>
-    Math.round(0.95 * (dim ? 0.55 * (0.7 * n + 0.3 * luma) : n)),
-  );
-  return `rgb(${channels.join(', ')})`;
-}
-
-/** A system-owned status bar accepts one color; sample the visible top row of the existing photo. */
-function photoEdge(image: HTMLImageElement): string | undefined {
-  const { width, height } = image.getBoundingClientRect();
-  if (!width || !height || !image.naturalWidth || !image.naturalHeight) return;
-  const scale = Math.max(width / image.naturalWidth, height / image.naturalHeight);
-  const sourceWidth = width / scale;
-  const x = (image.naturalWidth - sourceWidth) / 2;
-  const y = (image.naturalHeight - height / scale) / 2;
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 1;
-  try {
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.drawImage(image, x, y, sourceWidth, 1, 0, 0, 1, 1);
-    const pixel = ctx.getImageData(0, 0, 1, 1).data;
-    if (pixel[3] === 255) return coverEdgeColor(pixel[0]!, pixel[1]!, pixel[2]!);
-  } catch {
-    // Some media origins disallow canvas reads. Keep the preset cover tint.
-  }
-}
-
 /** 朋友圈封面（4.11）：高 370，预设渐变 + 底部压暗；头像 70 探出封面 23.4。 */
 function MomentsCover({
   name,
@@ -724,15 +693,7 @@ function MomentsCover({
   const [open, setOpen] = useState(false);
   const { assertOwner } = useChat();
   const coverId = editable ? profile.data?.momentsCoverMediaId : null;
-  const [photoTint, setPhotoTint] = useState<{ id: string; color: string } | null>(null);
-  const preset = Number.parseInt(top.slice(1), 16);
-  const presetEdge = coverEdgeColor(
-    preset >> 16,
-    (preset >> 8) & 255,
-    preset & 255,
-    !coverId && document.documentElement.dataset.scheme === 'dark',
-  );
-  usePageBackdrop('moments', photoTint && photoTint.id === coverId ? photoTint.color : presetEdge);
+  const strip = useCoverStrip(top, bottom, coverId ?? null);
   async function save(mediaId: string | null) {
     assertOwner();
     await api.call(IdentityEndpoints.updateProfile, { body: { momentsCoverMediaId: mediaId } });
@@ -743,18 +704,12 @@ function MomentsCover({
     <>
       <div className="moments-cover-wrap">
         <div
+          {...strip}
           className={`moments-cover ${coverId ? '' : 'is-default'}`}
           style={{ backgroundImage: `linear-gradient(${top}, ${bottom})` }}
         >
           {coverId && (
-            <div
-              className="moments-cover-image"
-              onLoadCapture={(event) => {
-                if (!isAppleMobile() || !(event.target instanceof HTMLImageElement)) return;
-                const color = photoEdge(event.target);
-                if (color) setPhotoTint({ id: coverId, color });
-              }}
-            >
+            <div className="moments-cover-image">
               <MediaImg key={coverId} mediaId={coverId} thumbnail={false} alt="朋友圈封面" />
             </div>
           )}
@@ -820,22 +775,21 @@ export function MomentsFeedPage() {
   ];
   const nickname = actors.profile?.nickname || '我';
   return (
-    <main className="moments-page moments-feed">
-      <NavBar
-        transparent
-        fallback="/discover"
-        right={
-          <button
-            type="button"
-            className="nav-bar-icon"
-            aria-label="发朋友圈"
-            {...cameraPress}
-            onClick={() => setCameraMenu(true)}
-          >
-            <OldIcon name="wechat/camera" size={24} />
-          </button>
-        }
-      />
+    <MomentsTimeline
+      title="朋友圈"
+      fallback="/discover"
+      right={
+        <button
+          type="button"
+          className="nav-bar-icon"
+          aria-label="发朋友圈"
+          {...cameraPress}
+          onClick={() => setCameraMenu(true)}
+        >
+          <OldIcon name="wechat/camera" size={24} />
+        </button>
+      }
+    >
       <VirtualList
         items={rows}
         itemKey={(item) => item.postId}
@@ -897,7 +851,7 @@ export function MomentsFeedPage() {
           ]}
         />
       )}
-    </main>
+    </MomentsTimeline>
   );
 }
 
@@ -932,8 +886,7 @@ export function CharacterMomentsPage() {
       : [{ postId: '__more__' as const }]),
   ];
   return (
-    <main className="moments-page moments-feed">
-      <NavBar transparent title={`${name}的朋友圈`} fallback={`/characters/${characterId}`} />
+    <MomentsTimeline title={name} fallback={`/characters/${characterId}`}>
       <VirtualList
         items={rows}
         itemKey={(item) => item.postId}
@@ -977,7 +930,7 @@ export function CharacterMomentsPage() {
           )
         }
       />
-    </main>
+    </MomentsTimeline>
   );
 }
 
@@ -1005,13 +958,11 @@ export function MyMomentsPage() {
   ];
   const name = profile.data?.nickname || '我';
   return (
-    <main className="moments-page moments-feed">
-      <NavBar
-        transparent
-        title="我的朋友圈"
-        fallback="/me"
-        right={<NavIcon name="wechat/camera" label="发朋友圈" to="/moments/new" size={24} />}
-      />
+    <MomentsTimeline
+      title="朋友圈"
+      fallback="/me"
+      right={<NavIcon name="wechat/camera" label="发朋友圈" to="/moments/new" size={24} />}
+    >
       <VirtualList
         items={rows}
         itemKey={(item) => item.postId}
@@ -1055,7 +1006,7 @@ export function MyMomentsPage() {
           )
         }
       />
-    </main>
+    </MomentsTimeline>
   );
 }
 

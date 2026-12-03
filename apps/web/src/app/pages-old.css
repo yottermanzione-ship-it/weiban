@@ -914,17 +914,42 @@ label.profile-field.multiline {
   height: auto;
   min-height: 0;
 }
-.moments-feed .nav-bar.transparent,
+.moments-feed > .nav-bar,
 .moments-album .nav-bar.transparent {
   position: absolute;
+  inset: 0 0 auto;
+  margin: 0;
   z-index: 5;
 }
-html[data-apple-mobile] .moments-feed .nav-bar.transparent {
-  /* Pin the controls at the same coordinates while the feed and cover scroll underneath. */
-  position: sticky;
-  top: 0;
-  flex: none;
-  margin-bottom: calc(-1 * var(--wb-size-nav-bar));
+.moments-feed > .nav-bar {
+  height: calc(var(--wb-size-nav-bar) + var(--wb-shell-status-inset, 0px));
+  padding-top: var(--wb-shell-status-inset, 0px);
+}
+.moments-feed[data-header='solid'] > .nav-bar {
+  background: var(--wb-color-bg-surface);
+  box-shadow: 0 0.5px var(--wb-color-border-hairline);
+}
+.moments-feed[data-controls='body'] > .nav-bar :is(.nav-bar-back, .nav-bar-icon) {
+  color: var(--wb-color-text-primary);
+}
+.moments-feed[data-controls='dark'] > .nav-bar :is(.nav-bar-back, .nav-bar-icon) {
+  color: var(--wb-wx-ink);
+}
+/* The two ends of a photo can have opposite brightness. Outline the glyphs alone;
+   zero blur keeps the arrow and camera sharp even when their fill matches the photo. */
+.moments-feed[data-controls='light'] {
+  --moments-icon-outline: rgba(0, 0, 0, 0.7);
+}
+.moments-feed[data-controls='dark'] {
+  --moments-icon-outline: rgba(255, 255, 255, 0.8);
+}
+.moments-feed:is([data-controls='light'], [data-controls='dark'])
+  > .nav-bar.transparent
+  :is(.nav-bar-back, .nav-bar-icon) {
+  filter: drop-shadow(1px 0 0 var(--moments-icon-outline))
+    drop-shadow(-1px 0 0 var(--moments-icon-outline))
+    drop-shadow(0 1px 0 var(--moments-icon-outline))
+    drop-shadow(0 -1px 0 var(--moments-icon-outline));
 }
 .moments-album {
   position: relative;
@@ -940,7 +965,7 @@ html[data-apple-mobile] .moments-feed .nav-bar.transparent {
 }
 .moments-cover {
   position: relative;
-  height: 370px;
+  height: calc(370px + var(--wb-shell-status-inset, 0px));
   background-size: cover;
   background-position: center;
 }
@@ -2325,6 +2350,24 @@ button.primary.wx-auth-submit {
   color: var(--wb-color-text-secondary);
   font-size: var(--wb-font-size-subhead);
   text-align: center;
+}
+.wx-search-unavailable {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wb-space-3);
+  padding: 0 var(--wb-space-4);
+  margin-top: var(--wb-space-3);
+  background: var(--wb-color-bg-surface);
+  color: var(--wb-color-text-secondary);
+  font-size: var(--wb-font-size-footnote);
+}
+.wx-search-unavailable button {
+  min-width: 44px;
+  min-height: 44px;
+  color: var(--wb-color-text-primary);
+  font: inherit;
+  text-decoration: underline;
 }
 .wx-search-group {
   margin: var(--wb-space-3) calc(-1 * var(--wb-space-5)) 0;

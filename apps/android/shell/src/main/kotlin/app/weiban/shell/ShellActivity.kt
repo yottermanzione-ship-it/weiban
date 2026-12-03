@@ -50,8 +50,12 @@ class ShellActivity : ComponentActivity() {
     private val appUpdates = ShellAppUpdates(this) { currentUrl() }
     private val notices = ShellNoticeBridge(this) { currentUrl() }
     private lateinit var root: FrameLayout
-    private val device by lazy { ShellDeviceBridge(this, { currentUrl() }, { dark, surface -> applySystemTheme(dark, surface) }) }
+    private val device by lazy { ShellDeviceBridge(this, { currentUrl() }, ::applySystemTheme) }
     private var lastPage = ShellPolicy.START_URL
+    private var systemInsets = Insets.NONE
+    private var keyboardBottom = 0
+    private var webOwnsTopInset = false
+    private var publishedTopInset: Float? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -60,11 +64,11 @@ class ShellActivity : ComponentActivity() {
         root = createLayout()
         setContentView(root)
         applySystemTheme(false)
-        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime())
-            view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, keyboard.bottom))
-            // Native padding already protects the WebView; forward zeroes so CSS/IME do not add it again.
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            systemInsets = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            keyboardBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            applyLayoutInsets()
+            // Only the Moments top inset is handed to CSS. The WebView must not apply any inset twice.
             WindowInsetsCompat
                 .Builder(insets)
                 .setInsets(
@@ -274,9 +278,34 @@ class ShellActivity : ComponentActivity() {
 
     private fun currentUrl(): String? = if (::webView.isInitialized) webView.url else null
 
+    private fun applyLayoutInsets() {
+        root.setPadding(
+            systemInsets.left,
+            if (webOwnsTopInset) 0 else systemInsets.top,
+            systemInsets.right,
+            maxOf(systemInsets.bottom, keyboardBottom),
+        )
+        val cssTop = if (webOwnsTopInset) systemInsets.top / resources.displayMetrics.density else null
+        if (publishedTopInset == cssTop) return
+        publishedTopInset = cssTop
+        if (ShellPolicy.trusted(currentUrl())) {
+            val style = "document.documentElement.style"
+            webView.evaluateJavascript(
+                if (cssTop == null) {
+                    "$style.removeProperty('--wb-shell-status-inset')"
+                } else {
+                    "$style.setProperty('--wb-shell-status-inset','${cssTop}px')"
+                },
+                null,
+            )
+        }
+    }
+
     @Suppress("DEPRECATION") // Before enforced edge-to-edge, clear the default system scrim too.
-    private fun applySystemTheme(dark: Boolean, surface: String = "page") {
+    internal fun applySystemTheme(dark: Boolean, surface: String = "page", darkCoverIcons: Boolean? = null) {
         if (!::root.isInitialized) return
+        webOwnsTopInset = surface == "moments"
+        applyLayoutInsets()
         root.setBackgroundColor(
             when (surface) {
                 "call" -> 0xff252a30.toInt()
@@ -291,7 +320,7 @@ class ShellActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         WindowCompat.getInsetsController(window, root).apply {
-            isAppearanceLightStatusBars = !dark
+            isAppearanceLightStatusBars = darkCoverIcons ?: !dark
             isAppearanceLightNavigationBars = !dark
         }
     }
