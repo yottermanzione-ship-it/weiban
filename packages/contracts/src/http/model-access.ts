@@ -165,10 +165,10 @@ export type ModelScenario = z.infer<typeof ModelScenario>;
 
 /**
  * 3.22：平台内部模型（用户不可选，后台指定）。safety 安全检查与关怀跟进；
- * platform_content 平台承担的内容生成（官方角色公共朋友圈、搜索候选）；planner 行为规划；
+ * platform_content 平台承担的内容生成（官方角色公共朋友圈、搜索候选）；planner 是已停用的历史配置；
  * adult_check 成人内容检查——**3.25 起不再使用**（私密模式不再调用检查模型，服务器忽略写入、不再返回，取值保留只为兼容）；
  * web_search 联网搜索。
- * 「角色生态决策」模型仍存在生态配置里（后台模型页同一栏可改），不在这里。
+ * 角色生态使用角色当前的聊天模型。
  */
 export const PlatformInternalUse = z.enum([
   'safety',
@@ -558,7 +558,7 @@ export const UpstreamStatus = z.enum([
 export type UpstreamStatus = z.infer<typeof UpstreamStatus>;
 
 /** v1 只有 OpenAI 兼容接入；个别非兼容的语音 / 图片接口由 AI 负责人在适配器中处理并以新取值加入。 */
-/** 3.0：dashscope = 阿里云百炼原生接口（语音、图片）；bocha_search = 博查搜索；jev = TypeSafe AI Jev（CR-18，待配置后验证）。 */
+/** 3.0：dashscope = 阿里云百炼原生接口（语音、图片）；bocha_search = 博查搜索；jev 仅用于读取历史账号。 */
 /**
  * 3.24：anthropic = Claude 原生 Messages 接口（`POST {baseUrl}/v1/messages`，x-api-key 鉴权）：system 单独传、
  * 稳定开头打缓存断点（cache_control）、读回缓存读取 / 写入（5 分钟 / 1 小时）用量。中转站给的 Claude 地址填在 baseUrl
@@ -629,9 +629,11 @@ export const Upstream = z.object({
 });
 export type Upstream = z.infer<typeof Upstream>;
 
+const ConfigurableUpstreamKind = UpstreamKind.exclude(['jev']);
+
 export const CreateUpstreamRequest = z.object({
   name: z.string().min(1).max(40),
-  kind: UpstreamKind,
+  kind: ConfigurableUpstreamKind,
   baseUrl: z.url(),
   /** 密钥原文，只在此请求和 rotateKey 请求中出现。服务器去除首尾空白后先做连通测试。 */
   apiKey: z.string().min(8).max(512),
@@ -654,7 +656,7 @@ export const CreateUpstreamRequest = z.object({
 export const UpdateUpstreamRequest = z.object({
   name: z.string().min(1).max(40).optional(),
   /** 3.24：改协议（例 OpenAI 兼容 → Anthropic）；与改地址一样清空冷却、按「需要重新测试」处理。 */
-  kind: UpstreamKind.optional(),
+  kind: ConfigurableUpstreamKind.optional(),
   baseUrl: z.url().optional(),
   provider: UpstreamLimitFields.provider.optional(),
   priority: UpstreamLimitFields.priority.optional(),
@@ -786,7 +788,7 @@ export const AdminCatalogEntry = z.object({
    * v1.1：vision = 平台默认识图模型（pm-rulings-2 B5、PRD ADM-05 第 9 条）：用途为 vision 时，
    * 若用户（或角色覆盖）解析出的聊天模型没有 vision 能力，网关改用它，费用照常从用户余额扣；
    * 必须具备 vision 能力；未设置时网关返回 capability_missing（billing.md 3.2 节）。
-   * 3.0：planner = 行为规划默认模型（CR-17，只能用于 behavior_planning）；speech_synthesis / speech_recognition /
+   * 历史默认用途：planner 为旧版行为规划；speech_synthesis / speech_recognition /
    * image_generation / web_search = 平台提供的语音合成、语音识别、图片生成、联网搜索服务（MED，平台未设置即「未开通」）。
    * **3.22 起不再使用**：平台默认改为「场景推荐模型」与「平台内部模型」（ModelScenarioSettings），
    * 服务器忽略写入的值、返回空数组；字段保留只为旧客户端能解析。
@@ -1336,7 +1338,9 @@ export const ModelAccessAdminEndpoints = {
     method: 'PUT',
     path: `${API_PREFIX}/admin/model/scenario-settings`,
     auth: 'admin',
-    body: ModelScenarioSettings,
+    body: ModelScenarioSettings.extend({
+      internal: ModelScenarioSettings.shape.internal.omit({ planner: true }),
+    }),
     response: ModelScenarioSettings,
     summary: '3.22：修改场景推荐模型与平台内部模型（只改传了的键，写审计）',
   }),

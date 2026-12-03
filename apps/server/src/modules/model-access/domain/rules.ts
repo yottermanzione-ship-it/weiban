@@ -8,6 +8,11 @@ import type { ModelCapability, UpstreamStatus } from '@weiban/contracts';
 export type UpstreamTestFailure =
   'invalid_key' | 'insufficient_balance' | 'network_error' | 'provider_error';
 
+/** Only Jev's dedicated decision models are retired. Shared upstream accounts remain usable. */
+export const retiredDecisionModelPattern = '^(jev/|jev-(latest|[0-9]+(\\.[0-9]+)*)$)';
+const retiredDecisionModel = new RegExp(retiredDecisionModelPattern, 'i');
+export const isRetiredDecisionModel = (id: string) => retiredDecisionModel.test(id.trim());
+
 /** 契约 ModelRefState.unavailableReason。 */
 export type UnavailableReason = 'model_removed' | 'provider_unavailable';
 

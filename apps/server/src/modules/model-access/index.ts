@@ -39,7 +39,6 @@ export { estimateTokens } from './infra/text-adapter.js';
 export { contextTokens } from './domain/context-budget.js';
 export { simulatePrefixCache } from './domain/prefix-cache.js';
 /** Bounded synthetic operations probe; never changes runtime configuration. */
-export { evaluateConfiguredDecisions } from './application/decision-evaluation.js';
 export { SHARED_WEB_SEARCH_PORT } from './tokens.js';
 /** 5.6：联网查找的站外候选（plaza 聚合层经此查找、按候选 ID 重读）。 */
 export { MODEL_WEB_CANDIDATES } from './tokens.js';

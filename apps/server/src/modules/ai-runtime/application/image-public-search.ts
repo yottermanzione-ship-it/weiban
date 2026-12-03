@@ -78,30 +78,6 @@ export class ImagePublicSearch {
     );
     if (deadline - this.clock.nowMs() < 500) return first;
     const deadlineAt = new Date(deadline).toISOString();
-    // Deterministic public-title match needs no identity model. The optional planner gets two fixed flags only.
-    if (this.media.decidePublicImage) {
-      const decision = await this.media
-        .decidePublicImage({
-          userId: input.userId,
-          idempotencyKey: `${input.idempotencyKey}:public-decision`,
-          deadlineAt,
-          clueCount: candidate.count,
-          needsFacts: true,
-        })
-        .catch(() => null);
-      if (!decision) return first;
-      if (decision?.ok) {
-        if (
-          !['public_clues', 'external_facts'].every((id) =>
-            decision.value.answers.some(
-              (a) => a.questionId === id && a.choice === 'yes' && a.confidence >= 0.55,
-            ),
-          )
-        )
-          return first;
-      } else if (decision && !['not_configured', 'model_unavailable'].includes(decision.error))
-        return first;
-    }
     if (this.clock.nowMs() >= deadline || !(await alive())) return first;
     const [admin] = await this.directory.listAdminUserIds();
     if (!admin) return first;

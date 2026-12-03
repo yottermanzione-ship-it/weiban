@@ -1,5 +1,5 @@
 export { AiRuntimeModule } from './ai-runtime.module.js';
-/** 运维脚本用它查看/配置生态决策模型（走服务层校验，不绕过价格与目录检查）。 */
+/** 运维脚本用它查看或更新生态活动参数。 */
 export { EcologySettingsService } from './application/ecology-settings.js';
 export {
   AI_CALL_AGENT_PORT,

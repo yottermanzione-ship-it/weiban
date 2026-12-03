@@ -29,6 +29,7 @@ import { createHash } from 'node:crypto';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { CLOCK, DATABASE, type Clock, type Database } from '../../../platform/index.js';
 import { modelRoutes, upstreams } from '../infra/db/schema.js';
+import { retiredDecisionModelPattern } from '../domain/rules.js';
 import { GatewayLimitsService } from './limits.js';
 import { UpstreamService } from './upstreams.js';
 
@@ -148,6 +149,7 @@ export class UpstreamScheduler {
           eq(modelRoutes.modelKey, modelKey),
           eq(modelRoutes.enabled, true),
           eq(upstreams.enabled, true),
+          sql`${upstreams.kind} <> 'jev' AND ${modelRoutes.upstreamModelId} !~* ${retiredDecisionModelPattern}`,
         ),
       )
       .orderBy(asc(modelRoutes.priority), asc(upstreams.priority));

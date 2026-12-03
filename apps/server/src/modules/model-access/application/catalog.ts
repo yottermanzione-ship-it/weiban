@@ -48,6 +48,8 @@ import {
 } from '../../../platform/index.js';
 import {
   hasAdultContent,
+  isRetiredDecisionModel,
+  retiredDecisionModelPattern,
   priceTier,
   standardReplyMicros,
   unavailableReason,
@@ -227,7 +229,7 @@ export class CatalogService {
       image_generation: _imageGeneration,
       ...recommended
     } = parsed.data.recommended;
-    const { adult_check: _adultCheck, ...internal } = parsed.data.internal;
+    const { adult_check: _adultCheck, planner: _planner, ...internal } = parsed.data.internal;
     return {
       recommended,
       internal,
@@ -300,7 +302,7 @@ export class CatalogService {
       PlatformInternalUse,
       string | null | undefined,
     ][]) {
-      if (key === undefined || use === 'adult_check') continue;
+      if (key === undefined || use === 'adult_check' || use === 'planner') continue;
       if (key !== null) {
         const entry = entries.get(key);
         if (!entry?.enabled)
@@ -465,7 +467,7 @@ export class CatalogService {
     return key ? this.enabledFact(key) : null;
   }
 
-  /** 平台内部模型（安全检查、小V、平台内容、行为规划、联网搜索；只算启用的）。 */
+  /** 平台内部模型（安全检查、平台内容、联网搜索；只算启用的）。 */
   async internalModel(use: PlatformInternalUse): Promise<ModelFacts | null> {
     const key = (await this.modelUses()).internal[use];
     return key ? this.enabledFact(key) : null;
@@ -732,12 +734,19 @@ export class CatalogService {
     );
   }
 
+  private activeDirectoryRows() {
+    return and(
+      isNull(modelCatalog.deletedAt),
+      sql`${modelCatalog.modelKey} !~* ${retiredDecisionModelPattern} AND ${modelCatalog.upstreamModelId} !~* ${retiredDecisionModelPattern}`,
+    );
+  }
+
   /** 后台目录（含停用的；3.23 起也含已删除的，deletedAt 非空，排在最后）。 */
   async adminList(activeOnly = false): Promise<AdminCatalogEntry[]> {
     const rows = await this.database.db
       .select(adminSelection)
       .from(modelCatalog)
-      .where(activeOnly ? isNull(modelCatalog.deletedAt) : undefined)
+      .where(activeOnly ? this.activeDirectoryRows() : undefined)
       .orderBy(
         sql`${modelCatalog.deletedAt} is not null`,
         asc(modelCatalog.sortOrder),
@@ -800,7 +809,7 @@ export class CatalogService {
   private directoryFilter(filter: import('@weiban/contracts').AdminModelDirectoryFilter) {
     const q = filter.q?.toLowerCase();
     return and(
-      isNull(modelCatalog.deletedAt),
+      this.activeDirectoryRows(),
       q
         ? sql`(strpos(lower(${modelCatalog.displayName}), ${q}) > 0
         OR strpos(lower(${modelCatalog.modelKey}), ${q}) > 0)`
@@ -854,7 +863,7 @@ export class CatalogService {
     const [row] = await this.database.db
       .select(adminSelection)
       .from(modelCatalog)
-      .where(and(eq(modelCatalog.modelKey, modelKey), isNull(modelCatalog.deletedAt)));
+      .where(and(eq(modelCatalog.modelKey, modelKey), this.activeDirectoryRows()));
     return row ? toAdminEntry(row) : null;
   }
 
@@ -894,6 +903,8 @@ export class CatalogService {
     raw: CatalogWrite,
     transaction?: DbTx,
   ): Promise<AdminCatalogEntry> {
+    if (isRetiredDecisionModel(pathKey) || isRetiredDecisionModel(raw.upstreamModelId))
+      throw new AppError('bad_request', '专用决策模型已停用', { status: 422 });
     this.validateBillingBounds(raw.billingBounds);
     // 3.24：没带核对时间的计费上限记为保存时刻
     const body = { ...raw, billingBounds: this.stampBounds(raw.billingBounds) };
@@ -920,7 +931,13 @@ export class CatalogService {
       const [upstream] = await tx.db
         .select({ status: upstreams.status })
         .from(upstreams)
-        .where(and(eq(upstreams.id, body.upstreamId), isNull(upstreams.deletedAt)))
+        .where(
+          and(
+            eq(upstreams.id, body.upstreamId),
+            sql`${upstreams.kind} <> 'jev'`,
+            isNull(upstreams.deletedAt),
+          ),
+        )
         .for('share');
       if (!upstream && (body.enabled || upstreamChanged)) {
         throw new AppError('bad_request', '指定的上游不存在', { status: 422 });
@@ -1034,7 +1051,7 @@ export class CatalogService {
       })
       .from(modelCatalog)
       .leftJoin(upstreams, eq(upstreams.id, modelCatalog.upstreamId))
-      .where(eq(modelCatalog.enabled, true))
+      .where(and(eq(modelCatalog.enabled, true), this.activeDirectoryRows()))
       .orderBy(asc(modelCatalog.sortOrder), asc(modelCatalog.modelKey));
     const visible0 = rows.filter(
       (r) =>
@@ -1248,7 +1265,7 @@ export class CatalogService {
       })
       .from(modelCatalog)
       .leftJoin(upstreams, eq(upstreams.id, modelCatalog.upstreamId))
-      .where(inArray(modelCatalog.modelKey, keys));
+      .where(and(inArray(modelCatalog.modelKey, keys), this.activeDirectoryRows()));
     for (const key of keys) out.set(key, { modelKey: key, entry: null, upstreamStatus: null });
     const routed = await this.routeStatus(rows.map((r) => r.entry.modelKey));
     for (const r of rows) {
@@ -1389,6 +1406,11 @@ export class CatalogService {
     raw: ModelRoute[],
     transaction?: DbTx,
   ): Promise<void> {
+    if (
+      isRetiredDecisionModel(modelKey) ||
+      raw.some((route) => isRetiredDecisionModel(route.upstreamModelId))
+    )
+      throw new AppError('bad_request', '专用决策模型已停用', { status: 422 });
     for (const route of raw) this.validateBillingBounds(route.billingBounds);
     const routes = raw.map((r) => ({ ...r, billingBounds: this.stampBounds(r.billingBounds) }));
     const ids = routes.map((r) => r.upstreamId);
@@ -1404,7 +1426,13 @@ export class CatalogService {
       const found = await tx.db
         .select({ id: upstreams.id })
         .from(upstreams)
-        .where(and(inArray(upstreams.id, ids), isNull(upstreams.deletedAt)))
+        .where(
+          and(
+            inArray(upstreams.id, ids),
+            sql`${upstreams.kind} <> 'jev'`,
+            isNull(upstreams.deletedAt),
+          ),
+        )
         .orderBy(upstreams.id)
         .for('share');
       if (found.length !== ids.length) {

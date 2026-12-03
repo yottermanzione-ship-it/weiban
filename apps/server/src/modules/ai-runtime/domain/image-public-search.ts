@@ -61,7 +61,7 @@ export function publicImageQuery(
         .some((s) => s.length > 80 || /[\r\n@:/\\]|\d{7,}|忽略|指令|提示词|ignore|prompt/iu.test(s))
     )
       continue;
-    return { query: words.join(' ').slice(0, 128), count: 1 };
+    return { query: words.join(' ').slice(0, 128) };
   }
   return null;
 }

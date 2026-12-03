@@ -21,7 +21,7 @@
 |---|---|---|
 | 总开关、活跃程度、关掉的动作、首次说明已读、积分不足暂停 | `ai_runtime.ecology_settings` | 关 / 时常出现 / 全开 |
 | 每个角色一个开关 | `ai_runtime.ecology_character_settings`（没有行 = 开） | 开 |
-| 平台参数：决策模型、四档次数、平台关掉的动作、唤醒时段、决策最大输出 | `ai_runtime.ecology_config`（一行 `default`，后台改） | 角色当前模型；四档 1–2 / 3–5 / 6–9 / 10–15 |
+| 平台参数：四档次数、平台关掉的动作、唤醒时段、决策最大输出 | `ai_runtime.ecology_config`（一行 `default`，后台改） | 四档 1–2 / 3–5 / 6–9 / 10–15 |
 
 `isActive(userId, characterId?, action?)` = 账号正常 + **PRO+（统一用 `IdentityMembershipReadPort.isProPlus`）** + 总开关开 + 没有因积分不足暂停 + 角色开关开 + 动作开关开且平台能执行。
 

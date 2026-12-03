@@ -96,7 +96,7 @@ export const RECEIPT_REASONS: Record<string, string> = {
   planning_partial_saved: '已保存可核实的模型选择，其余项目采用规则',
   planning_rules_low_confidence: '模型把握不足，已按规则决定',
   planning_rules_timeout: '决策等待超时，已按规则决定',
-  planning_rules_error: '决策模型调用失败，已按规则决定',
+  planning_rules_error: '角色模型调用失败，已按规则决定',
   planning_rules_budget: '决策预算不足，已按规则决定',
   planning_rules_cost_guard: '触及规划费用保护，已按规则决定',
   planning_rules_circuit_open: '决策线路暂时停用，已按规则决定',

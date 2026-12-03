@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 8.0. Regenerate: pnpm android:generate
+// Contract 9.0. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "8.0"
+const val CONTRACT_VERSION: String = "9.0"
 
 @Serializable
 data class AccountAlias(
@@ -3953,7 +3953,7 @@ data class CreateSupportTicketInput(
 @Serializable
 data class CreateUpstreamRequest(
     @SerialName("name") val `name`: String,
-    @SerialName("kind") val `kind`: UpstreamKind,
+    @SerialName("kind") val `kind`: String,
     @SerialName("baseUrl") val `baseUrl`: String,
     @SerialName("apiKey") val `apiKey`: String,
     @SerialName("provider") val `provider`: String? = null,
@@ -3969,7 +3969,7 @@ data class CreateUpstreamRequest(
 @Serializable
 data class CreateUpstreamRequestInput(
     @SerialName("name") val `name`: String,
-    @SerialName("kind") val `kind`: UpstreamKind,
+    @SerialName("kind") val `kind`: String,
     @SerialName("baseUrl") val `baseUrl`: String,
     @SerialName("apiKey") val `apiKey`: String,
     @SerialName("provider") val `provider`: String? = null,
@@ -7928,6 +7928,13 @@ data class ModelAccessAdminEndpointsUpdateArenaNameParams(
 )
 
 @Serializable
+data class ModelAccessAdminEndpointsUpdateScenarioSettingsBody(
+    @SerialName("recommended") val `recommended`: ModelAccessAdminEndpointsUpdateScenarioSettingsBodyRecommended,
+    @SerialName("internal") val `internal`: ModelAccessAdminEndpointsUpdateScenarioSettingsBodyInternal,
+    @SerialName("fixed") val `fixed`: ModelAccessAdminEndpointsUpdateScenarioSettingsBodyFixed? = null,
+)
+
+@Serializable
 data class ModelAccessAdminEndpointsUpdateUpstreamParams(
     @SerialName("upstreamId") val `upstreamId`: Id,
 )
@@ -8241,13 +8248,6 @@ data class ModelScenarioSettings(
     @SerialName("recommended") val `recommended`: ModelScenarioSettingsRecommended,
     @SerialName("internal") val `internal`: ModelScenarioSettingsInternal,
     @SerialName("fixed") val `fixed`: ModelScenarioSettingsFixed? = null,
-)
-
-@Serializable
-data class ModelScenarioSettingsInput(
-    @SerialName("recommended") val `recommended`: ModelScenarioSettingsInputRecommended,
-    @SerialName("internal") val `internal`: ModelScenarioSettingsInputInternal,
-    @SerialName("fixed") val `fixed`: ModelScenarioSettingsInputFixed? = null,
 )
 
 @Serializable
@@ -8964,8 +8964,8 @@ data class PlannerAdminEndpointsListDecisionsResponse(
 
 @Serializable
 data class PlannerAdminEndpointsUpdateConfigBody(
-    @SerialName("implementation") val `implementation`: PlannerImplementation,
-    @SerialName("modelKey") val `modelKey`: String?,
+    @SerialName("implementation") val `implementation`: String,
+    @SerialName("modelKey") val `modelKey`: JsonElement?,
     @SerialName("confidenceThreshold") val `confidenceThreshold`: Double,
     @SerialName("evalReportId") val `evalReportId`: String?,
 )
@@ -12220,7 +12220,7 @@ typealias UpdateSeq = Long
 @Serializable
 data class UpdateUpstreamRequest(
     @SerialName("name") val `name`: String? = null,
-    @SerialName("kind") val `kind`: UpstreamKind? = null,
+    @SerialName("kind") val `kind`: String? = null,
     @SerialName("baseUrl") val `baseUrl`: String? = null,
     @SerialName("provider") val `provider`: String? = null,
     @SerialName("priority") val `priority`: Long? = null,
@@ -12234,7 +12234,7 @@ data class UpdateUpstreamRequest(
 @Serializable
 data class UpdateUpstreamRequestInput(
     @SerialName("name") val `name`: String? = null,
-    @SerialName("kind") val `kind`: UpstreamKind? = null,
+    @SerialName("kind") val `kind`: String? = null,
     @SerialName("baseUrl") val `baseUrl`: String? = null,
     @SerialName("provider") val `provider`: String? = null,
     @SerialName("priority") val `priority`: Long? = null,
@@ -15465,6 +15465,30 @@ data class ModelAccessAdminEndpointsModelSelectionResponseItemsItem(
 )
 
 @Serializable
+data class ModelAccessAdminEndpointsUpdateScenarioSettingsBodyRecommended(
+    @SerialName("chat") val `chat`: ModelKey? = null,
+    @SerialName("vision") val `vision`: ModelKey? = null,
+    @SerialName("voice_message") val `voice_message`: ModelKey? = null,
+    @SerialName("speech_recognition") val `speech_recognition`: ModelKey? = null,
+    @SerialName("voice_call") val `voice_call`: ModelKey? = null,
+    @SerialName("image_generation") val `image_generation`: ModelKey? = null,
+    @SerialName("private") val `private`: ModelKey? = null,
+)
+
+@Serializable
+data class ModelAccessAdminEndpointsUpdateScenarioSettingsBodyInternal(
+    @SerialName("safety") val `safety`: ModelKey? = null,
+    @SerialName("platform_content") val `platform_content`: ModelKey? = null,
+    @SerialName("adult_check") val `adult_check`: ModelKey? = null,
+    @SerialName("web_search") val `web_search`: ModelKey? = null,
+)
+
+@Serializable
+data class ModelAccessAdminEndpointsUpdateScenarioSettingsBodyFixed(
+    @SerialName("private") val `private`: ModelKey? = null,
+)
+
+@Serializable
 data class ModelAccessAdminEndpointsUpstreamModelReferencesResponseItemsItem(
     @SerialName("upstreamId") val `upstreamId`: Id,
     @SerialName("modelKey") val `modelKey`: AdminModelKey,
@@ -15531,31 +15555,6 @@ data class ModelScenarioSettingsInternal(
 
 @Serializable
 data class ModelScenarioSettingsFixed(
-    @SerialName("private") val `private`: ModelKey? = null,
-)
-
-@Serializable
-data class ModelScenarioSettingsInputRecommended(
-    @SerialName("chat") val `chat`: ModelKey? = null,
-    @SerialName("vision") val `vision`: ModelKey? = null,
-    @SerialName("voice_message") val `voice_message`: ModelKey? = null,
-    @SerialName("speech_recognition") val `speech_recognition`: ModelKey? = null,
-    @SerialName("voice_call") val `voice_call`: ModelKey? = null,
-    @SerialName("image_generation") val `image_generation`: ModelKey? = null,
-    @SerialName("private") val `private`: ModelKey? = null,
-)
-
-@Serializable
-data class ModelScenarioSettingsInputInternal(
-    @SerialName("safety") val `safety`: ModelKey? = null,
-    @SerialName("platform_content") val `platform_content`: ModelKey? = null,
-    @SerialName("planner") val `planner`: ModelKey? = null,
-    @SerialName("adult_check") val `adult_check`: ModelKey? = null,
-    @SerialName("web_search") val `web_search`: ModelKey? = null,
-)
-
-@Serializable
-data class ModelScenarioSettingsInputFixed(
     @SerialName("private") val `private`: ModelKey? = null,
 )
 

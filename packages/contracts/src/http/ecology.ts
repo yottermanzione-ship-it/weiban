@@ -3,7 +3,7 @@
  * - 用户：总开关、全局「活跃程度」四档、每种动作一个全局开关、每个角色一个开关（PRO+ 专属）；
  * - 碎碎念：角色每次「想一想」写的一两句第一人称日记，附「做了什么、花了多少积分」；
  * - 角色在生态里更新的「状态」和「个性签名」（只对该用户可见）；
- * - 管理端：决策模型、四档次数、动作总开关、唤醒时段；运行记录。
+ * - 管理端：四档次数、动作总开关、唤醒时段；运行记录。
  * 不做免打扰、不做花费上限、不做主动打电话、不做角色自己换头像（17 号 §3、§4.7、§6）。
  */
 import { z } from 'zod';
@@ -80,7 +80,7 @@ export const EcologyLevelOption = z.object({
   label: z.string().max(10),
   minPerDay: z.number().int().min(0).max(48),
   maxPerDay: z.number().int().min(0).max(48),
-  /** 约每个角色每天多少积分（按决策模型报价与最近 7 天实际平均估算）；无法估算为 null。 */
+  /** 约每个角色每天多少积分（按该用户最近 7 天实际唤醒费用估算）；无法估算为 null。 */
   pointsPerCharacterPerDay: z.number().nonnegative().nullable(),
 });
 export type EcologyLevelOption = z.infer<typeof EcologyLevelOption>;
@@ -98,7 +98,7 @@ export const EcologySettings = z.object({
   characters: z.array(EcologyCharacterSwitch),
   /** 是否 PRO+（生态专属）。false 时总开关不可打开。 */
   eligible: z.boolean(),
-  /** 平台是否已配置决策模型；false 时生态不运行，界面提示「平台暂未开放」。 */
+  /** 平台生态功能是否开放。角色的聊天模型在唤醒时单独检查。 */
   runnable: z.boolean(),
   /** 积分不足时静默暂停（16 号 §8）；充值后自动恢复。 */
   pausedReason: z.enum(['insufficient_balance']).nullable(),
@@ -283,7 +283,7 @@ export const EcologyAdminEndpoints = {
     path: `${API_PREFIX}/admin/ai/ecology`,
     auth: 'admin',
     response: EcologyAdminOverview,
-    summary: '3.19：生态参数、决策模型状态与最近 24 小时概况',
+    summary: '3.19：生态参数与最近 24 小时概况',
   }),
   updateConfig: defineEndpoint({
     method: 'PUT',

@@ -187,7 +187,7 @@ export const PlanningFallback = z.enum([
 export const PlannerConfigEntry = z.object({
   decisionType: tolerantEnum(PlanningDecisionType),
   implementation: tolerantEnum(PlannerImplementation),
-  /** rules_model / jev 用的模型；rules 为 null。 */
+  /** 兼容历史配置。当前实现使用角色的聊天模型，此字段返回 null。 */
   modelKey: z.string().nullable(),
   /** 置信度门槛，0.3～0.9，默认 0.55。 */
   confidenceThreshold: z.number().min(0.3).max(0.9),
@@ -234,8 +234,8 @@ export const PlannerAdminEndpoints = {
     auth: 'admin',
     params: z.object({ decisionType: PlanningDecisionType }),
     body: z.object({
-      implementation: PlannerImplementation,
-      modelKey: z.string().nullable(),
+      implementation: PlannerImplementation.exclude(['jev']),
+      modelKey: z.null(),
       confidenceThreshold: z.number().min(0.3).max(0.9),
       /** 切换实现时必填（PLAN-03 第 2 条）；只改门槛可为 null。 */
       evalReportId: z.string().trim().min(1).max(64).nullable(),
