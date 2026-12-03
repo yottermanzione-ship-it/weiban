@@ -13,6 +13,12 @@ import { NavBar } from './shell-kit.js';
 // A browser-owned status area can take one color. Cache a small strip once so its
 // tint follows the part of the moving cover at the screen edge without reading pixels on scroll.
 const STRIP_ROWS = 48;
+const HeaderContext = createContext<ReactNode>(null);
+
+/** Render inside the actual scrollport so a swipe starting on the title or controls can pan the feed. */
+export function MomentsHeader() {
+  return useContext(HeaderContext);
+}
 type CoverStrip = { height: number; colors: { tint: string; darkInk: boolean }[] };
 const CoverStripContext = createContext<((strip: CoverStrip) => void) | null>(null);
 
@@ -150,7 +156,7 @@ export function MomentsTimeline({
   );
   useLayoutEffect(() => {
     const list = main.current?.querySelector<HTMLElement>(':scope > .virtual-list');
-    const header = main.current?.querySelector<HTMLElement>(':scope > .nav-bar');
+    const header = list?.querySelector<HTMLElement>(':scope > .nav-bar');
     if (!list || !header) return;
     viewport.current = list;
     const measure = () => {
@@ -178,13 +184,18 @@ export function MomentsTimeline({
       data-header={top.collapsed ? 'solid' : 'cover'}
       data-controls={top.controls}
     >
-      <NavBar
-        title={top.collapsed ? title : undefined}
-        transparent={!top.collapsed}
-        fallback={fallback}
-        right={right}
-      />
-      <CoverStripContext.Provider value={publish}>{children}</CoverStripContext.Provider>
+      <HeaderContext.Provider
+        value={
+          <NavBar
+            title={top.collapsed ? title : undefined}
+            transparent={!top.collapsed}
+            fallback={fallback}
+            right={right}
+          />
+        }
+      >
+        <CoverStripContext.Provider value={publish}>{children}</CoverStripContext.Provider>
+      </HeaderContext.Provider>
     </main>
   );
 }

@@ -174,7 +174,7 @@ test('朋友圈的同一封面随列表滚动，过分界才显示标题，深�
   await expect(nav).toHaveCSS('background-color', 'rgb(255, 255, 255)');
   await expect.poll(edge).toBe('#FFFFFF');
   await scroll(3500);
-  await expect(cover).toHaveCount(0);
+  await expect(cover).not.toBeInViewport();
   await expect(title).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-backdrop', 'moments');
   expect(await camera.boundingBox()).toEqual(button);

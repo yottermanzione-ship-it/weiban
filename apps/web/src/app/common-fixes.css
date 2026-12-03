@@ -78,6 +78,9 @@ select {
   touch-action: pan-y pinch-zoom;
   -webkit-overflow-scrolling: touch;
 }
+html[data-backdrop='moments'] {
+  overscroll-behavior-y: none;
+}
 /* SearchField only. Legacy conversation-list .search-entry links keep shell.css. */
 .search-entry.wx-search-box {
   display: flex;
@@ -341,9 +344,6 @@ select {
   html[data-backdrop='moments'] .app-shell,
   html[data-backdrop='moments'] .moments-feed {
     background: var(--wb-cover-edge, var(--wb-color-bg-surface));
-  }
-  html[data-backdrop='moments'] .moments-feed .virtual-list {
-    background: var(--wb-color-bg-surface);
   }
   html[data-apple-mobile] .app-shell.with-tabs .nav-bar {
     height: calc(var(--wb-size-nav-bar) + env(safe-area-inset-top, 0px));

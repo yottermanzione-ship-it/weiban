@@ -4,6 +4,9 @@
  */
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  BillingEndpoints,
+  Id,
+  Timestamp,
   microsToPoints,
   pointsToMicros,
   type BillingReadPort,
@@ -13,7 +16,7 @@ import {
   type UsageSummaryQuery,
   type Wallet,
 } from '@weiban/contracts';
-import { and, desc, eq, gt, isNotNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, gt, gte, isNotNull, lt, sql, type SQL } from 'drizzle-orm';
 import type { z } from 'zod';
 import {
   AppError,
@@ -27,6 +30,7 @@ import { IDENTITY_READ_PORT } from '../../identity/index.js';
 import {
   addDays,
   daysBetween,
+  isValidTimeZone,
   localDate,
   nextLocalMidnight,
   safeTimeZone,
@@ -42,30 +46,43 @@ type UsageQuery = z.output<typeof UsageSummaryQuery>;
 /** 用量汇总一次最多查这么多天。 */
 const MAX_SUMMARY_DAYS = 366;
 
-export function encodeCursor(row: Pick<LedgerRow, 'createdAt' | 'id'>): string {
-  return Buffer.from(`${row.createdAt.toISOString()}|${row.id}`, 'utf8').toString('base64url');
+export const ledgerCursorTime = sql<string>`to_char(${ledgerEntries.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+
+export function encodeCursor(row: Pick<LedgerRow, 'id'>, timestamp: string): string {
+  return Buffer.from(`${timestamp}|${row.id}`, 'utf8').toString('base64url');
 }
 
-export function decodeCursor(cursor: string): { createdAt: Date; id: string } {
+function decodeCursor(cursor: string) {
   const [time, id] = Buffer.from(cursor, 'base64url').toString('utf8').split('|');
-  const createdAt = new Date(time ?? '');
-  if (!id || Number.isNaN(createdAt.getTime())) {
+  if (
+    !time ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3,6}Z$/.test(time) ||
+    !Timestamp.safeParse(time).success ||
+    !Id.safeParse(id).success
+  ) {
     throw new AppError('bad_request', '分页游标不正确');
   }
-  return { createdAt, id };
+  return { time, id };
 }
 
 /** 按时间倒序分页的条件：严格早于游标那一条。 */
 export function beforeCursor(cursor: string | undefined): SQL | undefined {
   if (!cursor) return undefined;
   const c = decodeCursor(cursor);
-  return or(
-    lt(ledgerEntries.createdAt, c.createdAt),
-    and(eq(ledgerEntries.createdAt, c.createdAt), lt(ledgerEntries.id, c.id)),
-  );
+  return sql`(${ledgerEntries.createdAt}, ${ledgerEntries.id}) < (${c.time}::timestamptz, ${c.id}::uuid)`;
 }
 
 export function toLedgerEntry(row: LedgerRow): LedgerEntry {
+  let creditSource: LedgerEntry['creditSource'];
+  if (row.type === 'admin_grant') {
+    if (
+      row.purpose === 'scan_recharge' ||
+      row.purpose === 'membership_bonus' ||
+      row.purpose === 'signup_bonus'
+    )
+      creditSource = row.purpose;
+    else if (row.operatorUserId && row.idempotencyKey.startsWith('admin:')) creditSource = 'admin';
+  }
   return {
     entryId: row.id,
     type: row.type as LedgerEntry['type'],
@@ -75,6 +92,7 @@ export function toLedgerEntry(row: LedgerRow): LedgerEntry {
     modelKey: row.modelKey,
     characterId: row.characterId,
     note: row.reason,
+    creditSource,
     createdAt: row.createdAt.toISOString(),
     points: microsToPoints(row.amountMicros),
     balanceAfterPoints: microsToPoints(row.balanceAfterMicros),
@@ -178,8 +196,10 @@ export class WalletService implements BillingReadPort {
 
   async listLedger(
     userId: string,
-    query: { type: 'topup' | 'spend' | 'all'; cursor?: string; limit: number },
-  ): Promise<{ items: LedgerEntry[]; nextCursor: string | null }> {
+    query: z.output<NonNullable<typeof BillingEndpoints.listLedger.query>>,
+  ): Promise<z.output<typeof BillingEndpoints.listLedger.response>> {
+    if (query.timeZone && !isValidTimeZone(query.timeZone))
+      throw new AppError('bad_request', '时区无效');
     const [account] = await this.database.db
       .select({ id: accounts.id })
       .from(accounts)
@@ -192,16 +212,47 @@ export class WalletService implements BillingReadPort {
           ? lt(ledgerEntries.amountMicros, 0)
           : undefined;
     const rows = await this.database.db
-      .select()
+      .select({ ...getTableColumns(ledgerEntries), cursorTime: ledgerCursorTime })
       .from(ledgerEntries)
       .where(and(eq(ledgerEntries.accountId, account.id), typeFilter, beforeCursor(query.cursor)))
       .orderBy(desc(ledgerEntries.createdAt), desc(ledgerEntries.id))
       .limit(query.limit + 1);
     const page = rows.slice(0, query.limit);
     const last = page[page.length - 1];
+    const next = rows[query.limit];
+    let tailDay = null;
+    if (last && next && query.timeZone) {
+      const date = localDate(last.createdAt, query.timeZone);
+      if (localDate(next.createdAt, query.timeZone) === date) {
+        const [total] = await this.database.db
+          .select({
+            spent: sql<string>`coalesce(-sum(${ledgerEntries.amountMicros}) filter (where ${ledgerEntries.amountMicros}<0),0)`,
+            added: sql<string>`coalesce(sum(${ledgerEntries.amountMicros}) filter (where ${ledgerEntries.amountMicros}>0),0)`,
+            count: sql<number>`count(*)::int`,
+          })
+          .from(ledgerEntries)
+          .where(
+            and(
+              eq(ledgerEntries.accountId, account.id),
+              typeFilter,
+              gte(ledgerEntries.createdAt, startOfLocalDay(date, query.timeZone)),
+              lt(ledgerEntries.createdAt, startOfLocalDay(addDays(date, 1), query.timeZone)),
+            ),
+          );
+        if (total) {
+          tailDay = {
+            date,
+            spentPoints: microsToPoints(Number(total.spent)),
+            addedPoints: microsToPoints(Number(total.added)),
+            count: total.count,
+          };
+        }
+      }
+    }
     return {
       items: page.map(toLedgerEntry),
-      nextCursor: rows.length > query.limit && last ? encodeCursor(last) : null,
+      nextCursor: next && last ? encodeCursor(last, last.cursorTime) : null,
+      ...(query.timeZone ? { tailDay } : {}),
     };
   }
 

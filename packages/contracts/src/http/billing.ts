@@ -18,6 +18,7 @@ import {
   API_PREFIX,
   Id,
   LocalDate,
+  TimeZone,
   Timestamp,
   cursorPage,
   defineEndpoint,
@@ -137,6 +138,10 @@ export const LedgerEntry = z.object({
   /** 管理员操作的原因 / 冲正说明。 */
   note: z.string().max(200).nullable(),
   createdAt: Timestamp,
+  /** 已记录的入账来源；早期未标明来源的流水和普通加减余额不传。 */
+  creditSource: tolerantEnum(
+    z.enum(['scan_recharge', 'membership_bonus', 'signup_bonus', 'admin']),
+  ).optional(),
   /** v3.3：amountMicros 的积分值（扣费为负）。每条扣费 = 一次调用消耗的积分（合计，不分输入 / 输出 / 缓存）。 */
   points: Points.optional(),
   /** v3.3：balanceAfterMicros 的积分值。 */
@@ -295,10 +300,23 @@ export const BillingEndpoints = {
     auth: 'user',
     query: z.object({
       type: z.enum(['topup', 'spend', 'all']).default('all'),
+      /** 客户端按此时区展示日期，需要跨页日合计时传入。 */
+      timeZone: TimeZone.optional(),
       cursor: z.string().optional(),
       limit: z.coerce.number().int().min(1).max(100).default(30),
     }),
-    response: cursorPage(LedgerEntry),
+    response: cursorPage(LedgerEntry).extend({
+      /** 当前筛选下，如果该页在一天中间结束，包含这天全部流水的合计。 */
+      tailDay: z
+        .object({
+          date: LocalDate,
+          count: z.number().int().nonnegative(),
+          spentPoints: NonNegativePoints,
+          addedPoints: NonNegativePoints,
+        })
+        .nullable()
+        .optional(),
+    }),
     summary: '流水（按时间倒序）。topup = 加余额类，spend = 扣费类',
   }),
   getPrices: defineEndpoint({

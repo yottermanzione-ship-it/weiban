@@ -21,7 +21,7 @@ import {
 import { ApiFailure } from '@weiban/client-core';
 import { useChat } from '../app/chat.js';
 import { api } from '../data/client.js';
-import { MomentsTimeline, useCoverStrip } from './moments-timeline.js';
+import { MomentsHeader, MomentsTimeline, useCoverStrip } from './moments-timeline.js';
 import { prepareImage } from '../data/picked-image.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import { useUpdates } from '../data/updates.js';
@@ -791,6 +791,7 @@ export function MomentsFeedPage() {
       }
     >
       <VirtualList
+        feedHeader={<MomentsHeader />}
         items={rows}
         itemKey={(item) => item.postId}
         label="朋友圈"
@@ -888,6 +889,7 @@ export function CharacterMomentsPage() {
   return (
     <MomentsTimeline title={name} fallback={`/characters/${characterId}`}>
       <VirtualList
+        feedHeader={<MomentsHeader />}
         items={rows}
         itemKey={(item) => item.postId}
         label={`${name}的朋友圈`}
@@ -964,6 +966,7 @@ export function MyMomentsPage() {
       right={<NavIcon name="wechat/camera" label="发朋友圈" to="/moments/new" size={24} />}
     >
       <VirtualList
+        feedHeader={<MomentsHeader />}
         items={rows}
         itemKey={(item) => item.postId}
         label="我的朋友圈"

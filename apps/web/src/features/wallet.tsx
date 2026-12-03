@@ -3,7 +3,7 @@
  * 1 元 = 100 积分；界面只用接口下发的 *Points 字段（契约 3.3），格式见 points.ts。
  * 聊天、通话、朋友圈里不出现积分数；消耗在「积分明细」按日期、角色和类别汇总查看。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   BillingEndpoints,
@@ -30,7 +30,7 @@ import {
   TextTabs,
 } from './shell-kit.js';
 import { Dialog } from './toast.js';
-import { formatPoints, pointsText, signedPoints, yuanText } from './points.js';
+import { formatPoints, pointsText, signedPoints, spendCategoryName, yuanText } from './points.js';
 import { ModelPriceLine } from './models.js';
 import { isUserPriceModel } from './model-prices.js';
 
@@ -256,18 +256,14 @@ export function RechargePage() {
 
 // ---------- 积分明细（6.4） ----------
 
-const categoryNames: Record<string, string> = {
-  chat: '聊天',
-  background: '后台',
-  media: '语音与图片',
-  import: '导入角色',
-  safety: '安全检查',
-  admin: '平台',
-  planning: '行为规划',
-  unsupported: '其他',
+const creditLabels: Record<string, string> = {
+  admin: '管理员加积分',
+  scan_recharge: '扫码充值',
+  membership_bonus: '会员赠送',
+  signup_bonus: '注册赠送',
 };
 const typeNames: Record<LedgerEntry['type'], string> = {
-  admin_grant: '管理员加积分',
+  admin_grant: '积分增加',
   admin_deduct: '管理员扣积分',
   charge: '消耗',
   refund: '退还',
@@ -326,24 +322,24 @@ function dayLabel(day: string) {
   return `${Number(m)}月${Number(d)}日`;
 }
 
-export function LedgerPage() {
-  const [filter, setFilter] = useState<'all' | 'spend' | 'topup'>('all');
+type LedgerFilter = 'all' | 'spend' | 'topup';
+
+function LedgerRows({ filter }: { filter: LedgerFilter }) {
   const [cursor, setCursor] = useState<string>();
-  const [entries, setEntries] = useState<LedgerEntry[]>([]);
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const remote = useRemote(BillingEndpoints.listLedger, {
-    query: { type: filter, limit: 100, ...(cursor ? { cursor } : {}) },
+    query: { type: filter, limit: 100, timeZone, ...(cursor ? { cursor } : {}) },
   });
-  useEffect(() => {
-    setEntries([]);
-    setCursor(undefined);
-  }, [filter]);
-  useEffect(() => {
-    if (remote.data)
-      setEntries((before) => {
-        const seen = new Set(before.map((e) => e.entryId));
-        return [...before, ...remote.data!.items.filter((e) => !seen.has(e.entryId))];
-      });
-  }, [remote.data]);
+  const [earlier, setEarlier] = useState<typeof remote.data>();
+  const entries = useMemo(() => {
+    const merged = new Map<string, LedgerEntry>();
+    for (const e of earlier?.items ?? []) merged.set(e.entryId, e);
+    for (const e of remote.data?.items ?? []) merged.set(e.entryId, e);
+    return [...merged.values()];
+  }, [earlier, remote.data]);
+  const boundary = remote.data ?? earlier;
+  const last = entries.at(-1);
+  const tailDate = last && dateKey(last.createdAt);
   const characterIds = useMemo(
     () => [...new Set(entries.map((e) => e.characterId).filter((id): id is string => !!id))],
     [entries],
@@ -351,42 +347,38 @@ export function LedgerPage() {
   const names = useCharacterNames(characterIds);
   const days = groupLedger(entries);
   return (
-    <main className="ledger-page">
-      <NavBar title="积分明细" fallback="/wallet" />
-      <TextTabs<typeof filter>
-        items={[
-          { value: 'all' as const, label: '全部' },
-          { value: 'spend' as const, label: '消耗' },
-          { value: 'topup' as const, label: '增加' },
-        ]}
-        value={filter}
-        onChange={setFilter}
-        right="单位：积分"
-      />
+    <>
       {[...days.entries()].map(([day, groups]) => {
-        const spent = groups
-          .flatMap((g) => g.entries)
-          .reduce((t, e) => t + Math.min(0, e.points ?? 0), 0);
-        const added = groups
-          .flatMap((g) => g.entries)
-          .reduce((t, e) => t + Math.max(0, e.points ?? 0), 0);
+        const dailyEntries = groups.flatMap((g) => g.entries);
+        const total = boundary?.tailDay?.date === day ? boundary.tailDay : null;
+        // Older servers do not report whether the final day continues on the next page.
+        const unknownTotal =
+          boundary?.tailDay === undefined && !!boundary?.nextCursor && day === tailDate;
+        const hasMoreThatDay = !!total || unknownTotal;
+        const spent =
+          total?.spentPoints ?? dailyEntries.reduce((t, e) => t - Math.min(0, e.points ?? 0), 0);
+        const added =
+          total?.addedPoints ?? dailyEntries.reduce((t, e) => t + Math.max(0, e.points ?? 0), 0);
         return (
           <section key={day}>
             <GroupHeader
               right={[
-                spent < 0 ? `消耗 ${formatPoints(-spent)}` : '',
+                unknownTotal ? '已显示' : '',
+                spent > 0 ? `消耗 ${formatPoints(spent)}` : '',
                 added > 0 ? `增加 ${formatPoints(added)}` : '',
               ]
                 .filter(Boolean)
                 .join(' · ')}
             >
               {dayLabel(day)}
+              {total && `（已显示 ${dailyEntries.length}/${total.count} 笔）`}
             </GroupHeader>
             <MenuGroup>
               {groups.map((group) => {
                 const entry = group.entries[0]!;
                 if (group.kind === 'single') {
                   const grant = (entry.points ?? 0) > 0;
+                  const title = creditLabels[entry.creditSource ?? ''] ?? typeNames[entry.type];
                   return (
                     <div key={group.key} className="ledger-row-old">
                       {grant ? (
@@ -395,9 +387,11 @@ export function LedgerPage() {
                         <IconTile icon="wechat/note" tint="orange" size="md" />
                       )}
                       <span className="ledger-text">
-                        <span>{typeNames[entry.type]}</span>
+                        <span>{title}</span>
                         <small>
-                          {entry.note || `剩余 ${formatPoints(entry.balanceAfterPoints)}`}
+                          {entry.note && entry.note !== title
+                            ? entry.note
+                            : `剩余 ${formatPoints(entry.balanceAfterPoints)}`}
                         </small>
                       </span>
                       <b className={`tabular ${grant ? 'income' : ''}`}>
@@ -406,7 +400,7 @@ export function LedgerPage() {
                     </div>
                   );
                 }
-                const who = group.characterId ? (names[group.characterId] ?? '角色') : '平台';
+                const who = group.characterId ? (names[group.characterId] ?? '角色') : '未关联角色';
                 const body = (
                   <>
                     {group.characterId ? (
@@ -416,9 +410,11 @@ export function LedgerPage() {
                     )}
                     <span className="ledger-text">
                       <span>
-                        {who} · {categoryNames[group.category ?? 'unsupported'] ?? '其他'}
+                        {who} · {spendCategoryName(group.category)}
                       </span>
-                      <small>共 {group.entries.length} 次消耗</small>
+                      <small>
+                        {hasMoreThatDay ? '已显示' : '共'} {group.entries.length} 次消耗
+                      </small>
                     </span>
                     <b className="tabular">{signedPoints(group.points)}</b>
                   </>
@@ -438,16 +434,51 @@ export function LedgerPage() {
       )}
       {remote.error && (
         <p role="alert" className="notice-bar">
-          {remote.error}
+          {remote.error}{' '}
+          <button type="button" onClick={remote.refresh}>
+            重试
+          </button>
         </p>
       )}
-      {remote.data?.nextCursor && (
+      {remote.data?.nextCursor && !remote.error && (
         <div className="pager-row">
-          <button disabled={remote.loading} onClick={() => setCursor(remote.data!.nextCursor!)}>
+          <button
+            disabled={remote.loading}
+            onClick={() => {
+              if (!remote.data?.nextCursor) return;
+              setEarlier({ ...remote.data, items: entries });
+              setCursor(remote.data.nextCursor);
+            }}
+          >
             查看更多
           </button>
         </div>
       )}
+      {remote.loading && !remote.data && (
+        <p className="hint page-note" role="status">
+          正在读取积分记录…
+        </p>
+      )}
+    </>
+  );
+}
+
+export function LedgerPage() {
+  const [filter, setFilter] = useState<LedgerFilter>('all');
+  return (
+    <main className="ledger-page">
+      <NavBar title="积分明细" fallback="/wallet" />
+      <TextTabs<typeof filter>
+        items={[
+          { value: 'all' as const, label: '全部' },
+          { value: 'spend' as const, label: '消耗' },
+          { value: 'topup' as const, label: '增加' },
+        ]}
+        value={filter}
+        onChange={setFilter}
+        right="单位：积分"
+      />
+      <LedgerRows key={JSON.stringify([api.ownerKey(), filter])} filter={filter} />
     </main>
   );
 }
