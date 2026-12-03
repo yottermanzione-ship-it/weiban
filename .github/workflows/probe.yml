@@ -9,6 +9,12 @@ concurrency:
   cancel-in-progress: true
 jobs:
   homescreen:
+    strategy:
+      fail-fast: false
+      matrix:
+        ios: ['26-2','26-5']
+    env:
+      PROBE_IOS: ${{ matrix.ios }}
     runs-on: macos-26
     timeout-minutes: 23
     steps:
@@ -22,9 +28,9 @@ jobs:
           xcrun simctl list runtimes | tee evidence/runtimes.txt
           xcrun simctl list devices available --json > evidence/devices.json
           UDID=$(python3 - <<'PY'
-          import json
+          import json,os
           a=json.load(open('evidence/devices.json'))['devices']
-          v=sorted(((tuple(map(int,k.rsplit('iOS-',1)[1].split('-'))),d['name'],d['udid']) for k,ds in a.items() if '.iOS-' in k for d in ds if 'iPhone' in d['name'] and d['isAvailable']),key=lambda r:(r[0],r[1] in ('iPhone 17 Pro','iPhone 16 Pro'),r[1]),reverse=True)
+          v=sorted(((tuple(map(int,k.rsplit('iOS-',1)[1].split('-'))),d['name'],d['udid']) for k,ds in a.items() if k.endswith('iOS-'+os.environ['PROBE_IOS']) for d in ds if 'iPhone' in d['name'] and d['isAvailable']),key=lambda r:(r[0],r[1] in ('iPhone 17 Pro','iPhone 16 Pro'),r[1]),reverse=True)
           print(v[0][2])
           PY
           )
@@ -61,6 +67,6 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
-          name: ios-homescreen-color
+          name: ios-homescreen-${{ matrix.ios }}
           path: evidence/
           retention-days: 3

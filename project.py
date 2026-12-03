@@ -42,7 +42,11 @@ group = put(20,'PBXGroup',children=sources+[products_group],sourceTree='<group>'
 proxy = put(401,'PBXContainerItemProxy',containerPortal=key(1),proxyType=1,remoteGlobalIDString=target_ids[0],remoteInfo='Fixture')
 put(400,'PBXTargetDependency',target=target_ids[0],targetProxy=proxy)
 put(1,'PBXProject',attributes={'LastSwiftUpdateCheck':'2600','LastUpgradeCheck':'2600','TargetAttributes':{target_ids[1]:{'TestTargetID':target_ids[0]}}},buildConfigurationList=key(10),compatibilityVersion='Xcode 14.0',developmentRegion='en',hasScannedForEncodings=0,knownRegions=['en','Base'],mainGroup=group,productRefGroup=products_group,projectDirPath='',projectRoot='',targets=target_ids)
-(root/'project.pbxproj').write_bytes(plistlib.dumps(dict(archiveVersion=1,classes={},objectVersion=56,objects=objects,rootObject=key(1))))
+def xcode_strings(value):
+    if isinstance(value,dict): return {k:xcode_strings(v) for k,v in value.items()}
+    if isinstance(value,list): return [xcode_strings(v) for v in value]
+    return str(value)
+(root/'project.pbxproj').write_bytes(plistlib.dumps(xcode_strings(dict(archiveVersion=1,classes={},objectVersion=56,objects=objects,rootObject=key(1)))))
 def ref(i,n,e):
     return f'<BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{key(i)}" BuildableName="{n}{e}" BlueprintName="{n}" ReferencedContainer="container:Probe.xcodeproj"/>'
 host=ref(100,'Fixture','.app')
