@@ -24,6 +24,155 @@ function observe(page: Page, path: string) {
   );
 }
 
+test('价目表按同一单位显示售价、采购成本与差价，导出沿用同一口径', async ({ page }) => {
+  const example = {
+    modelKey: 'test/markup',
+    displayName: 'Markup Test',
+    vendorName: 'Test',
+    upstreamId: '30000000-0000-4000-8000-000000000013',
+    upstreamModelId: 'markup',
+    enabled: true,
+    capabilities: ['image_generation'],
+    sortOrder: 0,
+    rates: null,
+    hasTimeBands: true,
+    pointsPerReply: null,
+    displayMultiplier: 3,
+    priceToCost: { min: 10, max: 10 },
+  };
+  const catalogRows = [
+    example,
+    {
+      ...example,
+      modelKey: 'test/loss',
+      displayName: 'Loss Test',
+      priceToCost: { min: 0.5, max: 0.5 },
+    },
+    {
+      ...example,
+      modelKey: 'test/mixed',
+      displayName: 'Mixed Test',
+      priceToCost: { min: 0.25, max: 1.5 },
+    },
+    { ...example, modelKey: 'test/legacy', displayName: 'Legacy Test', priceToCost: undefined },
+  ];
+  const baseItem = {
+    modelKey: example.modelKey,
+    unit: 'image',
+    priceMicros: 20_000_000,
+    costMicros: 1_000_000,
+    band: null,
+  };
+  const timestamp = '2026-12-03T00:00:00Z';
+  await signIn(page);
+  await page.route('**/admin/model/models/page?*', (route) =>
+    route.fulfill({ json: { items: catalogRows, total: catalogRows.length } }),
+  );
+  await page.route('**/admin/billing/price-versions', (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          {
+            priceVersionId: example.upstreamId,
+            status: 'active',
+            versionLabel: 'Fixture',
+            effectiveFrom: timestamp,
+            createdAt: timestamp,
+            note: null,
+            items: [
+              baseItem,
+              {
+                ...baseItem,
+                costMicros: 0,
+                band: { name: '周一特价', weekdays: [1], start: '00:00', end: '01:00' },
+              },
+            ],
+          },
+        ],
+      },
+    }),
+  );
+  await page.route('**/admin/model/models/test%2Fmarkup', (route) =>
+    route.fulfill({
+      json: {
+        ...example,
+        tags: [],
+        defaultFor: [],
+        leaderboardRank: null,
+        updatedAt: timestamp,
+        costRates: null,
+        discountActive: true,
+        discount: { rate: 0.5, startsAt: '2026-01-01T00:00:00Z', endsAt: '2027-01-01T00:00:00Z' },
+        routes: [
+          {
+            upstreamId: example.upstreamId,
+            upstreamModelId: 'active',
+            priority: 1,
+            weight: 1,
+            enabled: true,
+          },
+          {
+            upstreamId: example.upstreamId,
+            upstreamModelId: 'disabled',
+            priority: 2,
+            weight: 1,
+            enabled: false,
+            costRates: { image: 200_000_000 },
+          },
+        ],
+      },
+    }),
+  );
+  await page.goto('/prices');
+  const row = page.getByRole('row').filter({ hasText: example.displayName });
+  await expect(row.getByRole('cell', { name: '10 倍', exact: true })).toBeVisible();
+  await expect(row.getByRole('cell', { name: '赚 9 元', exact: true })).toBeVisible();
+  await expect(page.getByRole('row').filter({ hasText: 'Loss Test' })).toContainText('亏 0.5 元');
+  await expect(page.getByRole('row').filter({ hasText: 'Mixed Test' })).toContainText(
+    '亏 0.75 元至赚 0.5 元',
+  );
+  await expect(page.getByRole('row').filter({ hasText: 'Legacy Test' })).not.toContainText(
+    /赚|亏|持平|零成本/,
+  );
+
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: '导出本页 CSV' }).click();
+  const csv = await readFile(await (await download).path(), 'utf8');
+  expect(csv).toContain('每 1 元成本的差价');
+  expect(csv.split('\n').find((line) => line.includes(example.displayName))).toContain(
+    '"10 倍","赚 9 元"',
+  );
+
+  await row.getByRole('button', { name: '单价明细' }).click();
+  const drawer = page.getByRole('dialog');
+  const base = drawer.getByRole('row').filter({ hasText: '基础价' });
+  await expect(base.getByRole('cell')).toHaveText([/每张图片/, '1', '10', '赚 9 元', '10 倍']);
+  const monday = drawer.getByRole('row').filter({ hasText: '周一特价' });
+  await expect(monday.getByRole('cell')).toHaveText([/每张图片/, '0', '10', '赚 10 元', '零成本']);
+});
+
+test('调价草稿实时区分缺失、零成本、持平和微元差价', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/prices');
+  await page.getByRole('button', { name: /新建价格版本$/ }).click();
+  const row = page.locator('.price-edit-row').first();
+  const fields = row.getByRole('spinbutton');
+  const sale = fields.nth(0);
+  const cost = fields.nth(1);
+  await sale.fill('10');
+  await cost.fill('');
+  await expect(row).toContainText('填写售价和成本');
+  await cost.fill('0');
+  await expect(row).toContainText('赚 10 元 · 零成本');
+  await sale.fill('0');
+  await expect(row).toContainText('持平 · 零成本');
+  await cost.fill('1');
+  await expect(row).toContainText('亏 1 元 · 售价是成本的 0 倍');
+  await sale.fill('0.000002');
+  await cost.fill('0.000001');
+  await expect(row).toContainText('赚 0.000001 元 · 售价是成本的 2 倍');
+});
+
 test('从用户资产查看渠道连接，按渠道和状态筛选', async ({ page }) => {
   await signIn(page);
   await page.getByRole('link', { name: '渠道连接', exact: true }).click();

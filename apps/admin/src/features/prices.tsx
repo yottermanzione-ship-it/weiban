@@ -30,6 +30,14 @@ import { FieldHelp, FormSection, Page, StatusTag, useDangerConfirm, useToast } f
 import { formatDateTime, formatYuan } from '../ui/format.js';
 import { useFormFeedback } from '../data/form-feedback.js';
 import { splitSelected } from './batch-helpers.js';
+import {
+  differencePerYuan,
+  draftComparison,
+  pricedByComponent,
+  saleMultiple,
+  UnitPriceDrawer,
+  voiceCallKey,
+} from './price-comparison.js';
 
 type PriceVersion = z.infer<typeof AdminPriceVersion>;
 type PriceItem = PriceVersion['items'][number];
@@ -91,6 +99,7 @@ export function PricesPage() {
     version?: PriceVersion;
   } | null>(null);
   const [detail, setDetail] = useState<PriceVersion | null>(null);
+  const [inspectedModel, setInspectedModel] = useState<AdminModelPreview | null>(null);
   const [detailSelected, setDetailSelected] = useState<string[]>([]);
   const [error, setError] = useState('');
   const [priceRevision, setPriceRevision] = useState(0);
@@ -275,7 +284,23 @@ export function PricesPage() {
       }
     >
       {error && <Alert type="error" showIcon message={error} />}
-      <PriceDirectory key={priceRevision} />
+      <PriceDirectory
+        key={priceRevision}
+        onInspect={setInspectedModel}
+        refreshVersions={list.refresh}
+        compositeCall={catalog.data?.items.some(pricedByComponent)}
+      />
+      {inspectedModel && (
+        <UnitPriceDrawer
+          modelKey={inspectedModel.modelKey}
+          displayName={inspectedModel.displayName}
+          activeItems={versions.find((version) => version.status === 'active')?.items ?? []}
+          versionLoading={list.loading}
+          versionError={list.error}
+          unitLabels={UNIT_LABELS}
+          onClose={() => setInspectedModel(null)}
+        />
+      )}
       <details>
         <summary className="os-table-heading">价格版本管理</summary>
         <DataTable<PriceVersion>
@@ -434,16 +459,15 @@ const effectiveMultiplier = (row: AdminModelPreview) =>
     ? null
     : row.displayMultiplier * (row.discountActive ? (row.discount?.rate ?? 1) : 1);
 
-function relativeCost(row: AdminModelPreview) {
-  if (!row.priceToCost) return '—';
-  const { min, max } = row.priceToCost;
-  const fold = (value: number) => priceMetric.format(value * 10);
-  const low = fold(min);
-  const high = fold(max);
-  return low === high ? `${low} 折` : `${low}–${high} 折`;
-}
-
-function PriceDirectory() {
+function PriceDirectory({
+  onInspect,
+  refreshVersions,
+  compositeCall,
+}: {
+  onInspect: (model: AdminModelPreview) => void;
+  refreshVersions: () => void;
+  compositeCall?: boolean;
+}) {
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -457,12 +481,21 @@ function PriceDirectory() {
     const value = effectiveMultiplier(row);
     return value == null ? '—' : `×${priceMetric.format(value)}`;
   };
+  const saleToCost = (row: AdminModelPreview) => {
+    if (row.modelKey === voiceCallKey && compositeCall !== false)
+      return compositeCall ? '按组件计费' : '—';
+    return saleMultiple(row.priceToCost);
+  };
+  const unitDifference = (row: AdminModelPreview) =>
+    row.modelKey === voiceCallKey && compositeCall !== false
+      ? '—'
+      : differencePerYuan(row.priceToCost);
 
   const columns: ProColumns<AdminModelPreview>[] = [
     {
       title: '模型',
       key: 'name',
-      width: 242,
+      width: 200,
       sorter: true,
       sortOrder: sort === 'name_asc' ? 'ascend' : 'descend',
       render: (_, row) => (
@@ -472,6 +505,27 @@ function PriceDirectory() {
             {row.vendorName} · {row.enabled ? '已上架' : '已下架'}
           </span>
         </span>
+      ),
+    },
+    {
+      title: '售价是成本的几倍',
+      width: 156,
+      align: 'center',
+      render: (_, row) => saleToCost(row),
+    },
+    {
+      title: '每 1 元成本的差价',
+      width: 175,
+      align: 'center',
+      render: (_, row) => unitDifference(row),
+    },
+    {
+      title: '明细',
+      width: 98,
+      render: (_, row) => (
+        <Button type="link" size="small" onClick={() => onInspect(row)}>
+          单价明细
+        </Button>
       ),
     },
     {
@@ -486,16 +540,6 @@ function PriceDirectory() {
       align: 'center',
       render: (_, row) => perReply(row),
     },
-    {
-      title: '相当于成本价',
-      width: 145,
-      align: 'center',
-      render: (_, row) => (
-        <span title="现行售价 ÷ 采购成本 × 10，文本按标准回复、服务按同一单位估算">
-          {relativeCost(row)}
-        </span>
-      ),
-    },
   ];
   return (
     <DataTable<AdminModelPreview>
@@ -504,7 +548,11 @@ function PriceDirectory() {
       data={models.data?.items ?? []}
       loading={models.loading}
       error={models.error}
-      onRefresh={models.refresh}
+      onRefresh={() => {
+        models.refresh();
+        refreshVersions();
+      }}
+      footer="按基础时段价格和当前模型折扣估算。文本按标准回复，其他服务按各自单位。只比较大于零的采购成本，多条线路或多种服务可能显示范围。差价尚未扣除其他开支。"
       onSort={(_key, direction) => {
         setPage(1);
         setSort(direction === 'descend' ? 'name_desc' : 'name_asc');
@@ -534,9 +582,10 @@ function PriceDirectory() {
         filename: '微伴价目表',
         fields: [
           { title: '模型', value: (row) => row.displayName },
+          { title: '售价是成本的几倍', value: saleToCost },
+          { title: '每 1 元成本的差价', value: unitDifference },
           { title: '积分消耗倍率', value: multiplier },
           { title: '每条约多少积分', value: perReply },
-          { title: '相当于成本价', value: relativeCost },
         ],
       }}
       emptyTitle={query.trim() ? '没有匹配的模型' : '模型目录为空'}
@@ -724,6 +773,22 @@ function VersionDrawer({
                     icon={<MinusCircleOutlined />}
                     onClick={() => remove(field.name)}
                   />
+                  <Form.Item
+                    noStyle
+                    dependencies={[
+                      ['rows', field.name, 'price'],
+                      ['rows', field.name, 'cost'],
+                    ]}
+                  >
+                    {({ getFieldValue }) => (
+                      <span className="cell-sub" style={{ gridColumn: '1 / -1' }}>
+                        {draftComparison(
+                          getFieldValue(['rows', field.name, 'price']),
+                          getFieldValue(['rows', field.name, 'cost']),
+                        )}
+                      </span>
+                    )}
+                  </Form.Item>
                   <Form.Item
                     noStyle
                     shouldUpdate={(prev, next) =>
