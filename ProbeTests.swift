@@ -179,14 +179,23 @@ final class ProbeTests: XCTestCase {
         }
         XCTAssertTrue(opened,"No downloaded local fixture profile in Simulator Settings")
         sleep(1);record("profile-04-details")
-        var installs=0
-        for _ in 0..<10 {
-            if tap(settings,["Install","Install Profile"]) {installs+=1;sleep(1);continue}
-            if tap(settings,["Done"]) {break}
-            sleep(1)
+        var finished=false
+        let saved=URL(string:"http://127.0.0.1:8123/saved")!
+        let deadline=Date().addingTimeInterval(100)
+        var clicks=0
+        while Date()<deadline {
+            let title=(try? String(contentsOf:saved,encoding:.utf8)) ?? ""
+            let success=settings.navigationBars["Profile Installed"].exists || settings.staticTexts["Profile Installed"].exists || settings.buttons["Remove Profile"].exists
+            if success || !title.isEmpty {if !title.isEmpty {savedTitle=title};finished=true;break}
+            let choices=[settings.alerts.buttons["Install"].firstMatch,settings.sheets.buttons["Install"].firstMatch,settings.navigationBars.buttons["Install"].firstMatch,settings.buttons["Install"].firstMatch]
+            if let action=choices.first(where: {$0.exists && $0.isEnabled && $0.isHittable}) {
+                action.tap();clicks+=1;sleep(2)
+                if clicks<5 {record("profile-04b-confirm-"+String(clicks))}
+            } else {sleep(1)}
         }
         record("profile-05-installed")
-        XCTAssertGreaterThan(installs,0,"No standard install action")
+        XCTAssertTrue(finished,"Settings must confirm this fixture was installed before opening Home")
+        _=tap(settings,["Done"])
         openSavedIcon()
     }
     func openSavedIcon() {
