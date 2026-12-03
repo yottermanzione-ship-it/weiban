@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 7.25. Regenerate: pnpm android:generate
+// Contract 7.26. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "7.25"
+const val CONTRACT_VERSION: String = "7.26"
 
 @Serializable
 data class AccountAlias(
@@ -471,6 +471,7 @@ data class AdminLedgerEntry(
     @SerialName("characterId") val `characterId`: Id?,
     @SerialName("note") val `note`: String?,
     @SerialName("createdAt") val `createdAt`: Timestamp,
+    @SerialName("creditSource") val `creditSource`: String? = null,
     @SerialName("points") val `points`: Points? = null,
     @SerialName("balanceAfterPoints") val `balanceAfterPoints`: Points? = null,
     @SerialName("usageRecordId") val `usageRecordId`: Id?,
@@ -1278,6 +1279,7 @@ data class AdminTopupEntry(
     @SerialName("characterId") val `characterId`: Id?,
     @SerialName("note") val `note`: String?,
     @SerialName("createdAt") val `createdAt`: Timestamp,
+    @SerialName("creditSource") val `creditSource`: String? = null,
     @SerialName("points") val `points`: Points? = null,
     @SerialName("balanceAfterPoints") val `balanceAfterPoints`: Points? = null,
     @SerialName("usageRecordId") val `usageRecordId`: Id?,
@@ -1970,6 +1972,7 @@ data class BillingEndpointsGetUsageSummaryResponse(
 @Serializable
 data class BillingEndpointsListLedgerQuery(
     @SerialName("type") val `type`: String? = null,
+    @SerialName("timeZone") val `timeZone`: TimeZone? = null,
     @SerialName("cursor") val `cursor`: String? = null,
     @SerialName("limit") val `limit`: Long? = null,
 )
@@ -1978,6 +1981,7 @@ data class BillingEndpointsListLedgerQuery(
 data class BillingEndpointsListLedgerResponse(
     @SerialName("items") val `items`: List<LedgerEntry>,
     @SerialName("nextCursor") val `nextCursor`: String?,
+    @SerialName("tailDay") val `tailDay`: BillingEndpointsListLedgerResponseTailDay? = null,
 )
 
 typealias BillingOwner = String
@@ -7016,6 +7020,7 @@ data class LedgerEntry(
     @SerialName("characterId") val `characterId`: Id?,
     @SerialName("note") val `note`: String?,
     @SerialName("createdAt") val `createdAt`: Timestamp,
+    @SerialName("creditSource") val `creditSource`: String? = null,
     @SerialName("points") val `points`: Points? = null,
     @SerialName("balanceAfterPoints") val `balanceAfterPoints`: Points? = null,
     @SerialName("usageRecordId") val `usageRecordId`: Id? = null,
@@ -13966,6 +13971,14 @@ data class BillingAdminEndpointsUserPageResponseItemsItem(
 data class BillingEndpointsConsumeEcologyInsufficientNoticeResponseNotice(
     @SerialName("message") val `message`: String,
     @SerialName("insufficientSince") val `insufficientSince`: Timestamp,
+)
+
+@Serializable
+data class BillingEndpointsListLedgerResponseTailDay(
+    @SerialName("date") val `date`: LocalDate,
+    @SerialName("count") val `count`: Long,
+    @SerialName("spentPoints") val `spentPoints`: NonNegativePoints,
+    @SerialName("addedPoints") val `addedPoints`: NonNegativePoints,
 )
 
 @Serializable

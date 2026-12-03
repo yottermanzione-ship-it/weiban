@@ -20,6 +20,7 @@ export function VirtualList<T>({
   scrollTo,
   rowClassName,
   onVisibleKeys,
+  feedHeader,
 }: {
   items: T[];
   itemKey(item: T): string;
@@ -38,8 +39,12 @@ export function VirtualList<T>({
   scrollTo?: { key: string; nonce: number } | null;
   rowClassName?(item: T): string | undefined;
   onVisibleKeys?(keys: string[]): void;
+  /** 向后追加的时间线：顶栏和封面共用原生滚动，首行始终在轨道开头。 */
+  feedHeader?: ReactNode;
 }) {
   const root = useRef<HTMLDivElement>(null);
+  const rowTrack = useRef<HTMLDivElement>(null);
+  const flow = feedHeader !== undefined;
   const heights = useRef(new Map<string, number>());
   const estimated = useRef(estimate);
   estimated.current = estimate;
@@ -131,6 +136,13 @@ export function VirtualList<T>({
   useLayoutEffect(() => {
     const element = root.current;
     if (!element) return;
+    if (flow) {
+      // Keep Safari momentum alive when images resize or another page arrives.
+      const top = element.scrollTop;
+      const height = element.clientHeight;
+      setViewport((old) => (old.top === top && old.height === height ? old : { top, height }));
+      return;
+    }
     if (
       previous.current.first === first &&
       previous.current.height === total &&
@@ -176,10 +188,10 @@ export function VirtualList<T>({
     onBottom?.(stick.current);
     previous.current = { first, height: total, revision };
     setViewport({ top: element.scrollTop, height: element.clientHeight });
-  }, [first, total, bottom, revision, anchorTop, anchorHeight, onBottom]);
+  }, [flow, first, total, bottom, revision, anchorTop, anchorHeight, onBottom]);
   useLayoutEffect(() => {
     const element = root.current;
-    const track = element?.firstElementChild;
+    const track = rowTrack.current;
     if (!element || !track) return;
     const observer = new ResizeObserver((entries) => {
       let changed = false;
@@ -195,7 +207,8 @@ export function VirtualList<T>({
           continue;
         }
         // 旧安卓的观察回调只有 contentRect，行包装本身没有边框或内边距。
-        const height = Math.ceil(entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height);
+        const measured = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
+        const height = flow ? measured : Math.ceil(measured);
         if (height <= 0) continue;
         // 排版用的是「量过的高度，没量过就按估算」：与它相同就不必重排（固定行高的会话行首次量到时常如此）。
         const laidOut = heights.current.get(key) ?? estimated.current;
@@ -221,16 +234,29 @@ export function VirtualList<T>({
       mutations.disconnect();
       observer.disconnect();
     };
-  }, []);
+  }, [flow]);
+  const windowTop = flow
+    ? Math.max(0, Math.min(viewport.top, total - viewport.height))
+    : viewport.top;
   const visible = rows.filter(
     (row) =>
-      row.top + row.height >= viewport.top - OVERSCAN &&
-      row.top <= viewport.top + viewport.height + OVERSCAN,
+      row.top + row.height >= windowTop - OVERSCAN &&
+      row.top <= windowTop + viewport.height + OVERSCAN,
   );
-  /**
-   * 某个滚动位置下会挂哪些行（与上面的 visible 过滤条件逐字一致）。
-   * 滚动时只要首尾行没换，就没必要让 React 重渲染整张列表：行都在绝对位置上没动。
-   */
+  const firstVisible = visible[0];
+  const lastVisible = visible.at(-1);
+  // 相邻行首尾相接。只比两端是否越过当前挂载窗口，即可判断需要重新渲染的滚动事件。
+  const feedWindowChanged = (top: number, height: number) => {
+    if (!firstVisible || !lastVisible) return rows.length > 0;
+    const start = top - OVERSCAN;
+    const end = top + height + OVERSCAN;
+    return (
+      start > firstVisible.top + firstVisible.height ||
+      (firstVisible !== rows[0] && start <= firstVisible.top) ||
+      end < lastVisible.top ||
+      (lastVisible !== rows.at(-1) && end >= lastVisible.top + lastVisible.height)
+    );
+  };
   const mountedRange = (top: number, height: number) => {
     let firstKey = '';
     let lastKey = '';
@@ -243,23 +269,43 @@ export function VirtualList<T>({
     return { firstKey, lastKey };
   };
   // 缓存只保留当前窗口里的行：有界，不会随滚动一直涨。
-  if (rendered.current.size > visible.length) {
-    const keep = new Set(visible.map((row) => row.key));
+  const firstRow = rows[0];
+  const pinFirst = flow && firstRow !== undefined && visible[0] !== firstRow;
+  const mountedRows = pinFirst ? [firstRow, ...visible] : visible;
+  if (rendered.current.size > mountedRows.length) {
+    const keep = new Set(mountedRows.map((row) => row.key));
     for (const key of rendered.current.keys()) if (!keep.has(key)) rendered.current.delete(key);
   }
   const visibleKeys = onVisibleKeys ? JSON.stringify(visible.map((row) => row.key)) : '';
   useEffect(() => {
     if (onVisibleKeys) onVisibleKeys(JSON.parse(visibleKeys) as string[]);
   }, [onVisibleKeys, visibleKeys]);
-  const mounted = visible.map((row) => {
+  const mounted = mountedRows.map((row) => {
     const className = rowClassName?.(row.item);
-    const cached = rendered.current.get(row.key);
-    if (cached && cached.item === row.item && cached.className === className)
-      return { row, cached };
-    const entry = { item: row.item, className, node: render(row.item) };
-    rendered.current.set(row.key, entry);
-    return { row, cached: entry };
+    let cached = rendered.current.get(row.key);
+    if (!cached || cached.item !== row.item || cached.className !== className) {
+      cached = { item: row.item, className, node: render(row.item) };
+      rendered.current.set(row.key, cached);
+    }
+    return (
+      <div
+        key={row.key}
+        role="listitem"
+        data-row-key={row.key}
+        className={className}
+        style={
+          flow
+            ? { display: 'flow-root' }
+            : { position: 'absolute', top: row.top, left: 0, right: 0 }
+        }
+      >
+        {cached.node}
+      </div>
+    );
   });
+  const above = pinFirst && visible[0] ? visible[0].top - firstRow.height : 0;
+  const lastRow = mountedRows.at(-1);
+  const below = lastRow ? Math.max(0, total - lastRow.top - lastRow.height) : 0;
   return (
     <div
       ref={root}
@@ -286,7 +332,7 @@ export function VirtualList<T>({
          * 它周围的估算误差就变成用户眼前消息的位移。
          */
         const fromWrite = written.current !== null && Math.abs(top - written.current) < 1;
-        if (!fromWrite) {
+        if (!flow && !fromWrite) {
           written.current = null;
           const row = rows.find(
             (row) => row.top + row.height > top && (!anchorItem || anchorItem(row.item)),
@@ -312,6 +358,11 @@ export function VirtualList<T>({
          * 挂着的行没换就不写状态：以前每个 scroll 事件都重建 rows（items.map）再重渲染一遍，
          * 几百行时这份主线程开销正好压在手指滚动上。位置/高度或窗口首尾行变了才更新。
          */
+        if (flow) {
+          if (height !== viewport.height || feedWindowChanged(top, height))
+            setViewport({ top, height });
+          return;
+        }
         const now = mountedRange(viewport.top, viewport.height);
         const next = mountedRange(top, height);
         if (
@@ -322,18 +373,26 @@ export function VirtualList<T>({
           setViewport({ top, height });
       }}
     >
-      <div style={{ height: total, position: 'relative' }}>
-        {mounted.map(({ row, cached }) => (
-          <div
-            key={row.key}
-            role="listitem"
-            data-row-key={row.key}
-            className={cached.className}
-            style={{ position: 'absolute', top: row.top, left: 0, right: 0 }}
-          >
-            {cached.node}
-          </div>
-        ))}
+      {feedHeader}
+      <div
+        ref={rowTrack}
+        className="virtual-list-track"
+        style={flow ? undefined : { height: total, position: 'relative' }}
+      >
+        {flow ? (
+          <>
+            {mounted[0]}
+            {above > 0 && (
+              <div aria-hidden="true" style={{ height: above, overflowAnchor: 'none' }} />
+            )}
+            {mounted.slice(1)}
+            {below > 0 && (
+              <div aria-hidden="true" style={{ height: below, overflowAnchor: 'none' }} />
+            )}
+          </>
+        ) : (
+          mounted
+        )}
       </div>
     </div>
   );

@@ -11,19 +11,10 @@ import { CharacterAvatar } from './character-avatar.js';
 import { GroupHeader, MenuGroup, MenuRow, NavBar, TextTabs } from './shell-kit.js';
 import { FieldPage } from './edit-page.js';
 import { showToast } from './toast.js';
-import { formatPoints, pointsText } from './points.js';
+import { formatPoints, pointsText, spendCategoryName } from './points.js';
 import { localDay } from './wallet.js';
 
-const categoryNames: Record<string, string> = {
-  chat: '聊天',
-  background: '后台',
-  media: '语音与图片',
-  import: '导入角色',
-  safety: '安全检查',
-  admin: '平台',
-  planning: '行为规划',
-  unsupported: '其他',
-};
+const hasCharacter = (key: string) => !!key && key !== '-' && key !== 'none';
 
 type Range = 'today' | '7' | '30';
 
@@ -54,7 +45,7 @@ export function UsagePage() {
   const catalog = useRemote(ModelAccessEndpoints.listModels);
   const wallet = useRemote(BillingEndpoints.getWallet);
   const characters = byCharacter.data?.rows ?? [];
-  const names = useCharacterNames(characters.map((r) => r.key).filter((k) => k && k !== '-'));
+  const names = useCharacterNames(characters.map((r) => r.key).filter(hasCharacter));
   const total = byCategory.data?.totalPoints;
   const calls = (byCategory.data?.rows ?? []).reduce((t, r) => t + r.calls, 0);
   const modelNames = new Map((catalog.data?.items ?? []).map((m) => [m.modelKey, m.displayName]));
@@ -107,7 +98,7 @@ export function UsagePage() {
       <section className="usage-card">
         <p>消耗</p>
         <strong className="tabular">{byCategory.data ? formatPoints(total) : '—'}</strong>
-        <p>积分 · 共 {calls} 次调用</p>
+        <p>{byCategory.data ? `积分 · 共 ${calls} 笔消耗` : '积分'}</p>
       </section>
       {characters.length > 0 && (
         <>
@@ -119,11 +110,11 @@ export function UsagePage() {
                 chevron={false}
                 label={
                   <>
-                    {row.key && row.key !== '-' ? (
+                    {hasCharacter(row.key) ? (
                       <CharacterAvatar id={row.key} size={40} radius={4} />
                     ) : null}
                     <span className="row-name">
-                      {row.key && row.key !== '-' ? (names[row.key] ?? '角色') : '平台'}
+                      {hasCharacter(row.key) ? (names[row.key] ?? '角色') : '未关联角色'}
                     </span>
                   </>
                 }
@@ -141,7 +132,7 @@ export function UsagePage() {
               <MenuRow
                 key={row.key}
                 chevron={false}
-                label={categoryNames[row.key] ?? row.key}
+                label={spendCategoryName(row.key)}
                 subtitle={`${row.calls} 次`}
                 value={pointsText(row.points)}
               />

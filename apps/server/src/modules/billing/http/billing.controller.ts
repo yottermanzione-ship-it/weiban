@@ -17,7 +17,6 @@ import {
 import {
   BillingAdminEndpoints,
   BillingEndpoints,
-  type LedgerEntry,
   type PriceTable,
   type Wallet,
 } from '@weiban/contracts';
@@ -94,7 +93,7 @@ export class BillingController {
   listLedger(
     @CurrentPrincipal() me: AuthPrincipal,
     @Query(new ContractPipe(schema(E.listLedger.query))) query: Out<typeof E.listLedger.query>,
-  ): Promise<{ items: LedgerEntry[]; nextCursor: string | null }> {
+  ): Promise<Out<typeof E.listLedger.response>> {
     return this.wallet.listLedger(me.userId, query);
   }
 

@@ -8,6 +8,21 @@ const formatter = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 2,
 });
 
+const spendCategories: Record<string, string> = {
+  chat: '聊天',
+  background: '后台',
+  media: '语音与图片',
+  import: '导入角色',
+  safety: '安全检查',
+  admin: '平台',
+  planning: '行为规划',
+  service: '服务费',
+};
+
+export function spendCategoryName(category: string | null) {
+  return (category && spendCategories[category]) || '其他';
+}
+
 export function formatPoints(value: number | null | undefined): string {
   if (value == null || Number.isNaN(value)) return '—';
   const abs = Math.abs(value);

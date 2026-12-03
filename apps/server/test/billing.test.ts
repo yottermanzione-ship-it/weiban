@@ -1119,6 +1119,81 @@ describeDb('billing 模块（真实 PostgreSQL）', () => {
 
   // ---------- 流水只增不改 ----------
 
+  it('跨页日合计按设备时区和筛选统计，微秒相邻的记录都能翻到', async () => {
+    const user = await newUser();
+    await http().get('/api/v1/billing/wallet', user.token).expect(200);
+    const seeds = [
+      ['2026-12-01T15:59:59.999999Z', 'charge', -10_000, 'chat_reply'],
+      ['2026-12-01T16:00:00.000001Z', 'admin_grant', 340_000, 'signup_bonus'],
+      ['2026-12-01T16:00:00.000002Z', 'admin_grant', 2_000_000, 'membership_bonus'],
+      ['2026-12-01T16:00:00.000003Z', 'admin_grant', 1_500_000, 'scan_recharge'],
+      ['2026-12-01T16:00:00.000004Z', 'charge', -60_000, 'service_fee'],
+      ['2026-12-01T16:00:00.000004Z', 'charge', -240_000, 'chat_reply'],
+    ] as const;
+    try {
+      await withClient(async (c) => {
+        for (const [at, type, amount, purpose] of seeds) {
+          await c.query(
+            `INSERT INTO billing.ledger_entries(id,account_id,created_at,type,amount_micros,balance_after_micros,idempotency_key,purpose,absorbed,safety_overdraft)
+             SELECT gen_random_uuid(),id,$2,$3,$4,0,$5,$6,false,false FROM billing.accounts WHERE user_id=$1`,
+            [user.userId, at, type, amount, key(), purpose],
+          );
+        }
+      });
+      const endpoint = '/api/v1/billing/ledger?limit=2&timeZone=Asia%2FShanghai';
+      const first = (await http().get(endpoint, user.token).expect(200)).body;
+      expect(first.tailDay).toEqual({
+        date: '2026-12-02',
+        count: 5,
+        addedPoints: 384,
+        spentPoints: 30,
+      });
+      const second = (
+        await http()
+          .get(endpoint + '&cursor=' + first.nextCursor, user.token)
+          .expect(200)
+      ).body;
+      expect(second.items.map((e: LedgerEntry) => e.creditSource)).toEqual([
+        'scan_recharge',
+        'membership_bonus',
+      ]);
+      const third = (
+        await http()
+          .get(endpoint + '&cursor=' + second.nextCursor, user.token)
+          .expect(200)
+      ).body;
+      expect(third.items[0].creditSource).toBe('signup_bonus');
+      expect(
+        new Set(
+          [...first.items, ...second.items, ...third.items].map((e: LedgerEntry) => e.entryId),
+        ).size,
+      ).toBe(6);
+      expect(third.tailDay).toBeNull();
+      const spends = (
+        await http()
+          .get('/api/v1/billing/ledger?limit=1&type=spend&timeZone=Asia%2FShanghai', user.token)
+          .expect(200)
+      ).body;
+      expect(spends.tailDay).toEqual({
+        date: '2026-12-02',
+        count: 2,
+        addedPoints: 0,
+        spentPoints: 30,
+      });
+      const utc = (
+        await http().get('/api/v1/billing/ledger?limit=2&timeZone=UTC', user.token).expect(200)
+      ).body;
+      expect(utc.tailDay).toEqual({
+        date: '2026-12-01',
+        count: 6,
+        addedPoints: 384,
+        spentPoints: 31,
+      });
+    } finally {
+      await lifecycle.purgeUser(user.userId);
+    }
+  });
+
   it('流水只能追加：直接 UPDATE / DELETE / TRUNCATE 被数据库拒绝', async () => {
     const user = await newUser();
     await grant(user.userId, YUAN).expect(201);

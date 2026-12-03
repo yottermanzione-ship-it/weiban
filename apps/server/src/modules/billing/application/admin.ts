@@ -16,7 +16,7 @@ import {
   type AdminUserFilter,
   type UpstreamBill,
 } from '@weiban/contracts';
-import { and, desc, eq, gte, inArray, isNull, lt, ne, or } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, gte, inArray, isNull, lt, ne, or } from 'drizzle-orm';
 import type { z } from 'zod';
 import {
   APP_CONFIG,
@@ -39,7 +39,7 @@ import { daysBetween, localDate, PLATFORM_TIME_ZONE } from '../domain/local-time
 import { accounts, ledgerEntries, upstreamBills } from '../infra/db/schema.js';
 import { available, Ledger, type LedgerRow } from './ledger.js';
 import { PlatformBudget } from './platform-budget.js';
-import { beforeCursor, encodeCursor, toLedgerEntry } from './wallet.js';
+import { beforeCursor, encodeCursor, ledgerCursorTime, toLedgerEntry } from './wallet.js';
 
 type AdjustRequest = z.output<typeof AdminAdjustmentRequest>;
 type Summary = z.output<typeof AdminAccountSummary>;
@@ -290,7 +290,7 @@ export class BillingAdminService {
       .where(eq(accounts.userId, userId));
     if (!account) throw new AppError('not_found', '该用户还没有钱包');
     const rows = await this.database.db
-      .select()
+      .select({ ...getTableColumns(ledgerEntries), cursorTime: ledgerCursorTime })
       .from(ledgerEntries)
       .where(and(eq(ledgerEntries.accountId, account.id), beforeCursor(query.cursor)))
       .orderBy(desc(ledgerEntries.createdAt), desc(ledgerEntries.id))
@@ -299,7 +299,7 @@ export class BillingAdminService {
     const last = page[page.length - 1];
     return {
       items: page.map(toAdminLedgerEntry),
-      nextCursor: rows.length > query.limit && last ? encodeCursor(last) : null,
+      nextCursor: rows.length > query.limit && last ? encodeCursor(last, last.cursorTime) : null,
     };
   }
 
@@ -332,7 +332,7 @@ export class BillingAdminService {
             ? eq(ledgerEntries.type, 'admin_deduct')
             : and(inArray(ledgerEntries.type, ['admin_grant', 'admin_deduct']), notMembership);
     const rows = await this.database.db
-      .select({ entry: ledgerEntries, userId: accounts.userId })
+      .select({ entry: ledgerEntries, userId: accounts.userId, cursorTime: ledgerCursorTime })
       .from(ledgerEntries)
       .innerJoin(accounts, eq(accounts.id, ledgerEntries.accountId))
       .where(
@@ -363,7 +363,8 @@ export class BillingAdminService {
               ? 'signup_bonus'
               : 'grant',
       })),
-      nextCursor: rows.length > query.limit && last ? encodeCursor(last.entry) : null,
+      nextCursor:
+        rows.length > query.limit && last ? encodeCursor(last.entry, last.cursorTime) : null,
     };
   }
 

@@ -902,6 +902,8 @@ label.profile-field.multiline {
 
 /* ---------- 朋友圈（4.11） ---------- */
 .moments-feed {
+  --moments-safe-top: var(--wb-shell-status-inset, env(safe-area-inset-top, 0px));
+  --moments-title-clearance: 0px;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -909,30 +911,64 @@ label.profile-field.multiline {
   padding: 0;
   background: var(--wb-color-bg-surface);
 }
-.moments-feed .virtual-list {
+.moments-feed > .virtual-list {
   flex: 1;
   height: auto;
   min-height: 0;
+  overflow-anchor: auto;
+  overscroll-behavior-y: none;
+  background: var(--wb-cover-edge, var(--wb-color-bg-surface));
 }
-.moments-feed > .nav-bar,
+.moments-feed .virtual-list-track {
+  min-height: 100%;
+  background: var(--wb-color-bg-surface);
+}
 .moments-album .nav-bar.transparent {
   position: absolute;
   inset: 0 0 auto;
   margin: 0;
   z-index: 5;
 }
-.moments-feed > .nav-bar {
-  height: calc(var(--wb-size-nav-bar) + var(--wb-shell-status-inset, 0px));
-  padding-top: var(--wb-shell-status-inset, 0px);
+.moments-feed > .virtual-list > .nav-bar {
+  --moments-header-height: calc(
+    var(--wb-size-nav-bar) + var(--moments-safe-top) + var(--moments-title-clearance)
+  );
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  overflow-anchor: none;
+  height: var(--moments-header-height);
+  margin: 0 0 calc(-1 * var(--moments-header-height));
+  padding-top: var(--moments-safe-top);
 }
-.moments-feed[data-header='solid'] > .nav-bar {
+.moments-feed > .virtual-list > .nav-bar .nav-bar-side {
+  align-self: start;
+  height: var(--wb-size-nav-bar);
+}
+/* Some Home Screen web views draw a gradient into the web viewport. Below it,
+   align all three glyphs on one row; retain the original tappable area above them. */
+@media (display-mode: standalone) {
+  html[data-apple-mobile] .moments-feed[data-header='solid'] {
+    --moments-title-clearance: 24px;
+  }
+  html[data-apple-mobile] .moments-feed[data-header='solid'] .nav-bar-side,
+  html[data-apple-mobile] .moments-feed[data-header='solid'] :is(.nav-bar-back, .nav-bar-icon) {
+    height: 100%;
+  }
+  html[data-apple-mobile]
+    .moments-feed[data-header='solid']
+    :is(.nav-bar-title, .nav-bar-back, .nav-bar-icon) {
+    padding-top: var(--moments-title-clearance);
+  }
+}
+.moments-feed[data-header='solid'] > .virtual-list > .nav-bar {
   background: var(--wb-color-bg-surface);
   box-shadow: 0 0.5px var(--wb-color-border-hairline);
 }
-.moments-feed[data-controls='body'] > .nav-bar :is(.nav-bar-back, .nav-bar-icon) {
+.moments-feed[data-controls='body'] > .virtual-list > .nav-bar :is(.nav-bar-back, .nav-bar-icon) {
   color: var(--wb-color-text-primary);
 }
-.moments-feed[data-controls='dark'] > .nav-bar :is(.nav-bar-back, .nav-bar-icon) {
+.moments-feed[data-controls='dark'] > .virtual-list > .nav-bar :is(.nav-bar-back, .nav-bar-icon) {
   color: var(--wb-wx-ink);
 }
 /* The two ends of a photo can have opposite brightness. Outline the glyphs alone;
@@ -944,6 +980,7 @@ label.profile-field.multiline {
   --moments-icon-outline: rgba(255, 255, 255, 0.8);
 }
 .moments-feed:is([data-controls='light'], [data-controls='dark'])
+  > .virtual-list
   > .nav-bar.transparent
   :is(.nav-bar-back, .nav-bar-icon) {
   filter: drop-shadow(1px 0 0 var(--moments-icon-outline))
@@ -965,7 +1002,7 @@ label.profile-field.multiline {
 }
 .moments-cover {
   position: relative;
-  height: calc(370px + var(--wb-shell-status-inset, 0px));
+  height: calc(370px + var(--moments-safe-top, 0px));
   background-size: cover;
   background-position: center;
 }
