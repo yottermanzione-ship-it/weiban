@@ -157,7 +157,7 @@ const CHAT_ACTIONS: ReadonlySet<EcologyRunKind> = new Set([
   'care_follow_up',
 ]);
 
-/** 3.29：每轮最多执行几个动作。候选全部交给 角色模型 评估；这里只防一轮刷屏。 */
+/** 3.29：每轮最多执行几个动作。候选全部交给角色模型 评估；这里只防一轮刷屏。 */
 const MAX_ACTIONS_PER_WAKE = 2;
 /** 文本判断限时；网关和外层使用同一截止时间，派发状态不明时不重试。 */
 const WAKE_DECISION_TIMEOUT_MS = 45_000;
@@ -186,13 +186,14 @@ interface ActionResult {
   reason?: string;
 }
 
-/** 批 EJ：发给 角色模型 的情境，只允许数字 / 布尔 / null（不含任何原文）。 */
+/** 批 EJ：发给角色模型的情境，只允许数字 / 布尔 / null（不含任何原文）。 */
 export type WakeFeatures = Record<string, number | boolean | null>;
 
 interface Snapshot {
+  timeZone: string;
   /** 净化后的判定特征（白名单字段，见 buildSnapshot）。 */
   features: WakeFeatures;
-  /** 余额不足：不向 角色模型 付费询问，直接暂停（欠费即停）。 */
+  /** 余额不足：不向角色模型付费询问，直接暂停（欠费即停）。 */
   balanceInsufficient: boolean;
   /**
    * H2（总经理 10-21 C14）：该角色正处于私密模式（会话内容范围 adult 且有资格）。
@@ -205,7 +206,7 @@ interface Snapshot {
   local: { date: string; hour: number; minute: number };
   weekday: number;
   tools: EcologyRunKind[];
-  /** 执行时用的目标（目前只有共同的群）；不交给 角色模型。 */
+  /** 执行时用的目标（目前只有共同的群）；不交给角色模型。 */
   targets: Map<string, { conversationId?: string }>;
   hasFollowUps: boolean;
   /** 主线未回复次数（只数主线动作的成功行，单独线不计入）。 */
@@ -331,6 +332,8 @@ export class EcologyService {
     const now = this.clock.now();
     const local = localParts(now, profile.timeZone);
     const minute = local.hour * 60 + local.minute;
+    const inWindow =
+      local.hour >= config.wakeWindow.startHour && local.hour < config.wakeWindow.endHour;
     const contacts = await this.contacts.listActiveContacts(userId).catch(() => []);
     let woke = 0;
     for (const contact of contacts) {
@@ -347,22 +350,19 @@ export class EcologyService {
       let due = -1;
       for (let i = 0; i < slots.length; i++) if (slots[i]! <= minute) due = i;
       if (due < 0) continue;
-      const run = await this.claim(
-        userId,
-        contact.characterId,
-        `slot:${local.date}:${due}`,
-        'ecology',
-        local.date,
-        profile.timeZone,
-      );
-      if (!run) {
-        if (
-          await this.resumeSlot(
+      const run = inWindow
+        ? await this.claim(
             userId,
             contact.characterId,
             `slot:${local.date}:${due}`,
-            local.hour >= config.wakeWindow.startHour && local.hour < config.wakeWindow.endHour,
+            'ecology',
+            local.date,
+            profile.timeZone,
           )
+        : null;
+      if (!run) {
+        if (
+          await this.resumeSlot(userId, contact.characterId, `slot:${local.date}:${due}`, inWindow)
         )
           woke++;
         continue;
@@ -767,7 +767,7 @@ export class EcologyService {
   // =========================================================================
   /**
    * 批 EJ：一次唤醒最多一次原生判定请求，对全部候选逐项问 act / defer（允许多项通过）。
-   * 角色模型 不写正文、状态签名或碎碎念；通过的动作由程序排冲突后，交给用户自己选的模型逐项执行。
+   * 角色模型不写正文、状态签名或碎碎念；通过的动作由程序排冲突后，交给用户自己选的模型逐项执行。
    * 低把握、陌生 ID 和未确认的派发不补做。明确的预算、并发或发送前截止只在同一时段内有界重试。
    */
   private async executeWake(run: RunRow): Promise<void> {
@@ -781,17 +781,20 @@ export class EcologyService {
     const snapshot = await this.buildSnapshot(run);
     if (!snapshot) return skip('context_unavailable');
     if (
-      run.retryKind === 'running_wake' &&
-      (snapshot.local.date !== run.localDate || snapshot.autoOff || !snapshot.tools.length)
+      snapshot.local.date !== run.localDate ||
+      snapshot.local.hour < config.wakeWindow.startHour ||
+      snapshot.local.hour >= config.wakeWindow.endHour
     )
+      return skip('outside_wake_window');
+    if (run.retryKind === 'running_wake' && (snapshot.autoOff || !snapshot.tools.length))
       return skip('context_expired');
-    // 欠费即停：余额不足时不向 角色模型 付费询问。
+    // 欠费即停：余额不足时不向角色模型付费询问。
     if (snapshot.balanceInsufficient) {
       await this.settings.pause(userId, 'insufficient_balance');
       return this.wakeFailure(run, 'insufficient_balance');
     }
     // 3 天自动关（对照表 v3）：72 小时无用户消息且主线已满 3 次，就关掉该角色生态；
-    // 单独线（早安晚安、跟进）发了多少都不影响这个判定。关之前不问 角色模型。
+    // 单独线（早安晚安、跟进）发了多少都不影响这个判定。关之前不问角色模型。
     if (snapshot.autoOff) {
       await this.settings.setCharacter(userId, characterId, false).catch(() => undefined);
       return this.finish(run.id, {
@@ -806,10 +809,11 @@ export class EcologyService {
       outcome: string,
       extra: { modelKey?: string; chargedMicros?: number } = {},
     ) => {
-      const murmur = await this.generateMurmur(run, snapshot, []);
+      const blocked = await this.wakeProblem(run, snapshot.timeZone);
+      const murmur = blocked ? null : await this.generateMurmur(run, snapshot, []);
       return this.finish(run.id, {
-        status: 'idle',
-        outcome,
+        status: blocked ? 'skipped' : 'idle',
+        outcome: blocked ?? outcome,
         actionKey: null,
         actionSummary: '看了看手机，没做什么',
         // 碎碎念每天都要写（对照表 v3「TA 的生活」）：没做什么时也写一句中性的，
@@ -886,7 +890,7 @@ export class EcologyService {
     const done: Array<{ action: EcologyRunKind; result: ActionResult }> = [];
     for (const action of selected) {
       // 每项执行前再核对：生态仍开着、动作没被关掉、平台仍开放。
-      const recheck = await this.stillAllowed(userId, action);
+      const recheck = await this.stillAllowed(run, action, snapshot.timeZone);
       const outcome: ActionResult = recheck
         ? { ok: false, chargedMicros: 0, reason: recheck }
         : await this.perform(run, action, snapshot, selected.length === 1).catch(
@@ -908,7 +912,10 @@ export class EcologyService {
       done[0]!.action === 'weibo_sync' &&
       done[0]!.result.reason === 'no_new_public_posts'
     ) {
-      const murmur = await this.generateMurmur(run, snapshot, ['看了看微博，暂时没有新动态']);
+      const blocked = await this.wakeProblem(run, snapshot.timeZone);
+      const murmur = blocked
+        ? null
+        : await this.generateMurmur(run, snapshot, ['看了看微博，暂时没有新动态']);
       return this.finish(run.id, {
         status: 'idle',
         outcome: `role_no_new_public_posts${trace}`,
@@ -927,7 +934,8 @@ export class EcologyService {
     const summaries = done.map(({ action, result: r }) =>
       r.ok ? ecologyRunSummary(action) : `${ecologyRunLabel(action)}没做成`,
     );
-    const murmur = await this.generateMurmur(run, snapshot, summaries);
+    const blockedAfterActions = await this.wakeProblem(run, snapshot.timeZone);
+    const murmur = blockedAfterActions ? null : await this.generateMurmur(run, snapshot, summaries);
     await this.finish(run.id, {
       status: succeeded.length ? 'done' : 'failed',
       outcome: `role_${
@@ -1045,7 +1053,7 @@ export class EcologyService {
   }
 
   /**
-   * 碎碎念素材（T-20261103b）：单独组装，绝不复用给 角色模型 的运营特征。只有当前时段、
+   * 碎碎念素材（T-20261103b）：单独组装，绝不复用给角色模型的运营特征。只有当前时段、
    * 角色自己的状态 / 签名 / 最近自己发的动态 / 今天自己的事，和这次做了什么；各项读取失败就少一项。
    */
   private async murmurMaterial(
@@ -1160,8 +1168,33 @@ export class EcologyService {
    * 动作按所属开关查用户设置（weibo_sync / moment_post → 私人朋友圈，早安晚安、跟进等 → 主动消息）；
    * 平台可用性按动作自己的定义查（内部 kind 按所属开关的定义）。基础层动作不该出现在这里。
    */
-  private async stillAllowed(userId: string, action: EcologyRunKind): Promise<string | null> {
-    if (!(await this.settings.isActive(userId))) return 'ecology_inactive';
+  private async wakeProblem(run: RunRow, timeZone: string): Promise<string | null> {
+    const { userId, characterId } = run;
+    const local = localParts(this.clock.now(), timeZone);
+    const { wakeWindow } = await this.settings.config();
+    if (
+      local.date !== run.localDate ||
+      local.hour < wakeWindow.startHour ||
+      local.hour >= wakeWindow.endHour
+    )
+      return 'outside_wake_window';
+    if (
+      run.retryEpoch &&
+      (await this.contacts.getActiveContactEpoch(userId, characterId))?.version !== run.retryEpoch
+    )
+      return 'contact_changed';
+    if (!(await this.settings.isActive(userId, characterId))) return 'ecology_inactive';
+    return null;
+  }
+
+  private async stillAllowed(
+    run: RunRow,
+    action: EcologyRunKind,
+    timeZone: string,
+  ): Promise<string | null> {
+    const blocked = await this.wakeProblem(run, timeZone);
+    if (blocked) return blocked;
+    const { userId } = run;
     const gateKey = gateKeyForRunKind(action);
     if (!gateKey) return 'base_layer';
     const row = await this.settings.row(userId);
@@ -1269,7 +1302,7 @@ export class EcologyService {
   }
 
   /**
-   * 3.29：用**用户自己的 chat 场景模型**写状态/签名；角色模型 不输出 text。
+   * 3.29：用**用户自己的 chat 场景模型**写状态/签名；角色模型不输出 text。
    * 批 EJ：角色处于私密模式（生态发起）时按 H2 用该用户的私密模型写（传私聊会话，输出仍按日常范围过滤）。
    * 返回 null = 用户没配对应模型 / 生成失败 / 内容不安全，不做任何替换模型。
    */
@@ -1356,7 +1389,7 @@ export class EcologyService {
   // =========================================================================
   /**
    * 批 EJ：组装判定所需的**结构化特征**与候选。只读日常范围；不再拼聊天 / 记忆 / 朋友圈原文
-   * （角色模型 只收白名单数字与布尔值）。目标（共同的群）由程序记下，执行时使用，不交给 角色模型。
+   * （角色模型只收白名单数字与布尔值）。目标（共同的群）由程序记下，执行时使用，不交给角色模型。
    * 2026-11-03（对照表 v3）：候选只剩生态层动作，基础层（聊天形式、朋友圈互动）不再算。
    */
   private async buildSnapshot(run: RunRow): Promise<Snapshot | null> {
@@ -1592,6 +1625,7 @@ export class EcologyService {
       candidateCount: tools.length,
     };
     return {
+      timeZone: profile.timeZone,
       features,
       balanceInsufficient: spend?.insufficient === true,
       privateMode,

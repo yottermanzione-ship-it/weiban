@@ -104,6 +104,7 @@ describeDb('background model tasks keep one owner across eligible attempts', () 
     const action = vi.fn(async () => ({ ok: true, chargedMicros: 3 }));
     const service = Object.assign(Object.create(EcologyService.prototype), scope, {
       buildSnapshot: async () => ({
+        timeZone: 'UTC',
         local: { date: day, hour: 15, minute: 56 },
         features: {},
         summary: '',

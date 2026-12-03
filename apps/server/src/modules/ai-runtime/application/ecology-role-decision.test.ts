@@ -93,14 +93,19 @@ describe('固定候选的判断解读（纯规则）', () => {
 
 type Request = import('@weiban/contracts').GenerateTextInput;
 const MODEL = 'fixture/selected-chat';
-const testRun = { id: 'run-1', userId: USER, characterId: CHAR };
+const testRun = {
+  id: 'run-1',
+  userId: USER,
+  characterId: CHAR,
+  localDate: '2026-12-04',
+};
 function fixture(
   tools: EcologyActionKey[],
   response:
     | string
     | { error: 'insufficient_balance' | 'provider_unavailable' | 'model_not_allowed' }
     | 'hang',
-  options: { privateMode?: boolean; insufficient?: boolean } = {},
+  options: { privateMode?: boolean; insufficient?: boolean; relationshipEpoch?: string } = {},
 ) {
   const finish = vi.fn().mockResolvedValue(undefined);
   const generateText = vi.fn(async (_input: Request) => {
@@ -118,7 +123,11 @@ function fixture(
   }));
   const config = { ...DEFAULT_ECOLOGY_CONFIG, decisionModelKey: 'jev/jev-latest' };
   const svc = Object.assign(Object.create(EcologyService.prototype), {
-    clock: { nowMs: () => Date.now(), now: () => new Date() },
+    clock: {
+      nowMs: () => Date.parse('2026-12-04T18:00:00Z'),
+      now: () => new Date('2026-12-04T18:00:00Z'),
+    },
+    contacts: { getActiveContactEpoch: async () => ({ version: 'original' }) },
     settings: {
       config: async () => config,
       pause,
@@ -128,6 +137,8 @@ function fixture(
     },
     gateway: { generateText },
     buildSnapshot: async () => ({
+      timeZone: 'UTC',
+      local: { date: '2026-12-04', hour: 18, minute: 0 },
       features: { localHour: 18, userActiveInApp30m: false, unansweredCount: 0 },
       summary: 'do-not-transmit',
       privateMode: options.privateMode ?? false,
@@ -140,13 +151,16 @@ function fixture(
     generateMurmur: vi.fn().mockResolvedValue(null),
   });
   return {
-    run: () => svc.executeWake(testRun),
+    run: () => svc.executeWake({ ...testRun, retryEpoch: options.relationshipEpoch }),
     config,
     generateText,
     pause,
     perform,
     finish,
     settings: svc.settings,
+    clock: svc.clock,
+    contacts: svc.contacts,
+    murmur: svc.generateMurmur,
   };
 }
 afterEach(() => vi.useRealTimers());
@@ -268,6 +282,26 @@ describe('角色聊天模型的唤醒判断', () => {
       'run-1',
       expect.objectContaining({ status: 'failed', outcome: 'role_timeout' }),
     );
+  });
+  it('判断时跨过时段、用户关掉这个角色、或替换好友关系均不会派发', async () => {
+    for (const change of ['window', 'role', 'relationship']) {
+      const f = fixture(['message'], '{"actions":[{"id":"message","confidence":1}]}', {
+        relationshipEpoch: 'original',
+      });
+      if (change === 'window') f.clock.now = () => new Date('2026-12-05T01:00:00Z');
+      if (change === 'role')
+        f.settings.isActive = async (_user: string, char?: string) => char !== CHAR;
+      if (change === 'relationship')
+        f.contacts.getActiveContactEpoch = async () => ({ version: 'replacement' });
+      await f.run();
+      expect(f.generateText).toHaveBeenCalledTimes(1);
+      expect(f.perform).not.toHaveBeenCalled();
+      expect(f.murmur).not.toHaveBeenCalled();
+      expect(f.finish).toHaveBeenCalledWith(
+        'run-1',
+        expect.objectContaining({ status: 'failed', chargedMicros: 28 }),
+      );
+    }
   });
   it('派发动作前重新读取用户开关', async () => {
     const f = fixture(['message'], '{"actions":[{"id":"message","confidence":0.99}]}');
