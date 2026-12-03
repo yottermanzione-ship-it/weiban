@@ -21,7 +21,7 @@ final class ProbeTests: XCTestCase {
         guard app.state == .runningForeground else { return false }
         let match=NSCompoundPredicate(orPredicateWithSubpredicates:names.map {NSPredicate(format:"label ==[c] %@ OR identifier ==[c] %@",$0,$0)})
         let options=app.descendants(matching:.any).matching(match).allElementsBoundByIndex
-        for e in options where e.isHittable {
+        for e in options where e.isEnabled && e.isHittable {
             e.tap()
             return true
         }
@@ -63,7 +63,7 @@ final class ProbeTests: XCTestCase {
             let address=safari.textFields.matching(NSPredicate(format:"label CONTAINS[c] 'address' OR identifier CONTAINS[c] 'URL'")).firstMatch
             if address.exists && address.isHittable {
                 address.tap()
-                address.typeText("http://127.0.0.1:8123/probe\n")
+                address.typeText("https://127.0.0.1:8443/probe\n")
                 sleep(2)
                 record("02b-after-address")
             }
@@ -116,12 +116,30 @@ final class ProbeTests: XCTestCase {
         XCTAssertTrue(found,"Couldn't find Add to Home Screen")
         sleep(2)
         record("05-add")
+        let addView=safari.descendants(matching:.any).matching(identifier:"AddToHomeScreenView").firstMatch
+        let addBar=safari.navigationBars.matching(NSPredicate(format:"identifier CONTAINS[c] 'Home Screen' OR label CONTAINS[c] 'Home Screen'")).firstMatch
+        // The system presents an empty sheet and a disabled button while it fetches the install metadata.
+        var addButton:XCUIElement?
+        let addDeadline=Date().addingTimeInterval(150)
+        while Date()<addDeadline {
+            let candidates=[addView.buttons["Add"].firstMatch,addBar.buttons["Add"].firstMatch]
+            if let button=candidates.first(where: {$0.exists && $0.isEnabled && $0.isHittable}) {addButton=button;break}
+            sleep(2)
+        }
+        record("05b-ready")
+        let add=try XCTUnwrap(addButton,"Apple's Add to Home Screen button did not finish loading")
         for app in [safari,board] where app.state == .runningForeground {
             let toggle=app.switches.matching(NSPredicate(format:"label CONTAINS[c] %@", "Open as Web App")).firstMatch
             if toggle.exists && toggle.isHittable && (toggle.value as? String)=="0" {toggle.tap()}
         }
-        XCTAssertTrue(tap(safari,["Add"]) || tap(board,["Add"]),"Couldn't confirm Add")
-        sleep(2)
+        add.tap()
+        var dismissed=false
+        for _ in 0..<40 {
+            if board.state == .runningForeground || (!addView.exists && !addBar.exists) {dismissed=true;break}
+            sleep(1)
+        }
+        record("05c-added")
+        XCTAssertTrue(dismissed,"System Add confirmation sheet stayed open")
         openSavedIcon()
     }
     func testManagedClip() throws {
@@ -168,14 +186,14 @@ final class ProbeTests: XCTestCase {
         openSavedIcon()
     }
     func openSavedIcon() {
-        XCUIDevice.shared.press(.home)
+        if board.state != .runningForeground { XCUIDevice.shared.press(.home) }
         sleep(1)
         record("06-springboard")
         var opened=false
-        for _ in 0..<5 {
+        for i in 0..<8 {
             let icon=board.icons.matching(NSPredicate(format:"label BEGINSWITH[c] %@ OR identifier BEGINSWITH[c] %@","TopProbe","TopProbe")).firstMatch
             if icon.exists && icon.isHittable {icon.tap(); opened=true; break}
-            board.swipeLeft()
+            if i<3 {board.swipeRight()} else {board.swipeLeft()}
         }
         XCTAssertTrue(opened,"Installed icon wasn't found on Home Screen")
         sleep(2)

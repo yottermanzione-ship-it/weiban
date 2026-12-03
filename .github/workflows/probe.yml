@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ios-color-fixture-27-managed
+  group: ios-color-fixture-27-safari-https
   cancel-in-progress: true
 jobs:
   homescreen:
@@ -38,20 +38,25 @@ jobs:
           PY
           )
           echo "UDID=$UDID" >> "$GITHUB_ENV"
+          openssl req -x509 -nodes -newkey rsa:2048 -days 2 -config tls.cnf -extensions ca -subj '/CN=TopProbe disposable simulator CA' -out "$RUNNER_TEMP/topprobe-ca.pem" -keyout "$RUNNER_TEMP/topprobe-ca.key" 2>/dev/null
+          openssl req -nodes -newkey rsa:2048 -config tls.cnf -subj '/CN=127.0.0.1' -out "$RUNNER_TEMP/topprobe.csr" -keyout "$RUNNER_TEMP/topprobe.key" 2>/dev/null
+          openssl x509 -req -in "$RUNNER_TEMP/topprobe.csr" -CA "$RUNNER_TEMP/topprobe-ca.pem" -CAkey "$RUNNER_TEMP/topprobe-ca.key" -CAcreateserial -days 2 -extfile tls.cnf -extensions server -out "$RUNNER_TEMP/topprobe.pem"
           python3 project.py
           python3 server.py > evidence/server.log 2>&1 &
           curl --retry 24 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8123/probe >/dev/null
+          curl --cacert "$RUNNER_TEMP/topprobe-ca.pem" -fsS https://127.0.0.1:8443/icon.png >/dev/null
           xcodebuild build-for-testing -project Probe.xcodeproj -scheme Fixture -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/Derived" > evidence/build.log
           xcrun simctl boot "$UDID"
           xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl keychain "$UDID" add-root-cert "$RUNNER_TEMP/topprobe-ca.pem"
           xcrun simctl status_bar "$UDID" override --time '9:41'
           xcrun simctl ui "$UDID" appearance light
           # SpringBoard may answer bootstatus before its Safari scene is ready.
           for attempt in 1 2 3; do
-            xcrun simctl openurl "$UDID" http://127.0.0.1:8123/probe && break
+            xcrun simctl openurl "$UDID" https://127.0.0.1:8443/probe && break
             sleep 4
           done
-      - name: Install the removable Apple Web Clip profile and open its Home Screen icon
+      - name: Complete Safari HTTPS installation before opening the Home Screen icon
         run: |
           set -o pipefail
           # Launch validation if runner cleaned previous step's subprocess.
@@ -59,7 +64,7 @@ jobs:
           python3 observe.py "$UDID" > evidence/observer.log 2>&1 &
           OBSERVER_PID=$!
           set +e
-          xcodebuild test-without-building -project Probe.xcodeproj -scheme Fixture -only-testing:ProbeTests/ProbeTests/testManagedClip -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -enableCodeCoverage NO -maximum-concurrent-test-simulator-destinations 1 -derivedDataPath "$RUNNER_TEMP/Derived" -resultBundlePath "$RUNNER_TEMP/Probe.xcresult" | tee evidence/xctest.log
+          xcodebuild test-without-building -project Probe.xcodeproj -scheme Fixture -only-testing:ProbeTests/ProbeTests/testHomeScreen -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -enableCodeCoverage NO -maximum-concurrent-test-simulator-destinations 1 -derivedDataPath "$RUNNER_TEMP/Derived" -resultBundlePath "$RUNNER_TEMP/Probe.xcresult" | tee evidence/xctest.log
           result=$?
           kill "$OBSERVER_PID" 2>/dev/null || true
           if [ "$result" -ne 0 ]; then exit "$result"; fi
@@ -80,6 +85,6 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
-          name: ios-homescreen-profile-${{ matrix.ios }}
+          name: ios-homescreen-safari-${{ matrix.ios }}
           path: evidence/
           retention-days: 3
