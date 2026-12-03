@@ -1,0 +1,66 @@
+name: iOS Home Screen color observation
+on:
+  push:
+    branches: [codex/ios-homescreen-probe-1203-lab]
+permissions:
+  contents: read
+concurrency:
+  group: ios-color-fixture
+  cancel-in-progress: true
+jobs:
+  homescreen:
+    runs-on: macos-26
+    timeout-minutes: 23
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Boot a dedicated iPhone and serve the public fixture
+        run: |
+          mkdir -p evidence
+          xcodebuild -version | tee evidence/xcode.txt
+          xcrun simctl list runtimes | tee evidence/runtimes.txt
+          xcrun simctl list devices available --json > evidence/devices.json
+          UDID=$(python3 - <<'PY'
+          import json
+          a=json.load(open('evidence/devices.json'))['devices']
+          v=sorted(((tuple(map(int,k.rsplit('iOS-',1)[1].split('-'))),d['name'],d['udid']) for k,ds in a.items() if '.iOS-' in k for d in ds if 'iPhone' in d['name'] and d['isAvailable']),key=lambda r:(r[0],r[1] in ('iPhone 17 Pro','iPhone 16 Pro'),r[1]),reverse=True)
+          print(v[0][2])
+          PY
+          )
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl status_bar "$UDID" override --time '9:41'
+          xcrun simctl ui "$UDID" appearance light
+          python3 project.py
+          python3 server.py > evidence/server.log 2>&1 &
+          echo $! > evidence/server.pid
+          sleep 1
+          curl -fsS http://127.0.0.1:8123/probe >/dev/null
+          xcrun simctl openurl "$UDID" http://localhost:8123/probe
+      - name: Install with Safari and open the saved Home Screen icon
+        run: |
+          set -o pipefail
+          # Launch validation if runner cleaned previous step's subprocess.
+          if ! curl -fsS http://127.0.0.1:8123/probe >/dev/null; then python3 server.py > evidence/server.log 2>&1 & fi
+          python3 observe.py "$UDID" > evidence/observer.log 2>&1 &
+          OBSERVER_PID=$!
+          xcodebuild test -project Probe.xcodeproj -scheme Fixture -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 -derivedDataPath "$RUNNER_TEMP/Derived" -resultBundlePath "$RUNNER_TEMP/Probe.xcresult" | tee evidence/xctest.log
+          test -f evidence/08-system-root.png
+      - name: Collect simulator screenshots
+        if: always()
+        run: |
+          if [ -n "${UDID:-}" ]; then
+            xcrun simctl io "$UDID" screenshot evidence/final.png || true
+            find "$HOME/Library/Developer/CoreSimulator/Devices/$UDID/data/Containers" -path '*/tmp/probe-evidence/*' -type f -exec cp '{}' evidence/ \; || true
+          fi
+          if [ -d "$RUNNER_TEMP/Probe.xcresult" ]; then
+            xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/Probe.xcresult" > evidence/tests.json || true
+          fi
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: ios-homescreen-color
+          path: evidence/
+          retention-days: 3
