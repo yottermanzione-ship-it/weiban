@@ -21,7 +21,10 @@ def saved_fixture():
   try: values=plistlib.loads(info.read_bytes())
   except (ValueError,OSError): continue
   if '127.0.0.1' in str(values.get('URL','')):
-   return str(values.get('Title') or values.get('Subtitle') or 'TopProbe')
+   title=str(values.get('Title') or values.get('Subtitle') or 'TopProbe')
+   marker=Path('evidence/saved-fixture.json')
+   if not marker.exists(): marker.write_text(json.dumps({'title':title,'url':str(values.get('URL')),'fullScreen':str(values.get('FullScreen',''))}))
+   return title
  return ''
 def fixture_icon():
  def chunk(kind, data):
@@ -33,7 +36,7 @@ def profile():
  return plistlib.dumps(dict(PayloadVersion=1,PayloadType='Configuration',PayloadIdentifier='test.fixture.topclip',PayloadUUID='29292BB0-EFD4-4E1F-9BB4-A51D18255ADA',PayloadDisplayName='TopProbe local fixture',PayloadContent=[clip]))
 class Handler(BaseHTTPRequestHandler):
  def log_request(self,code='-',size='-'):
-  if urlsplit(self.path).path not in ('/command','/state','/health'): super().log_request(code,size)
+  if urlsplit(self.path).path not in ('/command','/state','/health','/done','/saved'): super().log_request(code,size)
  def do_GET(self):
   url=urlsplit(self.path)
   if url.path in ('/before/','/after/'):
@@ -60,6 +63,8 @@ class Handler(BaseHTTPRequestHandler):
    typ='text/plain';body=(b'ready' if browser_ready else b'starting')
   elif url.path=='/saved':
    typ='text/plain';body=saved_fixture().encode()
+  elif url.path=='/done':
+   typ='text/plain';body=b'captured' if Path('evidence/native-complete').exists() else b'pending'
   elif url.path=='/openprofile':
    subprocess.Popen(['xcrun','simctl','openurl',os.getenv('UDID','booted'),fixture_origin+'/fixture.mobileconfig'])
    typ='text/plain';body=b'ok'

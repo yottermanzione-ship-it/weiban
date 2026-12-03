@@ -45,6 +45,19 @@ final class ProbeTests: XCTestCase {
         }
         return false
     }
+    func waitTap(_ app:XCUIApplication, _ names:[String], _ seconds:Int)->Bool {
+        let end=Date().addingTimeInterval(Double(seconds))
+        while Date()<end {if tap(app,names) {return true}; sleep(1)}
+        return false
+    }
+    func local(_ path:String)->String {
+        let url=URL(string:"http://127.0.0.1:8123/"+path)!
+        return (try? String(contentsOf:url,encoding:.utf8)) ?? ""
+    }
+    func standalone()->Bool {
+        guard let data=local("state").data(using:.utf8), let obj=try? JSONSerialization.jsonObject(with:data) as? [String:Any] else{return false}
+        return obj["standalone"] as? String == "true"
+    }
     func testHomeScreen() throws {
         continueAfterFailure=false
         XCUIDevice.shared.orientation = .portrait
@@ -74,10 +87,10 @@ final class ProbeTests: XCTestCase {
         _=tap(safari,["Dismiss Tip","Close Tip","Dismiss alert"])
         if safari.popovers.firstMatch.exists { _=tap(safari,["Close","dismiss popup","xmark.circle.fill"]) }
         if !tap(safari,["Share","Share…","Share..."]) {
-            let menu=tap(safari,["More","More Menu","More Options","Page Menu","PageMenuButton","MoreMenuButton","TabBarMoreButton","ToolbarMoreButton"])
+            let menu=waitTap(safari,["More","More Menu","More Options","Page Menu","PageMenuButton","MoreMenuButton","TabBarMoreButton","ToolbarMoreButton"],30)
             sleep(1)
             record("03-browser-menu")
-            var sharing=menu && tap(safari,["Share","Share…","Share...","ShareMenuItem","ShareButton","Share Page","Share This Page"])
+            var sharing=menu && waitTap(safari,["Share","Share…","Share...","ShareMenuItem","ShareButton","Share Page","Share This Page"],30)
             if !sharing {
                 let e=contains(safari,"Share")
                 if e.exists && e.isHittable {e.tap(); sharing=true}
@@ -105,14 +118,26 @@ final class ProbeTests: XCTestCase {
         sleep(2)
         record("04-share")
         var found=false
-        for _ in 0..<4 {
+        var expanded=false
+        var passes=0
+        let shareDeadline=Date().addingTimeInterval(150)
+        while Date()<shareDeadline {
+            passes+=1
             for app in [safari,board] where app.state == .runningForeground {
+                let row=app.cells.matching(NSPredicate(format:"label ==[c] %@", "Add to Home Screen")).firstMatch
+                if row.exists && row.isEnabled && row.isHittable {row.tap();found=true;break}
                 if tap(app,["Add to Home Screen","Add to Home Screen…"]) {found=true;break}
                 let e=contains(app,"Add to Home Screen")
-                if e.exists && e.isHittable {e.tap();found=true;break}
+                if e.exists && e.isEnabled && e.isHittable {e.tap();found=true;break}
+                if !expanded && tap(app,["View More","Show More","More Actions"]) {
+                    expanded=true;sleep(2);record("04b-expanded");break
+                }
             }
             if found {break}
-            if !tap(safari,["View More","More Actions"]) {swipeInside(safari)}
+            // An empty remote sharing container takes tens of seconds on a fresh simulator.
+            if expanded && passes%4==0 {swipeInside(safari)}
+            if passes==12 {record("04c-remote-status")}
+            sleep(2)
         }
         XCTAssertTrue(found,"Couldn't find Add to Home Screen")
         sleep(2)
@@ -121,8 +146,15 @@ final class ProbeTests: XCTestCase {
         let addBar=safari.navigationBars.matching(NSPredicate(format:"identifier CONTAINS[c] 'Home Screen' OR label CONTAINS[c] 'Home Screen'")).firstMatch
         // The system presents an empty sheet and a disabled button while it fetches the install metadata.
         var addButton:XCUIElement?
+        var named=false
         let addDeadline=Date().addingTimeInterval(150)
         while Date()<addDeadline {
+            let title=addView.textFields.firstMatch
+            if title.exists && title.isHittable && !named {
+                let value=(title.value as? String) ?? ""
+                if value.isEmpty {title.tap();title.typeText("TopProbe")} else {savedTitle=value}
+                named=true
+            }
             let candidates=[addView.buttons["Add"].firstMatch,addBar.buttons["Add"].firstMatch]
             if let button=candidates.first(where: {$0.exists && $0.isEnabled && $0.isHittable}) {addButton=button;break}
             sleep(2)
@@ -199,15 +231,21 @@ final class ProbeTests: XCTestCase {
         openSavedIcon()
     }
     func openSavedIcon() {
+        if standalone() {record("07-auto-opened"); awaitCapture();return}
         // SpringBoard reports runningForeground even behind Safari and the confirmation sheet.
         XCUIDevice.shared.press(.home)
         sleep(1)
         record("06-springboard")
         var opened=false
-        for i in 0..<8 {
+        let iconDeadline=Date().addingTimeInterval(65)
+        var i=0
+        while Date()<iconDeadline {
+            let persisted=local("saved")
+            if !persisted.isEmpty {savedTitle=persisted}
             let icon=board.icons.matching(NSPredicate(format:"label BEGINSWITH[c] %@ OR identifier BEGINSWITH[c] %@ OR label BEGINSWITH[c] %@",savedTitle,savedTitle,"TopProbe")).firstMatch
             if icon.exists && icon.isHittable {icon.tap(); opened=true; break}
-            if i<3 {board.swipeRight()} else {board.swipeLeft()}
+            if (i%8)<3 {board.swipeRight()} else {board.swipeLeft()}; i+=1
+            sleep(1)
         }
         if !opened {
             XCUIDevice.shared.press(.home)
@@ -221,10 +259,16 @@ final class ProbeTests: XCTestCase {
             }
         }
         XCTAssertTrue(opened,"Installed icon wasn't found on Home Screen")
-        sleep(2)
+        let launchDeadline=Date().addingTimeInterval(110)
+        while !standalone() && Date()<launchDeadline {sleep(2)}
         record("07-installed")
-        // The host steps through a fixed sequence only after navigator.standalone is true.
-        sleep(90)
+        XCTAssertTrue(standalone(),"The installed icon must report true navigator.standalone")
+        awaitCapture()
+    }
+    func awaitCapture() {
+        let end=Date().addingTimeInterval(180)
+        while Date()<end && local("done") != "captured" {sleep(2)}
         record("08-final")
+        XCTAssertEqual(local("done"),"captured","All OS frames must be saved before closing the app")
     }
 }
