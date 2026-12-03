@@ -148,6 +148,89 @@ describeDb('chat 真实事务、HTTP、隔离和历史负记录', () => {
     });
     await http().get(path()).set('Authorization', auth()).expect(200);
   });
+  it('会话列表批量取摘要，按本人隐藏与清空边界算末条和未读，私密预览无需读取正文', async () => {
+    const commands = app.get(IdentityCommands);
+    const owner = await commands.createAdmin('chat_list_user', 'correct horse battery');
+    await commands.setRole('chat_list_user', 'user');
+    const login = await http()
+      .post('/api/v1/auth/login')
+      .send({
+        username: 'chat_list_user',
+        password: 'correct horse battery',
+        kind: 'app',
+        device: {
+          platform: 'web',
+          name: 'chat list test',
+          appVersion: '0.1.0',
+          timeZone: 'Asia/Shanghai',
+        },
+      })
+      .expect(200);
+    const authorization = 'Bearer ' + AuthResponse.parse(login.body).session.token;
+    const create = () =>
+      db.transaction((tx) =>
+        admin.ensureDirectConversation(tx, {
+          userId: owner,
+          characterId: newId(),
+          restoreHistory: true,
+        }),
+      );
+    const first = await create();
+    const second = await create();
+    const reply = async (conversation: Conversation, value: string) => {
+      const result = await participant.postMessage({
+        conversationId: conversation.conversationId,
+        senderParticipantId: conversation.participants.find((p) => p.kind === 'character')!
+          .participantId,
+        content: text(value),
+        idempotencyKey: newId(),
+      });
+      if (!result.ok) throw new Error('fixture reply failed');
+      return result.value.messageId;
+    };
+    await reply(first, '清空之前');
+    await http()
+      .post(`/api/v1/conversations/${first.conversationId}/clear`)
+      .set('Authorization', authorization)
+      .expect(200);
+    const visible = await reply(first, '这条仍然可见');
+    const hidden = await reply(first, '这条被本人隐藏');
+    await http()
+      .post(`/api/v1/conversations/${first.conversationId}/messages/${hidden}/hide`)
+      .set('Authorization', authorization)
+      .expect(204);
+    await db.query('INSERT INTO chat.hidden_messages(message_id,user_id) VALUES($1,$2)', [
+      visible,
+      otherId,
+    ]);
+    const privateId = await reply(second, '私密消息');
+    await db.query("UPDATE chat.messages SET scope='adult',content_ciphertext=$2 WHERE id=$1", [
+      privateId,
+      Buffer.from('opaque-private-body'),
+    ]);
+    const crypto = app.get<EnvelopeCrypto>(ENVELOPE_CRYPTO);
+    const batch = vi.spyOn(crypto, 'openMany');
+    try {
+      const items: Conversation[] = (
+        await http().get('/api/v1/conversations').set('Authorization', authorization).expect(200)
+      ).body.items;
+      expect(items.find((c) => c.conversationId === first.conversationId)).toMatchObject({
+        unreadCount: 1,
+        lastMessage: { messageId: visible, text: '这条仍然可见' },
+      });
+      expect(items.find((c) => c.conversationId === second.conversationId)).toMatchObject({
+        unreadCount: 1,
+        lastMessage: { messageId: privateId, text: '[私密消息]' },
+      });
+      expect(items.some((c) => c.conversationId === cid)).toBe(false);
+      expect(batch).toHaveBeenCalledTimes(1);
+      const decrypted = batch.mock.calls[0]![1].map((record) => record.aad);
+      expect(decrypted).toContain('chat:message:' + visible);
+      expect(decrypted).not.toContain('chat:message:' + privateId);
+    } finally {
+      batch.mockRestore();
+    }
+  });
   it('十个并发重试产生同一ACK；不同发送者同键互不混淆，序号连续', async () => {
     const input = body('CHAT_BODY_CANARY');
     const result = await Promise.all(

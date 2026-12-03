@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import {
+  Link,
+  useBlocker,
+  useLocation,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from 'react-router-dom';
 import {
   CheckCircle,
   Circle,
@@ -34,7 +41,7 @@ import { useUpdates } from '../data/updates.js';
 import { useCharacterNames } from '../data/character-names.js';
 import { CharacterAvatar } from './character-avatar.js';
 import { openShare } from './share.js';
-import { ActionSheet, EmptyState, NavBar, Sheet } from './shell-kit.js';
+import { ActionSheet, EmptyState, NavBar, Sheet, useBack } from './shell-kit.js';
 import { AlertDialog, showSnackbar, showToast } from './toast.js';
 import { SubPageLayer } from './edit-page.js';
 import { DateField, SelectField, TimeField } from './wheel-picker.js';
@@ -919,19 +926,61 @@ export function WriteLetterPage() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const characterId = params.get('characterId');
+  if (!characterId)
+    return (
+      <main>
+        <Header title="写信" />
+        <CharacterPicker
+          value={null}
+          label="写给谁"
+          onChange={(id) => navigate(`/play/letters/new?characterId=${id}`, { replace: true })}
+        />
+      </main>
+    );
+  return <LetterEditor key={characterId} characterId={characterId} />;
+}
+
+function LetterEditor({ characterId }: { characterId: string }) {
+  const navigate = useNavigate();
+  const back = useBack('/play/letters');
   const { nameOf, friends } = useFriends();
   const [body, setBody] = useState('');
   const [original, setOriginal] = useState('');
-  const [leaving, setLeaving] = useState(false);
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState<'saving' | 'sending' | null>(null);
   const [error, setError] = useState('');
   const [repliedToday, setRepliedToday] = useState(false);
-  const [draftLoading, setDraftLoading] = useState(!!characterId);
+  const [draftLoading, setDraftLoading] = useState(true);
   const [draftError, setDraftError] = useState('');
   const [draftRevision, setDraftRevision] = useState(0);
   const requestId = useRef(crypto.randomUUID());
+  const inFlight = useRef(false);
+  const completed = useRef(false);
+  const mounted = useRef(true);
   useEffect(() => {
-    if (!characterId) return;
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const dirty = body !== original;
+  const blocker = useBlocker(
+    ({ currentLocation, nextLocation }) =>
+      !completed.current &&
+      (dirty || inFlight.current) &&
+      (currentLocation.pathname !== nextLocation.pathname ||
+        currentLocation.search !== nextLocation.search),
+  );
+  useEffect(() => {
+    if (!dirty && !pending) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      if (completed.current) return;
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty, pending]);
+  useEffect(() => {
     let active = true;
     setDraftLoading(true);
     setDraftError('');
@@ -942,8 +991,8 @@ export function WriteLetterPage() {
       })
       .then((page) => {
         const draft = page.items[0]?.body ?? '';
-        if (active && draft) {
-          setBody((current) => current || draft);
+        if (active) {
+          setBody(draft);
           setOriginal(draft);
         }
       })
@@ -972,27 +1021,28 @@ export function WriteLetterPage() {
       active = false;
     };
   }, [characterId, draftRevision]);
-  if (!characterId)
-    return (
-      <main>
-        <Header title="写信" />
-        <CharacterPicker
-          value={null}
-          label="写给谁"
-          onChange={(id) => navigate(`/play/letters/new?characterId=${id}`, { replace: true })}
-        />
-      </main>
-    );
   const name = nameOf(characterId);
-  const over = chars(body) > PLAY_LIMITS.letterMaxChars;
+  // Both write endpoints use z.string().max(), which counts UTF-16 code units.
+  const over = body.length > PLAY_LIMITS.letterMaxChars;
   async function send() {
-    if (pending || draftLoading || !characterId || !body.trim() || over) return;
-    setPending(true);
+    if (inFlight.current || draftLoading || draftError || !body.trim() || over) return;
+    const owner = api.ownerKey();
+    inFlight.current = true;
+    setPending('sending');
     setError('');
     try {
       const result = await api.call(LetterEndpoints.sendLetter, {
         body: { clientRequestId: requestId.current, characterId, body: body.trim() },
       });
+      if (!mounted.current || api.ownerKey() !== owner) return;
+      if (result.letter.body !== body.trim()) {
+        // A retry can return the already-sent letter after its first response was lost.
+        requestId.current = crypto.randomUUID();
+        setOriginal('');
+        setError('上一封信已经寄出。这里保留了你的修改，可以保存草稿或作为新信寄出。');
+        return;
+      }
+      completed.current = true;
       showToast(
         result.replyDelayReason === 'already_replied_today'
           ? '已寄出，TA 今天已回过信，这封的回信会晚一些到'
@@ -1005,46 +1055,50 @@ export function WriteLetterPage() {
       const conversationId = friends.find((f) => f.characterId === characterId)?.conversationId;
       navigate(conversationId ? `/chat/${conversationId}` : '/play/letters', { replace: true });
     } catch (e) {
-      setError(friendlyError(e));
+      if (mounted.current && api.ownerKey() === owner) setError(friendlyError(e));
     } finally {
-      setPending(false);
+      inFlight.current = false;
+      setPending(null);
     }
   }
   async function saveDraft() {
-    if (!characterId || pending) return;
-    setPending(true);
+    if (blocker.state !== 'blocked' || inFlight.current || over) return;
+    const owner = api.ownerKey();
+    inFlight.current = true;
+    setPending('saving');
     setError('');
     try {
       await api.call(LetterEndpoints.saveDraft, {
         params: { characterId },
-        body: { body: body.slice(0, PLAY_LIMITS.letterMaxChars) },
+        body: { body },
       });
+      if (!mounted.current || api.ownerKey() !== owner) return;
+      completed.current = true;
       showToast('已保存草稿');
-      navigate(-1);
+      blocker.proceed();
     } catch (e) {
-      setError(friendlyError(e));
-      setLeaving(false);
+      if (mounted.current && api.ownerKey() === owner) {
+        setError(friendlyError(e));
+        blocker.reset();
+      }
     } finally {
-      setPending(false);
+      inFlight.current = false;
+      setPending(null);
     }
   }
   return (
     <main className="play-letter-page">
       <header className="page-header">
-        <button
-          className="text-button"
-          disabled={pending}
-          onClick={() => (body.trim() && body !== original ? setLeaving(true) : navigate(-1))}
-        >
+        <button className="text-button" disabled={!!pending} onClick={back}>
           取消
         </button>
         <h1>给 {name} 的信</h1>
         <button
           className="text-button primary-text"
-          disabled={pending || draftLoading || !body.trim() || over}
+          disabled={!!pending || draftLoading || !!draftError || !body.trim() || over}
           onClick={() => void send()}
         >
-          {pending ? (leaving ? '正在保存…' : '正在寄出…') : '寄出'}
+          {pending === 'sending' ? '正在寄出…' : '寄出'}
         </button>
       </header>
       {draftLoading && (
@@ -1069,12 +1123,13 @@ export function WriteLetterPage() {
         <textarea
           aria-label="信的正文"
           autoFocus
-          disabled={pending || draftLoading}
+          disabled={!!pending || draftLoading || !!draftError}
           value={body}
           onChange={(e) => setBody(e.target.value)}
         />
         <small className={over ? 'char-count error' : 'char-count hint'}>
-          {chars(body)}/{PLAY_LIMITS.letterMaxChars}
+          {body.length}/{PLAY_LIMITS.letterMaxChars}
+          {over && '，请缩短后保存或寄出'}
         </small>
       </div>
       {error && <p role="alert">{error}</p>}
@@ -1084,16 +1139,27 @@ export function WriteLetterPage() {
           : `回信会在 ${PLAY_LIMITS.letterReplyDelayMinHours}–${PLAY_LIMITS.letterReplyDelayMaxHours} 小时后寄到`}
       </p>
       {/* U2：离开写信页改微信式 Action Sheet（保存草稿 / 红字不保存 / 继续写） */}
-      {leaving && (
+      {blocker.state === 'blocked' && pending !== 'sending' && (
         <ActionSheet
-          title="要保存这封信的草稿吗？"
+          title={over ? '信件已超长，请继续修改，或放弃本次修改' : '要保存这封信的草稿吗？'}
           cancelLabel="继续写"
           onClose={() => {
-            if (!pending) setLeaving(false);
+            if (!inFlight.current) blocker.reset();
           }}
           items={[
-            { label: '保存草稿', disabled: pending, onClick: () => void saveDraft() },
-            { label: '不保存', danger: true, disabled: pending, onClick: () => navigate(-1) },
+            {
+              label: pending === 'saving' ? '正在保存…' : '保存草稿',
+              disabled: !!pending || over,
+              keepOpen: true,
+              onClick: () => void saveDraft(),
+            },
+            {
+              label: '不保存',
+              danger: true,
+              disabled: !!pending,
+              keepOpen: true,
+              onClick: () => blocker.proceed(),
+            },
           ]}
         />
       )}

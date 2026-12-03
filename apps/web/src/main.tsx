@@ -2,7 +2,7 @@ import './app/compat-polyfills.js';
 import './app/secure-context-polyfill.js';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter } from 'react-router-dom';
+import { createBrowserRouter, RouterProvider } from 'react-router-dom';
 import '../../../docs/design/tokens.css';
 import './app/tokens.css';
 import './app/styles.css';
@@ -30,17 +30,25 @@ installImeEnterGuard();
 // 刷新时若有已准备好的新版本，先在渲染前接续（app/sw-update.ts）；没有就立即渲染。
 void adoptWaitingWorker()
   .catch(() => {})
-  .then(() =>
-    createRoot(document.getElementById('root')!).render(
-      <StrictMode>
-        <BrowserRouter>
+  .then(() => {
+    // Keep the existing route tree. The router owns pending navigations so editors can
+    // protect a draft during browser Back, Forward and ordinary in-app navigation.
+    const router = createBrowserRouter([
+      {
+        path: '*',
+        element: (
           <RuntimeErrorBoundary>
             <App />
           </RuntimeErrorBoundary>
-        </BrowserRouter>
+        ),
+      },
+    ]);
+    createRoot(document.getElementById('root')!).render(
+      <StrictMode>
+        <RouterProvider router={router} />
       </StrictMode>,
-    ),
-  );
+    );
+  });
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   void navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {});
 }
