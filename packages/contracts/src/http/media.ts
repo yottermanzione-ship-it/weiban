@@ -82,6 +82,8 @@ export const AdminMediaPurpose = z.enum([
   'pet_art',
 ]);
 
+export const MEDIA_LINK_TTL_MS = 5 * 60_000;
+
 export const MEDIA_LIMITS = {
   imageMaxBytes: 10 * 1024 * 1024,
   imageMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],

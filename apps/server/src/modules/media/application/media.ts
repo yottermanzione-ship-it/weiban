@@ -5,6 +5,7 @@ import sharp from 'sharp';
 import { and, count, eq, inArray, isNotNull, isNull, lt, or } from 'drizzle-orm';
 import {
   MEDIA_LIMITS,
+  MEDIA_LINK_TTL_MS,
   MediaPurpose as MediaPurposeSchema,
   type MediaObject,
   type MediaAvatarReadPort,
@@ -69,8 +70,6 @@ const AUDIO_PURPOSES: ReadonlySet<string> = new Set([
 ]);
 /** 缩略图短边（契约 MediaObject.thumbnailUrl 注释）。 */
 const THUMB_SHORT_SIDE = 360;
-/** 访问链接有效期。 */
-const LINK_TTL_MS = 5 * 60 * 1000;
 /** 素材音频（试听、关怀兜底、角色语音）最长 5 分钟。 */
 const LONG_AUDIO_MAX_MS = 5 * 60_000;
 const LONG_AUDIO_MAX_BYTES = MEDIA_LIMITS.imageMaxBytes;
@@ -500,11 +499,13 @@ export class MediaService
         JSON.stringify({ userId, expiresAt: expires.getTime(), v: variant }),
       )
     ).toString('base64url');
-    return this.signedContentUrl(row.id, token);
+    return this.signedContentUrl(row.id, token, expires.getTime());
   }
-  private signedContentUrl(id: string, token: string) {
+  private signedContentUrl(id: string, token: string, expiresAt: number) {
     const url = new URL(`/api/v1/media/${id}/content`, this.config.media.publicBaseUrl);
     url.searchParams.set('token', token);
+    // Only the sealed grant authorizes a download. The fragment never leaves the client.
+    url.hash = 'expires=' + expiresAt;
     return url.toString();
   }
 
@@ -524,7 +525,7 @@ export class MediaService
           or(isNull(objects.ownerId), eq(objects.ownerId, userId)),
         ),
       );
-    const expiresAt = this.clock.nowMs() + LINK_TTL_MS;
+    const expiresAt = this.clock.nowMs() + MEDIA_LINK_TTL_MS;
     const sealed = await this.crypto.sealMany(
       PLATFORM_KEY_OWNER,
       rows.map((row) => ({
@@ -535,13 +536,13 @@ export class MediaService
     return Object.fromEntries(
       rows.map((row, i) => [
         row.id,
-        this.signedContentUrl(row.id, sealed[i]!.toString('base64url')),
+        this.signedContentUrl(row.id, sealed[i]!.toString('base64url'), expiresAt),
       ]),
     );
   }
 
   async toMedia(row: Row, userId: string): Promise<MediaObject> {
-    const expires = new Date(this.clock.nowMs() + LINK_TTL_MS);
+    const expires = new Date(this.clock.nowMs() + MEDIA_LINK_TTL_MS);
     const url = await this.linkFor(row, userId, 'o', expires);
     const hasPreview =
       row.mimeType.startsWith('image/') ||
@@ -571,7 +572,7 @@ export class MediaService
   async urlFor(userId: string, mediaId: string): Promise<string | null> {
     const row = await this.findReady(mediaId);
     if (!row || (row.ownerId !== null && row.ownerId !== userId)) return null;
-    return this.linkFor(row, userId, 'o', new Date(this.clock.nowMs() + LINK_TTL_MS));
+    return this.linkFor(row, userId, 'o', new Date(this.clock.nowMs() + MEDIA_LINK_TTL_MS));
   }
 
   /**

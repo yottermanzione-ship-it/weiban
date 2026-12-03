@@ -22,14 +22,13 @@
  * - 原图缺少 mimeType 时先取元信息，不把旧版 MP4 当图片画。
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { MediaEndpoints, type MediaObject } from '@weiban/contracts';
+import { MEDIA_LINK_TTL_MS, MediaEndpoints, type MediaObject } from '@weiban/contracts';
+import { ApiFailure } from '@weiban/client-core';
 import { api } from '../data/client.js';
-import { useRemote } from '../data/use-remote.js';
+import { runtimeLogs } from '../data/runtime-logs.js';
 
 /** 媒体链接是服务器签的 5 分钟；快过期时留 30 秒余量，避免把马上失效的链接交给页面。 */
 const MARGIN_MS = 30_000;
-/** 资料接口顺带给的头像链接也是 5 分钟签名，按 4 分钟用：不再每 30~60 秒换一次 src。 */
-const HINT_TTL_MS = 4 * 60_000;
 /** 缓存上限：刷得再久也不会无限涨，同时远大于一屏会话 / 聊天的图片数量，不会互相挤掉。 */
 const LINK_LIMIT = 2000;
 const LOADED_LIMIT = 5000;
@@ -54,15 +53,12 @@ export type MediaLink = {
   height?: number | null;
   durationMs?: number | null;
   expiresAt: number;
-  /** 资料接口顺带给的临时链接：没有正式链接时先用它显示。 */
-  hint?: boolean;
 };
 
 const links = new Map<string, MediaLink>();
-/** 已经确认失效的 hint 签名：同一个 URL 不再拿来「续命」，必须走正式 getMedia。 */
-const deadHints = new Map<string, string>();
-/** 被「重新加载」判死的签名：强制回源期间旧数据先接着画，但新签名一到必须能替换。 */
-const staleLinks = new Map<string, string>();
+/** Signed URLs rejected by the server must not be re-adopted from a cached profile. */
+const rejectedUrls = new Map<string, true>();
+let serverOffsetMs = 0;
 /** 图片缓存键 → 上次画成功用的链接（按 mediaId 记，不按 URL）。 */
 const painted = new Map<string, string>();
 /** 图片缓存键 → 本地 object URL（字节缓存在内存里）。 */
@@ -70,14 +66,19 @@ const blobs = new Map<string, { url: string; bytes: number }>();
 /** 角色 ID → 头像 mediaId。 */
 const avatarOf = new Map<string, string>();
 /** 图片缓存键 → 正在进行的字节请求。 */
-const inFlight = new Map<string, Promise<string | undefined>>();
+type ByteResult = string | { failedUrl: string; status: number } | undefined;
+const inFlight = new Map<string, Promise<ByteResult>>();
 /** 图片缓存键 → 可撤销的字节请求。 */
 const transfers = new Map<string, AbortController>();
-/**
- * 并发满了时的等待队列（缓存键 → 链接）。
- * 关键：以前这里满了就直接丢掉，被丢掉的那张图永远没有 blob，重挂载又走 <img> 下载。
- */
-const pendingBytes = new Map<string, string>();
+/** Foreground images and warmups awaiting the same media share one byte transfer. */
+const pendingBytes = new Map<
+  string,
+  {
+    url: string;
+    promise: Promise<ByteResult>;
+    finish: (value: ByteResult) => void;
+  }
+>();
 /** 已经确认超过 2 MB 的链接。 */
 const tooBig = new Map<string, true>();
 let blobBytes = 0;
@@ -94,10 +95,11 @@ export function ensureScope(): void {
   for (const controller of transfers.values()) controller.abort();
   transfers.clear();
   inFlight.clear();
+  for (const pending of pendingBytes.values()) pending.finish(undefined);
   pendingBytes.clear();
   links.clear();
-  deadHints.clear();
-  staleLinks.clear();
+  rejectedUrls.clear();
+  serverOffsetMs = 0;
   painted.clear();
   avatarOf.clear();
   tooBig.clear();
@@ -127,118 +129,73 @@ function trim<K, V>(map: Map<K, V>, limit: number): void {
 
 function freshLink(mediaId: string): MediaLink | undefined {
   const hit = touch(links, mediaId);
-  if (!hit) return undefined;
-  return hit.expiresAt - MARGIN_MS > Date.now() ? hit : undefined;
+  if (!hit || rejectedUrls.has(hit.url) || (hit.thumbnailUrl && rejectedUrls.has(hit.thumbnailUrl)))
+    return undefined;
+  return usableDeadline(hit.expiresAt) ? hit : undefined;
 }
 
-function fromMedia(media: MediaObject): MediaLink {
-  const expiresAt = Date.parse(media.urlExpiresAt);
-  return {
-    url: media.url,
-    thumbnailUrl: media.thumbnailUrl ?? null,
+function usableDeadline(expiresAt: number): boolean {
+  const remaining = expiresAt - Date.now();
+  // A backwards device clock jump must not turn yesterday's grant into a fresh one.
+  return remaining > MARGIN_MS && remaining <= MEDIA_LINK_TTL_MS;
+}
+
+function rejectUrl(url: string) {
+  rejectedUrls.set(url, true);
+  trim(rejectedUrls, LINK_LIMIT);
+}
+
+function storeLink(mediaId: string, link: MediaLink): MediaLink {
+  links.delete(mediaId);
+  links.set(mediaId, link);
+  trim(links, LINK_LIMIT);
+  return link;
+}
+
+function adoptHint(mediaId: string, url: string): MediaLink | undefined {
+  const hit = freshLink(mediaId);
+  if (hit || rejectedUrls.has(url)) return hit;
+  // Old profiles persisted only the opaque grant. A missing deadline needs a fresh link.
+  const stamp = /#expires=(\d+)$/.exec(url);
+  if (!stamp) return undefined;
+  const expiresAt = Number(stamp[1]) - serverOffsetMs;
+  return usableDeadline(expiresAt) ? storeLink(mediaId, { url, expiresAt }) : undefined;
+}
+
+async function fetchLink(mediaId: string, needMetadata = false): Promise<MediaLink | undefined> {
+  // A warmup can complete between a component rendering and its effect starting.
+  const cached = freshLink(mediaId);
+  if (cached && (!needMetadata || cached.mimeType)) return cached;
+  const owner = api.ownerKey();
+  const requestedAt = Date.now();
+  // Only this live response can calibrate the device clock. ApiClient coalesces concurrent GETs.
+  let media: MediaObject;
+  try {
+    media = await api.call(MediaEndpoints.getMedia, { params: { mediaId }, networkOnly: true });
+  } catch (error) {
+    // The missing resource may be detected by metadata lookup before an img can be mounted.
+    if (api.ownerKey() === owner && error instanceof ApiFailure && error.status === 404)
+      runtimeLogs.captureResourceFailure('img');
+    throw error;
+  }
+  if (owner !== api.ownerKey() || rejectedUrls.has(media.url)) return undefined;
+  serverOffsetMs = Date.parse(media.urlExpiresAt) - MEDIA_LINK_TTL_MS - requestedAt;
+  const hit = freshLink(mediaId);
+  return storeLink(mediaId, {
+    url: hit?.url ?? media.url,
+    thumbnailUrl: hit?.thumbnailUrl ?? media.thumbnailUrl ?? null,
     mimeType: media.mimeType,
     width: media.width,
     height: media.height,
-    durationMs: media.durationMs ?? null,
-    expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + HINT_TTL_MS,
-  };
-}
-
-/** 把正式链接里的元信息补到已显示的链路上：URL 不换，避免换签名导致重新下载。 */
-function copyMeta(target: MediaLink, source: MediaLink): void {
-  if (source.mimeType) target.mimeType = source.mimeType;
-  if (source.width != null) target.width = source.width;
-  if (source.height != null) target.height = source.height;
-  if (source.durationMs != null) target.durationMs = source.durationMs;
-  if (!target.thumbnailUrl && source.thumbnailUrl) target.thumbnailUrl = source.thumbnailUrl;
-}
-
-/**
- * 记一条链接。有效期内的链接一律不换：服务器重新签名会让 URL 变，而 URL 一变
- * 浏览器就得重新下载（no-store），正好是要修的那个「闪一下」。
- * 只有「同一 URL」才延长有效期；hint 换正式链接时不换 URL，只补元信息。
- * 例外：上次图片报错 / 主动刷新（staleLinks 里记着这份死签名）时，新签名必须能替换它。
- */
-function rememberLink(mediaId: string, next: MediaLink): void {
-  const existing = links.get(mediaId);
-  if (existing && existing.expiresAt - MARGIN_MS > Date.now()) {
-    if (existing.url === next.url) {
-      existing.expiresAt = Math.max(existing.expiresAt, next.expiresAt);
-      copyMeta(existing, next);
-      return;
-    }
-    if (staleLinks.get(mediaId) === existing.url) {
-      // 强制回源拿到新签名：换掉刚判死的链接（旧数据在回源期间会被 useRemote 先画出来，
-      // 但不能因为它还「有效」就把新签名丢掉）。
-      links.delete(mediaId);
-      links.set(mediaId, next);
-      staleLinks.delete(mediaId);
-      return;
-    }
-    if (existing.hint && !next.hint) {
-      // 资料给的 hint 已经画出来了：继续用这个 URL，只把 mimeType 等元信息补上。
-      copyMeta(existing, next);
-      return;
-    }
-    // 换了签名的链接等它过期再换，别在有效期里制造一闪。
-    return;
-  }
-  links.delete(mediaId);
-  links.set(mediaId, next);
-  staleLinks.delete(mediaId);
-  trim(links, LINK_LIMIT);
-}
-
-/**
- * 资料里带的链接先用上，但绝不覆盖还有效的**正式**链接。
- * - 同一个 hint URL 过期后不再延长 expiresAt（旧实现会把失效签名反复续命）。
- * - 资料重新给了另一个 hint 签名（冷启动先画 IndexedDB 里的旧资料，随后网络资料到达）：
- *   换掉旧 hint，不能让它继续占 4 分钟；已有 blob 时换 URL 也不会重新下载。
- * - 正式链接始终优先；过期就返回 undefined，让 useMediaLink 走正式 getMedia。
- */
-function adoptHint(mediaId: string, hintUrl: string): MediaLink | undefined {
-  const existing = links.get(mediaId);
-  if (existing && existing.expiresAt - MARGIN_MS > Date.now()) {
-    if (existing.url === hintUrl) return existing;
-    if (existing.hint) {
-      existing.url = hintUrl;
-      existing.expiresAt = Date.now() + HINT_TTL_MS;
-    }
-    return existing;
-  }
-  if (existing) {
-    if (existing.hint) {
-      // 这份签名已经超过我们按 4 分钟估的有效期：记死，别下一次又从 hint 重新起算。
-      deadHints.set(mediaId, existing.url);
-      trim(deadHints, LINK_LIMIT);
-      if (existing.url === hintUrl) return undefined;
-    } else {
-      // 正式链接过期了：正式链接比 hint 权威，等 getMedia，不要降级成 hint。
-      return undefined;
-    }
-  }
-  if (deadHints.get(mediaId) === hintUrl) return undefined;
-  const hint: MediaLink = { url: hintUrl, expiresAt: Date.now() + HINT_TTL_MS, hint: true };
-  rememberLink(mediaId, hint);
-  return links.get(mediaId);
-}
-
-/**
- * 把当前链接标记成「已判死」：强制回源期间仍接着画它（不空白），
- * 新签名一到就可以替换（见 rememberLink 的 staleLinks 分支）。
- */
-function markStale(mediaId: string): void {
-  const existing = links.get(mediaId);
-  if (!existing) return;
-  if (existing.hint) deadHints.set(mediaId, existing.url);
-  staleLinks.set(mediaId, existing.url);
-  trim(staleLinks, LINK_LIMIT);
+    durationMs: media.durationMs,
+    expiresAt: hit?.expiresAt ?? requestedAt + MEDIA_LINK_TTL_MS,
+  });
 }
 
 export type MediaLinkResult = {
   link: MediaLink | undefined;
   error: boolean;
-  /** 链接取不到（过期 / 失败）时重新请求一次；即使当前 hook 是 enabled=false 也强制回源。 */
+  /** 链接取不到（过期 / 失败）时重新请求一次；已知失效的链接不再复用。 */
   reload(): void;
 };
 
@@ -250,35 +207,53 @@ export type MediaLinkResult = {
 export function useMediaLink(
   mediaId: string | null | undefined,
   hintUrl?: string,
-  options: { networkOnly?: boolean; needMetadata?: boolean } = {},
+  options: { needMetadata?: boolean } = {},
 ): MediaLinkResult {
   ensureScope();
-  /** 强制刷新计数：broken 图点「重新加载」时即使有可用链接也要真的回源一次。 */
-  const [nonce, setNonce] = useState(0);
-  const known = mediaId ? freshLink(mediaId) : undefined;
-  // 即使已经有 hint 也要把资料最新给的 hint 交给 adoptHint：冷启动的旧资料 hint 会被新资料替换。
-  const hinted = mediaId && hintUrl ? adoptHint(mediaId, hintUrl) : undefined;
-  const current = mediaId ? (hinted ?? known ?? links.get(mediaId)) : undefined;
-  // 原图还缺 mimeType：先取元信息再决定画 <img> 还是 <video>，别把旧版 MP4 当图片。
-  const wantMetadata = Boolean(options.needMetadata && mediaId && current && !current.mimeType);
-  const enabled = Boolean(mediaId) && (nonce > 0 || wantMetadata || (!known && !hinted));
-  const remote = useRemote(
-    MediaEndpoints.getMedia,
-    { params: { mediaId: mediaId ?? '' }, networkOnly: options.networkOnly ?? true },
-    // 已经有能用的链接（含资料顺带给的）就不再问服务器要新链接。
-    enabled,
-  );
-  const data = remote.data && remote.data.mediaId === mediaId ? remote.data : undefined;
-  if (data && mediaId) rememberLink(mediaId, fromMedia(data));
-  // 过期的链接也返回：先接着画上次那张，正式链接到了再换，不先空白一帧。
-  const link = mediaId ? (freshLink(mediaId) ?? hinted ?? links.get(mediaId)) : undefined;
+  const owner = api.ownerKey();
+  const [attempt, setAttempt] = useState(0);
+  const [settled, setSettled] = useState<{ owner: string; mediaId: string; failed: boolean }>();
+  const link = mediaId ? (hintUrl ? adoptHint(mediaId, hintUrl) : freshLink(mediaId)) : undefined;
+  const needMetadata = !!options.needMetadata;
+  const needsFetch = !link || (needMetadata && !link.mimeType);
+  useEffect(() => {
+    if (!mediaId || !needsFetch) return;
+    let active = true;
+    const finish = (failed: boolean) => {
+      if (active && api.ownerKey() === owner) setSettled({ owner, mediaId, failed });
+    };
+    void fetchLink(mediaId, needMetadata).then(
+      (result) => finish(!result),
+      () => finish(true),
+    );
+    return () => {
+      active = false;
+    };
+  }, [mediaId, owner, needMetadata, needsFetch, attempt]);
+  const error =
+    settled?.owner === owner && settled.mediaId === mediaId && settled.failed && needsFetch;
+  useEffect(() => {
+    if (!error) return;
+    const retry = () => setAttempt((value) => value + 1);
+    window.addEventListener('online', retry);
+    window.addEventListener('weiban:settings-updated', retry);
+    return () => {
+      window.removeEventListener('online', retry);
+      window.removeEventListener('weiban:settings-updated', retry);
+    };
+  }, [error]);
   const reload = () => {
-    if (mediaId) markStale(mediaId);
-    // useRemote 在 enabled=false 时不会请求：这里同时拉高 nonce 让它真的回源一次。
-    setNonce((value) => value + 1);
-    remote.refresh();
+    if (link) {
+      rejectUrl(link.url);
+      if (link.thumbnailUrl) rejectUrl(link.thumbnailUrl);
+    }
+    setAttempt((value) => value + 1);
   };
-  return { link, error: Boolean(remote.error), reload };
+  return {
+    link,
+    error,
+    reload,
+  };
 }
 
 /** 只需要 URL 的旧入口（聊天背景等）；链接本身走同一套按 mediaId 的缓存。 */
@@ -333,32 +308,33 @@ function rememberTooBig(url: string): void {
 }
 
 /**
- * 真正发一次字节请求（并发槽由 loadBytes / enqueueBytes 控制）。
+ * 真正发一次字节请求；loadBytes 合并同图请求并限制并发。
  * 换账号后返回的在途结果直接丢弃；超过 2 MB 的不留在内存里，交给 <img> 走网络。
  * 关键：重挂载时先查 blobs，命中就直接返回，绝不会再请求网络。
  */
-function startTransfer(key: string, url: string): Promise<string | undefined> {
+function startTransfer(key: string, url: string): Promise<ByteResult> {
   const owner = scope;
   const startedAt = generation;
   const controller = new AbortController();
   const job = fetch(url, { credentials: 'omit', signal: controller.signal })
-    .then((response) => {
-      if (!response.ok) return undefined;
+    .then(async (response): Promise<ByteResult> => {
+      if (!response.ok) {
+        if (startedAt === generation && (response.status === 401 || response.status === 403))
+          rejectUrl(url);
+        return { failedUrl: url, status: response.status };
+      }
       const length = Number(response.headers.get('content-length') ?? '');
       if (Number.isFinite(length) && length > BLOB_ITEM_BYTES) {
         rememberTooBig(url);
         controller.abort();
         return undefined;
       }
-      return response.blob();
-    })
-    .then((blob) => {
-      if (!blob || blob.size === 0) return undefined;
+      const blob = await response.blob();
+      if (startedAt !== generation || owner !== scope || !blob.size) return undefined;
       if (blob.size > BLOB_ITEM_BYTES) {
         rememberTooBig(url);
         return undefined;
       }
-      if (startedAt !== generation || owner !== scope) return undefined;
       storeBytes(key, blob);
       return blobs.get(key)?.url;
     })
@@ -377,60 +353,43 @@ function startTransfer(key: string, url: string): Promise<string | undefined> {
   return job;
 }
 
-/**
- * 并发满了的时候排队等槽，而不是直接丢掉。
- * 之前 loadBytes 在 inFlight.size >= 4 时 return undefined，且 cacheBytes 不重试：
- * 被丢的那张图永远没有 blob；快速滚动重挂载时只能再走 <img> 下载一次（真机 8~19 次重复请求）。
- */
-function enqueueBytes(key: string, url: string): void {
-  if (blobs.has(key) || tooBig.has(url) || inFlight.has(key) || pendingBytes.has(key)) return;
-  pendingBytes.set(key, url);
-  while (pendingBytes.size > PENDING_BYTES_LIMIT) {
-    const oldest = pendingBytes.keys().next();
-    if (oldest.done) break;
-    pendingBytes.delete(oldest.value);
-  }
-  drainPending();
-}
-
-/** 槽位空出来后按排队顺序继续发；同一个 mediaKey 不会重复。 */
 function drainPending(): void {
-  if (typeof fetch !== 'function') return;
   while (inFlight.size < MAX_TRANSFERS && pendingBytes.size > 0) {
     const next = pendingBytes.entries().next();
-    if (next.done) return;
-    const [key, url] = next.value;
+    if (next.done) break;
+    const [key, pending] = next.value;
     pendingBytes.delete(key);
-    if (blobs.has(key) || tooBig.has(url) || inFlight.has(key)) continue;
-    void startTransfer(key, url);
+    void loadBytes(key, pending.url).then(pending.finish);
   }
 }
 
-/**
- * 前台要图：能立刻发就发；并发满时马上返回 undefined（调用方先退回 <img> 出图），
- * 同时把字节缓存排进队列，稍后一定要补上 —— 否则下次重挂载又会下载。
- */
-function loadBytes(key: string, url: string): Promise<string | undefined> {
+function loadBytes(key: string, url: string): Promise<ByteResult> {
   const cached = blobs.get(key);
   if (cached) return Promise.resolve(cached.url);
-  if (tooBig.has(url)) return Promise.resolve(undefined);
-  const running = inFlight.get(key);
-  if (running) return running;
-  if (typeof fetch !== 'function') return Promise.resolve(undefined);
-  if (inFlight.size >= MAX_TRANSFERS) {
-    enqueueBytes(key, url);
-    return Promise.resolve(undefined);
+  if (rejectedUrls.has(url)) return Promise.resolve({ failedUrl: url, status: 403 });
+  if (tooBig.has(url) || typeof fetch !== 'function') return Promise.resolve(undefined);
+  const existing = inFlight.get(key) ?? pendingBytes.get(key)?.promise;
+  if (existing) {
+    const owner = scope;
+    return existing.then((result) =>
+      scope === owner && typeof result === 'object' && result.failedUrl !== url
+        ? loadBytes(key, url)
+        : result,
+    );
   }
-  return startTransfer(key, url);
+  if (inFlight.size < MAX_TRANSFERS) return startTransfer(key, url);
+  // At capacity the native img fallback remains available; don't schedule a second copy of it.
+  if (pendingBytes.size >= PENDING_BYTES_LIMIT) return Promise.resolve(undefined);
+  let finish!: (value: ByteResult) => void;
+  const promise = new Promise<ByteResult>((resolve) => {
+    finish = resolve;
+  });
+  pendingBytes.set(key, { url, finish, promise });
+  return promise;
 }
 
-/**
- * 画成功之后把字节存进内存：下次重挂载（快速滑动最常见）直接用本地地址出图。
- * 懒加载的图（缩略图）第一次仍会走 <img>，这里补一次字节缓存；重挂载就只读内存。
- * 以前并发满时这里直接放弃，懒加载组图在快速滚动里会被反复下载；现在排队补齐。
- */
 function cacheBytes(key: string, url: string): void {
-  enqueueBytes(key, url);
+  void loadBytes(key, url);
 }
 
 /** 图片加载失败时清掉缓存：下次重试走网络，不会一直拿坏掉的地址。 */
@@ -459,7 +418,7 @@ function initialPicture(
   const local = cache ? pictureSource(mediaKey) : undefined;
   if (local) return { src: local, loaded: true, failed: false };
   const remembered = paintedSource(mediaKey);
-  if (!url) return { src: remembered, loaded: Boolean(remembered), failed: false };
+  if (!url) return { src: undefined, loaded: false, failed: false };
   if (remembered === url) return { src: url, loaded: true, failed: false };
   if (cache && eager) return { src: undefined, loaded: false, failed: false };
   return { src: url, loaded: false, failed: false };
@@ -521,18 +480,21 @@ export function CachedImage({
    * 只在探测还有效（url / mediaKey 没变）时才会调用，此时最新的回调与副作用开始时那个闭包的取值相同，行为不变。
    */
   const linkBroken = useRef(onLinkBroken);
+  const broken = useRef(onBroken);
   const retried = useRef(false);
   useLayoutEffect(() => {
     linkBroken.current = onLinkBroken;
+    broken.current = onBroken;
   });
   useLayoutEffect(() => {
     retried.current = false;
   }, [identity]);
   // 每次签名都会生成新的 URL。连续失败只补取一次，真正画成功后才开始下一轮。
   const recoverLink = useCallback(() => {
-    if (api.ownerKey() !== owner || retried.current || !linkBroken.current) return;
+    if (api.ownerKey() !== owner || retried.current || !linkBroken.current) return false;
     retried.current = true;
     linkBroken.current();
+    return true;
   }, [owner]);
   // 首帧之后才到的新链接：先探测，确认能显示再换，避免把正在显示的图清空。
   useEffect(() => {
@@ -548,13 +510,19 @@ export function CachedImage({
       setState({ src: url, loaded: true, failed: false });
       return;
     }
-    if (!state.src) {
+    if (!state.src || state.failed) {
       if (cache && eager) {
         // 第一次出现：一次 fetch 拿字节，成功直接出 blob（只有一次网络下载）。
         let live = true;
         void loadBytes(mediaKey, url).then((src) => {
           if (!live || api.ownerKey() !== owner) return;
-          if (src) setState({ src, loaded: true, failed: false });
+          if (typeof src === 'object' && src.failedUrl === url) {
+            setState({ src: url, loaded: false, failed: true });
+            if ((src.status === 401 || src.status === 403) && recoverLink()) return;
+            // fetch observed the actual HTTP failure; don't download it again just to raise an img error.
+            runtimeLogs.captureResourceFailure('img');
+            broken.current?.();
+          } else if (typeof src === 'string') setState({ src, loaded: true, failed: false });
           else setState({ src: url, loaded: false, failed: false });
         });
         return () => {
@@ -583,7 +551,7 @@ export function CachedImage({
     return () => {
       live = false;
     };
-  }, [url, state.src, mediaKey, cache, eager, owner, recoverLink]);
+  }, [url, state.src, state.failed, mediaKey, cache, eager, owner, recoverLink]);
   if (state.failed) return <>{fallback}</>;
   if (!state.src) return null;
   const classes = [className, fade && state.loaded ? 'loaded' : ''].filter(Boolean).join(' ');
@@ -622,8 +590,7 @@ export function CachedImage({
         if (url && state.src && state.src !== url) return;
         forgetPicture(mediaKey);
         setState((previous) => ({ ...previous, failed: true }));
-        onBroken?.();
-        recoverLink();
+        if (!recoverLink()) onBroken?.();
       }}
     />
   );
@@ -638,6 +605,7 @@ export function CachedPicture({
   mediaId,
   hintUrl,
   className,
+  alt = '',
   width,
   height,
   fallback = null,
@@ -646,18 +614,21 @@ export function CachedPicture({
   /** 资料顺带给的签名链接；没有时由 useMediaLink 自己取正式链接。 */
   hintUrl?: string;
   className?: string;
+  alt?: string;
   /** 固定宽高，图片晚到也不撑开行。 */
   width?: number;
   height?: number;
   /** 图片加载失败时显示（如昵称缩写）。 */
   fallback?: ReactNode;
 }) {
-  const { link, reload } = useMediaLink(mediaId, hintUrl);
+  const { link, reload, error } = useMediaLink(mediaId, hintUrl);
+  if (error && !link && !pictureSource(`a:${mediaId}`)) return <>{fallback}</>;
   return (
     <CachedImage
       mediaKey={`a:${mediaId}`}
       url={link?.url}
       className={className}
+      alt={alt}
       width={width}
       height={height}
       fallback={fallback}
@@ -724,15 +695,11 @@ export async function preloadAvatar(mediaId: string, hintUrl?: string): Promise<
   if (!src) {
     let link = freshLink(mediaId) ?? (hintUrl ? adoptHint(mediaId, hintUrl) : undefined);
     if (!link) {
-      const media = await api
-        .call(MediaEndpoints.getMedia, { params: { mediaId }, networkOnly: true })
-        .catch(() => undefined);
-      if (!media || owner !== scope) return false;
-      rememberLink(mediaId, fromMedia(media));
-      link = freshLink(mediaId);
+      link = await fetchLink(mediaId).catch(() => undefined);
     }
-    if (!link || tooBig.has(link.url)) return false;
-    src = pictureSource(key) ?? (await (inFlight.get(key) ?? startTransfer(key, link.url)));
+    if (!link || tooBig.has(link.url) || owner !== scope) return false;
+    const result = pictureSource(key) ?? (await loadBytes(key, link.url));
+    src = typeof result === 'string' ? result : undefined;
     if (!src || owner !== scope) return false;
   }
   await decodeInMemory(src);

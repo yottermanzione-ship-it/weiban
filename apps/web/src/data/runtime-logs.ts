@@ -144,9 +144,7 @@ class RuntimeLogs {
       'error',
       (event) => {
         if (event.target instanceof Element) {
-          this.record('chunk_load_error', 'chunk_load_failed', {
-            components: [clientLogResourceId(event.target.localName)],
-          });
+          this.captureResourceFailure(event.target.localName);
         } else if (event instanceof ErrorEvent) {
           const resizeLoop =
             event.message === 'ResizeObserver loop completed with undelivered notifications.' ||
@@ -221,6 +219,11 @@ class RuntimeLogs {
       .catch(() => {})
       .then(() => (generation === this.generation ? this.storage?.set('queue', value) : undefined))
       .catch(() => {});
+  }
+  captureResourceFailure(tag: string): void {
+    this.record('chunk_load_error', 'chunk_load_failed', {
+      components: [clientLogResourceId(tag)],
+    });
   }
   record(
     kind: ClientRuntimeEvent['kind'],

@@ -32,6 +32,7 @@ import { useCharacterNames } from '../data/character-names.js';
 import { prepareImage, uploadMedia } from '../data/upload.js';
 import { CharacterAvatar } from './character-avatar.js';
 import { MediaImg } from './media.js';
+import { CachedPicture } from './avatar-cache.js';
 import { AlertDialog, showToast } from './toast.js';
 import { IconTile, NavBar, useEscape } from './shell-kit.js';
 
@@ -69,20 +70,37 @@ function useActiveContactIds() {
   );
 }
 
-function PetImage({ url, alt, size }: { url: string | null; alt: string; size?: number }) {
-  const [failed, setFailed] = useState(false);
-  const [loaded, setLoaded] = useState(false);
+function PetImage({ image, alt, size }: { image: Pet['image']; alt: string; size?: number }) {
+  const frame = useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === 'undefined');
+  useEffect(() => {
+    if (visible || !frame.current) return;
+    // Check the grant when the image approaches the viewport, not when an offscreen row mounts.
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '320px' },
+    );
+    observer.observe(frame.current);
+    return () => observer.disconnect();
+  }, [visible]);
   return (
-    <span className="pet-image" style={size ? { width: size, height: size } : undefined}>
-      {(!url || failed) && <span className="pet-image-fallback">{alt}</span>}
-      {url && !failed && (
-        <img
-          src={url}
+    <span
+      ref={frame}
+      className="pet-image"
+      style={size ? { width: size, height: size } : undefined}
+    >
+      {visible && (
+        <CachedPicture
+          key={image.mediaId}
+          mediaId={image.mediaId}
+          hintUrl={image.url}
           alt={alt}
-          loading="lazy"
-          style={{ opacity: loaded ? 1 : 0 }}
-          onLoad={() => setLoaded(true)}
-          onError={() => setFailed(true)}
+          fallback={<span className="pet-image-fallback">{alt}</span>}
         />
       )}
     </span>
@@ -130,7 +148,7 @@ export function PetsPage() {
     const deleted = !memory && !contacts.has(pet.characterId);
     return (
       <Link key={pet.petId} to={`/pets/${pet.petId}`} className={memory || deleted ? 'muted' : ''}>
-        <PetImage url={pet.image.url} alt={pet.name} size={56} />
+        <PetImage image={pet.image} alt={pet.name} size={56} />
         <span className="overview-name">
           {pet.name}
           <small className="hint">
@@ -428,7 +446,7 @@ function AdoptForm() {
       <NavBar title="一起领养" fallback="/services/pets" />
       <div className="adopt-preview" aria-live="polite">
         {appearance ? (
-          <PetImage url={appearance.images.baby.url} alt={appearance.name} size={96} />
+          <PetImage image={appearance.images.baby} alt={appearance.name} size={96} />
         ) : (
           <span className="adopt-placeholder">选一只吧</span>
         )}
@@ -499,7 +517,7 @@ function AdoptForm() {
               aria-checked={pick?.appearanceId === a.appearanceId}
               onClick={() => setPick({ speciesId: s.speciesId, appearanceId: a.appearanceId })}
             >
-              <PetImage url={a.images.baby.url} alt={a.name} />
+              <PetImage image={a.images.baby} alt={a.name} />
               {a.name}
             </button>
           )),
@@ -510,7 +528,7 @@ function AdoptForm() {
           长大后：
           {(['baby', 'junior', 'adult'] as const).map((stage) => (
             <span key={stage} className="stage-thumb">
-              <PetImage url={appearance.images[stage].url} alt={stageNames[stage]!} size={48} />
+              <PetImage image={appearance.images[stage]} alt={stageNames[stage]!} size={48} />
               <small>{stageNames[stage]}</small>
             </span>
           ))}
@@ -807,7 +825,7 @@ export function PetPage() {
       )}
       <div className={`pet-stage ${pop ? 'card-pop' : ''}`} onAnimationEnd={() => setPop(false)}>
         <span key={bounce} className={bounce ? 'pet-bounce' : ''}>
-          <PetImage url={pet.image.url} alt={pet.name} />
+          <PetImage image={pet.image} alt={pet.name} />
         </span>
         <span className="tag stage-tag">{stageNames[pet.stage] ?? ''}</span>
         {reaction && (
