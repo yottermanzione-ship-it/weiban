@@ -134,6 +134,7 @@ export class ChatStore {
       ids.push(m.id);
       return [{ aad: `chat:message:${m.id}`, sealed: m.contentCiphertext }];
     });
+    if (!encrypted.length) return new Map();
     const plains = await this.crypto.openMany(userId, encrypted, tx);
     try {
       return new Map(
