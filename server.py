@@ -76,6 +76,10 @@ class Handler(BaseHTTPRequestHandler):
    typ='text/plain';body=(b'ready' if browser_ready else b'starting')
   elif url.path=='/saved':
    typ='text/plain';body=saved_fixture().encode()
+  elif url.path=='/launched':
+   Path('evidence/native-icon-tapped').write_text('Safari-installed Home Screen icon action confirmed')
+   saved_fixture()
+   typ='text/plain';body=b'ok'
   elif url.path=='/done':
    typ='text/plain';body=b'captured' if Path('evidence/native-complete').exists() else b'pending'
   elif url.path=='/openprofile':
@@ -95,8 +99,10 @@ class Handler(BaseHTTPRequestHandler):
    typ='application/json';body=b'{}'
   elif url.path=='/favicon.ico':
    self.send_error(404);return
-  else:
+  elif url.path in ('/','/probe'):
    typ='text/html';body=Path('fixture.html').read_bytes()
+  else:
+   self.send_error(404);return
   self.send_response(200);self.send_header('Content-Type',typ);self.send_header('Content-Length',str(len(body)));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(body)
 if __name__=='__main__':
  directory=Path(os.environ['RUNNER_TEMP'])

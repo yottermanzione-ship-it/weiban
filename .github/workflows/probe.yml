@@ -17,7 +17,7 @@ jobs:
       PROBE_IOS: ${{ matrix.ios }}
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     runs-on: xcode-27
-    timeout-minutes: 38
+    timeout-minutes: 42
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -66,7 +66,9 @@ jobs:
           xcodebuild test-without-building -project Probe.xcodeproj -scheme Fixture -only-testing:ProbeTests/ProbeTests/testHomeScreen -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO -enableCodeCoverage NO -maximum-concurrent-test-simulator-destinations 1 -derivedDataPath "$RUNNER_TEMP/Derived" -resultBundlePath "$RUNNER_TEMP/Probe.xcresult" | tee evidence/xctest.log
           result=$?
           if [ "$result" -ne 0 ]; then exit "$result"; fi
-          test -f evidence/native-complete
+          test -f evidence/native-icon-tapped
+      - name: Leave the Safari-installed app foreground and await its standalone screenshots
+        run: python3 wait_frames.py | tee evidence/observation.log
       - name: Collect simulator screenshots
         if: always()
         run: |
