@@ -248,6 +248,7 @@ for (const mode of ['iPhone 主屏幕', 'iPhone 浏览器', '安卓应用'] as c
   test.describe(mode, () => {
     const installedApple = mode === 'iPhone 主屏幕';
     test.use({
+      serviceWorkers: 'block',
       userAgent:
         mode === '安卓应用'
           ? devices['Pixel 7'].userAgent + ' WeibanShell/3.0.0'
