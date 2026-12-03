@@ -245,7 +245,7 @@ export class GatewayMaintenance implements OnModuleInit {
     for (const upstream of failed) {
       if (this.clock.nowMs() - upstream.statusChangedAt.getTime() > 86400000) continue;
       // v3.4：停用的账号不探测；暂停未到期的账号等到期再探测
-      if (!upstream.enabled) continue;
+      if (!upstream.enabled || upstream.kind === 'jev') continue;
       if (upstream.cooldownUntil && upstream.cooldownUntil.getTime() > this.clock.nowMs()) continue;
       const result = await this.upstreamService.withApiKey(upstream.id, (apiKey) =>
         this.probe.test({

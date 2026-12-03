@@ -30,6 +30,7 @@ import { and, desc, eq, gte, inArray, isNotNull, lt, or, sql } from 'drizzle-orm
 import {
   Id,
   MODEL_TASK_OUTCOME_PORT,
+  ROLE_WAKE_DECISION_TIMEOUT_MS,
   type ModelTaskOutcomePort,
   type AdultModelReadPort,
   type CharacterReadPort,
@@ -159,8 +160,6 @@ const CHAT_ACTIONS: ReadonlySet<EcologyRunKind> = new Set([
 
 /** 3.29：每轮最多执行几个动作。候选全部交给角色模型 评估；这里只防一轮刷屏。 */
 const MAX_ACTIONS_PER_WAKE = 2;
-/** 文本判断限时；网关和外层使用同一截止时间，派发状态不明时不重试。 */
-const WAKE_DECISION_TIMEOUT_MS = 45_000;
 
 /**
  * 3.29：动作正文由用户自己的场景模型生成；这里只给生成器一句**程序侧**的任务说明。
@@ -468,7 +467,16 @@ export class EcologyService {
     if (run.origin !== 'ecology' || !run.retryEpoch) return false;
     const now = this.clock.now();
     const until = run.retryUntil ?? new Date(run.scheduledAt.getTime() + BACKGROUND_FRESHNESS_MS);
-    const retry = backgroundRetry(reason, count, now, until);
+    // The scheduler can reject a wake before dispatch when the whole upstream account is busy.
+    const admissionBusy =
+      kind === 'wake' &&
+      (reason === 'account_concurrency_limited' || reason === 'account_rate_limited');
+    const retry = backgroundRetry(
+      admissionBusy ? 'concurrency_limited' : reason,
+      count,
+      now,
+      until,
+    );
     if (!retry) return false;
     await tx.db
       .update(ecologyRuns)
@@ -835,6 +843,7 @@ export class EcologyService {
       candidates,
     );
     if (!asked.ok) {
+      if (asked.error === 'expired') return skip('expired');
       if (asked.error === 'insufficient_balance' || asked.error === 'budget_exceeded') {
         if (asked.error === 'insufficient_balance')
           await this.settings.pause(userId, 'insufficient_balance');
@@ -971,9 +980,14 @@ export class EcologyService {
         chargedMicros: number;
         modelKey: string;
       }
-    | { ok: false; error: GenerateError | 'timeout'; message?: string }
+    | { ok: false; error: GenerateError | 'timeout' | 'expired'; message?: string }
   > {
-    const deadline = this.clock.nowMs() + WAKE_DECISION_TIMEOUT_MS;
+    const now = this.clock.nowMs();
+    const deadline = Math.min(
+      now + ROLE_WAKE_DECISION_TIMEOUT_MS,
+      run.retryUntil?.getTime() ?? Infinity,
+    );
+    if (deadline <= now) return { ok: false, error: 'expired' };
     const call = this.gateway
       .generateText({
         userId: run.userId,
@@ -983,6 +997,7 @@ export class EcologyService {
         billingOwner: 'user',
         countAsBackground: true,
         ecologyTask: true,
+        roleWakeDecision: true,
         modelRole: snapshot.privateMode ? 'adult' : 'chat',
         responseFormat: 'json',
         temperature: 0,
@@ -1013,10 +1028,7 @@ export class EcologyService {
       .catch(() => ({ ok: false as const, error: 'provider_unavailable' as const }));
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<{ ok: false; error: 'timeout' }>((resolve) => {
-      timer = setTimeout(
-        () => resolve({ ok: false, error: 'timeout' }),
-        WAKE_DECISION_TIMEOUT_MS + 1_000,
-      );
+      timer = setTimeout(() => resolve({ ok: false, error: 'timeout' }), deadline - now + 1_000);
     });
     try {
       const result = await Promise.race([call, timeout]);
@@ -1170,6 +1182,7 @@ export class EcologyService {
    */
   private async wakeProblem(run: RunRow, timeZone: string): Promise<string | null> {
     const { userId, characterId } = run;
+    if (run.retryUntil && this.clock.nowMs() >= run.retryUntil.getTime()) return 'expired';
     const local = localParts(this.clock.now(), timeZone);
     const { wakeWindow } = await this.settings.config();
     if (

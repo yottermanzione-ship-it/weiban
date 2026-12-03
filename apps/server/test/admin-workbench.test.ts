@@ -223,21 +223,28 @@ describeDb('后台模型目录、上游账号与文本榜回归', () => {
       baseUrl: upstreamUrl,
       apiKey: 'synthetic',
     });
-    for (const key of [modelKey, normalKey])
-      await app.get(CatalogService).upsert(admin, key, {
-        modelKey: key,
-        displayName: '测试模型',
-        vendorName: 'Test',
-        upstreamId: upstream.upstreamId,
-        upstreamModelId: key,
-        capabilities: [],
-        tags: [],
-        leaderboardRank: null,
-        defaultFor: [],
-        scenarios: ['chat'],
-        enabled: true,
-        sortOrder: 1,
-      });
+    // Seed a pre-retirement row directly; current admin writes must reject it.
+    await db.query(
+      `INSERT INTO model_access.model_catalog
+       (model_key,display_name,vendor_name,upstream_id,upstream_model_id,capabilities,tags,
+        default_for,scenarios,enabled,sort_order,created_at,updated_at)
+       VALUES ($1,'历史决策模型','Test',$2,$1,'{}','{}','{}','{chat}',true,1,now(),now())`,
+      [modelKey, upstream.upstreamId],
+    );
+    await app.get(CatalogService).upsert(admin, normalKey, {
+      modelKey: normalKey,
+      displayName: '测试模型',
+      vendorName: 'Test',
+      upstreamId: upstream.upstreamId,
+      upstreamModelId: normalKey,
+      capabilities: [],
+      tags: [],
+      leaderboardRank: null,
+      defaultFor: [],
+      scenarios: ['chat'],
+      enabled: true,
+      sortOrder: 1,
+    });
     await db.query(
       "INSERT INTO ai_runtime.ecology_config(id,config,updated_at) VALUES('default',$1,now()) ON CONFLICT(id) DO UPDATE SET config=excluded.config",
       [{ decisionModelKey: modelKey, retained: 'wake-migration' }],
@@ -251,6 +258,20 @@ describeDb('后台模型目录、上游账号与文本榜回归', () => {
       'utf8',
     );
     for (const sql of [up, up, down]) await db.query(sql);
+    // Test the full retirement against a database that still has enabled historical rows.
+    await db.query('UPDATE model_access.model_catalog SET enabled = true WHERE model_key = $1', [
+      modelKey,
+    ]);
+    const migration = (suffix: string) =>
+      readFileSync(
+        new URL(`../drizzle/0185_retire_decision_protocol${suffix}.sql`, import.meta.url),
+        'utf8',
+      );
+    for (const sql of [migration(''), migration(''), migration('.down')]) await db.query(sql);
+    const catalog = app.get(CatalogService);
+    expect((await catalog.adminLabels()).some((row) => row.modelKey === modelKey)).toBe(true);
+    expect((await catalog.adminSelection({})).some((row) => row.modelKey === modelKey)).toBe(false);
+    expect((await app.get(UpstreamService).get(upstream.upstreamId)).enabled).toBe(true);
     expect(
       (
         await db.query(

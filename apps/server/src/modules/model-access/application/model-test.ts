@@ -9,6 +9,7 @@
  * 只支持文本类协议（OpenAI 兼容 / 百炼 / Anthropic）；图片、语音等模型返回 skipped。
  */
 import { Inject, Injectable } from '@nestjs/common';
+import { isRetiredDecisionModel } from '../domain/rules.js';
 import type { AdminModelTestResult, AdminModelTestRoute } from '@weiban/contracts';
 import {
   AUDIT_LOG,
@@ -148,7 +149,9 @@ export class ModelTestService {
   ) {}
 
   async test(adminId: string, modelKey: string): Promise<AdminModelTestResult> {
-    const all = await this.models.list();
+    if (isRetiredDecisionModel(modelKey))
+      return { modelKey, enabled: false, routes: [], skipped: '专用决策模型已停用' };
+    const all = await this.models.list(true);
     const model = all.find((m) => m.modelKey === modelKey && !m.deletedAt);
     if (!model) return { modelKey, enabled: false, routes: [], skipped: '模型不存在或已删除' };
     if (model.tags?.includes('pipeline:rt'))
@@ -178,6 +181,7 @@ export class ModelTestService {
             }))
         : [{ upstreamId: model.upstreamId, upstreamModelId: model.upstreamModelId }];
     const unsupported = targets.find((t) => {
+      if (isRetiredDecisionModel(t.upstreamModelId)) return true;
       const kind = byId.get(t.upstreamId)?.kind;
       return kind ? !TEXT_KINDS.has(kind) : true;
     });

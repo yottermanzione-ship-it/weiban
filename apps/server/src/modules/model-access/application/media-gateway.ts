@@ -22,8 +22,6 @@ import {
   Id,
   ModelPurpose,
   type BillingReservationPort,
-  type DecideInput,
-  type DecideOutput,
   type GatewayWebSearchInput,
   type GatewayWebFetchInput,
   type GenerateError,
@@ -50,14 +48,7 @@ import {
   type RouteBillingBounds,
   type BillingModelRatePort,
 } from '@weiban/contracts';
-import {
-  APP_CONFIG,
-  CLOCK,
-  modelTaskKey,
-  newId,
-  type AppConfig,
-  type Clock,
-} from '../../../platform/index.js';
+import { APP_CONFIG, CLOCK, newId, type AppConfig, type Clock } from '../../../platform/index.js';
 import { BILLING_RESERVATION_PORT } from '../../billing/index.js';
 import { IDENTITY_ACCOUNT_STATUS_PORT, IDENTITY_DIRECTORY_PORT } from '../../identity/index.js';
 import { MEDIA_ASSET_READ_PORT, MEDIA_READ_PORT, MEDIA_SYSTEM_PORT } from '../../media/index.js';
@@ -91,7 +82,6 @@ import { probeAudioSeconds } from '../infra/audio-duration.js';
 import { WebToolsStore } from './web-tools-store.js';
 import { privateSearchText, publicWebUrl } from '../domain/web-search.js';
 import { publicCandidateHit } from '../domain/web-candidates.js';
-import { decisionQuestions } from '../infra/jev-adapter.js';
 import type { RealtimeConnection } from '../infra/dashscope-realtime.js';
 import {
   billableRealtimeUsage,
@@ -503,42 +493,6 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
     });
   }
 
-  /**
-   * 行为规划决策（CR-18，T-090）：模型由调用方按决策层配置指定（目录中登记的 Jev 模型）；按输入 token 计价，
-   * 与其他调用相同的冻结 / 结算 / 用量记录。假上游（fake-）时确定性输出。真实 Jev 接口「待配置后验证」。
-   */
-  async decide(input: DecideInput): Promise<PortResult<DecideOutput, GenerateError>> {
-    return this.decision(
-      { ...input, taskKey: input.taskKey ?? modelTaskKey(input.userId, input.idempotencyKey) },
-      false,
-    );
-  }
-
-  /**
-   * 4.3（批 EJ）：能否做原生判定。与 decision() 同一口径：目录在、未下架、上游可用、非成人模型、
-   * 主线路有核准的 billingBounds.decision。capabilities 不参与（Jev 目录条目的 capabilities 本来为空）。
-   */
-  async decisionModelStatus(modelKey: string): Promise<{
-    ready: boolean;
-    reason:
-      'not_decision_model' | 'model_removed' | 'provider_unavailable' | 'model_not_allowed' | null;
-  }> {
-    const facts = await this.catalog.fact(modelKey);
-    const reason = unavailableReason(facts.entry, facts.upstreamStatus);
-    if (!facts.entry || reason === 'model_removed')
-      return { ready: false, reason: 'model_removed' };
-    if (facts.entry.capabilities.includes('adult_content'))
-      return { ready: false, reason: 'model_not_allowed' };
-    const bounds = await this.bounds?.get(
-      facts.entry.modelKey,
-      facts.entry.upstreamId,
-      facts.entry.upstreamModelId,
-    );
-    if (!bounds?.decision) return { ready: false, reason: 'not_decision_model' };
-    if (reason === 'provider_unavailable') return { ready: false, reason: 'provider_unavailable' };
-    return { ready: true, reason: null };
-  }
-
   /** 4.3（批 EJ）：语音动作预检，与 synthesizeSpeech 同一解析（音色登记模型必须等于用户所选），不调上游。 */
   async speechSynthesisReady(input: {
     userId: string;
@@ -570,147 +524,6 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
       sampleId === voice.sampleMediaId &&
       !!voice.modelKey?.startsWith('xiaomi/mimo-')
     );
-  }
-
-  async decidePublicImage(input: {
-    userId: string;
-    idempotencyKey: string;
-    deadlineAt: string;
-    clueCount: number;
-    needsFacts: boolean;
-  }): Promise<PortResult<DecideOutput, GenerateError>> {
-    if (
-      !Number.isInteger(input.clueCount) ||
-      input.clueCount < 1 ||
-      input.clueCount > 4 ||
-      typeof input.needsFacts !== 'boolean'
-    )
-      return { ok: false, error: 'bad_request' };
-    const model = await this.catalog.internalModel('planner');
-    if (!model) return { ok: false, error: 'not_configured' };
-    return this.decision(
-      {
-        userId: input.userId,
-        purpose: 'behavior_planning',
-        billingOwner: 'platform',
-        modelKey: model.modelKey,
-        idempotencyKey: input.idempotencyKey,
-        deadlineAt: input.deadlineAt,
-        state: { approvedPublicWorkCount: input.clueCount, needsExternalFacts: input.needsFacts },
-        questions: [
-          {
-            questionId: 'public_clues',
-            kind: 'yes_no',
-            prompt: '已通过本地规则核实有公开作品标题。是否足以按标题查询公开作品资料？',
-          },
-          {
-            questionId: 'external_facts',
-            kind: 'yes_no',
-            prompt:
-              'needsExternalFacts 表示当前问题需要作品资料之外的新事实。是否需要查询？false 时回答 no。',
-          },
-        ],
-      },
-      true,
-    );
-  }
-
-  private async decision(
-    input: DecideInput,
-    publicImage: boolean,
-  ): Promise<PortResult<DecideOutput, GenerateError>> {
-    if (
-      input.purpose !== 'behavior_planning' ||
-      !input.modelKey ||
-      !Array.isArray(input.questions) ||
-      input.questions.length === 0 ||
-      input.questions.length > 20
-    )
-      return { ok: false, error: 'bad_request' };
-    const timeoutMs = input.deadlineAt
-      ? Math.min(10000, Date.parse(input.deadlineAt) - this.clock.nowMs())
-      : 10000;
-    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return { ok: false, error: 'bad_request' };
-    return this.cached(publicImage ? 'public-image-decision' : 'decide', input, async () => {
-      const facts = await this.catalog.fact(input.modelKey);
-      const reason = unavailableReason(facts.entry, facts.upstreamStatus);
-      if (!facts.entry || reason === 'model_removed')
-        return { ok: false, error: 'model_unavailable' };
-      if (reason === 'provider_unavailable') return { ok: false, error: 'provider_unavailable' };
-      if (facts.entry.capabilities.includes('adult_content'))
-        return { ok: false, error: 'model_not_allowed' };
-      const billingBounds = await this.bounds?.get(
-        facts.entry.modelKey,
-        facts.entry.upstreamId,
-        facts.entry.upstreamModelId,
-      );
-      if (!billingBounds?.decision) return { ok: false, error: 'model_unavailable' };
-      const model: Resolved = {
-        modelKey: facts.entry.modelKey,
-        upstreamId: facts.entry.upstreamId,
-        upstreamModelId: facts.entry.upstreamModelId,
-        fake: isFakeModel(facts.entry.upstreamModelId, this.config.nodeEnv === 'production'),
-        billingBounds,
-      };
-      const estimateTokens = billingBounds.decision.maxInputTokens;
-      const questions = input.questions.map((q) => ({
-        questionId: q.questionId,
-        kind: q.kind,
-        prompt: q.prompt,
-        options:
-          q.kind === 'yes_no'
-            ? ['yes', 'no']
-            : q.kind === 'scale' &&
-                Number.isInteger(q.scaleSize) &&
-                q.scaleSize! >= 2 &&
-                q.scaleSize! <= 10
-              ? Array.from({ length: q.scaleSize! }, (_, i) => String(i))
-              : (q.options ?? []),
-      }));
-      if (
-        !decisionQuestions(questions) ||
-        input.questions.some(
-          (q) =>
-            q.kind === 'scale' &&
-            (!Number.isInteger(q.scaleSize) || q.scaleSize! < 2 || q.scaleSize! > 10),
-        )
-      )
-        return { ok: false, error: 'bad_request' };
-      return this.run(
-        input,
-        model,
-        { inputTokens: estimateTokens, outputTokens: 0 },
-        async (target, adapter) => {
-          const remaining = input.deadlineAt
-            ? Math.min(timeoutMs, Date.parse(input.deadlineAt) - this.clock.nowMs())
-            : timeoutMs;
-          if (remaining <= 0)
-            return {
-              ok: false,
-              category: 'bad_request',
-              cause: 'insufficient_fallback_time',
-              zeroCost: true,
-              actual: { inputTokens: 0, outputTokens: 0 },
-            };
-          const result = await adapter.decide(target, {
-            state: input.state,
-            questions,
-            timeoutMs: remaining,
-          });
-          if (!result.ok)
-            return {
-              ...result,
-              ...(result.zeroCost ? { actual: { inputTokens: 0, outputTokens: 0 } } : {}),
-            };
-          return {
-            ok: true,
-            value: { answers: result.value.answers },
-            actual: { inputTokens: result.value.inputTokens, outputTokens: 0 },
-            actualKnown: result.value.inputTokensEstimated !== true,
-          };
-        },
-      );
-    });
   }
 
   // ---------- 流式（通话，ADR-0025） ----------

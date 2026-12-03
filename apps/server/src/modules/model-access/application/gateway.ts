@@ -21,6 +21,7 @@ import {
   BACKGROUND_PURPOSES,
   BUDGET_EXEMPT_PURPOSES,
   SAFETY_OVERDRAFT_PURPOSES,
+  ROLE_WAKE_DECISION_TIMEOUT_MS,
   ModelPurpose,
   ModelScenario,
   BillingOwner,
@@ -668,7 +669,7 @@ export class ModelGateway implements ModelGatewayPort {
     const claim = await this.cache.claim(input);
     if (claim.row.requestHash !== requestHash(input)) return { ok: false, error: 'bad_request' };
     if (!claim.created) {
-      return this.authorizeCachedResult(input, await this.replay(claim.row));
+      return this.authorizeCachedResult(input, await this.replay(claim.row, input));
     }
     const row = claim.row;
     // T-20261104a：同一用户近期多次被私密模型服务商拦截时，限制期内他的私密回复不请求服务商（保护共用账号），
@@ -753,16 +754,9 @@ export class ModelGateway implements ModelGatewayPort {
       await this.cache.save(row, result, 'complete');
       return result;
     }
-    if (
-      !(await this.scheduler.acquireUser(
-        input.userId,
-        input.purpose === 'chat_reply',
-        Math.max(
-          0,
-          Math.min(250, input.deadlineAt ? Date.parse(input.deadlineAt) - this.clock.nowMs() : 250),
-        ),
-      ))
-    ) {
+    const remaining = input.deadlineAt ? Date.parse(input.deadlineAt) - this.clock.nowMs() : 250;
+    const waitMs = input.roleWakeDecision ? 0 : Math.max(0, Math.min(250, remaining));
+    if (!(await this.scheduler.acquireUser(input.userId, input.purpose === 'chat_reply', waitMs))) {
       // Local admission never justifies another paid model attempt.
       const result: CachedResult = {
         ok: false,
@@ -812,7 +806,7 @@ export class ModelGateway implements ModelGatewayPort {
     const wallStart = performance.now();
     const deadlineAt = new Date(
       Math.min(
-        row.createdAt.getTime() + 60000,
+        row.createdAt.getTime() + (input.roleWakeDecision ? ROLE_WAKE_DECISION_TIMEOUT_MS : 60_000),
         input.deadlineAt ? Date.parse(input.deadlineAt) : Infinity,
       ),
     ).toISOString();
@@ -1015,21 +1009,23 @@ export class ModelGateway implements ModelGatewayPort {
                     1,
                     Math.floor(Math.min(modelRemaining, totalRemaining - reserve)),
                   );
-                  const timeoutMs = Math.min(
-                    Math.max(
-                      thinkingBudget > 0 || modelOutputLimit
-                        ? LONG_TEXT_IDLE_MS
-                        : STANDARD_TEXT_IDLE_MS,
-                      Math.ceil(
-                        this.scheduler.usefulWindowMs(
-                          model.modelKey,
-                          route.upstreamId,
-                          input.purpose,
-                        ) * 1.5,
-                      ),
-                    ),
-                    deadlineMs,
-                  );
+                  const timeoutMs = input.roleWakeDecision
+                    ? deadlineMs
+                    : Math.min(
+                        Math.max(
+                          thinkingBudget > 0 || modelOutputLimit
+                            ? LONG_TEXT_IDLE_MS
+                            : STANDARD_TEXT_IDLE_MS,
+                          Math.ceil(
+                            this.scheduler.usefulWindowMs(
+                              model.modelKey,
+                              route.upstreamId,
+                              input.purpose,
+                            ) * 1.5,
+                          ),
+                        ),
+                        deadlineMs,
+                      );
                   const protocol = textProtocolOf(route.kind);
                   const backups = candidates.slice(index + 1);
                   const backupAvailable = () =>
@@ -1083,7 +1079,7 @@ export class ModelGateway implements ModelGatewayPort {
                     promptCacheKey,
                     timeoutMs,
                     deadlineMs,
-                    ...(reserveMs > 0 && backupAvailable()
+                    ...(!input.roleWakeDecision && reserveMs > 0 && backupAvailable()
                       ? {
                           failover: {
                             progressTimeoutMs: Math.min(timeoutMs, deadlineMs - reserveMs),
@@ -1329,6 +1325,9 @@ export class ModelGateway implements ModelGatewayPort {
               providerDiagnostic?.rateLimitScope,
             )
             .catch(() => undefined);
+          // A lost transport response doesn't tell us whether the paid wake finished upstream.
+          if (input.roleWakeDecision && answer.category === 'network_error')
+            return completeFailure('provider_unavailable', 'interrupted');
           if (['network_error', 'provider_error', 'rate_limited'].includes(answer.category)) {
             const domain = providerDomain(route.baseUrl);
             routing?.failedDomains.add(domain);
@@ -1472,9 +1471,18 @@ export class ModelGateway implements ModelGatewayPort {
     }
     return result;
   }
-  private async replay(first: GenerationRow): Promise<CachedResult> {
+  private async replay(first: GenerationRow, input?: GenerateTextInput): Promise<CachedResult> {
     let row = first;
-    for (let i = 0; i < 600; i++) {
+    const wake = input?.roleWakeDecision;
+    const interval = wake ? 500 : 100;
+    const waitMs = wake
+      ? Math.min(
+          ROLE_WAKE_DECISION_TIMEOUT_MS,
+          (input.deadlineAt ? Date.parse(input.deadlineAt) : Infinity) - this.clock.nowMs(),
+        )
+      : 60_000;
+    const until = performance.now() + waitMs;
+    while (true) {
       if (row.phase === 'complete' || row.phase === 'result') {
         const saved = await this.cache.open(row);
         if (saved.ok && generatedServiceError(saved.value.text)) {
@@ -1517,14 +1525,18 @@ export class ModelGateway implements ModelGatewayPort {
         return row.phase === 'complete' ? saved : this.finalize(row, saved);
       }
       // 不确定的在途调用不重发，避免进程崩溃后重复向供应商付费。
-      if (this.clock.nowMs() - row.createdAt.getTime() > 90000)
+      const remaining = until - performance.now();
+      if (
+        remaining <= 0 ||
+        this.clock.nowMs() - row.createdAt.getTime() >
+          (wake ? ROLE_WAKE_DECISION_TIMEOUT_MS + 1_000 : 90_000)
+      )
         return { ok: false, error: 'provider_unavailable', message: 'interrupted' };
-      await new Promise<void>((resolve) => setTimeout(resolve, 100));
+      await new Promise<void>((resolve) => setTimeout(resolve, Math.min(interval, remaining)));
       const next = await this.cache.get(row.id);
       if (!next) return { ok: false, error: 'bad_request' };
       row = next;
     }
-    return { ok: false, error: 'provider_unavailable', message: 'interrupted' };
   }
   /**
    * T-071：把 images 读成 data URL（只在服务器内部，不落日志）。读取失败的图片跳过。
@@ -1615,6 +1627,17 @@ export class ModelGateway implements ModelGatewayPort {
 }
 
 function invalidTextOption(i: GenerateTextInput): string | undefined {
+  if (
+    i.roleWakeDecision !== undefined &&
+    (i.roleWakeDecision !== true ||
+      !i.ecologyTask ||
+      !i.countAsBackground ||
+      i.billingOwner !== 'user' ||
+      i.modelKeyOverride !== undefined ||
+      i.purpose !== 'behavior_planning' ||
+      (i.modelRole !== 'chat' && i.modelRole !== 'adult'))
+  )
+    return 'roleWakeDecision';
   if (i.deadlineAt !== undefined && !Timestamp.safeParse(i.deadlineAt).success) return 'deadlineAt';
   if (
     i.maxOutputTokens !== undefined &&

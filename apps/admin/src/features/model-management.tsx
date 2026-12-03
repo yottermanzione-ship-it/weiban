@@ -34,7 +34,7 @@ function ModelConfiguration({ tab }: { tab: string }) {
   );
   // 3.20：已删除（软删）的上游只给调用记录显示账号名用，账号列表与线路选择里隐藏。
   const allUpstreams = upstreams.data?.items ?? [];
-  const liveUpstreams = allUpstreams.filter((u) => !u.deletedAt);
+  const liveUpstreams = allUpstreams.filter((u) => !u.deletedAt && u.kind !== 'jev');
   return (
     <Page
       title={

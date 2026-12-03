@@ -625,7 +625,7 @@ interface UpstreamFormValues {
   name: string;
   provider: string;
   /** 3.24：协议（OpenAI 兼容 / Anthropic 原生）。 */
-  kind: Upstream['kind'];
+  kind: Exclude<Upstream['kind'], 'jev'>;
   baseUrl: string;
   apiKey?: string;
   priority: number;
@@ -794,6 +794,7 @@ function UpstreamForm({
               { value: 'anthropic', label: 'Anthropic · Claude 原生（/v1/messages）' },
               { value: 'deepseek_search', label: 'DeepSeek 搜索（/v1/tools/search）' },
               ...(upstream &&
+              upstream.kind !== 'jev' &&
               !['openai_compatible', 'anthropic', 'deepseek_search'].includes(upstream.kind)
                 ? [{ value: upstream.kind, label: KIND_LABELS[upstream.kind] ?? upstream.kind }]
                 : []),

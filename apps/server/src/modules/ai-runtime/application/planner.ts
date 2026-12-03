@@ -64,8 +64,6 @@ type Fallback =
 
 /** 2.3 节：默认置信度门槛。 */
 export const DEFAULT_CONFIDENCE_THRESHOLD = 0.55;
-// v5（model-routing-ecology 块 A-2）：删除硬编码 qwen 规划模型。后台未指定时只走平台目录 defaultFor=planner，
-// 同一条链给报价与执行（resolver）；平台也没配就由 resolver 返回 not_configured，本模块回落规则版、不扣费。
 /** 4.1 / 7.3 节：回复路径最多等 1 秒（秒回开启时）；主动路径 10 秒。 */
 export const REPLY_TIMEOUT_MS = 1_000;
 export const PROACTIVE_TIMEOUT_MS = 10_000;
@@ -986,23 +984,21 @@ export class PlannerService {
     adminId: string,
     type: PlanningDecisionType,
     body: {
-      implementation: Implementation;
-      modelKey: string | null;
+      implementation: Exclude<Implementation, 'jev'>;
+      modelKey: null;
       confidenceThreshold: number;
       evalReportId: string | null;
     },
   ) {
     this.configCache = null;
     const old = await this.config(type);
-    // 3.29：不再接受后台指定规划模型；jev 旧值归一为 rules_model（用用户 chat 模型），
-    // 模型键一律不保存/不读取。切换实现仍保留评测报告要求。
+    // 规划读取角色的聊天模型。切换实现仍保留评测报告要求。
     if (body.implementation !== old.implementation && !body.evalReportId)
       throw new AppError('bad_request', '切换实现需要填写评测报告编号');
     const now = this.clock.now();
     const values = {
       decisionType: type,
-      implementation:
-        body.implementation === 'jev' ? ('rules_model' as const) : body.implementation,
+      implementation: body.implementation,
       modelKey: null,
       confidenceThreshold: Math.max(0.3, Math.min(0.9, body.confidenceThreshold)),
       evalReportId: body.evalReportId ?? old.evalReportId,

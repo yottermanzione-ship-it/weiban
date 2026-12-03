@@ -36,6 +36,7 @@ import {
   formatMask,
   maskParts,
   normalizeApiKey,
+  isRetiredDecisionModel,
   statusAfterTest,
   upstreamAad,
   type UpstreamTestFailure,
@@ -54,6 +55,10 @@ import { UPSTREAM_PROBE, type UpstreamProbe } from '../tokens.js';
 
 type UpstreamRow = typeof upstreams.$inferSelect;
 type Kind = z.infer<typeof UpstreamKind>;
+
+function assertActiveProtocol(kind: string | undefined) {
+  if (kind === 'jev') throw new AppError('bad_request', '专用决策协议已停用', { status: 422 });
+}
 
 /** 上游状态变化的来源（记在 upstream_status.source）。 */
 export type StatusSource = 'created' | 'admin_test' | 'key_rotated' | 'gateway' | 'probe';
@@ -193,6 +198,7 @@ export class UpstreamService {
       saveOnTestFailure?: boolean;
     } & UpstreamPoolFields,
   ): Promise<Upstream> {
+    assertActiveProtocol(input.kind);
     const baseUrl = this.checkBaseUrl(input.baseUrl);
     const apiKey = this.checkKey(input.apiKey);
     const failure = await this.runProbe(input.kind, baseUrl, apiKey);
@@ -272,6 +278,8 @@ export class UpstreamService {
     const baseUrl = patch.baseUrl !== undefined ? this.checkBaseUrl(patch.baseUrl) : undefined;
     return this.database.transaction(async (tx) => {
       const before = await this.lock(tx, upstreamId);
+      assertActiveProtocol(before.kind);
+      assertActiveProtocol(patch.kind);
       const set: Partial<UpstreamRow> = { updatedAt: this.clock.now() };
       if (patch.name !== undefined) set.name = patch.name;
       if (baseUrl !== undefined && baseUrl !== before.baseUrl) {
@@ -336,7 +344,7 @@ export class UpstreamService {
       fetchUpstreamModels({ kind: row.kind, baseUrl: row.baseUrl, apiKey }),
     );
     if (!result.ok) throw testFailed(result.reason);
-    return { items: result.ids.map((id) => ({ id })) };
+    return { items: result.ids.filter((id) => !isRetiredDecisionModel(id)).map((id) => ({ id })) };
   }
 
   /**
@@ -605,6 +613,7 @@ export class UpstreamService {
    */
   async withApiKey<T>(upstreamId: string, fn: (apiKey: string) => Promise<T>): Promise<T> {
     const row = await this.get(upstreamId);
+    assertActiveProtocol(row.kind);
     if (!row.secretCiphertext.length) throw new AppError('bad_request', '请先配置上游密钥');
     const plain = await this.crypto.open(
       PLATFORM_KEY_OWNER,
@@ -900,6 +909,7 @@ export class UpstreamService {
     baseUrl: string,
     apiKey: string,
   ): Promise<UpstreamTestFailure | null> {
+    assertActiveProtocol(kind);
     const result = await this.probe.test({ kind, baseUrl, apiKey });
     return result.ok ? null : result.reason;
   }

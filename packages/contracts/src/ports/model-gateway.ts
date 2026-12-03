@@ -109,6 +109,9 @@ export interface ChatMessageForModel {
   images?: ModelImageRef[];
 }
 
+/** Server-side role wake decisions can wait for a slow first response without delaying the UI. */
+export const ROLE_WAKE_DECISION_TIMEOUT_MS = 120_000;
+
 export interface GenerateTextInput {
   /** 业务追踪键，仅在服务端使用，不传给供应商。 */
   taskKey?: string;
@@ -152,6 +155,8 @@ export interface GenerateTextInput {
   countAsBackground?: boolean;
   /** 服务端逐入口确认的角色自主生态任务；不从purpose/background自动推断。 */
   ecologyTask?: boolean;
+  /** Only the scheduled role wake judgment gets the extended deadline and yields on local contention. */
+  roleWakeDecision?: true;
   /**
    * 记入用量记录，追查「变脸」用（AI 负责人申请，T-009 批准）。
    * v1.1：conversationKind（私聊 / 群聊）供管理后台用量明细显示（ADM-08）。
@@ -457,34 +462,6 @@ export interface StreamingTtsResult {
   done: Promise<PortResult<MediaCallResult, GenerateError>>;
 }
 
-/** 决策问题（CR-18：Jev 风格的类型化问题；默认实现也用同一形状）。 */
-export interface DecideQuestion {
-  questionId: string;
-  kind: 'yes_no' | 'choice' | 'scale';
-  prompt: string;
-  /** choice 的选项（≤ 255）；scale 的级数 2～10 用 scaleSize。 */
-  options?: string[];
-  scaleSize?: number;
-}
-
-export interface DecideInput extends MediaCallBase {
-  purpose: 'behavior_planning';
-  modelKey: string;
-  /** 经出境净化后的情境（behavior-planning.md 5.4）。 */
-  state: Record<string, unknown>;
-  questions: DecideQuestion[];
-  deadlineAt?: string;
-}
-
-export interface DecideOutput extends MediaCallResult {
-  answers: Array<{
-    questionId: string;
-    choice: string;
-    probabilities: Record<string, number>;
-    confidence: number;
-  }>;
-}
-
 /** 3.0：模型网关的多媒体扩展。提供方 model-access；调用方 ai-runtime、calls 不直接调用（经 CallAgentPort 由 ai-runtime 调）。 */
 export interface ModelGatewayMediaPort {
   synthesizeSpeech(
@@ -518,18 +495,6 @@ export interface ModelGatewayMediaPort {
   streamSpeech(
     input: Omit<SynthesizeSpeechInput, 'format'> & { format: 'pcm16_24k' },
   ): Promise<PortResult<StreamingTtsResult, GenerateError>>;
-  /** 行为规划决策（CR-18）。 */
-  decide(input: DecideInput): Promise<PortResult<DecideOutput, GenerateError>>;
-  /**
-   * 4.4（批 EJ）：只读判断某模型能否做原生判定（Jev 类）。判定能力 = 后台为它的线路核准了
-   * `billingBounds.decision`（与 decide 实际执行同一来源），不看 capabilities。不调上游、不扣费。
-   * 旧实现可不提供；调用方缺少时按「不可用」处理。
-   */
-  decisionModelStatus?(modelKey: string): Promise<{
-    ready: boolean;
-    reason:
-      'not_decision_model' | 'model_removed' | 'provider_unavailable' | 'model_not_allowed' | null;
-  }>;
   /**
    * 4.4（批 EJ）：只读预检「用这个音色给该用户发语音消息」此刻能否执行：平台开通、音色启用、
    * 音色登记的模型就是用户（角色覆盖优先）为语音消息场景选的模型、线路有计费上限。
@@ -540,14 +505,6 @@ export interface ModelGatewayMediaPort {
     characterId: string;
     voiceId: string;
   }): Promise<boolean>;
-  /** P3：可信服务器能力。只允许计数 / 布尔值，绝不接收图、OCR、描述或聊天原文；平台承担决策费用。 */
-  decidePublicImage?(input: {
-    userId: string;
-    idempotencyKey: string;
-    deadlineAt: string;
-    clueCount: number;
-    needsFacts: boolean;
-  }): Promise<PortResult<DecideOutput, GenerateError>>;
   /** 某项平台服务是否已开通（入口显隐）。 */
   isServiceEnabled(
     service:

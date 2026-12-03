@@ -13,7 +13,6 @@
 import type { WebSearchResultItem } from '@weiban/contracts';
 import { NATURAL_SPEECH_INSTRUCTION } from '../domain/speech-text.js';
 import { SystemClock } from '../../../platform/index.js';
-import { jevDecide } from './jev-adapter.js';
 import { isSafetyPolicyBlock } from './text-adapter.js';
 import { deepseekSearch, deepseekFetch, type SearchRequestGate } from './deepseek-tools.js';
 import { downloadDashscopeAudio } from './dashscope-audio.js';
@@ -59,36 +58,7 @@ export interface MediaTarget {
 
 export type SearchHit = WebSearchResultItem;
 
-/** T-090（CR-18）：Jev 风格的类型化决策问题。 */
-export interface DecideAdapterQuestion {
-  questionId: string;
-  kind: 'yes_no' | 'choice' | 'scale';
-  prompt: string;
-  options: string[];
-}
-export interface DecideAdapterAnswer {
-  questionId: string;
-  choice: string;
-  probabilities: Record<string, number>;
-  confidence: number;
-}
-
 export interface MediaAdapter {
-  /** 行为规划决策（Jev，CR-18）。J 已验证 B.AI Decisions；原生协议仍需对应线路实测。 */
-  decide(
-    t: MediaTarget,
-    input: {
-      state: Record<string, unknown>;
-      questions: DecideAdapterQuestion[];
-      timeoutMs?: number;
-    },
-  ): Promise<
-    MediaAdapterResult<{
-      answers: DecideAdapterAnswer[];
-      inputTokens: number;
-      inputTokensEstimated?: boolean;
-    }>
-  >;
   synthesize(
     t: MediaTarget,
     input: { text: string; voice: string; format: 'ogg_opus' | 'pcm16_24k' | 'wav' },
@@ -230,17 +200,6 @@ export class OpenAiCompatibleMediaAdapter implements MediaAdapter {
   }
   cloneRealtimeVoice(t: MediaTarget, input: { characterId: string; sample: CloneSampleFile }) {
     return cloneDashscopeRealtimeVoice(t, input);
-  }
-  /** Verified System One / Decisions request; shared relay accounts keep their existing protocol. */
-  decide(
-    t: MediaTarget,
-    input: {
-      state: Record<string, unknown>;
-      questions: DecideAdapterQuestion[];
-      timeoutMs?: number;
-    },
-  ) {
-    return jevDecide(t, input);
   }
   async synthesize(
     t: MediaTarget,
@@ -700,7 +659,6 @@ export function withMimoChatAudio(inner: MediaAdapter): MediaAdapter {
       ? ({ ok: false, category: 'bad_request' } as const)
       : null;
   return {
-    decide: (t, i) => inner.decide(t, i),
     synthesize: async (t, i) => {
       const blocked = retired(t);
       if (blocked) return blocked;
@@ -793,45 +751,6 @@ export function withMimoChatAudio(inner: MediaAdapter): MediaAdapter {
 }
 
 export class FakeMediaAdapter implements MediaAdapter {
-  /** 假 Jev：确定性地给第一个选项 0.7，其余平分。 */
-  async decide(
-    _t: MediaTarget,
-    input: {
-      state: Record<string, unknown>;
-      questions: DecideAdapterQuestion[];
-      timeoutMs?: number;
-    },
-  ): Promise<
-    MediaAdapterResult<{
-      answers: DecideAdapterAnswer[];
-      inputTokens: number;
-      inputTokensEstimated?: boolean;
-    }>
-  > {
-    const answers = input.questions.map((q) => {
-      const opts = q.options.length ? q.options : ['yes', 'no'];
-      const probabilities: Record<string, number> = {};
-      opts.forEach((o, i) => {
-        probabilities[o] = i === 0 ? (opts.length === 1 ? 1 : 0.7) : 0.3 / (opts.length - 1);
-      });
-      const second = opts.length > 1 ? 0.3 / (opts.length - 1) : 0;
-      return {
-        questionId: q.questionId,
-        choice: opts[0]!,
-        probabilities,
-        confidence: (probabilities[opts[0]!] ?? 0) - second,
-      };
-    });
-    return {
-      ok: true,
-      value: {
-        answers,
-        inputTokens: Math.ceil(JSON.stringify(input.state).length / 2),
-        inputTokensEstimated: true,
-      },
-    };
-  }
-
   async synthesize(
     _t: MediaTarget,
     input: { text: string; voice: string; format: 'ogg_opus' | 'pcm16_24k' | 'wav' },

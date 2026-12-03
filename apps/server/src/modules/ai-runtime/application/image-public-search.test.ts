@@ -48,16 +48,9 @@ function setup() {
       },
     ],
   };
-  const decidePublicImage = vi.fn(async () => ({
-    ok: true,
-    value: {
-      answers: ['public_clues', 'external_facts'].map((questionId) => ({
-        questionId,
-        choice: 'yes',
-        confidence: 0.9,
-      })),
-    },
-  }));
+  const decidePublicImage = vi.fn(() => {
+    throw new Error('retired decision service');
+  });
   const webSearch = vi.fn(async () => ({
     ok: true,
     value: {
@@ -95,16 +88,13 @@ it('同一轮取公开出处，第二次只发文字，两次生成费相加；�
   expect(second[0].messages.some((m) => m.images?.length)).toBe(false);
   expect(second[0].messages.some((m) => m.content.includes('私有描述金丝雀'))).toBe(true);
   expect(JSON.stringify(t.webSearch.mock.calls)).not.toMatch(/金丝雀|mediaId|ownerUserId|images/);
-  expect(JSON.stringify(t.decidePublicImage.mock.calls)).not.toMatch(/金丝雀|星际来信|公开出版社/);
+  expect(t.decidePublicImage).not.toHaveBeenCalled();
   expect(result.ok && result.value.text).toContain('<图片描述>');
 });
 
-it('低置信度、源资料变更或供应商故障保留首轮回复，不多发文本请求', async () => {
+it('无须查询、源资料变更或供应商故障保留首轮回复，不多发文本请求', async () => {
   const low = setup();
-  low.decidePublicImage.mockResolvedValue({
-    ok: true,
-    value: { answers: [{ questionId: 'public_clues', choice: 'yes', confidence: 0.3 }] },
-  });
+  low.input.messages = [{ ...low.input.messages[0]!, content: '好看！' }];
   expect(await low.service.refine(low.input, low.first, low.generate, async () => true)).toBe(
     low.first,
   );
