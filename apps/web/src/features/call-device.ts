@@ -23,7 +23,9 @@ export function callDevice(
     callId?: string;
     enabled?: boolean;
     dark?: boolean;
-    surface?: 'page' | 'white' | 'call';
+    surface?: 'page' | 'white' | 'call' | 'moments';
+    coverVisible?: boolean;
+    coverDarkIcons?: boolean;
   } = {},
 ): Promise<CallDeviceState | null> {
   const native = bridge();

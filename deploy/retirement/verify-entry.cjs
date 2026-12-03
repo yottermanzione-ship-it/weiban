@@ -19,12 +19,16 @@ async function main() {
   assert.equal(Number(download.headers.get('content-length')), manifest.sizeBytes);
   assert.ok(download.headers.get('content-disposition')?.includes('attachment'));
   outcomes.push('apk-download');
-  for (const build of [66, 127]) {
+  for (const build of new Set([66, manifest.minimumVersionCode, manifest.versionCode])) {
     const response = await request('/api/app/config?version=2.0.1&build=' + build);
     assert.equal(response.status, 200);
     const result = await response.json();
-    assert.equal(result.latest_build, 127);
-    assert.equal(result.must_update, build < 127);
+    assert.equal(result.latest_build, manifest.versionCode);
+    assert.equal(result.min_supported_build, manifest.minimumVersionCode);
+    assert.equal(result.has_update, build < manifest.versionCode);
+    assert.equal(result.must_update, build < manifest.minimumVersionCode);
+    assert.equal(result.download_size_bytes, manifest.sizeBytes);
+    assert.equal(result.download_url, `https://weiban.online/download-assets/${manifest.filename}`);
     assert.equal(result.download_sha256, manifest.sha256);
   }
   outcomes.push('old-upgrade-contract');

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect } from 'react';
+import { useEffect, useLayoutEffect, useMemo } from 'react';
 import { callDevice } from '../features/call-device.js';
 import { isAppleMobile } from './device-info.js';
 /*
@@ -83,19 +83,37 @@ export function setPageSurface(value: PageSurface) {
  * 切页动画里新旧两页可能同时挂着：按挂载顺序记一个栈，卸载只摘掉自己那一项。
  */
 export type PageBackdrop = 'me' | 'status' | 'moments';
-const backdrops: { kind: PageBackdrop; edgeColor: string | undefined }[] = [];
-function syncBackdrop() {
+type BackdropEntry = {
+  kind: PageBackdrop;
+  edgeColor?: string;
+  coverVisible?: boolean;
+  coverDarkIcons?: boolean;
+};
+const backdrops: BackdropEntry[] = [];
+function syncBackdrop(notifyDevice = true) {
   const top = backdrops[backdrops.length - 1];
   if (top) document.documentElement.dataset.backdrop = top.kind;
   else delete document.documentElement.dataset.backdrop;
   if (top?.edgeColor) document.documentElement.style.setProperty('--wb-cover-edge', top.edgeColor);
   else document.documentElement.style.removeProperty('--wb-cover-edge');
-  syncThemeColor(getScheme());
+  syncThemeColor(getScheme(), notifyDevice);
 }
-export function usePageBackdrop(kind: PageBackdrop, edgeColor?: string) {
+export function usePageBackdrop(
+  kind: PageBackdrop,
+  edgeColor?: string,
+  coverVisible = false,
+  coverDarkIcons = false,
+) {
+  const entry = useMemo<BackdropEntry>(() => ({ kind }), [kind]);
   useLayoutEffect(() => {
-    if (kind === 'moments' && !isAppleMobile()) return;
-    const entry = { kind, edgeColor };
+    const deviceChanged =
+      entry.coverVisible !== coverVisible || entry.coverDarkIcons !== coverDarkIcons;
+    entry.edgeColor = edgeColor;
+    entry.coverVisible = coverVisible;
+    entry.coverDarkIcons = coverDarkIcons;
+    if (backdrops.at(-1) === entry) syncBackdrop(deviceChanged);
+  }, [entry, edgeColor, coverVisible, coverDarkIcons]);
+  useLayoutEffect(() => {
     backdrops.push(entry);
     syncBackdrop();
     return () => {
@@ -103,7 +121,7 @@ export function usePageBackdrop(kind: PageBackdrop, edgeColor?: string) {
       if (index >= 0) backdrops.splice(index, 1);
       syncBackdrop();
     };
-  }, [kind, edgeColor]);
+  }, [entry]);
 }
 /** 整页白底的页面调用：挂载时切白，离开时切回灰色。 */
 export function useWhiteSurface() {
@@ -122,9 +140,12 @@ export function setCallSurface(active: boolean) {
   callSurface = active;
   syncThemeColor(getScheme());
 }
-function syncThemeColor(scheme: Scheme) {
+function syncThemeColor(scheme: Scheme, notifyDevice = true) {
   const backdrop = backdrops.at(-1);
-  const white = surface === 'white' || backdrop?.kind === 'me';
+  const white =
+    surface === 'white' ||
+    backdrop?.kind === 'me' ||
+    (backdrop?.kind === 'moments' && !backdrop.coverVisible);
   // U8：启动页（html[data-boot]，index.html 写入、app/boot-splash.ts 移除）期间一律品牌绿，深色模式也一样。
   const booting = document.documentElement.hasAttribute('data-boot');
   document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
@@ -143,7 +164,29 @@ function syncThemeColor(scheme: Scheme) {
     callSurface ||
     scheme === 'dark' ||
     (scheme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-  void callDevice('theme', { dark, surface: callSurface ? 'call' : white ? 'white' : 'page' });
+  if (!notifyDevice) return;
+  if (!callSurface && backdrop?.kind === 'moments') {
+    const coverVisible = !!backdrop.coverVisible;
+    void callDevice('theme', {
+      dark,
+      surface: 'moments',
+      coverVisible,
+      coverDarkIcons: backdrop.coverDarkIcons,
+    }).then((result) => {
+      if (
+        result &&
+        !result.accepted &&
+        !callSurface &&
+        backdrops.at(-1) === backdrop &&
+        backdrop.coverVisible === coverVisible
+      ) {
+        // Older shells keep their own inset and accept only the original surfaces.
+        void callDevice('theme', { dark, surface: coverVisible ? 'page' : 'white' });
+      }
+    });
+  } else {
+    void callDevice('theme', { dark, surface: callSurface ? 'call' : white ? 'white' : 'page' });
+  }
 }
 const BOOT_GREEN = '#07C160';
 /** U8：启动页结束（去掉 html[data-boot]）后调用，状态栏 / 地址栏切回当前页面的颜色。 */

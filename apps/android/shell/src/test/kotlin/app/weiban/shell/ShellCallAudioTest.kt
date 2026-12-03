@@ -99,10 +99,12 @@ class ShellCallAudioTest {
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
         var dark = false
         var surface = "page"
+        var darkCoverIcons: Boolean? = null
         val bridge =
-            ShellDeviceBridge(activity, { ShellPolicy.ORIGIN }, { nextDark, nextSurface ->
+            ShellDeviceBridge(activity, { ShellPolicy.ORIGIN }, { nextDark, nextSurface, cover ->
                 dark = nextDark
                 surface = nextSurface
+                darkCoverIcons = cover
             })
         assertNull(bridge.receive("x".repeat(513)))
         assertNull(bridge.receive("not json"))
@@ -114,9 +116,19 @@ class ShellCallAudioTest {
         assertEquals("call", surface)
         assertTrue(bridge.receive("{\"id\":\"r\",\"type\":\"theme\",\"dark\":false,\"surface\":\"white\"}")!!.getBoolean("accepted"))
         assertEquals("white", surface)
+        assertFalse(bridge.receive("""{"id":"r","type":"theme","dark":false,"surface":"moments"}""")!!.getBoolean("accepted"))
+        assertTrue(
+            bridge.receive("""{"id":"r","type":"theme","dark":false,"surface":"moments","coverVisible":true}""")!!.getBoolean("accepted"),
+        )
+        assertEquals(false, darkCoverIcons)
+        val lightCover = """{"id":"r","type":"theme","dark":false,"surface":"moments","coverVisible":true,"coverDarkIcons":true}"""
+        assertTrue(bridge.receive(lightCover)!!.getBoolean("accepted"))
+        assertEquals(true, darkCoverIcons)
+        assertEquals("moments", surface)
         assertFalse(bridge.receive("{\"id\":\"r\",\"type\":\"theme\",\"dark\":false,\"surface\":\"arbitrary\"}")!!.getBoolean("accepted"))
-        assertEquals("white", surface)
+        assertEquals("moments", surface)
         bridge.reset()
+        assertNull(darkCoverIcons)
         assertFalse(dark)
         assertEquals("page", surface)
     }

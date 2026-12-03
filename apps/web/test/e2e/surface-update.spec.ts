@@ -89,7 +89,9 @@ test.describe('苹果网页顶部', () => {
     await login(page);
     await page.goto('/me');
     await expect(page.locator('.app-shell')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
-    await expect(page.locator('.me-page')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(page.locator('.me-head')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(page.locator('.me-head')).toHaveCSS('position', 'sticky');
+    await expect(page.locator('.me-page')).toHaveCSS('background-color', 'rgb(237, 237, 237)');
     await page.getByRole('link', { name: '朋友圈', exact: true }).click();
     const cover = page.locator('.moments-cover');
     await expect(cover).toBeVisible();
@@ -120,4 +122,67 @@ test.describe('苹果网页顶部', () => {
       '#FFFFFF',
     );
   });
+});
+
+test('朋友圈的同一封面随列表滚动，过分界才显示标题，深处返回仍能恢复', async ({ page }) => {
+  await page.route('**/api/v1/moments/feed*', (route) =>
+    route.fulfill({
+      json: {
+        items: Array.from({ length: 36 }, (_, i) => ({
+          postId: '10000000-0000-4000-8000-' + String(i + 1).padStart(12, '0'),
+          author: { kind: 'user', refId: '20000000-0000-4000-8000-000000000001' },
+          text: '合成滚动测试 ' + i,
+          images: [],
+          link: null,
+          visibility: null,
+          likes: [],
+          comments: [],
+          likedByMe: false,
+          createdAt: '2026-12-03T00:00:00Z',
+        })),
+        nextCursor: null,
+      },
+    }),
+  );
+  await login(page);
+  await page.goto('/moments');
+  const feed = page.locator('.moments-feed');
+  const nav = feed.locator('.nav-bar');
+  const title = nav.getByRole('heading', { name: '朋友圈', exact: true });
+  const list = feed.getByRole('list', { name: '朋友圈', exact: true });
+  const cover = feed.locator('.moments-cover');
+  await expect(list.getByText('合成滚动测试 0', { exact: true })).toBeVisible();
+  const camera = nav.getByRole('button', { name: '发朋友圈' });
+  const button = await camera.boundingBox();
+  const edge = () => page.locator('meta[name="theme-color"]').first().getAttribute('content');
+  await expect(page.locator('html')).not.toHaveAttribute('data-boot', /.*/);
+  await expect.poll(edge).toMatch(/^rgb\(/);
+  const initial = await edge();
+  const threshold = (await cover.boundingBox())!.height;
+  const scroll = (y: number) =>
+    list.evaluate((el, at) => {
+      el.scrollTop = at;
+    }, y);
+  await scroll(threshold - 10);
+  await expect.poll(async () => (await cover.boundingBox())?.y).toBe(-(threshold - 10));
+  await expect(nav).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(title).toHaveCount(0);
+  await expect.poll(edge).not.toBe(initial);
+  expect(await camera.boundingBox()).toEqual(button);
+  await scroll(threshold + 2);
+  await expect(title).toBeVisible();
+  await expect(nav).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await expect.poll(edge).toBe('#FFFFFF');
+  await scroll(3500);
+  await expect(cover).toHaveCount(0);
+  await expect(title).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-backdrop', 'moments');
+  expect(await camera.boundingBox()).toEqual(button);
+  await camera.click();
+  await expect(page.getByRole('menuitem', { name: '从相册选择' })).toBeVisible();
+  await page.getByRole('button', { name: '取消', exact: true }).click();
+  await scroll(0);
+  await expect(title).toHaveCount(0);
+  await expect.poll(edge).toBe(initial);
+  expect(await camera.boundingBox()).toEqual(button);
 });

@@ -11,7 +11,6 @@
  */
 
 :root {
-  --ui-profile-canvas: var(--wb-color-bg-surface);
   /* ---------- 圆角：只三档 4 / 8 / 12（外圆角 = 内圆角 + 间距） ---------- */
   --wb-radius-xs: 4px; /* 小件：标签、缩略图、输入框、顶栏小按钮、头像 */
   --wb-radius-md: 8px; /* 中件：按钮、气泡、卡片里的块 */
@@ -107,7 +106,6 @@
  */
 @media (prefers-color-scheme: dark) {
   :root:not([data-scheme='light']) {
-    --ui-profile-canvas: var(--wb-color-bg-page);
     --wb-font-weight-medium: 400;
     --ui-pressed-strong: #2c2c2c;
     --ui-avatar-initial: #c9c9c9;
@@ -121,7 +119,6 @@
   }
 }
 :root[data-scheme='dark'] {
-  --ui-profile-canvas: var(--wb-color-bg-page);
   --wb-font-weight-medium: 400;
   --ui-pressed-strong: #2c2c2c;
   --ui-avatar-initial: #c9c9c9;

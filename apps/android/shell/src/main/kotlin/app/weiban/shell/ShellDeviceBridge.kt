@@ -10,7 +10,7 @@ import org.json.JSONObject
 internal class ShellDeviceBridge(
     activity: ComponentActivity,
     private val currentUrl: () -> String?,
-    private val theme: (Boolean, String) -> Unit,
+    private val theme: (Boolean, String, Boolean?) -> Unit,
 ) {
     private val audio = ShellCallAudio(activity)
 
@@ -40,15 +40,7 @@ internal class ShellDeviceBridge(
     private fun perform(data: JSONObject): Boolean {
         val callId = data.optString("callId")
         return when (data.optString("type")) {
-            "theme" -> {
-                val surface = data.optString("surface", if (data.optBoolean("dark")) "call" else "page")
-                if (data.opt("dark") !is Boolean || surface !in setOf("page", "white", "call")) {
-                    false
-                } else {
-                    theme(data.getBoolean("dark"), surface)
-                    true
-                }
-            }
+            "theme" -> applyTheme(data)
             "begin-call" -> validCall(callId) && audio.begin(callId)
             "speaker" -> validCall(callId) && data.opt("enabled") is Boolean && audio.select(callId, data.getBoolean("enabled"))
             "end-call" -> {
@@ -60,9 +52,20 @@ internal class ShellDeviceBridge(
         }
     }
 
+    private fun applyTheme(data: JSONObject): Boolean {
+        val dark = data.opt("dark")
+        val surface = data.optString("surface", if (dark == true) "call" else "page")
+        val validSurface =
+            surface in setOf("page", "white", "call") || (surface == "moments" && data.opt("coverVisible") is Boolean)
+        if (dark !is Boolean || !validSurface) return false
+        val darkCoverIcons = if (surface == "moments" && data.optBoolean("coverVisible")) data.optBoolean("coverDarkIcons") else null
+        theme(dark, surface, darkCoverIcons)
+        return true
+    }
+
     fun reset() {
         audio.end()
-        theme(false, "page")
+        theme(false, "page", null)
     }
 
     private fun validCall(id: String): Boolean = id.matches(Regex("[a-zA-Z0-9-]{1,64}"))

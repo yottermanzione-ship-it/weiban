@@ -35,24 +35,26 @@ export function MePage() {
   return (
     <main className="me-page">
       {/* F1-4：整张头卡点开资料；状态胶囊是卡上独立的按钮（参照微信「我」页）。 */}
-      <div className="me-head">
-        <Link className="me-head-cover" to="/profile" aria-label="我的资料" />
-        <ProfileAvatar profile={profile.data} />
-        <span className="me-head-text">
-          <h2>{profile.data ? (profile.data.nickname ?? '填写你的昵称') : ' '}</h2>
-          <p>微伴号：{alias.data?.username ?? session?.user.username}</p>
-          <span className="me-head-chips">
-            <MyStatusChip />
-            {wallet.data && (
-              <span className="points-chip">
-                <OldImage name="wechat/membership.webp" size={14} />
-                {pointsText(wallet.data.balancePoints)}
-              </span>
-            )}
+      <header className="me-head-frame">
+        <div className="me-head">
+          <Link className="me-head-cover" to="/profile" aria-label="我的资料" />
+          <ProfileAvatar profile={profile.data} />
+          <span className="me-head-text">
+            <h2>{profile.data ? (profile.data.nickname ?? '填写你的昵称') : ' '}</h2>
+            <p>微伴号：{alias.data?.username ?? session?.user.username}</p>
+            <span className="me-head-chips">
+              <MyStatusChip />
+              {wallet.data && (
+                <span className="points-chip">
+                  <OldImage name="wechat/membership.webp" size={14} />
+                  {pointsText(wallet.data.balancePoints)}
+                </span>
+              )}
+            </span>
           </span>
-        </span>
-        <Chevron />
-      </div>
+          <Chevron />
+        </div>
+      </header>
       <MenuGroup>
         <MenuRow
           to="/services"

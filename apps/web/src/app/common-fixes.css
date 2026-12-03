@@ -328,22 +328,19 @@ select {
   }
   html[data-backdrop='me'],
   html[data-backdrop='me'] body,
-  html[data-apple-mobile][data-backdrop='me'] .app-shell.with-tabs,
+  html[data-backdrop='me'] .app-shell.with-tabs,
   html[data-surface='white'],
   html[data-surface='white'] body {
     background: var(--wb-color-bg-surface);
   }
-  html[data-apple-mobile] .me-page {
-    background: var(--ui-profile-canvas);
-  }
-  html[data-apple-mobile] .me-page > .menu-group {
-    box-shadow: 0 -0.5px var(--wb-color-border-hairline);
+  .me-page {
+    background: var(--wb-color-bg-page);
   }
   html[data-backdrop='moments'],
   html[data-backdrop='moments'] body,
   html[data-backdrop='moments'] .app-shell,
   html[data-backdrop='moments'] .moments-feed {
-    background: var(--wb-cover-edge);
+    background: var(--wb-cover-edge, var(--wb-color-bg-surface));
   }
   html[data-backdrop='moments'] .moments-feed .virtual-list {
     background: var(--wb-color-bg-surface);
