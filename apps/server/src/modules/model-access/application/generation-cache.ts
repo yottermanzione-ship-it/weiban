@@ -21,7 +21,7 @@ import { generationResults } from '../infra/db/schema.js';
 export type GenerationRow = typeof generationResults.$inferSelect;
 export type CachedResult = PortResult<GenerateTextOutput, GenerateError>;
 export function requestHash(input: GenerateTextInput): string {
-  const { taskKey: _taskKey, ...payload } = input;
+  const { taskKey: _taskKey, roleWakeDecision: _waitPolicy, ...payload } = input;
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
 @Injectable()

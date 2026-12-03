@@ -558,6 +558,71 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
       ).rows[0]!.n,
     ).toBe(before);
   });
+  it('角色唤醒可以安静等待两分钟，尊重更早的截止，网络结果不明确时不再派发', async () => {
+    const wake: Partial<GenerateTextInput> = {
+      purpose: 'behavior_planning',
+      countAsBackground: true,
+      ecologyTask: true,
+      roleWakeDecision: true,
+      maxOutputTokens: 500,
+    };
+    const catalog = app.get(CatalogService);
+    const routes = (await catalog.routes([modelKey])).get(modelKey)!;
+    const backup = await app.get(UpstreamService).create(admin, {
+      name: '本机唤醒备用线路',
+      kind: 'openai_compatible',
+      baseUrl: `http://127.0.0.1:${(fake.address() as AddressInfo).port}/v1`,
+      apiKey: key,
+    });
+    const adapter = vi.spyOn(app.get<TextAdapter>(TEXT_ADAPTER), 'generate');
+    const admission = vi.spyOn(app.get(UpstreamScheduler), 'acquireUser');
+    try {
+      await catalog.replaceRoutes(admin, modelKey, [
+        { ...routes[0]!, priority: 1 },
+        {
+          ...routes[0]!,
+          upstreamId: backup.upstreamId,
+          upstreamModelId: 'wake-standby',
+          priority: 2,
+        },
+      ]);
+      expect(await gateway.generateText(input())).toMatchObject({ ok: true });
+      const interactive = adapter.mock.calls[0]![0];
+      expect(interactive.deadlineMs).toBeLessThanOrEqual(60_000);
+      expect(interactive.failover).toBeDefined();
+      adapter.mockClear();
+      expect(await gateway.generateText(input(wake))).toMatchObject({ ok: true });
+      const attempt = adapter.mock.calls[0]![0];
+      expect(attempt.deadlineMs).toBeGreaterThan(110_000);
+      expect(attempt.deadlineMs).toBeLessThanOrEqual(120_000);
+      expect(attempt.timeoutMs).toBe(attempt.deadlineMs);
+      expect(attempt.failover).toBeUndefined();
+      expect(admission).toHaveBeenCalledWith(user, false, 0);
+
+      const short = input({ ...wake, deadlineAt: new Date(clock.nowMs() + 5000).toISOString() });
+      adapter.mockResolvedValueOnce({
+        ok: false,
+        category: 'network_error',
+        diagnostic: 'timeout_deadline',
+        retryable: true,
+      });
+      const failure = { ok: false, error: 'provider_unavailable', message: 'interrupted' };
+      expect(await gateway.generateText(short)).toEqual(failure);
+      expect(await gateway.generateText(short)).toEqual(failure);
+      expect(adapter.mock.calls[1]![0].deadlineMs).toBeLessThanOrEqual(5000);
+      expect(adapter).toHaveBeenCalledTimes(2);
+
+      expect(await gateway.generateText(input({ roleWakeDecision: true }))).toMatchObject({
+        ok: false,
+        error: 'bad_request',
+      });
+      expect(adapter).toHaveBeenCalledTimes(2);
+    } finally {
+      admission.mockRestore();
+      adapter.mockRestore();
+      await catalog.replaceRoutes(admin, modelKey, routes);
+    }
+  });
   it('主线路只有心跳时顺序切到备用，备用已达 RPM 时保留原线路截止', async () => {
     const catalog = app.get(CatalogService);
     const up = app.get(UpstreamService);

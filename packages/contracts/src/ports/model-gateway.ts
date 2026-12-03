@@ -109,6 +109,9 @@ export interface ChatMessageForModel {
   images?: ModelImageRef[];
 }
 
+/** Server-side role wake decisions can wait for a slow first response without delaying the UI. */
+export const ROLE_WAKE_DECISION_TIMEOUT_MS = 120_000;
+
 export interface GenerateTextInput {
   /** 业务追踪键，仅在服务端使用，不传给供应商。 */
   taskKey?: string;
@@ -152,6 +155,8 @@ export interface GenerateTextInput {
   countAsBackground?: boolean;
   /** 服务端逐入口确认的角色自主生态任务；不从purpose/background自动推断。 */
   ecologyTask?: boolean;
+  /** Only the scheduled role wake judgment gets the extended deadline and yields on local contention. */
+  roleWakeDecision?: true;
   /**
    * 记入用量记录，追查「变脸」用（AI 负责人申请，T-009 批准）。
    * v1.1：conversationKind（私聊 / 群聊）供管理后台用量明细显示（ADM-08）。

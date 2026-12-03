@@ -51,7 +51,7 @@ describe('固定候选的判断解读（纯规则）', () => {
     expect(v.invalid.sort()).toEqual(['greeting', 'message', 'status']);
   });
 
-  it('内部 kind 仍进 Jev 判定与互斥：早安晚安与主动消息同轮只做一个，门控查 message', () => {
+  it('角色判断后排除互斥动作，早安晚安与主动消息同轮只做一个', () => {
     expect(gateKeyForRunKind('greeting')).toBe('message');
     expect(gateKeyForRunKind('care_anniversary')).toBe('message');
     expect(wakeQuestion('greeting')).toContain('早安 / 晚安');
@@ -151,7 +151,8 @@ function fixture(
     generateMurmur: vi.fn().mockResolvedValue(null),
   });
   return {
-    run: () => svc.executeWake({ ...testRun, retryEpoch: options.relationshipEpoch }),
+    run: (retryUntil?: Date) =>
+      svc.executeWake({ ...testRun, retryEpoch: options.relationshipEpoch, retryUntil }),
     config,
     generateText,
     pause,
@@ -186,6 +187,8 @@ describe('角色聊天模型的唤醒判断', () => {
       purpose: 'behavior_planning',
       billingOwner: 'user',
       ecologyTask: true,
+      roleWakeDecision: true,
+      deadlineAt: '2026-12-04T18:02:00.000Z',
       countAsBackground: true,
       idempotencyKey: 'eco:run-1:jev',
       responseFormat: 'json',
@@ -270,11 +273,15 @@ describe('角色聊天模型的唤醒判断', () => {
       expect.objectContaining({ status: 'skipped', outcome: 'role_model_not_allowed' }),
     );
   });
-  it('不确定已派发的请求超时后不再发起第二次', async () => {
+  it('等到两分钟才放弃无法确认的请求，超时后不重复发起', async () => {
     vi.useFakeTimers();
     const f = fixture(['message'], 'hang');
     const pending = f.run();
     await vi.advanceTimersByTimeAsync(46_500);
+    expect(f.finish).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(73_000);
+    expect(f.finish).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_600);
     await pending;
     expect(f.generateText).toHaveBeenCalledTimes(1);
     expect(f.perform).not.toHaveBeenCalled();
@@ -282,6 +289,34 @@ describe('角色聊天模型的唤醒判断', () => {
       'run-1',
       expect.objectContaining({ status: 'failed', outcome: 'role_timeout' }),
     );
+  });
+  it('慢模型在第 100 秒完成时仍执行一次，临近失效的任务只等到原来的截止', async () => {
+    vi.useFakeTimers();
+    const f = fixture(['message'], '{"actions":[{"id":"message","confidence":1}]}');
+    const generate = f.generateText.getMockImplementation()!;
+    f.generateText.mockImplementationOnce(async (request) => {
+      await new Promise((resolve) => setTimeout(resolve, 100_000));
+      return generate(request);
+    });
+    const waiting = f.run();
+    await vi.advanceTimersByTimeAsync(100_001);
+    await waiting;
+    expect(f.generateText).toHaveBeenCalledTimes(1);
+    expect(f.perform).toHaveBeenCalledTimes(1);
+
+    const stale = fixture(['message'], '{"actions":[{"id":"message","confidence":1}]}');
+    const expires = new Date(stale.clock.nowMs() + 20_000);
+    const deliver = stale.generateText.getMockImplementation()!;
+    stale.generateText.mockImplementationOnce(async (request) => {
+      expect(request.deadlineAt).toBe(expires.toISOString());
+      stale.clock.nowMs = () => expires.getTime();
+      return deliver(request);
+    });
+    await stale.run(expires);
+    expect(stale.perform).not.toHaveBeenCalled();
+    expect(stale.murmur).not.toHaveBeenCalled();
+    await stale.run(expires);
+    expect(stale.generateText).toHaveBeenCalledTimes(1);
   });
   it('判断时跨过时段、用户关掉这个角色、或替换好友关系均不会派发', async () => {
     for (const change of ['window', 'role', 'relationship']) {

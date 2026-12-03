@@ -301,19 +301,28 @@ describeDb('background model tasks keep one owner across eligible attempts', () 
     }
   });
 
-  it('limits repeated settled transient failures to two additional attempts', async () => {
-    const f = fixture('concurrency_limited', 'wake', true);
-    await f.run();
-    for (const wait of [10, 20, 20]) {
-      f.clock.advance(wait * 60_000);
+  it.each(['concurrency_limited', 'account_concurrency_limited', 'account_rate_limited'])(
+    'defers %s on the same wake, with at most two retries',
+    async (reason) => {
+      const f = fixture(reason, 'wake', true);
       await f.run();
-    }
-    expect(f.paidDecide).toHaveBeenCalledTimes(3);
-    expect(f.action).not.toHaveBeenCalled();
-    expect(
-      await f.receipt(modelTaskKey(f.userId, 'eco:' + (await f.row()).id + ':jev')),
-    ).toMatchObject({ state: 'failed', reason: 'concurrency_limited' });
-  });
+      const key = modelTaskKey(f.userId, 'eco:' + (await f.row()).id + ':jev');
+      expect(await f.receipt(key)).toMatchObject({
+        state: 'deferred',
+        reason,
+        retry_at: new Date(f.clock.nowMs() + 10 * 60_000),
+      });
+      await f.run();
+      expect(f.paidDecide).toHaveBeenCalledTimes(1);
+      for (const wait of [10, 20, 20]) {
+        f.clock.advance(wait * 60_000);
+        await f.run();
+      }
+      expect(f.paidDecide).toHaveBeenCalledTimes(3);
+      expect(f.action).not.toHaveBeenCalled();
+      expect(await f.receipt(key)).toMatchObject({ state: 'failed', reason });
+    },
+  );
 
   it('a deferred proactive plan retains its original event and has a bounded retry count', async () => {
     const f = fixture('concurrency_limited', 'wake'),
