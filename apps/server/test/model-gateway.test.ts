@@ -344,7 +344,7 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
     await app.get(ScenarioService).updateConfig(user, { chat: { modelKey } });
     await app.get(CatalogService).setModelUses(admin, {
       recommended: { chat: modelKey },
-      internal: { safety: modelKey, small_v: modelKey, platform_content: modelKey },
+      internal: { safety: modelKey, platform_content: modelKey },
     });
   });
   beforeEach(async () => {

@@ -109,7 +109,6 @@ function setup(implementation: 'jev' | 'rules' | 'rules_model' = 'jev') {
       { warn: vi.fn() },
       { record: vi.fn() },
       { generateText },
-      { decide },
       { getUserDailySpendByPurpose: spend },
       { getProfile: async () => ({ timeZone: 'Asia/Shanghai' }) },
     ] as unknown as ConstructorParameters<typeof PlannerService>),

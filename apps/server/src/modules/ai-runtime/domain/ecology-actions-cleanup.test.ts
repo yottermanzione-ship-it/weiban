@@ -12,7 +12,7 @@ import {
   INTERNAL_ACTION_INFO,
   TEXT_MODEL_ACTIONS,
   gateKeyForRunKind,
-  jevPrompt,
+  wakeQuestion,
   mergeDisabledActions,
   switchEnabled,
 } from './ecology.js';
@@ -99,7 +99,7 @@ describe('生态动作清单清理（2026-11-02）', () => {
   it('决策模型可见文字里不再出现已删 key（工具说明、Jev 题干）', () => {
     const visible = [
       ...ECOLOGY_ACTIONS.map((a) => `${a.key}:${a.label}:${a.tool}:${a.summary}`),
-      ...[...ACTION_KEYS, 'greeting', 'care_anniversary'].map((k) => jevPrompt(k as never)),
+      ...[...ACTION_KEYS, 'greeting', 'care_anniversary'].map((k) => wakeQuestion(k as never)),
     ].join('\n');
     for (const key of REMOVED_KEYS) expect(visible).not.toContain(key);
   });
@@ -118,8 +118,8 @@ describe('生态动作清单清理（2026-11-02）', () => {
       hint: '今天是特别的日子时表达心意。',
       summary: '记得今天是特别的日子',
     });
-    expect(jevPrompt('greeting')).toContain('早安 / 晚安');
-    expect(jevPrompt('care_anniversary')).toContain('生日、纪念日、约定的日子');
+    expect(wakeQuestion('greeting')).toContain('早安 / 晚安');
+    expect(wakeQuestion('care_anniversary')).toContain('生日、纪念日、约定的日子');
   });
 });
 

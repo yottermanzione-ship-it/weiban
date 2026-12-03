@@ -20,7 +20,6 @@ import {
   Id,
   ListMessagesQuery,
   MessagePage,
-  OFFICIAL_IDENTITY_KEY,
   Participant,
   type ChatReadPort,
   type ChatReplyTriggerReadPort,
@@ -272,26 +271,6 @@ export class ChatReadService implements ChatReadPort, ChatReplyTriggerReadPort {
     };
     return input ? read(asDbTx(input)) : this.db.transaction(read);
   }
-  /** 传 tx（5.7）时的锁法同 findDirectConversation（FOR UPDATE），不传时独立事务、FOR SHARE。 */
-  async findOfficialConversation(userId: string, input?: Tx): Promise<Conversation | null> {
-    parseContract(Id, userId);
-    const read = async (tx: DbTx) => {
-      await this.store.requireActive(tx, userId);
-      const [row] = await tx.db
-        .select()
-        .from(conversations)
-        .where(
-          and(
-            eq(conversations.ownerUserId, userId),
-            eq(conversations.officialIdentityKey, OFFICIAL_IDENTITY_KEY),
-            eq(conversations.type, 'direct'),
-          ),
-        )
-        .for(input ? 'update' : 'share');
-      return row ? this.internalConversation(tx, row) : null;
-    };
-    return input ? read(asDbTx(input)) : this.db.transaction(read);
-  }
   /** transaction：调用方拿着事务时必须传，否则另开连接锁会话行。 */
   async readMessages(input: ReadMessagesInput, transaction?: Tx): Promise<ChatHistoryMessage[]> {
     const query = parseContract(ListMessagesQuery, input);
@@ -378,6 +357,24 @@ export class ChatReadService implements ChatReadPort, ChatReplyTriggerReadPort {
       return result;
     };
     return transaction ? read(asDbTx(transaction)) : this.db.transaction(read);
+  }
+
+  async lastNormalUserMessageAt(conversationId: string): Promise<string | null> {
+    parseContract(Id, conversationId);
+    const [last] = await this.db.db
+      .select({ at: messages.createdAt })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.conversationId, conversationId),
+          eq(messages.scope, 'normal'),
+          eq(messages.senderKind, 'user'),
+          eq(messages.status, 'normal'),
+        ),
+      )
+      .orderBy(desc(messages.seq))
+      .limit(1);
+    return last?.at.toISOString() ?? null;
   }
 
   /** 免费档窗口边界：只查日期和序号，不解密正文。 */

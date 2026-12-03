@@ -1,5 +1,5 @@
 /**
- * 角色生态 v1 的纯规则：动作清单、四档默认次数、默认平台参数、当天唤醒时刻、Jev 判定解读与冲突排除。
+ * 角色生态 v1 的纯规则：动作清单、四档默认次数、默认平台参数、当天唤醒时刻、角色模型 判定解读与冲突排除。
  * 唯一定义处：用户可见的设置与动作清单见 docs/refactor/17-ecology-settings.md；本文件只是代码里的取值。
  * 说明见 docs/ai/ecology-v1.md。
  */
@@ -10,11 +10,7 @@ import {
   type EcologyActivityLevel,
   type EcologyConfig,
 } from '@weiban/contracts';
-import {
-  MAIN_UNREPLIED_LIMIT,
-  type EcologyInternalKind,
-  type EcologyRunKind,
-} from './ecology-counters.js';
+import { type EcologyInternalKind, type EcologyRunKind } from './ecology-counters.js';
 
 /**
  * 执行方式：
@@ -335,7 +331,7 @@ export const LEVEL_ORDER: readonly EcologyActivityLevel[] = [
   'inseparable',
 ];
 
-/** 默认平台参数（17 号 §2 四档；后台可调）。决策模型默认不配置：未配置时生态不运行。 */
+/** 默认唤醒次数和时间；判断使用角色当前的聊天模型。 */
 export const DEFAULT_ECOLOGY_CONFIG: EcologyConfig = {
   decisionModelKey: null,
   levels: {
@@ -390,13 +386,13 @@ export function averageWakes(range: { min: number; max: number }): number {
 }
 
 // ===========================================================================
-// 批 EJ：Jev 原生判定（docs/ai/2026-10-23-ecology-native-decision-spec.md §四）
+// 批 EJ：角色模型 原生判定（docs/ai/2026-10-23-ecology-native-decision-spec.md §四）
 // ===========================================================================
 
 /** 低于此把握不做（沿用 planner 默认门槛 0.55，不为提高触发率而下调）。 */
-export const ECOLOGY_JEV_MIN_CONFIDENCE = 0.55;
+export const MIN_WAKE_CONFIDENCE = 0.55;
 /** 每个候选的固定选项：act = 现在适合做；defer = 不适合、会打扰或不确定（等下一次正常唤醒再看）。 */
-export const JEV_OPTIONS = ['act', 'defer'] as const;
+export const WAKE_OPTIONS = ['act', 'defer'] as const;
 
 /**
  * 执行时需要用户自己选的文字模型（角色覆盖优先，其次场景设置；私密模式用私密模型）的动作。
@@ -416,8 +412,8 @@ export const TEXT_MODEL_ACTIONS: ReadonlySet<EcologyActionKey> = new Set([
   'group_talk',
 ]);
 
-/** 给 Jev 的每题补充说明（固定程序文字，不含任何用户或角色原文）。 */
-const JEV_HINT: Partial<Record<EcologyRunKind, string>> = {
+/** 给 角色模型 的每题补充说明（固定程序文字，不含任何用户或角色原文）。 */
+const WAKE_HINT: Partial<Record<EcologyRunKind, string>> = {
   weibo_sync: '公开微博由服务端排程投递。',
   message: '主动发一条有具体内容的私聊消息。对方刚聊过或有未回复消息时克制。',
   greeting: '只在早上或睡前合适。',
@@ -438,13 +434,57 @@ const JEV_HINT: Partial<Record<EcologyRunKind, string>> = {
   group_talk: '在共同的群里起一个话头。',
 };
 
-/** 每个候选的判定题干：只问做不做，不让 Jev 写内容。 */
-export function jevPrompt(action: EcologyRunKind): string {
+/** 每个候选的判定题干：只问做不做，不让 角色模型 写内容。 */
+export function wakeQuestion(action: EcologyRunKind): string {
   const label = ecologyRunLabel(action);
-  return `陪伴应用里的角色此刻是否适合「${label}」？${JEV_HINT[action] ?? ''}依据 state.summary 的对话现状和 state.features 中的时间、活跃情况、未回复条数、今天已做过的次数独立判断这一项（与其他题互不影响）；state.features.userActivityLevel 是用户主动选择的活跃程度（1 偶尔冒泡、2 时常出现、3 常伴左右、4 形影不离），这次唤醒本身就是按用户期望安排的主动机会：档位越高越应该主动，3、4 档时只要不会明显打扰（深夜、对方刚说要忙或已有多条未回复）就倾向 act；1 档时更克制。act 表示现在适合做；defer 表示会打扰或明显不合时宜。`;
+  return `陪伴应用里的角色此刻是否适合「${label}」？${WAKE_HINT[action] ?? ''}依据 state.summary 的对话现状和 state.features 中的时间、活跃情况、未回复条数、今天已做过的次数独立判断这一项（与其他题互不影响）；state.features.userActivityLevel 是用户主动选择的活跃程度（1 偶尔冒泡、2 时常出现、3 常伴左右、4 形影不离），这次唤醒本身就是按用户期望安排的主动机会：档位越高越应该主动，3、4 档时只要不会明显打扰（深夜、对方刚说要忙或已有多条未回复）就倾向 act；1 档时更克制。act 表示现在适合做；defer 表示会打扰或明显不合时宜。`;
 }
 
-export interface JevVerdict {
+/** Empty actions is a deliberate decision. Unknown IDs, duplicates and malformed replies reject the whole batch. */
+export function parseRoleChoices(text: string, candidates: readonly EcologyRunKind[]) {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (
+    !json ||
+    typeof json !== 'object' ||
+    Object.keys(json).length !== 1 ||
+    !('actions' in json) ||
+    !Array.isArray(json.actions) ||
+    json.actions.length > candidates.length
+  )
+    return null;
+  const chosen = new Map<string, number>();
+  const allowed = new Set<string>(candidates);
+  for (const item of json.actions as unknown[]) {
+    if (
+      !item ||
+      typeof item !== 'object' ||
+      Object.keys(item).length !== 2 ||
+      !('id' in item) ||
+      typeof item.id !== 'string' ||
+      !allowed.has(item.id) ||
+      chosen.has(item.id) ||
+      !('confidence' in item) ||
+      typeof item.confidence !== 'number' ||
+      !Number.isFinite(item.confidence) ||
+      item.confidence < 0 ||
+      item.confidence > 1
+    )
+      return null;
+    chosen.set(item.id, item.confidence);
+  }
+  return candidates.map((questionId) => ({
+    questionId,
+    choice: chosen.has(questionId) ? 'act' : 'defer',
+    confidence: chosen.get(questionId) ?? 1,
+  }));
+}
+
+export interface WakeVerdict {
   approved: Array<{ action: EcologyRunKind; confidence: number }>;
   /** 选了 act 但把握不足（不做）。 */
   lowConfidence: EcologyRunKind[];
@@ -457,15 +497,15 @@ export interface JevVerdict {
 }
 
 /**
- * 解读 Jev 的批量答案。每个候选独立：只有选 act 且把握 ≥ 门槛才算通过；
+ * 解读 角色模型 的批量答案。每个候选独立：只有选 act 且把握 ≥ 门槛才算通过；
  * 陌生 ID 忽略、重复 ID / 缺答案 / 非法值都不做，绝不用概率抽签或规则补批。
  */
-export function interpretJevAnswers(
+export function filterWakeAnswers(
   candidates: readonly EcologyRunKind[],
   answers: ReadonlyArray<{ questionId: string; choice: string; confidence: number }>,
-  threshold = ECOLOGY_JEV_MIN_CONFIDENCE,
-): JevVerdict {
-  const verdict: JevVerdict = {
+  threshold = MIN_WAKE_CONFIDENCE,
+): WakeVerdict {
+  const verdict: WakeVerdict = {
     approved: [],
     lowConfidence: [],
     declined: [],
@@ -486,7 +526,7 @@ export function interpretJevAnswers(
       continue;
     }
     if (
-      !(JEV_OPTIONS as readonly string[]).includes(answer.choice) ||
+      !(WAKE_OPTIONS as readonly string[]).includes(answer.choice) ||
       typeof answer.confidence !== 'number' ||
       !Number.isFinite(answer.confidence) ||
       answer.confidence < 0 ||
@@ -500,38 +540,6 @@ export function interpretJevAnswers(
     else verdict.approved.push({ action, confidence: answer.confidence });
   }
   return verdict;
-}
-
-/**
- * 保底（总经理 10-27「加保底」；10-28 改为「起码得有个主动消息」）：Jev 一项都没通过时，只要此刻不打扰、
- * 且「主动消息」在候选里，就发一条主动消息，让活跃程度 ≈ 实际动静次数。
- * 10-28 生产上保底按「想做可能性最高」挑中过拍一拍（只拍不说话）、表情包、心愿（都没做成），所以只认主动消息。
- * 分数只用于运行记录：message 一题选 act = 把握值，选 defer = 1 − 把握值；缺答案 / 重复 / 非法值记 0，照样发。
- * 打扰的情形不保底：深夜、已有 3 条以上未回（主线次数，见 ecology-counters）、对方在用应用却没回。
- */
-export function ecologyFallback(
-  candidates: readonly EcologyRunKind[],
-  answers: ReadonlyArray<{ questionId: string; choice: string; confidence: number }>,
-  context: { lateNight: boolean; unansweredCount: number; userActiveInApp30m: boolean },
-): { action: EcologyActionKey; score: number } | null {
-  if (
-    context.lateNight ||
-    context.unansweredCount >= MAIN_UNREPLIED_LIMIT ||
-    (context.unansweredCount >= 1 && context.userActiveInApp30m) ||
-    !candidates.includes('message')
-  )
-    return null;
-  const matches = answers.filter((a) => a.questionId === 'message');
-  const answer = matches[0];
-  const valid =
-    !!answer &&
-    matches.length === 1 &&
-    (JEV_OPTIONS as readonly string[]).includes(answer.choice) &&
-    Number.isFinite(answer.confidence) &&
-    answer.confidence >= 0 &&
-    answer.confidence <= 1;
-  const score = !valid ? 0 : answer.choice === 'act' ? answer.confidence : 1 - answer.confidence;
-  return { action: 'message', score };
 }
 
 /** 同一轮最多一个「给对方发聊天」的动作（拍一拍也算），避免连发打扰。 */

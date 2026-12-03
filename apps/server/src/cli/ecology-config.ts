@@ -1,12 +1,4 @@
-/**
- * 生态决策模型的受控配置入口（只走服务层，不开 HTTP，不打印密钥）。
- *
- *   node dist/ecology-config.js --admin <用户名>                     # 只看现状
- *   node dist/ecology-config.js --admin <用户名> --decision-model jev/jev-1.13.0
- *   node dist/ecology-config.js --admin <用户名> --decision-model ... --apply
- *
- * 不带 --apply 时只做校验与预览，不写库。写入前由服务层核对模型是否在目录、是否上架、是否有价格。
- */
+/** 只读查看角色生态状态。调用示例：node dist/ecology-config.js --admin <用户名>。 */
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from '../app.module.js';
@@ -28,18 +20,8 @@ async function main(): Promise<void> {
     return index >= 0 ? args[index + 1] : undefined;
   };
   const adminName = read('--admin');
-  const clearDecision = args.includes('--clear');
-  if (clearDecision && args.includes('--decision-model')) fail('ARGUMENT_CONFLICT');
-  const decisionModel = clearDecision ? null : read('--decision-model');
-  const apply = args.includes('--apply');
-  const known = new Set(['--admin', '--decision-model', '--apply', '--clear']);
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--apply' || args[i] === '--clear') continue;
-    if (!known.has(args[i]!)) fail('ARGUMENT_INVALID');
-    if (!args[i + 1] || args[i + 1]!.startsWith('--')) fail('ARGUMENT_REQUIRED');
-    i++;
-  }
-
+  if (!adminName || args.length !== 2 || args[0] !== '--admin')
+    fail('SUPPORTED_ARGUMENTS: --admin <username>');
   loadLocalEnv();
   const config = loadConfig();
   const logger = createLogger({ level: 'warn' });
@@ -53,28 +35,11 @@ async function main(): Promise<void> {
     const adminId = await identity.findAdminId(adminName);
     const before = await settings.adminOverview(adminId);
     const out: Record<string, unknown> = {
-      decisionModelBefore: before.config.decisionModelKey || null,
-      decisionModelReadyBefore: before.decisionModelReady,
-      warningsBefore: before.warnings,
+      decisionSource: 'role_chat',
+      wakeFeaturesReady: before.decisionModelReady,
+      warnings: before.warnings,
       runsLast24h: before.last24h.runs,
     };
-    if (decisionModel !== undefined) {
-      // 写入时由 updateConfig 核对目录/上架/价格；不带 --apply 时只预览，不写库。
-      if (!apply) {
-        out.plannedDecisionModel = decisionModel;
-        out.applied = false;
-        out.note = '未带 --apply，未写库';
-      } else {
-        const after = await settings.updateConfig(adminId, {
-          ...before.config,
-          decisionModelKey: decisionModel,
-        });
-        out.decisionModelAfter = after.config.decisionModelKey;
-        out.decisionModelReadyAfter = after.decisionModelReady;
-        out.warningsAfter = after.warnings;
-        out.applied = true;
-      }
-    }
     process.stdout.write(`${JSON.stringify({ ok: true, ...out })}\n`);
   } finally {
     await app.close();

@@ -2,7 +2,7 @@
  * 角色生态 v1：设置与闸门（17 号 §1、§2、§6；16 号 §4）。
  *
  * - 用户设置：总开关（默认关）、活跃程度四档、关掉的动作、每个角色一个开关（没设置过 = 开）。
- * - 平台参数：决策模型（后台必须配置；未配置时生态不运行，不回退用户聊天模型）、四档次数、关掉的动作、唤醒时段。
+ * - 平台参数：四档次数、关掉的动作、唤醒时段。
  * - 闸门 isActive：账号正常 + PRO+（统一用 isProPlus）+ 总开关 + 未因积分不足暂停 + 角色开关 + 动作开关。
  *   所有「角色自己做、扣用户积分」的生态流程（推演、私人朋友圈、群里自己聊、经期关怀、你不在时、名场面……）都先过它。
  * - 2026-11-03 按对照表 v3：用户开关只有 6 个（domain/ecology.ts 的 ECOLOGY_SWITCHES），动作按
@@ -11,7 +11,7 @@
  * 说明见 docs/ai/ecology-v1.md。
  */
 import { Inject, Injectable } from '@nestjs/common';
-import { and, count, eq, gte, inArray, sql } from 'drizzle-orm';
+import { and, count, eq, gt, gte, inArray, or, sql } from 'drizzle-orm';
 import {
   ECOLOGY_ACTION_KEYS,
   EcologyConfig,
@@ -25,7 +25,6 @@ import {
   type IdentityAccountStatusPort,
   type IdentityMembershipReadPort,
   type ModelGatewayMediaPort,
-  type ModelQuotePort,
 } from '@weiban/contracts';
 import {
   AppError,
@@ -41,11 +40,7 @@ import {
   IDENTITY_ACCOUNT_STATUS_PORT,
   IDENTITY_MEMBERSHIP_READ_PORT,
 } from '../../identity/index.js';
-import {
-  CatalogService,
-  MODEL_GATEWAY_MEDIA_PORT,
-  MODEL_QUOTE_PORT,
-} from '../../model-access/index.js';
+import { CatalogService, MODEL_GATEWAY_MEDIA_PORT } from '../../model-access/index.js';
 import {
   ACTION_DEF,
   DEFAULT_ECOLOGY_CONFIG,
@@ -70,11 +65,6 @@ import {
   ecologySettings,
 } from '../infra/db/ecology-schema.js';
 
-/**
- * 决策调用的估算用量（报价用）。批 EJ：判定模型（只有 decision 计费上限）由报价口按线路核准的
- * decision.maxInputTokens、输出 0 计价，这里的数只在文字口径下生效；判定只收净化特征与候选题。
- */
-const DECISION_ESTIMATE = { inputTokens: 1500, outputTokens: 0 };
 const CONFIG_CACHE_MS = 30_000;
 
 /**
@@ -91,7 +81,7 @@ export function parseEcologyConfigLenient(raw: unknown): EcologyConfig | null {
           typeof k === 'string' && (ECOLOGY_ACTION_KEYS as readonly string[]).includes(k),
       )
     : candidate.disabledActions;
-  const parsed = EcologyConfig.safeParse({ ...candidate, disabledActions });
+  const parsed = EcologyConfig.safeParse({ ...candidate, decisionModelKey: null, disabledActions });
   return parsed.success ? parsed.data : null;
 }
 
@@ -123,7 +113,6 @@ export class EcologySettingsService {
     @Inject(IDENTITY_ACCOUNT_STATUS_PORT) private readonly accounts: IdentityAccountStatusPort,
     @Inject(IDENTITY_MEMBERSHIP_READ_PORT) private readonly membership: IdentityMembershipReadPort,
     @Inject(CONTACTS_READ_PORT) private readonly contacts: ContactsReadPort,
-    @Inject(MODEL_QUOTE_PORT) private readonly quotes: ModelQuotePort,
     @Inject(MODEL_GATEWAY_MEDIA_PORT) private readonly media: ModelGatewayMediaPort,
     @Inject(BILLING_READ_PORT) private readonly billing: BillingReadPort,
     @Inject(CatalogService) private readonly catalog: CatalogService,
@@ -145,63 +134,8 @@ export class EcologySettingsService {
     return config;
   }
 
-  /** 决策模型是否可用（已配置、是 Jev 类判定模型、在目录中、有价格）。 */
-  async decisionModelReady(probeUserId: string): Promise<boolean> {
+  async adminOverview(_adminUserId: string): Promise<EcologyAdminOverview> {
     const config = await this.config();
-    if (!config.decisionModelKey) return false;
-    if ((await this.decisionProblem(config.decisionModelKey)) !== null) return false;
-    return (await this.quoteDecision(probeUserId, config.decisionModelKey)) !== null;
-  }
-
-  /**
-   * 批 EJ：决策模型必须是能做原生判定的 Jev 类模型（线路核准了 billingBounds.decision）。
-   * 返回 null = 可用；否则返回给后台看的原因。网关不提供该检查时按不可用处理（不放行文字模型）。
-   */
-  async decisionProblem(modelKey: string): Promise<string | null> {
-    const status = await this.media.decisionModelStatus?.(modelKey).catch(() => null);
-    if (!status) return '无法确认该模型的判定能力';
-    if (status.ready) return null;
-    switch (status.reason) {
-      case 'not_decision_model':
-        return '不是判定模型（Jev 类）：线路没有核准的「决策」计费上限';
-      case 'model_not_allowed':
-        return '是成人内容模型，不能做生态判定';
-      case 'provider_unavailable':
-        return '上游暂时不可用';
-      default:
-        return '不在模型目录或已下架';
-    }
-  }
-
-  private async quoteDecision(userId: string, modelKey: string): Promise<number | null> {
-    const quote = await this.quotes
-      .quote({
-        userId,
-        purpose: 'behavior_planning',
-        modelKeyOverride: modelKey,
-        estimate: DECISION_ESTIMATE,
-      })
-      .catch(() => null);
-    return quote?.ok ? quote.value.amountMicros : null;
-  }
-
-  async adminOverview(adminUserId: string): Promise<EcologyAdminOverview> {
-    const config = await this.config();
-    const problem = config.decisionModelKey
-      ? await this.decisionProblem(config.decisionModelKey)
-      : null;
-    const ready =
-      !!config.decisionModelKey &&
-      problem === null &&
-      (await this.quoteDecision(adminUserId, config.decisionModelKey)) !== null;
-    const warnings: string[] = [];
-    if (!config.decisionModelKey)
-      warnings.push(
-        '未配置决策模型：角色生态暂停，不会运行（不会改用用户的聊天模型）。请选择 Jev 类判定模型。',
-      );
-    else if (problem)
-      warnings.push(`决策模型 ${config.decisionModelKey} ${problem}：角色生态暂停。`);
-    else if (!ready) warnings.push(`决策模型 ${config.decisionModelKey} 没有价格：角色生态暂停。`);
     const since = new Date(this.clock.nowMs() - 86400_000);
     const [enabled] = await this.db.db
       .select({ n: count() })
@@ -217,8 +151,8 @@ export class EcologySettingsService {
       .where(gte(ecologyRuns.createdAt, since));
     return {
       config,
-      decisionModelReady: ready,
-      warnings,
+      decisionModelReady: true, // compatibility: no global model needs configuring
+      warnings: [],
       last24h: {
         enabledUsers: Number(enabled?.n ?? 0),
         runs: Number(runs?.n ?? 0),
@@ -257,20 +191,9 @@ export class EcologySettingsService {
     return touched.length > 0;
   }
   async updateConfig(adminUserId: string, input: EcologyConfig): Promise<EcologyAdminOverview> {
-    const config = parseContract(EcologyConfig, input);
-    let revision: string | null = null;
-    if (config.decisionModelKey) {
-      revision = await this.catalog.enabledRevision(config.decisionModelKey);
-      if (revision === null) throw new AppError('bad_request', '决策模型不在模型目录或已下架');
-      const problem = await this.decisionProblem(config.decisionModelKey);
-      if (problem) throw new AppError('bad_request', `决策模型${problem}`);
-      const amount = await this.quoteDecision(adminUserId, config.decisionModelKey);
-      if (amount === null)
-        throw new AppError('bad_request', '决策模型不在模型目录、已下架或没有价格');
-    }
+    const config = { ...parseContract(EcologyConfig, input), decisionModelKey: null };
+    // Keep old clients from persisting a retired model key, including during catalog deletion.
     await this.catalog.withCatalogWrite(async (tx) => {
-      if (config.decisionModelKey)
-        await this.catalog.assertRevision(tx, config.decisionModelKey, revision);
       const now = this.clock.now();
       await tx.db
         .insert(ecologyConfigTable)
@@ -359,7 +282,7 @@ export class EcologySettingsService {
 
   /**
    * 生态闸门：这个用户（+ 角色 + 动作）现在能不能由角色自己行动。
-   * 不检查决策模型（旧流程用各自的模型；决策模型只管生态唤醒）。
+   * 具体角色的模型可用性在本轮唤醒时检查。
    * 动作按所属开关查用户设置（weibo_sync → private_moments、care_follow_up → message …）；
    * 基础层动作不属于任何开关，传进来一律返回 false——基础层不该来问生态闸门。
    */
@@ -425,7 +348,7 @@ export class EcologySettingsService {
         enabled: switchEnabled(disabled, sw.key),
       });
     }
-    const perWake = await this.estimatePerWakeMicros(userId, config);
+    const perWake = await this.estimatePerWakeMicros(userId);
     const levels = LEVEL_ORDER.map((level) => {
       const range = config.levels[level];
       return {
@@ -449,7 +372,7 @@ export class EcologySettingsService {
       levels,
       characters,
       eligible,
-      runnable: !!config.decisionModelKey && perWake !== null,
+      runnable: true,
       pausedReason: row?.pausedReason === 'insufficient_balance' ? 'insufficient_balance' : null,
       introSeen: !!row?.introSeen,
       estimatedPointsPerDay:
@@ -458,18 +381,8 @@ export class EcologySettingsService {
     };
   }
 
-  /**
-   * 每次唤醒的估算花费：最近 7 天全平台生态唤醒的平均实扣（样本 ≥ 20），否则按决策模型报价 × 2.5
-   * （决策一次 + 一部分唤醒会真正执行动作）。决策模型不可用返回 null。
-   */
-  private async estimatePerWakeMicros(
-    userId: string,
-    config: EcologyConfig,
-  ): Promise<number | null> {
-    if (!config.decisionModelKey) return null;
-    if ((await this.decisionProblem(config.decisionModelKey)) !== null) return null;
-    const decision = await this.quoteDecision(userId, config.decisionModelKey);
-    if (decision === null) return null;
+  /** Each role may choose a different model. Estimate from this user's actual new-mode runs only. */
+  private async estimatePerWakeMicros(userId: string): Promise<number | null> {
     const [avg] = await this.db.db
       .select({
         n: count(),
@@ -479,12 +392,14 @@ export class EcologySettingsService {
       .where(
         and(
           eq(ecologyRuns.origin, 'ecology'),
-          inArray(ecologyRuns.status, ['done', 'idle']),
+          eq(ecologyRuns.userId, userId),
+          sql`left(${ecologyRuns.outcome}, 5) = 'role_'`,
+          or(inArray(ecologyRuns.status, ['done', 'idle']), gt(ecologyRuns.chargedMicros, 0)),
           gte(ecologyRuns.createdAt, new Date(this.clock.nowMs() - 7 * 86400_000)),
         ),
       );
     if (Number(avg?.n ?? 0) >= 20) return Number(avg?.avg ?? 0);
-    return Math.round(decision * 2.5);
+    return null;
   }
 
   async update(userId: string, input: unknown): Promise<EcologySettings> {

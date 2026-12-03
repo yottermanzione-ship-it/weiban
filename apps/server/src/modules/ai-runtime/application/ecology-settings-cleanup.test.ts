@@ -14,7 +14,7 @@ describe('parseEcologyConfigLenient', () => {
     });
     expect(parsed).not.toBeNull();
     expect(parsed?.disabledActions).toEqual(['message']);
-    expect(parsed?.decisionModelKey).toBe('jev/jev-latest');
+    expect(parsed?.decisionModelKey).toBeNull();
     expect(parsed?.levels).toEqual(DEFAULT_ECOLOGY_CONFIG.levels);
   });
 
@@ -25,7 +25,7 @@ describe('parseEcologyConfigLenient', () => {
       disabledActions: ['care_weather', 'play_letter'],
     });
     expect(parsed?.disabledActions).toEqual([]);
-    expect(parsed?.decisionModelKey).toBe('jev/jev-latest');
+    expect(parsed?.decisionModelKey).toBeNull();
   });
 
   it('其余字段非法时仍解析失败（不掩盖真错误）', () => {

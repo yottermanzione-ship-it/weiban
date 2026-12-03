@@ -63,7 +63,6 @@ export const MediaImg = memo(function MediaImg({
   // 链接按 mediaId 缓存（有效期 5 分钟），重挂载不再重新取链接、也不再换一个签名。
   // 原图（可能是旧版 MP4）在链接没带 mimeType 时先取一次元信息，别把视频当图片画。
   const { link, error, reload } = useMediaLink(mediaId, undefined, {
-    networkOnly: false,
     needMetadata: !thumbnail,
   });
   const [broken, setBroken] = useState(false);
@@ -93,8 +92,7 @@ export const MediaImg = memo(function MediaImg({
     );
   return (
     <span className={`media-frame ${className ?? ''}`}>
-      {url &&
-        !kindUnknown &&
+      {!kindUnknown &&
         (legacyVideo ? (
           <video
             src={url}
@@ -119,6 +117,7 @@ export const MediaImg = memo(function MediaImg({
             // 缩略图第一次出现可以慢慢加载；大图和表情立刻取。
             eager={!thumbnail}
             cache={cache}
+            onLinkBroken={reload}
             onBroken={() => setBroken(true)}
           />
         ))}

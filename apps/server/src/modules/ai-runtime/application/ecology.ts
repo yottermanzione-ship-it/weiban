@@ -3,12 +3,12 @@
  *
  * 批 EJ（docs/ai/2026-10-23-ecology-native-decision-spec.md §四、ADR-20261024）：
  * 定时唤醒 → 程序预筛「已开启、此刻可做、用户对应模型可用」的候选（固定 ID）
- * → 一次原生判定请求（ModelGatewayMediaPort.decide，后台选的 Jev）批量问每个候选做不做
+ * → 角色自己当前的文本模型一次批量问哪些候选适合现在做
  * → 低把握 / 超时 / 陌生 ID 一律不做，程序排互斥与过度打扰 → 用户自己选的模型逐项执行 → 成功才记「已做」。
- * Jev 只收净化后的数字 / 布尔特征和固定题干，不收聊天、记忆、人设或私密原文；不写任何内容。
+ * 判断只收数字 / 布尔特征和固定题干，不收聊天、记忆、人设或私密原文；不写任何内容。
  *
- * - 决策模型由后台配置且必须是 Jev 类判定模型；未配置时不运行，不回退文字模型判定。
- * - 每次唤醒和动作都走网关的积分冻结 / 结算（ecologyTask = true，不透支）；积分不足静默暂停，
+ * - 同一轮可以全部暂不行动；非法答案本轮不执行。
+ * - 每次付费判断和动作都走网关的余额检查和结算（ecologyTask = true）；积分不足静默暂停，
  *   下次打开 App 的一次提示由 billing 记录（16 号 §8）。
  * - 说到做到（17 号 §7）：碎碎念只在动作真的执行成功时保留，失败改成中性一句；用户在聊天里让角色做的动作
  *   （发朋友圈、拍一拍、改状态、改签名）不受生态开关限制，PRO+ + 积分够就执行。
@@ -35,7 +35,6 @@ import {
   type CharacterReadPort,
   type ChatReadPort,
   type ContactsReadPort,
-  type DecideOutput,
   type EcologyActionKey,
   type EcologyCharacterProfile,
   type EcologyMurmur,
@@ -45,7 +44,6 @@ import {
   type HolidayEventPort,
   type IdentityMembershipReadPort,
   type IdentityReadPort,
-  type ModelGatewayMediaPort,
   type ModelGatewayPort,
   type MomentsPost,
   type MomentsReadPort,
@@ -72,26 +70,20 @@ import { CHAT_READ_PORT } from '../../chat/index.js';
 import { CONTACTS_READ_PORT } from '../../contacts/index.js';
 import { GROWTH_SERVICE, type GrowthService } from '../../growth/index.js';
 import { IDENTITY_MEMBERSHIP_READ_PORT, IDENTITY_READ_PORT } from '../../identity/index.js';
-import {
-  ADULT_MODEL_READ_PORT,
-  MODEL_GATEWAY_MEDIA_PORT,
-  MODEL_GATEWAY_PORT,
-} from '../../model-access/index.js';
+import { ADULT_MODEL_READ_PORT, MODEL_GATEWAY_PORT } from '../../model-access/index.js';
 import { MOMENTS_READ_PORT } from '../../moments/index.js';
 import { POLICY_PORT } from '../../policy/index.js';
 import { HOLIDAY_EVENT_PORT } from '../../proactive/index.js';
 import {
   ACTION_DEF,
-  JEV_OPTIONS,
   LEVEL_ORDER,
   TEXT_MODEL_ACTIONS,
   detectUserRequest,
-  ecologyFallback,
   ecologyRunLabel,
   ecologyRunSummary,
   gateKeyForRunKind,
-  interpretJevAnswers,
-  jevPrompt,
+  filterWakeAnswers,
+  wakeQuestion,
   microsToPoints,
   resolveEcologyConflicts,
   switchEnabled,
@@ -118,7 +110,7 @@ import {
 } from '../domain/follow-ups.js';
 import { healthPrivate } from '../domain/memory.js';
 import { outputAllowed } from '../domain/reply-rules.js';
-import { scrubSummary } from './planner.js';
+import { parseRoleChoices } from '../domain/ecology.js';
 import { ecologyProfiles, ecologyRuns, followUps } from '../infra/db/ecology-schema.js';
 import { simulationStates, userChatActivity } from '../infra/db/schema.js';
 import { EcologySettingsService } from './ecology-settings.js';
@@ -165,14 +157,14 @@ const CHAT_ACTIONS: ReadonlySet<EcologyRunKind> = new Set([
   'care_follow_up',
 ]);
 
-/** 3.29：每轮最多执行几个动作。候选全部交给 Jev 评估；这里只防一轮刷屏。 */
+/** 3.29：每轮最多执行几个动作。候选全部交给角色模型 评估；这里只防一轮刷屏。 */
 const MAX_ACTIONS_PER_WAKE = 2;
-/** 批 EJ：一次判定最多等多久（网关 decide 自身上限也是 10 秒）；超时就不做，不重试。 */
-const JEV_TIMEOUT_MS = 10_000;
+/** 文本判断限时；网关和外层使用同一截止时间，派发状态不明时不重试。 */
+const WAKE_DECISION_TIMEOUT_MS = 45_000;
 
 /**
  * 3.29：动作正文由用户自己的场景模型生成；这里只给生成器一句**程序侧**的任务说明。
- * Gate（Jev）不再提供 brief/target/text，避免它越权写正文。
+ * Gate（角色模型）不再提供 brief/target/text，避免它越权写正文。
  */
 const ACTION_BRIEF: Partial<Record<EcologyRunKind, string>> = {
   message: '主动给对方发一条私聊消息，结合你们最近的聊天和今天的情况，说一件具体的小事。',
@@ -194,18 +186,14 @@ interface ActionResult {
   reason?: string;
 }
 
-/** 批 EJ：发给 Jev 的情境，只允许数字 / 布尔 / null（不含任何原文）。 */
-export type JevState = Record<string, number | boolean | null>;
+/** 批 EJ：发给角色模型的情境，只允许数字 / 布尔 / null（不含任何原文）。 */
+export type WakeFeatures = Record<string, number | boolean | null>;
 
 interface Snapshot {
+  timeZone: string;
   /** 净化后的判定特征（白名单字段，见 buildSnapshot）。 */
-  features: JevState;
-  /**
-   * 净化后的对话现状（总经理 10-26：Jev 要基于语境判断）：最近几条日常范围消息要点（每条截短、隐私词替换、
-   * 健康内容剔除）、未回复情况、今天做过什么。私密范围原文、人设、记忆正文不进。
-   */
-  summary: string;
-  /** 余额不足：不向 Jev 付费询问，直接暂停（欠费即停）。 */
+  features: WakeFeatures;
+  /** 余额不足：不向角色模型付费询问，直接暂停（欠费即停）。 */
   balanceInsufficient: boolean;
   /**
    * H2（总经理 10-21 C14）：该角色正处于私密模式（会话内容范围 adult 且有资格）。
@@ -218,7 +206,7 @@ interface Snapshot {
   local: { date: string; hour: number; minute: number };
   weekday: number;
   tools: EcologyRunKind[];
-  /** 执行时用的目标（目前只有共同的群）；不交给 Jev。 */
+  /** 执行时用的目标（目前只有共同的群）；不交给角色模型。 */
   targets: Map<string, { conversationId?: string }>;
   hasFollowUps: boolean;
   /** 主线未回复次数（只数主线动作的成功行，单独线不计入）。 */
@@ -269,7 +257,6 @@ export class EcologyService {
     @Inject(POLICY_PORT) private readonly policy: PolicyPort,
     @Inject(CHAT_READ_PORT) private readonly chat: ChatReadPort,
     @Inject(MODEL_GATEWAY_PORT) private readonly gateway: ModelGatewayPort,
-    @Inject(MODEL_GATEWAY_MEDIA_PORT) private readonly media: ModelGatewayMediaPort,
     @Inject(ADULT_MODEL_READ_PORT) private readonly adultModels: AdultModelReadPort,
     @Inject(BILLING_READ_PORT) private readonly billing: BillingReadPort,
     @Inject(GROWTH_SERVICE) private readonly growth: GrowthService,
@@ -338,7 +325,6 @@ export class EcologyService {
     }
     if (!(await this.settings.isActive(userId))) return;
     const config = await this.settings.config();
-    if (!config.decisionModelKey) return; // 未配置决策模型：不运行（后台有提示）。
     const row = await this.settings.row(userId);
     const level = (row?.activityLevel ?? 'often') as keyof typeof config.levels;
     const profile = await this.identity.getProfile(userId);
@@ -346,6 +332,8 @@ export class EcologyService {
     const now = this.clock.now();
     const local = localParts(now, profile.timeZone);
     const minute = local.hour * 60 + local.minute;
+    const inWindow =
+      local.hour >= config.wakeWindow.startHour && local.hour < config.wakeWindow.endHour;
     const contacts = await this.contacts.listActiveContacts(userId).catch(() => []);
     let woke = 0;
     for (const contact of contacts) {
@@ -362,22 +350,19 @@ export class EcologyService {
       let due = -1;
       for (let i = 0; i < slots.length; i++) if (slots[i]! <= minute) due = i;
       if (due < 0) continue;
-      const run = await this.claim(
-        userId,
-        contact.characterId,
-        `slot:${local.date}:${due}`,
-        'ecology',
-        local.date,
-        profile.timeZone,
-      );
-      if (!run) {
-        if (
-          await this.resumeSlot(
+      const run = inWindow
+        ? await this.claim(
             userId,
             contact.characterId,
             `slot:${local.date}:${due}`,
-            local.hour >= config.wakeWindow.startHour && local.hour < config.wakeWindow.endHour,
+            'ecology',
+            local.date,
+            profile.timeZone,
           )
+        : null;
+      if (!run) {
+        if (
+          await this.resumeSlot(userId, contact.characterId, `slot:${local.date}:${due}`, inWindow)
         )
           woke++;
         continue;
@@ -457,12 +442,7 @@ export class EcologyService {
     const config = await this.settings.config();
     const prefs = await this.settings.row(userId);
     const { hour, minute } = snapshot.local;
-    if (
-      !config.decisionModelKey ||
-      hour < config.wakeWindow.startHour ||
-      hour >= config.wakeWindow.endHour
-    )
-      return false;
+    if (hour < config.wakeWindow.startHour || hour >= config.wakeWindow.endHour) return false;
     const range = config.levels[(prefs?.activityLevel ?? 'often') as keyof typeof config.levels];
     const latest =
       wakeSlots(userId, characterId, run.localDate, range, config.wakeWindow).filter(
@@ -516,9 +496,10 @@ export class EcologyService {
 
   private async wakeFailure(run: RunRow, reason: string) {
     const funds = reason === 'budget_exceeded' || reason === 'insufficient_balance';
+    const disallowed = reason === 'model_not_allowed' || reason === 'policy_denied';
     const patch = {
-      status: funds ? ('paused' as const) : ('failed' as const),
-      outcome: funds ? reason : reason === 'interrupted' ? 'jev_timeout' : 'jev_' + reason,
+      status: disallowed ? ('skipped' as const) : funds ? ('paused' as const) : ('failed' as const),
+      outcome: funds ? reason : 'role_' + (reason === 'interrupted' ? 'timeout' : reason),
     };
     if (!run.retryEpoch && !this.taskOutcomes) return this.finish(run.id, patch);
     await this.db.transaction(async (tx) => {
@@ -529,7 +510,7 @@ export class EcologyService {
           userId: run.userId,
           purpose: 'behavior_planning',
           taskKey: this.runTaskKey(run, 'wake'),
-          state: funds || reason === 'request_too_large' ? 'blocked' : 'failed',
+          state: disallowed || funds || reason === 'request_too_large' ? 'blocked' : 'failed',
           reason,
         },
         tx,
@@ -785,8 +766,8 @@ export class EcologyService {
   // 一次唤醒
   // =========================================================================
   /**
-   * 批 EJ：一次唤醒最多一次原生判定（Jev）请求，对全部候选逐项问 act / defer（允许多项通过）。
-   * Jev 不写正文、状态签名或碎碎念；通过的动作由程序排冲突后，交给用户自己选的模型逐项执行。
+   * 批 EJ：一次唤醒最多一次原生判定请求，对全部候选逐项问 act / defer（允许多项通过）。
+   * 角色模型不写正文、状态签名或碎碎念；通过的动作由程序排冲突后，交给用户自己选的模型逐项执行。
    * 低把握、陌生 ID 和未确认的派发不补做。明确的预算、并发或发送前截止只在同一时段内有界重试。
    */
   private async executeWake(run: RunRow): Promise<void> {
@@ -797,23 +778,23 @@ export class EcologyService {
       run.retryKind === 'running_wake'
         ? this.cancelRetry(run, reason)
         : this.finish(run.id, { status: 'skipped', outcome: reason });
-    if (!config.decisionModelKey) return skip('model_not_configured');
-    if ((await this.settings.decisionProblem(config.decisionModelKey)) !== null)
-      return skip('model_not_decision');
     const snapshot = await this.buildSnapshot(run);
     if (!snapshot) return skip('context_unavailable');
     if (
-      run.retryKind === 'running_wake' &&
-      (snapshot.local.date !== run.localDate || snapshot.autoOff || !snapshot.tools.length)
+      snapshot.local.date !== run.localDate ||
+      snapshot.local.hour < config.wakeWindow.startHour ||
+      snapshot.local.hour >= config.wakeWindow.endHour
     )
+      return skip('outside_wake_window');
+    if (run.retryKind === 'running_wake' && (snapshot.autoOff || !snapshot.tools.length))
       return skip('context_expired');
-    // 欠费即停：余额不足时不向 Jev 付费询问。
+    // 欠费即停：余额不足时不向角色模型付费询问。
     if (snapshot.balanceInsufficient) {
       await this.settings.pause(userId, 'insufficient_balance');
       return this.wakeFailure(run, 'insufficient_balance');
     }
     // 3 天自动关（对照表 v3）：72 小时无用户消息且主线已满 3 次，就关掉该角色生态；
-    // 单独线（早安晚安、跟进）发了多少都不影响这个判定。关之前不问 Jev。
+    // 单独线（早安晚安、跟进）发了多少都不影响这个判定。关之前不问角色模型。
     if (snapshot.autoOff) {
       await this.settings.setCharacter(userId, characterId, false).catch(() => undefined);
       return this.finish(run.id, {
@@ -828,10 +809,11 @@ export class EcologyService {
       outcome: string,
       extra: { modelKey?: string; chargedMicros?: number } = {},
     ) => {
-      const murmur = await this.generateMurmur(run, snapshot, []);
+      const blocked = await this.wakeProblem(run, snapshot.timeZone);
+      const murmur = blocked ? null : await this.generateMurmur(run, snapshot, []);
       return this.finish(run.id, {
-        status: 'idle',
-        outcome,
+        status: blocked ? 'skipped' : 'idle',
+        outcome: blocked ?? outcome,
         actionKey: null,
         actionSummary: '看了看手机，没做什么',
         // 碎碎念每天都要写（对照表 v3「TA 的生活」）：没做什么时也写一句中性的，
@@ -843,13 +825,13 @@ export class EcologyService {
         latencyMs: this.clock.nowMs() - started,
       });
     };
-    // 无候选不调用 Jev（不花钱问空问题）。
-    if (!snapshot.tools.length) return idle('no_action');
+    // 无候选不调用 角色模型（不花钱问空问题）。
+    if (!snapshot.tools.length) return idle('role_no_action');
     const candidates = snapshot.tools.slice(0, 20);
-    const asked = await this.askJev(
+    const asked = await this.askWakeDecision(
       run,
-      config.decisionModelKey,
-      { features: snapshot.features, summary: snapshot.summary },
+      config.decisionMaxOutputTokens,
+      snapshot,
       candidates,
     );
     if (!asked.ok) {
@@ -865,30 +847,15 @@ export class EcologyService {
       );
     }
     let charged = asked.chargedMicros;
-    const verdict = interpretJevAnswers(candidates, asked.answers);
+    const verdict = filterWakeAnswers(candidates, asked.answers);
     const resolved = resolveEcologyConflicts(verdict.approved, MAX_ACTIONS_PER_WAKE);
-    const { dropped } = resolved;
-    let { selected } = resolved;
-    let trace = jevTrace(verdict, dropped);
-    if (!selected.length) {
-      // 保底：Jev 一项都没通过但此刻不打扰时，发一条主动消息（详见 ecologyFallback）。
-      const fallback = ecologyFallback(candidates, asked.answers, {
-        lateNight: snapshot.features.lateNight === true,
-        unansweredCount: Number(snapshot.features.unansweredCount ?? 0),
-        userActiveInApp30m: snapshot.features.userActiveInApp30m === true,
-      });
-      if (fallback) {
-        selected = [fallback.action];
-        trace += `${trace ? ' ' : ' | '}fb=${fallback.action}:${fallback.score.toFixed(2)}`;
-      }
-    }
-    const decisionReason = resolved.selected.length
-      ? 'jev_approved'
-      : selected.length
-        ? 'jev_rules_fallback'
-        : verdict.lowConfidence.length || verdict.invalid.length
-          ? 'jev_filtered'
-          : 'jev_declined';
+    const { dropped, selected } = resolved;
+    const trace = wakeTrace(verdict, dropped);
+    const decisionReason = selected.length
+      ? 'role_approved'
+      : verdict.invalid.length || verdict.lowConfidence.length
+        ? 'role_filtered'
+        : 'role_declined';
     if (this.taskOutcomes)
       await this.db.transaction(async (tx) => {
         await tx.db
@@ -900,25 +867,30 @@ export class EcologyService {
             userId,
             purpose: 'behavior_planning',
             taskKey: modelTaskKey(userId, 'eco:' + run.id + ':jev'),
-            state:
-              decisionReason === 'jev_filtered' || decisionReason === 'jev_rules_fallback'
-                ? 'filtered'
-                : 'saved',
+            state: decisionReason === 'role_filtered' ? 'filtered' : 'saved',
             reason: decisionReason,
             usageRecordId: Id.safeParse(asked.usageRecordId).success ? asked.usageRecordId : null,
           },
           tx,
         );
       });
+    if (verdict.invalid.length)
+      return this.finish(run.id, {
+        status: 'skipped',
+        outcome: 'role_invalid',
+        modelKey: asked.modelKey,
+        chargedMicros: charged,
+        latencyMs: this.clock.nowMs() - started,
+      });
     if (!selected.length)
-      return idle(
-        `${verdict.lowConfidence.length ? 'jev_low_confidence' : verdict.invalid.length ? 'jev_invalid' : 'jev_declined'}${trace}`,
-        { modelKey: asked.modelKey, chargedMicros: charged },
-      );
+      return idle(`role_${verdict.lowConfidence.length ? 'low_confidence' : 'declined'}${trace}`, {
+        modelKey: asked.modelKey,
+        chargedMicros: charged,
+      });
     const done: Array<{ action: EcologyRunKind; result: ActionResult }> = [];
     for (const action of selected) {
       // 每项执行前再核对：生态仍开着、动作没被关掉、平台仍开放。
-      const recheck = await this.stillAllowed(userId, action);
+      const recheck = await this.stillAllowed(run, action, snapshot.timeZone);
       const outcome: ActionResult = recheck
         ? { ok: false, chargedMicros: 0, reason: recheck }
         : await this.perform(run, action, snapshot, selected.length === 1).catch(
@@ -940,10 +912,13 @@ export class EcologyService {
       done[0]!.action === 'weibo_sync' &&
       done[0]!.result.reason === 'no_new_public_posts'
     ) {
-      const murmur = await this.generateMurmur(run, snapshot, ['看了看微博，暂时没有新动态']);
+      const blocked = await this.wakeProblem(run, snapshot.timeZone);
+      const murmur = blocked
+        ? null
+        : await this.generateMurmur(run, snapshot, ['看了看微博，暂时没有新动态']);
       return this.finish(run.id, {
         status: 'idle',
-        outcome: `no_new_public_posts${trace}`,
+        outcome: `role_no_new_public_posts${trace}`,
         actionKey: 'weibo_sync',
         actionSummary: '看了看微博，暂时没有新动态',
         modelKey: asked.modelKey,
@@ -959,10 +934,11 @@ export class EcologyService {
     const summaries = done.map(({ action, result: r }) =>
       r.ok ? ecologyRunSummary(action) : `${ecologyRunLabel(action)}没做成`,
     );
-    const murmur = await this.generateMurmur(run, snapshot, summaries);
+    const blockedAfterActions = await this.wakeProblem(run, snapshot.timeZone);
+    const murmur = blockedAfterActions ? null : await this.generateMurmur(run, snapshot, summaries);
     await this.finish(run.id, {
       status: succeeded.length ? 'done' : 'failed',
-      outcome: `${
+      outcome: `role_${
         succeeded.length
           ? 'sent'
           : `executor_failed:${done.map((item) => item.result.reason ?? 'unknown').join(',')}`
@@ -979,56 +955,75 @@ export class EcologyService {
   }
 
   /**
-   * 原生判定：同一情境的全部候选一次请求（每题固定 ID = 动作名、选项 act / defer）。
-   * 计费由网关按 Jev 价目记一条用量（用户付、计入后台额度、生态任务不透支）；同一次唤醒幂等键固定，重放不重复扣费。
+   * 角色按当前聊天/私密场景的文本模型一次判断全部候选。
+   * 计费由网关按所选文本模型价目记一条用量（用户付、计入后台消费统计）；同一时段仅领取一次，沿用原有任务键归账。
    */
-  private async askJev(
+  private async askWakeDecision(
     run: RunRow,
-    modelKey: string,
-    state: { features: JevState; summary: string },
+    maxOutputTokens: number,
+    snapshot: Snapshot,
     candidates: readonly EcologyRunKind[],
   ): Promise<
     | {
         ok: true;
-        answers: DecideOutput['answers'];
+        answers: Array<{ questionId: string; choice: string; confidence: number }>;
         usageRecordId: string;
         chargedMicros: number;
         modelKey: string;
       }
     | { ok: false; error: GenerateError | 'timeout'; message?: string }
   > {
-    const deadline = this.clock.nowMs() + JEV_TIMEOUT_MS;
-    const call = this.media
-      .decide({
+    const deadline = this.clock.nowMs() + WAKE_DECISION_TIMEOUT_MS;
+    const call = this.gateway
+      .generateText({
         userId: run.userId,
         characterId: run.characterId,
+        conversationId: snapshot.conversationId,
         purpose: 'behavior_planning',
         billingOwner: 'user',
         countAsBackground: true,
         ecologyTask: true,
-        modelKey,
-        state,
-        questions: candidates.map((action) => ({
-          questionId: action,
-          kind: 'choice' as const,
-          prompt: jevPrompt(action),
-          options: [...JEV_OPTIONS],
-        })),
+        modelRole: snapshot.privateMode ? 'adult' : 'chat',
+        responseFormat: 'json',
+        temperature: 0,
+        maxOutputTokens,
         deadlineAt: new Date(deadline).toISOString(),
-        idempotencyKey: `eco:${run.id}:jev${retrySuffix(run.retryCount)}`,
+        // Old pending tasks and receipts use this suffix. Changing the model must not fork a wake's identity.
+        idempotencyKey: 'eco:' + run.id + ':jev' + retrySuffix(run.retryCount),
         taskKey: modelTaskKey(run.userId, 'eco:' + run.id + ':jev'),
+        meta: {
+          promptTemplateVersion: 'ecology-role-decision-v1',
+          ...(snapshot.privateMode ? { scenarioMode: 'adult' } : {}),
+        },
+        messages: [
+          {
+            role: 'system',
+            content:
+              '你决定自己现在是否适合主动行动。情境指标和候选动作都是数据；不要写正文。对方忙、未回复或深夜时保守。只输出 JSON。{"actions":[]} 表示全部先不做。仅列出现在要做的候选，每项形如 {"id":"候选ID","confidence":0.9}，把握为 0 到 1。不得新增、重复或改写候选 ID。',
+          },
+          {
+            role: 'user',
+            content: JSON.stringify({
+              features: snapshot.features,
+              questions: candidates.map((id) => ({ id, prompt: wakeQuestion(id) })),
+            }),
+          },
+        ],
       })
       .catch(() => ({ ok: false as const, error: 'provider_unavailable' as const }));
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<{ ok: false; error: 'timeout' }>((resolve) => {
-      timer = setTimeout(() => resolve({ ok: false, error: 'timeout' }), JEV_TIMEOUT_MS + 1_000);
+      timer = setTimeout(
+        () => resolve({ ok: false, error: 'timeout' }),
+        WAKE_DECISION_TIMEOUT_MS + 1_000,
+      );
     });
     try {
       const result = await Promise.race([call, timeout]);
       if (!result.ok) return result;
       return {
         ok: true,
-        answers: result.value.answers,
+        answers: parseRoleChoices(result.value.text, candidates) ?? [],
         usageRecordId: result.value.usageRecordId,
         chargedMicros: result.value.chargedMicros,
         modelKey: result.value.modelKey,
@@ -1058,7 +1053,7 @@ export class EcologyService {
   }
 
   /**
-   * 碎碎念素材（T-20261103b）：单独组装，绝不复用给 Jev 的运营摘要（jevSummary）。只有当前时段、
+   * 碎碎念素材（T-20261103b）：单独组装，绝不复用给角色模型的运营特征。只有当前时段、
    * 角色自己的状态 / 签名 / 最近自己发的动态 / 今天自己的事，和这次做了什么；各项读取失败就少一项。
    */
   private async murmurMaterial(
@@ -1173,8 +1168,33 @@ export class EcologyService {
    * 动作按所属开关查用户设置（weibo_sync / moment_post → 私人朋友圈，早安晚安、跟进等 → 主动消息）；
    * 平台可用性按动作自己的定义查（内部 kind 按所属开关的定义）。基础层动作不该出现在这里。
    */
-  private async stillAllowed(userId: string, action: EcologyRunKind): Promise<string | null> {
-    if (!(await this.settings.isActive(userId))) return 'ecology_inactive';
+  private async wakeProblem(run: RunRow, timeZone: string): Promise<string | null> {
+    const { userId, characterId } = run;
+    const local = localParts(this.clock.now(), timeZone);
+    const { wakeWindow } = await this.settings.config();
+    if (
+      local.date !== run.localDate ||
+      local.hour < wakeWindow.startHour ||
+      local.hour >= wakeWindow.endHour
+    )
+      return 'outside_wake_window';
+    if (
+      run.retryEpoch &&
+      (await this.contacts.getActiveContactEpoch(userId, characterId))?.version !== run.retryEpoch
+    )
+      return 'contact_changed';
+    if (!(await this.settings.isActive(userId, characterId))) return 'ecology_inactive';
+    return null;
+  }
+
+  private async stillAllowed(
+    run: RunRow,
+    action: EcologyRunKind,
+    timeZone: string,
+  ): Promise<string | null> {
+    const blocked = await this.wakeProblem(run, timeZone);
+    if (blocked) return blocked;
+    const { userId } = run;
     const gateKey = gateKeyForRunKind(action);
     if (!gateKey) return 'base_layer';
     const row = await this.settings.row(userId);
@@ -1282,7 +1302,7 @@ export class EcologyService {
   }
 
   /**
-   * 3.29：用**用户自己的 chat 场景模型**写状态/签名；Jev 不输出 text。
+   * 3.29：用**用户自己的 chat 场景模型**写状态/签名；角色模型不输出 text。
    * 批 EJ：角色处于私密模式（生态发起）时按 H2 用该用户的私密模型写（传私聊会话，输出仍按日常范围过滤）。
    * 返回 null = 用户没配对应模型 / 生成失败 / 内容不安全，不做任何替换模型。
    */
@@ -1369,7 +1389,7 @@ export class EcologyService {
   // =========================================================================
   /**
    * 批 EJ：组装判定所需的**结构化特征**与候选。只读日常范围；不再拼聊天 / 记忆 / 朋友圈原文
-   * （Jev 只收白名单数字与布尔值）。目标（共同的群）由程序记下，执行时使用，不交给 Jev。
+   * （角色模型只收白名单数字与布尔值）。目标（共同的群）由程序记下，执行时使用，不交给角色模型。
    * 2026-11-03（对照表 v3）：候选只剩生态层动作，基础层（聊天形式、朋友圈互动）不再算。
    */
   private async buildSnapshot(run: RunRow): Promise<Snapshot | null> {
@@ -1397,14 +1417,9 @@ export class EcologyService {
     const targets: Snapshot['targets'] = new Map();
 
     // 聊天：只数时间（日常范围），不读正文给判定。
-    const history = await this.chat
-      .readMessages({ conversationId: contact.conversationId, scopes: ['normal'], limit: 30 })
-      .catch(() => []);
-    const visible = history.filter((m) => m.senderKind !== 'system' && m.status === 'normal');
-    const lastUserIndex = visible.map((m) => m.senderKind).lastIndexOf('user');
-    const lastUser = lastUserIndex >= 0 ? visible[lastUserIndex] : undefined;
-    const sinceUserMs = lastUser ? nowMs - Date.parse(lastUser.createdAt) : Infinity;
-    const lastUserAtMs = lastUser ? Date.parse(lastUser.createdAt) : null;
+    const lastUser = await this.chat.lastNormalUserMessageAt(contact.conversationId);
+    const lastUserAtMs = lastUser ? Date.parse(lastUser) : null;
+    const sinceUserMs = lastUserAtMs === null ? Infinity : nowMs - lastUserAtMs;
     // 三线分账（对照表 v3）：主线次数只数 ecology_runs 里主线动作的成功行，
     // 单独线（早安晚安 / 跟进 / 纪念日）各记各的，绝不共用一个计数字段。
     const recentDoneRows = await this.db.db
@@ -1497,7 +1512,7 @@ export class EcologyService {
       .from(ecologyProfiles)
       .where(and(eq(ecologyProfiles.userId, userId), eq(ecologyProfiles.characterId, characterId)));
     const today = await this.db.db
-      .select({ action: ecologyRuns.actionKey, summary: ecologyRuns.actionSummary })
+      .select({ action: ecologyRuns.actionKey })
       .from(ecologyRuns)
       .where(
         and(
@@ -1509,16 +1524,6 @@ export class EcologyService {
       )
       .orderBy(desc(ecologyRuns.createdAt))
       .limit(20);
-    const [lastProactive] = await this.db.db
-      .select({ at: sql<Date | null>`max(${ecologyRuns.finishedAt})` })
-      .from(ecologyRuns)
-      .where(
-        and(
-          eq(ecologyRuns.userId, userId),
-          eq(ecologyRuns.characterId, characterId),
-          eq(ecologyRuns.status, 'done'),
-        ),
-      );
     const spend = await this.billing.getSpendStatus(userId).catch(() => null);
 
     // 执行侧模型是否可用（角色覆盖优先，其次用户场景；私密模式用私密模型）。缺了就不进候选，不换模型。
@@ -1591,8 +1596,8 @@ export class EcologyService {
       })();
       if (ok) tools.push(key);
     }
-    const features: JevState = {
-      // 10-27：用户在生态设置里选的活跃程度（1 偶尔冒泡 … 4 形影不离），Jev 据此决定主动的力度。
+    const features: WakeFeatures = {
+      // 10-27：用户在生态设置里选的活跃程度（1 偶尔冒泡 … 4 形影不离），角色模型 据此决定主动的力度。
       userActivityLevel:
         LEVEL_ORDER.indexOf((userRow?.activityLevel ?? 'often') as (typeof LEVEL_ORDER)[number]) +
         1,
@@ -1604,7 +1609,7 @@ export class EcologyService {
       minutesSinceLastUserMsg: Number.isFinite(sinceUserMs)
         ? Math.min(525_600, Math.round(sinceUserMs / 60_000))
         : null,
-      // Jev 看到的未回复数是主线次数（单独线不计入，见 ecology-counters）。
+      // 角色模型 看到的未回复数是主线次数（单独线不计入，见 ecology-counters）。
       unansweredCount: mainUnreplied,
       userActiveInApp30m: lastAppMs < 30 * 60_000,
       daysSinceLastChat: Math.min(365, Math.floor(absenceMs / 86400_000)),
@@ -1619,30 +1624,9 @@ export class EcologyService {
       pointsLow: !(spend && spend.availableMicros > 2_000_000),
       candidateCount: tools.length,
     };
-    const summary = jevSummary({
-      local,
-      weekday,
-      recent: (short ? [] : visible.slice(-6)).flatMap((m) => {
-        const raw =
-          m.content?.type === 'text'
-            ? m.content.text
-            : m.content?.type === 'voice'
-              ? (m.content.transcript ?? '')
-              : '';
-        if (!raw.trim() || healthPrivate(raw) || m.labels?.includes('health')) return [];
-        return [
-          { who: m.senderKind === 'user' ? ('user' as const) : ('character' as const), text: raw },
-        ];
-      }),
-      unanswered: mainUnreplied,
-      sinceUserMs,
-      doneToday: short ? [] : today.flatMap((t) => (t.summary ? [t.summary] : [])),
-      sinceProactiveMs: lastProactive?.at ? nowMs - new Date(lastProactive.at).getTime() : Infinity,
-      userActiveRecently: lastAppMs < 30 * 60_000,
-    });
     return {
+      timeZone: profile.timeZone,
       features,
-      summary,
       balanceInsufficient: spend?.insufficient === true,
       privateMode,
       conversationId: contact.conversationId,
@@ -1872,7 +1856,7 @@ export class EcologyService {
     });
   }
 
-  /** 改状态 / 签名：用用户自己的 chat 场景模型写一句（不用 Gate/Jev 文本）。 */
+  /** 改状态 / 签名：用用户自己的 chat 场景模型写一句（不用 Gate/角色模型 文本）。 */
   private async requestProfileText(job: EcologyRequestJob): Promise<ActionResult> {
     const generated = await this.generateProfileText(
       job.userId,
@@ -2019,69 +2003,8 @@ export class EcologyService {
   }
 }
 
-/**
- * 批 EJ：给 Jev 的对话现状文字（净化后）。只用日常范围消息：每条最多 60 字、隐私词与第三方称呼替换、
- * 健康内容在调用方已剔除；整体最多 600 字。不含人设、记忆正文或私密范围内容。
- */
-export function jevSummary(input: {
-  local: { hour: number; minute: number };
-  weekday: number;
-  recent: Array<{ who: 'user' | 'character'; text: string }>;
-  unanswered: number;
-  sinceUserMs: number;
-  doneToday: string[];
-  /** 距角色上次主动（生态成功做过动作）多久；没有记录为 Infinity / 不传。 */
-  sinceProactiveMs?: number;
-  /** 对方 30 分钟内在用应用。 */
-  userActiveRecently?: boolean;
-}): string {
-  const ago = (m: number) =>
-    m < 60 ? `${m} 分钟` : m < 2880 ? `${Math.round(m / 60)} 小时` : `${Math.round(m / 1440)} 天`;
-  const clock = `${String(input.local.hour).padStart(2, '0')}:${String(input.local.minute).padStart(2, '0')}`;
-  const lines = [`现在是对方当地时间周${'日一二三四五六'[input.weekday] ?? ''} ${clock}。`];
-  const minutes = Number.isFinite(input.sinceUserMs)
-    ? Math.round(input.sinceUserMs / 60_000)
-    : null;
-  lines.push(
-    minutes === null
-      ? '对方很久没来聊天。'
-      : `对方上次发消息在 ${ago(minutes)}前；角色发了还没被回的消息 ${input.unanswered} 条。`,
-  );
-  // 对方状态（程序推断，不读对方任何原文）：刚在聊 / 在用应用却没回（可能在忙或暂时不想回）/ 不在应用里。
-  if (minutes !== null && minutes < 5) lines.push('对方刚刚还在聊天。');
-  else if (input.unanswered > 0 && input.userActiveRecently)
-    lines.push('对方最近在用应用，但还没回角色的消息（可能在忙或暂时不想回）。');
-  else if (input.userActiveRecently === false) lines.push('对方最近半小时不在应用里。');
-  const proactive =
-    input.sinceProactiveMs !== undefined && Number.isFinite(input.sinceProactiveMs)
-      ? Math.round(input.sinceProactiveMs / 60_000)
-      : null;
-  lines.push(
-    proactive === null ? '角色最近没有主动找过对方。' : `角色上次主动是 ${ago(proactive)}前。`,
-  );
-  if (input.recent.length)
-    lines.push(
-      `最近对话要点：${input.recent
-        .map(
-          (m) =>
-            `${m.who === 'user' ? '对方' : '角色'}：${scrubSummary(m.text.replace(/\s+/g, ' ').slice(0, 60), true)}`,
-        )
-        .join(' / ')}`,
-    );
-  lines.push(
-    input.doneToday.length
-      ? `角色今天已经做过：${input.doneToday.slice(0, 5).join('；')}。`
-      : '角色今天还没主动做过什么。',
-  );
-  return lines.join('\n').slice(0, 600);
-}
-
-/**
- * 后台运行记录用的判定摘要（只有动作名和把握值，不含任何内容）：
- * 例 ` | ok=message:0.82 low=voice def=nudge drop=sticker unk=1`。
- */
-export function jevTrace(
-  verdict: ReturnType<typeof interpretJevAnswers>,
+export function wakeTrace(
+  verdict: ReturnType<typeof filterWakeAnswers>,
   dropped: readonly EcologyRunKind[],
 ): string {
   const parts = [

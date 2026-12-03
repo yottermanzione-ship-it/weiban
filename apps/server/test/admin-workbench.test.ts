@@ -2,11 +2,7 @@ import 'reflect-metadata';
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { INestApplication } from '@nestjs/common';
-import {
-  AdminModelLabel,
-  type AdminCatalogEntryWrite,
-  type ModelQuotePort,
-} from '@weiban/contracts';
+import { AdminModelLabel, type AdminCatalogEntryWrite } from '@weiban/contracts';
 import type { z } from 'zod';
 import { createApp } from '../src/main.js';
 import { Database, DATABASE, TestClock, newId } from '../src/platform/index.js';
@@ -20,7 +16,7 @@ import {
   UsageRecorder,
   LeaderboardService,
 } from '../src/modules/model-access/testing.js';
-import { ModelDeletionService, MODEL_QUOTE_PORT } from '../src/modules/model-access/index.js';
+import { ModelDeletionService } from '../src/modules/model-access/index.js';
 import { EcologySettingsService } from '../src/modules/ai-runtime/testing.js';
 import { FlowUpstream } from './support/server-flow-fixture.js';
 import { describeDb, resetTestDatabase } from './support/db.js';
@@ -205,7 +201,81 @@ describeDb('后台模型目录、上游账号与文本榜回归', () => {
       expect(await streaks()).toEqual([0, 1, 1]);
     });
   });
-  it('删除持锁时固定模型和生态保存等待，提交后均拒绝已删除键', async () => {
+  it('撤掉专用判定只下架指定模型，重跑和代码回滚保留账价与普通模型', async () => {
+    const modelKey = 'jev/jev-latest';
+    const normalKey = 'fixture/wake-normal';
+    const prices = app.get(PriceService);
+    const draft = await prices.createDraft(admin, {
+      versionLabel: 'historic-decider',
+      note: null,
+      items: [modelKey, normalKey].map((key) => ({
+        modelKey: key,
+        unit: 'input_tokens_per_million',
+        band: null,
+        priceMicros: 10,
+        costMicros: 8,
+      })),
+    });
+    await prices.activate(admin, draft.priceVersionId, null);
+    const upstream = await app.get(UpstreamService).create(admin, {
+      name: '唤醒迁移测试',
+      kind: 'openai_compatible',
+      baseUrl: upstreamUrl,
+      apiKey: 'synthetic',
+    });
+    for (const key of [modelKey, normalKey])
+      await app.get(CatalogService).upsert(admin, key, {
+        modelKey: key,
+        displayName: '测试模型',
+        vendorName: 'Test',
+        upstreamId: upstream.upstreamId,
+        upstreamModelId: key,
+        capabilities: [],
+        tags: [],
+        leaderboardRank: null,
+        defaultFor: [],
+        scenarios: ['chat'],
+        enabled: true,
+        sortOrder: 1,
+      });
+    await db.query(
+      "INSERT INTO ai_runtime.ecology_config(id,config,updated_at) VALUES('default',$1,now()) ON CONFLICT(id) DO UPDATE SET config=excluded.config",
+      [{ decisionModelKey: modelKey, retained: 'wake-migration' }],
+    );
+    const up = readFileSync(
+      new URL('../drizzle/0184_retire_jev_wake.sql', import.meta.url),
+      'utf8',
+    );
+    const down = readFileSync(
+      new URL('../drizzle/0184_retire_jev_wake.down.sql', import.meta.url),
+      'utf8',
+    );
+    for (const sql of [up, up, down]) await db.query(sql);
+    expect(
+      (
+        await db.query(
+          'SELECT model_key,enabled FROM model_access.model_catalog WHERE model_key=ANY($1) ORDER BY model_key',
+          [[modelKey, normalKey]],
+        )
+      ).rows,
+    ).toEqual([
+      { model_key: normalKey, enabled: true },
+      { model_key: modelKey, enabled: false },
+    ]);
+    expect(
+      (await db.query("SELECT config FROM ai_runtime.ecology_config WHERE id='default'")).rows[0]
+        ?.config,
+    ).toEqual({ decisionModelKey: null, retained: 'wake-migration' });
+    expect(
+      (
+        await db.query(
+          'SELECT price_micros,cost_micros FROM billing.price_items WHERE model_key=$1 AND price_version_id=$2',
+          [modelKey, draft.priceVersionId],
+        )
+      ).rows,
+    ).toEqual([{ price_micros: '10', cost_micros: '8' }]);
+  });
+  it('删除持锁时固定模型不能恢复已删除键，旧生态设置保存时清空该键', async () => {
     const modelKey = 'fixture/config-race';
     const catalog = app.get(CatalogService),
       ecology = app.get(EcologySettingsService);
@@ -274,13 +344,6 @@ describeDb('后台模型目录、上游账号与文本榜回归', () => {
         await release;
         return result;
       });
-    const decision = vi.spyOn(ecology, 'decisionProblem').mockResolvedValueOnce(null);
-    const quote = vi
-      .spyOn(app.get<ModelQuotePort>(MODEL_QUOTE_PORT), 'quote')
-      .mockResolvedValueOnce({
-        ok: true,
-        value: { modelKey, amountMicros: 0, priceVersionId: draft.priceVersionId },
-      });
     const deleted = app.get(ModelDeletionService).delete(admin, [modelKey]);
     try {
       await Promise.race([
@@ -313,7 +376,12 @@ describeDb('后台模型目录、上游账号与文本榜回归', () => {
       await deleted;
       expect(await writes).toEqual([
         { status: 'rejected', reason: expect.objectContaining({ code: 'bad_request' }) },
-        { status: 'rejected', reason: expect.objectContaining({ code: 'conflict' }) },
+        {
+          status: 'fulfilled',
+          value: expect.objectContaining({
+            config: expect.objectContaining({ decisionModelKey: null }),
+          }),
+        },
       ]);
       expect((await catalog.modelUses()).fixed?.private).toBeFalsy();
       expect(
@@ -327,8 +395,6 @@ describeDb('后台模型目录、上游账号与文本榜回归', () => {
       resume();
       await deleted;
       paused.mockRestore();
-      decision.mockRestore();
-      quote.mockRestore();
     }
   });
   it('排行榜按场景匹配，删除保护共享与新建模型，路由和价目一起清理', async () => {

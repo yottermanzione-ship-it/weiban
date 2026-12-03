@@ -135,7 +135,7 @@ export function EcologyPage() {
       {data && (
         <>
           <p className="ecology-lead">
-            打开后，角色会像真人一样隔一阵子「想一想」：看看你们最近聊了什么、今天是什么日子，自己决定要不要找你、发私人朋友圈、更新状态，或者什么也不做。
+            打开后，角色会像真人一样隔一阵子「想一想」：根据最近多久聊过天、有没有未回复的消息和今天的时段，自己决定要不要找你、发私人朋友圈、更新状态，或者什么也不做。
           </p>
           <MenuGroup>
             <SwitchRow
@@ -146,7 +146,7 @@ export function EcologyPage() {
                   ? 'PRO+ 会员专属'
                   : !data.runnable
                     ? '平台暂未开放，开启后会在开放时自动生效'
-                    : '会员专属，按角色做的事消耗积分'
+                    : '角色用当前聊天模型判断，按实际用量消耗积分'
               }
               checked={data.enabled}
               disabled={busy || (!data.eligible && !data.enabled)}
@@ -178,7 +178,9 @@ export function EcologyPage() {
               <MenuGroup className="ecology-total">
                 <span>按现在的设置，预计每天</span>
                 <strong>{points(data.estimatedPointsPerDay)}</strong>
-                <small>实际按角色做了什么扣积分；角色什么也不做时只花「想一想」的一点点。</small>
+                <small>
+                  参考你最近七天的实际唤醒费用。判断按角色当前模型的价目扣积分，最后没有行动也可能产生判断和碎碎念费用。
+                </small>
               </MenuGroup>
 
               <SegmentedTabs

@@ -12,7 +12,7 @@
  * - background：同一角色的「文本聊天」（后台文字任务跟随文本聊天，不再有单独的后台模型）；
  * - adult：场景「私密模式」；
  * - 每个场景：角色单独设置 > 用户场景配置 > not_configured。管理员自己的 admin_* 调用没配置时用场景推荐模型；
- * - 平台任务（安全、小V、平台内容）、行为规划、成人检查：后台指定的「平台内部模型」；
+ * - 平台任务（安全、平台内容）、行为规划、成人检查：后台指定的「平台内部模型」；
  * - 3.24：不再有「图片识别」场景。带图（或 purpose = vision）就交给本次解析出的模型（文本聊天 / 私密模式），
  *   它没有 vision 能力时 capability_missing（后台要求这两类模型具备识图能力，缺了会提示）。
  * 选中的模型下架 / 上游故障时**不自动换**（MDL-04），直接返回 model_unavailable / provider_unavailable。
@@ -58,7 +58,6 @@ export function scenarioFor(
 const PLATFORM_TASK_USE: Partial<Record<ModelPurpose, PlatformInternalUse>> = {
   safety_check: 'safety',
   safety_followup: 'safety',
-  small_v: 'small_v',
   search_candidates: 'platform_content',
   moments: 'platform_content',
 };
@@ -168,9 +167,7 @@ export class ModelResolver implements AdultModelReadPort {
       });
     } else if (input.platformTask && input.modelRole !== 'adult_check') {
       if (
-        !['safety_check', 'safety_followup', 'small_v', 'search_candidates', 'moments'].includes(
-          input.purpose,
-        )
+        !['safety_check', 'safety_followup', 'search_candidates', 'moments'].includes(input.purpose)
       )
         return { ok: false, error: 'bad_request' };
       const use = PLATFORM_TASK_USE[input.purpose];

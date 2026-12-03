@@ -1,14 +1,12 @@
 /**
  * 角色生态（v5 批 C）：决策模型、四档每天唤醒次数、平台关掉的动作、唤醒时段；最近 24 小时概况与运行记录。
- * 决策模型未配置时生态不运行（不会改用用户的聊天模型）。运行记录不含碎碎念和消息原文。
+ * 唤醒判断跟随角色的聊天模型。运行记录不含碎碎念和消息原文。
  */
 import { useEffect, useState } from 'react';
 import { Alert, Button, Form, InputNumber, Select, Space, Statistic, Tabs } from 'antd';
 import {
   ECOLOGY_ACTION_KEYS,
   EcologyAdminEndpoints,
-  ModelAccessAdminEndpoints,
-  type AdminModel,
   type EcologyConfig,
   type EcologyRunRecord,
   type EcologyRunStatus,
@@ -20,14 +18,6 @@ import { FieldHelp, FormSection, Page, SectionCard, StatusTag, useToast } from '
 import { formatDateTime } from '../ui/format.js';
 import { useFormFeedback } from '../data/form-feedback.js';
 import { UserIdentity, UserPicker, useUserDirectory } from './users/identity.js';
-
-/** 批 EJ：能做原生判定（Jev 类）= 目录或任一启用线路核准了「决策」计费上限（与服务器同一口径）。 */
-function isDecisionModel(m: AdminModel): boolean {
-  return (
-    !!m.billingBounds?.decision ||
-    (m.routes ?? []).some((r) => r.enabled && !!r.billingBounds?.decision)
-  );
-}
 
 const LEVELS = [
   ['occasional', '偶尔冒泡'],
@@ -60,6 +50,22 @@ const ACTION_NAMES: Record<string, string> = {
   group_talk: '群聊主动话题',
 };
 
+function runOutcome(outcome: string | null) {
+  if (!outcome) return '—';
+  const reason = outcome.split(' | ')[0]!;
+  const labels: Record<string, string> = {
+    role_sent: '已执行角色选择的动作',
+    role_declined: '角色选择这次不行动',
+    role_low_confidence: '把握不足，暂不行动',
+    role_invalid: '模型没有返回有效的候选动作，本次跳过',
+    role_no_action: '此时没有可执行的候选',
+    role_timeout: '角色模型判断超时，本次未执行动作',
+    role_no_new_public_posts: '没有可同步的新动态',
+    role_model_not_allowed: '当前模型不支持行为规划，本次跳过',
+    role_policy_denied: '当前角色不允许使用所选模型，本次跳过',
+  };
+  return labels[reason] ?? outcome;
+}
 const STATUS_NAMES: Record<
   string,
   [string, 'success' | 'warning' | 'error' | 'default' | 'processing']
@@ -98,7 +104,6 @@ export function EcologyAdminPage() {
 function EcologyConfigTab() {
   const toast = useToast();
   const overview = useRemote(EcologyAdminEndpoints.getOverview);
-  const models = useRemote(ModelAccessAdminEndpoints.listModels, { query: { view: 'active' } });
   const [form] = Form.useForm<EcologyConfig>();
   const feedback = useFormFeedback(form);
   const [saving, setSaving] = useState(false);
@@ -116,7 +121,7 @@ function EcologyConfigTab() {
     setError('');
     try {
       await api.call(EcologyAdminEndpoints.updateConfig, {
-        body: { ...values, decisionModelKey: values.decisionModelKey || null },
+        body: { ...values, decisionModelKey: null },
       });
       toast.success('已保存生态参数');
       overview.refresh();
@@ -140,11 +145,6 @@ function EcologyConfigTab() {
             <Statistic title="唤醒次数" value={data.last24h.runs} />
             <Statistic title="执行了动作" value={data.last24h.actions} />
             <Statistic title="花费积分" value={data.last24h.points} precision={1} />
-            <Statistic
-              title="决策模型"
-              value={data.decisionModelReady ? '可用' : '不可用'}
-              valueStyle={{ color: data.decisionModelReady ? undefined : '#cf1322' }}
-            />
           </Space>
         </SectionCard>
       )}
@@ -159,30 +159,9 @@ function EcologyConfigTab() {
         {error && <Alert type="error" showIcon message={error} />}
         <Form<EcologyConfig> form={form} layout="vertical" style={{ maxWidth: 720 }}>
           <FormSection
-            title="决策模型（Jev 判定）"
-            desc="Jev 只判断做不做：角色每次醒来，对每个已开启、此刻可做的动作分别回答「现在做 / 先不做」；内容（消息、朋友圈、状态签名、语音）由用户自己选的模型生成。"
+            title="主动行为判断"
+            desc="每个角色使用当前聊天模型判断，私密模式沿用对应模型。一次唤醒最多判断一次，可以选择暂不行动。判断按实际模型用量从用户积分中扣除。"
           />
-          <Form.Item
-            name="decisionModelKey"
-            extra={
-              <FieldHelp>
-                只列出能做原生判定的模型（线路填了「决策」计费上限的 Jev 类）。不选 =
-                生态暂停；不会改用文字模型判定。判定费用按 Jev 价目从用户积分扣，一次醒来只问一次。
-              </FieldHelp>
-            }
-          >
-            <Select
-              allowClear
-              showSearch
-              placeholder="选择 Jev 判定模型"
-              options={(models.data?.items ?? [])
-                .filter((m) => !m.deletedAt && isDecisionModel(m))
-                .map((m) => ({
-                  value: m.modelKey,
-                  label: `${m.displayName}（${m.modelKey}）`,
-                }))}
-            />
-          </Form.Item>
           <FormSection
             title="活跃程度"
             desc="每个角色每天「醒来想一想」的次数范围（用户选档位）。"
@@ -227,11 +206,7 @@ function EcologyConfigTab() {
             name="decisionMaxOutputTokens"
             label="决策最大输出 token"
             rules={[{ required: true }]}
-            extra={
-              <FieldHelp>
-                Jev 判定不使用此项（只回答做不做、不写文字）；保留只为兼容旧配置。
-              </FieldHelp>
-            }
+            extra={<FieldHelp>限制每次行为判断的输出长度。积分按实际模型用量结算。</FieldHelp>}
           >
             <InputNumber min={100} max={2000} />
           </Form.Item>
@@ -313,7 +288,14 @@ function EcologyRunsTab() {
       width: 140,
       render: (_, r) => (r.actionKey ? (ACTION_NAMES[r.actionKey] ?? r.actionKey) : '—'),
     },
-    { title: '结果', render: (_, r) => <span className="cell-sub">{r.outcome ?? '—'}</span> },
+    {
+      title: '结果',
+      render: (_, r) => (
+        <span className="cell-sub" title={r.outcome ?? undefined}>
+          {runOutcome(r.outcome)}
+        </span>
+      ),
+    },
     { title: '积分', width: 80, render: (_, r) => r.points.toFixed(2) },
     { title: '模型', width: 160, render: (_, r) => r.modelKey ?? '—' },
     { title: '耗时', width: 90, render: (_, r) => `${r.latencyMs} ms` },
@@ -349,7 +331,7 @@ function EcologyRunsTab() {
         loading={loading}
         pagination={false}
         emptyTitle="没有运行记录"
-        emptyHint="用户打开生态、平台配置了决策模型后，这里会出现每次唤醒的记录（保留 90 天）。"
+        emptyHint="用户打开生态并到达唤醒时间后，这里会出现每次唤醒的记录（保留 90 天）。"
         footer={
           <div className="cursor-pager">
             <Button

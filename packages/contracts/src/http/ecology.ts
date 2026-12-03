@@ -104,7 +104,7 @@ export const EcologySettings = z.object({
   pausedReason: z.enum(['insufficient_balance']).nullable(),
   /** 第一次打开总开关时是否已看过说明（会员专属、按动作消耗积分）。 */
   introSeen: z.boolean(),
-  /** 按当前档位和已开角色估算的每天积分；无法估算为 null。 */
+  /** 按当前档位与该用户近七天实际唤醒费用估算的每天积分；样本不足时为 null。 */
   estimatedPointsPerDay: z.number().nonnegative().nullable(),
   updatedAt: Timestamp.nullable(),
 });
@@ -209,7 +209,7 @@ export const EcologyLevelRange = z
   .refine((v) => v.min <= v.max, { message: 'min 不能大于 max' });
 
 export const EcologyConfig = z.object({
-  /** 决策模型（必须在模型目录里且有价格）。null = 未配置：生态不运行，不回退用户聊天模型。 */
+  /** 旧管理端兼容字段。唤醒判断使用角色当前聊天模型，服务始终返回 null。 */
   decisionModelKey: z.string().max(200).nullable(),
   /** 四档每天唤醒次数（每个角色）。 */
   levels: z.object({
@@ -263,9 +263,9 @@ export type EcologyRunRecord = z.infer<typeof EcologyRunRecord>;
 
 export const EcologyAdminOverview = z.object({
   config: EcologyConfig,
-  /** 决策模型是否可用（已配置、在目录中且有价格）。 */
+  /** 兼容旧管理端的全局状态；角色模型可用性在每次唤醒时检查。 */
   decisionModelReady: z.boolean(),
-  /** 后台提示，例「未配置决策模型，生态不会运行」。 */
+  /** 后台提示。 */
   warnings: z.array(z.string().max(200)),
   /** 最近 24 小时：开着生态的用户数、唤醒次数、执行动作次数、花费积分合计。 */
   last24h: z.object({
@@ -291,7 +291,7 @@ export const EcologyAdminEndpoints = {
     auth: 'admin',
     body: EcologyConfig,
     response: EcologyAdminOverview,
-    summary: '3.19：修改生态参数（决策模型须在目录中且有价格，否则 422）',
+    summary: '修改生态的唤醒次数、时段、输出上限和动作',
   }),
   listRuns: defineEndpoint({
     method: 'GET',

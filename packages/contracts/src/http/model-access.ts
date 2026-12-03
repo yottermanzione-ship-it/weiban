@@ -164,7 +164,7 @@ export const ModelScenario = z.enum([
 export type ModelScenario = z.infer<typeof ModelScenario>;
 
 /**
- * 3.22：平台内部模型（用户不可选，后台指定）。safety 安全检查与关怀跟进；small_v 小V 答疑；
+ * 3.22：平台内部模型（用户不可选，后台指定）。safety 安全检查与关怀跟进；
  * platform_content 平台承担的内容生成（官方角色公共朋友圈、搜索候选）；planner 行为规划；
  * adult_check 成人内容检查——**3.25 起不再使用**（私密模式不再调用检查模型，服务器忽略写入、不再返回，取值保留只为兼容）；
  * web_search 联网搜索。
@@ -172,7 +172,6 @@ export type ModelScenario = z.infer<typeof ModelScenario>;
  */
 export const PlatformInternalUse = z.enum([
   'safety',
-  'small_v',
   'platform_content',
   'planner',
   'adult_check',
@@ -1103,7 +1102,6 @@ export const ModelScenarioSettings = z.object({
   internal: z
     .object({
       safety: ModelKey.nullable(),
-      small_v: ModelKey.nullable(),
       platform_content: ModelKey.nullable(),
       planner: ModelKey.nullable(),
       adult_check: ModelKey.nullable(),

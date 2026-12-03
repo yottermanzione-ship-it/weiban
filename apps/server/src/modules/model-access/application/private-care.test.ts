@@ -47,7 +47,7 @@ describe('平台端口：私密关怀', () => {
   it('其它用途或缺会话不允许借私密模型；普通安全检查仍用平台内部模型', async () => {
     const { gw, generateText } = gateway();
     expect(
-      await gw.generatePlatformText({ ...base, purpose: 'small_v', modelRole: 'adult' }),
+      await gw.generatePlatformText({ ...base, purpose: 'search_candidates', modelRole: 'adult' }),
     ).toEqual({ ok: false, error: 'bad_request' });
     const { conversationId: _c, ...noConversation } = base;
     void _c;

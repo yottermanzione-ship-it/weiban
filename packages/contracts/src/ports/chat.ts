@@ -84,14 +84,10 @@ export interface ChatReadPort {
     characterId: string,
     tx?: Tx,
   ): Promise<Conversation | null>;
-  /**
-   * 找到用户的小V同学官方会话（按 official_identity_key）。没有则返回 null，
-   * 不创建（创建走 ChatAdminPort.ensureOfficialConversation）。
-   * 5.7：tx 的锁法同 findDirectConversation。
-   */
-  findOfficialConversation(userId: string, tx?: Tx): Promise<Conversation | null>;
   /** 结果按 seq 升序；不含正文被撤回的内容。5.7：可传 tx（锁会话行）。 */
   readMessages(input: ReadMessagesInput, tx?: Tx): Promise<ChatHistoryMessage[]>;
+  /** 最近一条正常日常用户消息的时间；只读时间，不解密消息。 */
+  lastNormalUserMessageAt(conversationId: string): Promise<string | null>;
   /** 第一条 createdAt >= at 的消息 seq；只读日期和序号，不解密正文、不锁会话行。 */
   firstSeqAtOrAfter(
     conversationId: string,
@@ -183,12 +179,6 @@ export interface ChatParticipantPort {
 
 /** 会话管理：供 contacts（添加角色后建私聊）、ai-runtime（设置内容范围）等模块使用。 */
 export interface ChatAdminPort {
-  /**
-   * 创建或找回用户与小V同学的官方会话（幂等：已存在则返回原会话，含已归档的恢复）。
-   * 官方会话永不删重建（旧版占位卡误删归档的教训）：已归档只恢复、保留全部历史。
-   * 不发欢迎语——欢迎语由官方模块在首次创建后单独发（幂等键去重），避免多触发点重复发。
-   */
-  ensureOfficialConversation(tx: Tx, input: { userId: string }): Promise<Conversation>;
   /**
    * 创建或找回用户与角色的私聊（幂等：已存在则返回原会话）。
    * restoreHistory = false 时（重新认识）旧会话的消息不再显示。

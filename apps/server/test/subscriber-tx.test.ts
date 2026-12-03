@@ -5,7 +5,7 @@
  * `SELECT … FOR SHARE/UPDATE` 同一行，外层等内层、内层等外层，要等 lock_timeout（10 秒）才报错、事件重投。
  * 契约 5.7 起 ChatReadPort 全部读方法接受可选 tx：传了就在调用方事务里读，毫秒级完成。
  *
- * 同时把真实订阅者（ai-runtime / growth / proactive / official 等）跑一遍：用户发一条私聊消息，
+ * 同时把真实订阅者（ai-runtime / growth / proactive 等）跑一遍：用户发一条私聊消息，
  * 所有匹配这条消息的订阅者都要在超时内处理成功并写入收件箱。
  */
 import 'reflect-metadata';
@@ -86,7 +86,6 @@ interface ProbeResult {
   conversation: Conversation | null;
   participants: Participant[];
   direct: Conversation | null;
-  official: Conversation | null;
   messages: Message[];
   message: Message | null;
 }
@@ -208,7 +207,6 @@ describeDb('事件订阅者事务内写会话后经端口读同一会话不卡�
           conversation: await chatRead.getConversation(p.conversationId, tx),
           participants: await chatRead.getParticipants(p.conversationId, tx),
           direct: await chatRead.findDirectConversation(userId, characterId, tx),
-          official: await chatRead.findOfficialConversation(userId, tx),
           messages: await chatRead.readMessages(
             { conversationId: p.conversationId, scopes: ['normal'], limit: 20 },
             tx,
@@ -450,14 +448,11 @@ describeDb('事件订阅者事务内写会话后经端口读同一会话不卡�
     expect((await chatRead.findDirectConversation(userId, characterId))?.conversationId).toBe(
       conversationId,
     );
-    expect((await chatRead.findOfficialConversation(userId))?.conversationId ?? null).toBe(
-      probe.official?.conversationId ?? null,
-    );
     expect((await chatRead.getMessage(ack.message.messageId, ['normal']))?.messageId).toBe(
       ack.message.messageId,
     );
 
-    // 这条用户消息的全部订阅者（含本次改为传 tx 的 ai / growth / proactive / official）都已处理成功
+    // 这条用户消息的全部订阅者（含本次改为传 tx 的 ai / growth / proactive）都已处理成功
     const registered = app
       .get<EventBus>(EVENT_BUS)
       .subscribersOf('chat.message_created')

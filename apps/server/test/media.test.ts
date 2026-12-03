@@ -231,6 +231,9 @@ describeDb('media 最小版：权限、图片真实性、加密文件、签名�
       .attach('file', image, 'avatar.png')
       .expect(201);
     publicImage = MediaObject.parse(res.body);
+    expect(new URL(publicImage.url).hash).toBe('#expires=' + Date.parse(publicImage.urlExpiresAt));
+    const bulk = await app.get(MediaService).characterAvatarUrls(userId, [publicImage.mediaId]);
+    expect(new URL(bulk[publicImage.mediaId]!).hash).toBe(new URL(publicImage.url).hash);
     await http()
       .get(`/api/v1/media/${publicImage.mediaId}`)
       .set('Authorization', `Bearer ${otherToken}`)

@@ -27,6 +27,7 @@ function snapshot(tools: string[] = []) {
     balanceInsufficient: false,
     privateMode: false,
     conversationId: CONV,
+    timeZone: 'UTC',
     local: { date: TODAY, hour: 20, minute: 0 },
     weekday: 1,
     tools,
@@ -47,7 +48,10 @@ function service(reply: string, chargedMicros = 30) {
   const where = vi.fn(() => Promise.resolve([{ statusText: '在练琴', signature: '慢慢来' }]));
   const svc = Object.create(EcologyService.prototype) as EcologyService;
   Object.assign(svc, {
-    clock: { nowMs: () => Date.parse(`${TODAY}T12:00:00.000Z`), now: () => new Date() },
+    clock: {
+      nowMs: () => Date.parse(`${TODAY}T12:00:00.000Z`),
+      now: () => new Date(`${TODAY}T12:00:00.000Z`),
+    },
     db: { db: { select: () => ({ from: () => ({ where }) }) } },
     characters: {
       getForRuntime: vi.fn().mockResolvedValue({
@@ -81,7 +85,7 @@ function service(reply: string, chargedMicros = 30) {
     gateway: { generateText },
     settings: {
       config: vi.fn().mockResolvedValue({ ...DEFAULT_ECOLOGY_CONFIG, decisionModelKey: 'jev' }),
-      decisionProblem: vi.fn().mockResolvedValue(null),
+      isActive: vi.fn().mockResolvedValue(true),
     },
     finish,
     buildSnapshot: vi.fn().mockResolvedValue(snapshot()),
@@ -99,6 +103,7 @@ function service(reply: string, chargedMicros = 30) {
   const wake = () =>
     (svc as unknown as { executeWake(r: unknown): Promise<void> }).executeWake({
       id: 'run-1',
+      localDate: TODAY,
       userId: USER,
       characterId: CHAR,
     });
