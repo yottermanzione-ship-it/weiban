@@ -19,11 +19,17 @@ export function isAppleMobile(userAgent = navigator.userAgent): boolean {
   );
 }
 
+export function isStandalone(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    (window.matchMedia?.('(display-mode: standalone)').matches ||
+      ('standalone' in navigator && navigator.standalone === true))
+  );
+}
+
 export function describeDevice(
   userAgent = navigator.userAgent,
-  standalone = typeof window !== 'undefined' &&
-    (window.matchMedia?.('(display-mode: standalone)').matches ||
-      ('standalone' in navigator && navigator.standalone === true)),
+  standalone = isStandalone(),
 ): DeviceInfo {
   const shell = shellVersion(userAgent);
   const ios = isAppleMobile(userAgent);

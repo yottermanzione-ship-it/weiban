@@ -681,18 +681,18 @@ function MomentsCover({
   name,
   avatar,
   to,
+  coverId,
   editable = false,
 }: {
   name: string;
   avatar: ReactNode;
   to: string;
+  coverId?: string | null;
   editable?: boolean;
 }) {
   const [top, bottom] = coverFor(name);
-  const profile = useRemote(IdentityEndpoints.getProfile, {}, editable);
   const [open, setOpen] = useState(false);
   const { assertOwner } = useChat();
-  const coverId = editable ? profile.data?.momentsCoverMediaId : null;
   const strip = useCoverStrip(top, bottom, coverId ?? null);
   async function save(mediaId: string | null) {
     assertOwner();
@@ -778,6 +778,8 @@ export function MomentsFeedPage() {
     <MomentsTimeline
       title="朋友圈"
       fallback="/discover"
+      coverTop={coverFor(nickname)[0]}
+      coverId={actors.profile?.momentsCoverMediaId}
       right={
         <button
           type="button"
@@ -802,6 +804,7 @@ export function MomentsFeedPage() {
               <MomentsCover
                 editable
                 name={nickname}
+                coverId={actors.profile?.momentsCoverMediaId}
                 avatar={<UserAvatar profile={actors.profile} size={70} radius={8} />}
                 to="/me/moments"
               />
@@ -887,7 +890,11 @@ export function CharacterMomentsPage() {
       : [{ postId: '__more__' as const }]),
   ];
   return (
-    <MomentsTimeline title={name} fallback={`/characters/${characterId}`}>
+    <MomentsTimeline
+      title={name}
+      fallback={`/characters/${characterId}`}
+      coverTop={coverFor(name)[0]}
+    >
       <VirtualList
         feedHeader={<MomentsHeader />}
         items={rows}
@@ -963,6 +970,8 @@ export function MyMomentsPage() {
     <MomentsTimeline
       title="朋友圈"
       fallback="/me"
+      coverTop={coverFor(name)[0]}
+      coverId={profile.data?.momentsCoverMediaId}
       right={<NavIcon name="wechat/camera" label="发朋友圈" to="/moments/new" size={24} />}
     >
       <VirtualList
@@ -977,6 +986,7 @@ export function MyMomentsPage() {
               <MomentsCover
                 editable
                 name={name}
+                coverId={profile.data?.momentsCoverMediaId}
                 avatar={<UserAvatar profile={profile.data} size={70} radius={8} />}
                 to="/profile"
               />

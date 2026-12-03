@@ -27,6 +27,18 @@ function rgb(hex: string) {
   return [value >> 16, (value >> 8) & 255, value & 255] as const;
 }
 
+function coverEdge(channels: readonly number[], t: number, dim: boolean) {
+  const luma = 0.213 * channels[0]! + 0.715 * channels[1]! + 0.072 * channels[2]!;
+  const shade = 0.95 - 0.4 * t;
+  const srgb = channels.map((c) => Math.round(shade * (dim ? 0.55 * (0.7 * c + 0.3 * luma) : c)));
+  const linear = srgb.map((value) => {
+    const s = value / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  const luminance = 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!;
+  return { tint: 'rgb(' + srgb.join(', ') + ')', darkInk: luminance > 0.19 };
+}
+
 function coverStrip(cover: HTMLElement, top: string, bottom: string): CoverStrip {
   const { width, height } = cover.getBoundingClientRect();
   const first = rgb(top);
@@ -68,15 +80,7 @@ function coverStrip(cover: HTMLElement, top: string, bottom: string): CoverStrip
         ? pixels[index * 4 + channel]!
         : value + (last[channel]! - value) * t,
     );
-    const luma = 0.213 * channels[0]! + 0.715 * channels[1]! + 0.072 * channels[2]!;
-    const shade = 0.95 - 0.4 * t;
-    const srgb = channels.map((c) => Math.round(shade * (dim ? 0.55 * (0.7 * c + 0.3 * luma) : c)));
-    const linear = srgb.map((value) => {
-      const s = value / 255;
-      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-    });
-    const luminance = 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!;
-    return { tint: 'rgb(' + srgb.join(', ') + ')', darkInk: luminance > 0.19 };
+    return coverEdge(channels, t, dim);
   });
   return { height, colors };
 }
@@ -109,11 +113,15 @@ export function useCoverStrip(top: string, bottom: string, coverId: string | nul
 export function MomentsTimeline({
   title,
   fallback,
+  coverTop,
+  coverId,
   right,
   children,
 }: {
   title: string;
   fallback: string;
+  coverTop: string;
+  coverId?: string | null;
   right?: ReactNode;
   children: ReactNode;
 }) {
@@ -125,9 +133,12 @@ export function MomentsTimeline({
     collapsed: boolean;
     controls: 'body' | 'light' | 'dark';
     edge?: CoverStrip['colors'][number];
-  }>({
-    collapsed: false,
-    controls: 'light',
+  }>(() => {
+    // The Home Screen host can sample the first theme written during navigation.
+    // Start with the visible gradient while the image and scroll position are measured.
+    const dim = !coverId && document.documentElement.dataset.scheme === 'dark';
+    const edge = coverEdge(rgb(coverTop), 0, dim);
+    return { collapsed: false, controls: edge.darkInk ? 'dark' : 'light', edge };
   });
   const update = useCallback(() => {
     const list = viewport.current;
