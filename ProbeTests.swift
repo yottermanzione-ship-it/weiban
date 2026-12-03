@@ -6,6 +6,7 @@ final class ProbeTests: XCTestCase {
     let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
     let webapp = XCUIApplication(bundleIdentifier: "com.apple.webapp")
     let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+    var savedTitle="TopProbe"
     lazy var out = FileManager.default.temporaryDirectory.appendingPathComponent("probe-evidence")
     func record(_ name: String) {
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
@@ -134,8 +135,11 @@ final class ProbeTests: XCTestCase {
         }
         add.tap()
         var dismissed=false
-        for _ in 0..<40 {
-            if board.state == .runningForeground || (!addView.exists && !addBar.exists) {dismissed=true;break}
+        let saved=URL(string:"http://127.0.0.1:8123/saved")!
+        for _ in 0..<50 {
+            let title=(try? String(contentsOf:saved,encoding:.utf8)) ?? ""
+            if !title.isEmpty {savedTitle=title;dismissed=true;break}
+            if !addView.exists && !addBar.exists {dismissed=true;break}
             sleep(1)
         }
         record("05c-added")
@@ -186,14 +190,26 @@ final class ProbeTests: XCTestCase {
         openSavedIcon()
     }
     func openSavedIcon() {
-        if board.state != .runningForeground { XCUIDevice.shared.press(.home) }
+        // SpringBoard reports runningForeground even behind Safari and the confirmation sheet.
+        XCUIDevice.shared.press(.home)
         sleep(1)
         record("06-springboard")
         var opened=false
         for i in 0..<8 {
-            let icon=board.icons.matching(NSPredicate(format:"label BEGINSWITH[c] %@ OR identifier BEGINSWITH[c] %@","TopProbe","TopProbe")).firstMatch
+            let icon=board.icons.matching(NSPredicate(format:"label BEGINSWITH[c] %@ OR identifier BEGINSWITH[c] %@ OR label BEGINSWITH[c] %@",savedTitle,savedTitle,"TopProbe")).firstMatch
             if icon.exists && icon.isHittable {icon.tap(); opened=true; break}
             if i<3 {board.swipeRight()} else {board.swipeLeft()}
+        }
+        if !opened {
+            XCUIDevice.shared.press(.home)
+            board.swipeDown()
+            sleep(1)
+            let search=board.searchFields.firstMatch
+            if search.exists && search.isHittable {
+                search.tap();search.typeText(savedTitle);sleep(2)
+                record("06b-spotlight")
+                opened=tap(board,[savedTitle,"TopProbe"])
+            }
         }
         XCTAssertTrue(opened,"Installed icon wasn't found on Home Screen")
         sleep(2)

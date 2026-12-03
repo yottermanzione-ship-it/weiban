@@ -38,6 +38,7 @@ jobs:
           PY
           )
           echo "UDID=$UDID" >> "$GITHUB_ENV"
+          export UDID
           openssl req -x509 -nodes -newkey rsa:2048 -days 2 -config tls.cnf -extensions ca -subj '/CN=TopProbe disposable simulator CA' -out "$RUNNER_TEMP/topprobe-ca.pem" -keyout "$RUNNER_TEMP/topprobe-ca.key" 2>/dev/null
           openssl req -nodes -newkey rsa:2048 -config tls.cnf -subj '/CN=127.0.0.1' -out "$RUNNER_TEMP/topprobe.csr" -keyout "$RUNNER_TEMP/topprobe.key" 2>/dev/null
           openssl x509 -req -in "$RUNNER_TEMP/topprobe.csr" -CA "$RUNNER_TEMP/topprobe-ca.pem" -CAkey "$RUNNER_TEMP/topprobe-ca.key" -CAcreateserial -days 2 -extfile tls.cnf -extensions server -out "$RUNNER_TEMP/topprobe.pem"

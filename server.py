@@ -15,6 +15,14 @@ state={}
 command={'key':'gray'}
 browser_ready={}
 fixture_origin='https://127.0.0.1:8443'
+def saved_fixture():
+ data=Path.home()/'Library/Developer/CoreSimulator/Devices'/os.environ['UDID']/'data/Library/WebClips'
+ for info in data.glob('*.webclip/Info.plist'):
+  try: values=plistlib.loads(info.read_bytes())
+  except (ValueError,OSError): continue
+  if '127.0.0.1' in str(values.get('URL','')):
+   return str(values.get('Title') or values.get('Subtitle') or 'TopProbe')
+ return ''
 def fixture_icon():
  def chunk(kind, data):
   return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data))
@@ -50,6 +58,8 @@ class Handler(BaseHTTPRequestHandler):
    typ='application/json';body=json.dumps(state.copy()).encode()
   elif url.path=='/health':
    typ='text/plain';body=(b'ready' if browser_ready else b'starting')
+  elif url.path=='/saved':
+   typ='text/plain';body=saved_fixture().encode()
   elif url.path=='/openprofile':
    subprocess.Popen(['xcrun','simctl','openurl',os.getenv('UDID','booted'),fixture_origin+'/fixture.mobileconfig'])
    typ='text/plain';body=b'ok'
