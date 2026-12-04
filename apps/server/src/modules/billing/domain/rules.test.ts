@@ -129,6 +129,7 @@ import {
   safetyOverdraftEligible,
   selectPrice,
   validatePriceItems,
+  validUsage,
   type PriceRow,
 } from './rules.js';
 
@@ -165,6 +166,76 @@ const MON_NIGHT = new Date('2026-10-05T14:00:00Z');
 const SAT_PEAK = new Date('2026-10-10T02:00:00Z');
 
 describe('计价 priceUsage（billing.md 4.2）', () => {
+  it('同一用量输入与缓存分别出现小数时，上界覆盖结算的逐项进位', () => {
+    const usage = { inputTokens: 0.5, cachedInputTokens: 0.5 };
+    expect(validUsage(usage)).toBe(true);
+    const actual = priceUsage(rows, usage, MON_PEAK, true);
+    expect(actual).toMatchObject({ ok: true, sellMicros: 4, costMicros: 2 });
+    expect(priceUsageCeiling(rows, usage)).toEqual(actual);
+  });
+
+  it('输入与两档缓存写入可以重新分配，四类进位总数内的售价和成本均受上界约束', () => {
+    const pricedRows: PriceRow[] = [
+      ...rows,
+      {
+        modelKey: M,
+        unit: 'cached_input_tokens_per_million',
+        band: null,
+        priceMicros: 510_000,
+        costMicros: 580_000,
+      },
+      {
+        modelKey: M,
+        unit: 'cache_write_1h_tokens_per_million',
+        band: null,
+        priceMicros: 2_810_000,
+        costMicros: 2_030_000,
+      },
+      {
+        modelKey: M,
+        unit: 'cache_write_1h_tokens_per_million',
+        band: rows[2]!.band,
+        priceMicros: 3_730_000,
+        costMicros: 3_030_000,
+      },
+    ];
+    const costs = {
+      input_tokens_per_million: 1_410_000,
+      cache_write_5m_tokens_per_million: 5_490_000,
+    };
+    const quantities = [0, 0.25, 0.5, 1, 2];
+    for (const inputTokens of quantities)
+      for (const cachedInputTokens of quantities)
+        for (const cacheWrite5mTokens of quantities)
+          for (const cacheWrite1hTokens of quantities) {
+            const usage = {
+              inputTokens,
+              cachedInputTokens,
+              cacheWrite5mTokens,
+              cacheWrite1hTokens,
+            };
+            const total = Object.values(usage).reduce(
+              (sum, quantity) => sum + Math.ceil(quantity),
+              0,
+            );
+            const ceiling = priceUsageCeiling(pricedRows, usage, costs);
+            expect(ceiling).toEqual(priceUsageCeiling(pricedRows, { inputTokens: total }, costs));
+            for (const at of [MON_PEAK, MON_NIGHT]) {
+              for (const actualUsage of [
+                usage,
+                { inputTokens: total },
+                { cacheWrite5mTokens: total },
+                { cacheWrite1hTokens: total },
+              ]) {
+                const settled = priceUsage(pricedRows, actualUsage, at, true, costs);
+                if (!ceiling.ok || !settled.ok) throw new Error('输入均有对应价格');
+                expect(settled.sellMicros).toBeLessThanOrEqual(ceiling.sellMicros);
+                expect(settled.costMicros).toBeLessThanOrEqual(ceiling.costMicros);
+              }
+            }
+          }
+  });
+
   it('覆盖线路成本时保留分时售价，并计入只有采购价的缓存写入', () => {
     const costs = {
       input_tokens_per_million: 2_000_000,

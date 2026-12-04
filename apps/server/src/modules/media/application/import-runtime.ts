@@ -17,7 +17,7 @@ import { DiskStorage, S3Storage, type ObjectStorage } from '../infra/storage.js'
 import { MediaService } from './media.js';
 import type { MediaAccountStatus } from '../tokens.js';
 
-export function createImportMediaService(input: {
+interface MediaImportOptions {
   database: Database;
   config: AppConfig;
   clock: Clock;
@@ -26,10 +26,15 @@ export function createImportMediaService(input: {
   apply: boolean;
   /** Private content migration must provide the real identity status/locking port. */
   accountStatus?: MediaAccountStatus;
-}): MediaService {
+}
+
+export function createImportMediaService(
+  input: MediaImportOptions,
+  RuntimeError: new (message: string) => Error = Error,
+): MediaService {
   const { database, config, clock, crypto, audit } = input;
   const unavailable = async (): Promise<never> => {
-    throw new Error('PREVIEW_STORAGE_ACCESS_REJECTED');
+    throw new RuntimeError('PREVIEW_STORAGE_ACCESS_REJECTED');
   };
   let storage: ObjectStorage = { put: unavailable, get: unavailable, delete: unavailable };
   if (input.apply) {
@@ -41,7 +46,7 @@ export function createImportMediaService(input: {
           .object({ accessKeyId: z.string().min(1), secretAccessKey: z.string().min(1) })
           .parse(JSON.parse(readFileSync(config.media.s3CredentialsFile!, 'utf8')));
       } catch {
-        throw new Error('STORAGE_CONFIGURATION_INVALID');
+        throw new RuntimeError('STORAGE_CONFIGURATION_INVALID');
       }
       storage = new S3Storage(
         new S3Client({
@@ -75,7 +80,7 @@ export function createImportMediaService(input: {
     jobs,
     input.accountStatus ?? {
       getAccountStatus: async () => {
-        throw new Error('PRIVATE_MEDIA_IMPORT_REJECTED');
+        throw new RuntimeError('PRIVATE_MEDIA_IMPORT_REJECTED');
       },
     },
   );

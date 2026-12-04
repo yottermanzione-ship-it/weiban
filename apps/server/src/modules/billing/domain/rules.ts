@@ -295,15 +295,15 @@ export function priceUsageCeiling(
     const row = maximum(unit, candidates);
     if (row) upper.push(row);
   }
+  // 与结算一致，先对各类输入用量向上取整，再合并并按最高单价计费。
   const input =
-    (usage.inputTokens ?? 0) +
-    (usage.cachedInputTokens ?? 0) +
-    (usage.cacheWrite5mTokens ?? 0) +
-    (usage.cacheWrite1hTokens ?? 0);
+    Math.ceil(usage.inputTokens ?? 0) +
+    Math.ceil(usage.cachedInputTokens ?? 0) +
+    Math.ceil(usage.cacheWrite5mTokens ?? 0) +
+    Math.ceil(usage.cacheWrite1hTokens ?? 0);
   if (
     input > 0 &&
-    (!Number.isSafeInteger(Math.ceil(input)) ||
-      !rows.some((r) => r.unit === 'input_tokens_per_million'))
+    (!Number.isSafeInteger(input) || !rows.some((r) => r.unit === 'input_tokens_per_million'))
   )
     return {
       ok: false,
