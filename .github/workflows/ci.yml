@@ -76,6 +76,10 @@ jobs:
       - name: 北京发布切换和失败恢复（隔离临时目录）
         run: sudo python3 -IB deploy/beijing/test_release.py
 
+      - name: 北京发布包装（临时 Git 仓库、两个微型 amd64 镜像）
+        shell: pwsh
+        run: ./deploy/beijing/Test-ReleasePackage.ps1
+
       # 测试数据库：直接用本机开发同一份 docker-compose.yml 启动（T-019）。
       # 这样镜像版本（PostgreSQL 18 + pgvector）、初始化脚本（deploy/dev/postgres-init/：开 pgvector、
       # 建 weiban_test 库）、健康检查都只在 docker-compose.yml 一处定义，CI 与本机不会走样。

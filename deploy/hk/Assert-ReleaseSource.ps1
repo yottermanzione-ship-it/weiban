@@ -3,10 +3,10 @@ param(
     [string]$Ref = 'HEAD',
     [ValidatePattern('^[A-Za-z0-9.-]+$')]
     [string]$Server,
-    [string]$IdentityFile = (Join-Path $env:USERPROFILE '.ssh/weiban_deploy'),
+    [string]$IdentityFile = (Join-Path $HOME '.ssh/weiban_deploy'),
     # Explicit local-first release mode, authorized by the operator; never skips ancestry checks.
     [switch]$LocalOnly,
-    [string]$LocalIntegrationPath = (Join-Path $env:USERPROFILE 'Desktop/weiban')
+    [string]$LocalIntegrationPath = (Join-Path $HOME 'Desktop/weiban')
 )
 
 # Read-only release guard: an old task branch must never replace the consolidated live version.
