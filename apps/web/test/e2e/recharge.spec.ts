@@ -5,6 +5,7 @@ test.use({ hasTouch: true });
 
 test('自定义充值在原行输入，提交时提示错误并按整数分报价', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.route(`**${ScanPaymentEndpoints.options.path}`, (route) =>
     route.fulfill({ json: { enabled: false, monitorOnline: false, channels: [] } }),
   );
@@ -26,9 +27,14 @@ test('自定义充值在原行输入，提交时提示错误并按整数分报�
   const input = page.getByRole('textbox', { name: '自定义金额' });
   await expect(input).toBeFocused();
   await expect(input).toHaveAttribute('placeholder', '最低5元');
+  await expect(input).toHaveCSS('text-align', 'right');
+  await expect(page.locator('.recharge-custom-value')).toHaveCSS('box-shadow', 'none');
   const field = await input.boundingBox();
+  const price = await page.locator('button.recharge-tier .recharge-price').first().boundingBox();
   expect(entry).not.toBeNull();
   expect(field).not.toBeNull();
+  expect(price).not.toBeNull();
+  expect(Math.abs(field!.x + field!.width - price!.x - price!.width)).toBeLessThan(1);
   expect(field!.y).toBeGreaterThanOrEqual(entry!.y);
   expect(field!.y + field!.height).toBeLessThanOrEqual(entry!.y + entry!.height);
 
@@ -49,10 +55,17 @@ test('自定义充值在原行输入，提交时提示错误并按整数分报�
     await expect(input).toHaveAttribute('aria-invalid', 'true');
   }
 
-  await input.fill('5.');
+  await input.fill('5');
+  const currency = page.locator('.recharge-currency');
+  const singleDigit = await currency.boundingBox();
+  await input.pressSequentially('.01');
+  await expect(input).toHaveValue('5.01');
+  const withDecimals = await currency.boundingBox();
+  expect(singleDigit).not.toBeNull();
+  expect(withDecimals).not.toBeNull();
+  expect(withDecimals!.x).toBeLessThan(singleDigit!.x);
   await expect(amountAlert).toHaveCount(0);
   await expect(page.locator('.recharge-custom-value')).toHaveText('¥');
-  await input.fill('5.01');
   await page.locator('.recharge-tiers').getByRole('button').first().click();
   await expect(input).toHaveCount(0);
   await expect(preset).toBeVisible();
