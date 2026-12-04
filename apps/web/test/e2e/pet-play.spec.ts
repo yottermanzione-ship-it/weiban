@@ -3,13 +3,44 @@ import { setAdminVisibility as setPageVisibility } from './admin-visibility.js';
 import { expect, test } from './fixtures.js';
 import { loginUser } from './persona-ui.js';
 
-test('成屋把宠物的动作、照顾和找球连在一起，回忆仍可只读查看', async ({ page }) => {
+test('收到的宠物邀请能反复打开同一只宠物，不会自动照顾或写入卡片选择', async ({ page }) => {
+  const contacts = page.waitForResponse(
+    (res) => new URL(res.url()).pathname === ContactsEndpoints.list.path && res.ok(),
+  );
+  await loginUser(page, 'browser_pet');
+  const { items } = ContactsEndpoints.list.response.parse(await (await contacts).json());
+  const chat = `/chat/${items.find((contact) => contact.status === 'active')!.conversationId}`;
+  const writes: string[] = [];
+  page.on('request', (request) => {
+    if (
+      request.method() === 'POST' &&
+      /\/(interactions|action)$/.test(new URL(request.url()).pathname)
+    ) {
+      writes.push(request.url());
+    }
+  });
+  await page.goto(chat);
+  const invitation = page.getByRole('link', { name: /要一起去看看团子吗/ });
+  await expect(invitation).toBeVisible();
+  const destination = await invitation.getAttribute('href');
+  expect(destination).toMatch(/^\/pets\/[a-f\d-]{36}$/);
+  for (let visit = 0; visit < 2; visit++) {
+    await invitation.click();
+    await expect(page).toHaveURL(destination!);
+    await expect(page.getByRole('heading', { name: '团子', level: 1 })).toBeVisible();
+    await page.goBack();
+    await expect(invitation).toBeVisible();
+  }
+  expect(writes).toEqual([]);
+});
+
+test('从私聊打开宠物，照顾和找球会播放动画，回忆可以只读查看', async ({ page }) => {
   const contactsResponse = page.waitForResponse(
     (response) => new URL(response.url()).pathname === ContactsEndpoints.list.path && response.ok(),
   );
   await loginUser(page, 'browser_avatar');
   const { items } = ContactsEndpoints.list.response.parse(await (await contactsResponse).json());
-  const character = items.find((contact) => contact.status === 'active');
+  const character = items.find((contact) => contact.status === 'active' && contact.conversationId);
   expect(character).toBeTruthy();
 
   const pet: PetDetail = {
@@ -35,8 +66,10 @@ test('成屋把宠物的动作、照顾和找球连在一起，回忆仍可只�
   const petApi = PetEndpoints.getPet.path.replace(':petId', pet.petId);
   const interactionApi = PetEndpoints.interact.path.replace(':petId', pet.petId);
   const interactions: string[] = [];
-  await page.route(`**${PetEndpoints.listPets.path}`, (route) =>
-    route.fulfill({ json: { items: [pet] } }),
+  let adopted = false;
+  await page.route(
+    (url) => url.pathname === PetEndpoints.listPets.path,
+    (route) => route.fulfill({ json: { items: adopted ? [pet] : [] } }),
   );
   await page.route(`**${petApi}`, (route) => route.fulfill({ json: pet }));
   await page.route(`**${interactionApi}`, (route) => {
@@ -54,14 +87,36 @@ test('成屋把宠物的动作、照顾和找球连在一起，回忆仍可只�
     });
   });
 
-  await page.clock.install();
+  const chatUrl = `/chat/${character!.conversationId}`;
+  const openPetFromChat = async () => {
+    await page.goto(chatUrl);
+    await expect(page.getByRole('link', { name: '宠物', exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: '更多功能' }).click();
+    const entry = page.getByRole('button', { name: '宠物', exact: true });
+    await expect(entry).toBeInViewport();
+    await entry.click();
+  };
+
+  await page.addInitScript(() => localStorage.setItem('weiban:pet-guide-seen', '1'));
+  await openPetFromChat();
+  await expect(page).toHaveURL(`/pets/adopt?characterId=${character!.characterId}`);
+  await expect(
+    page.getByRole('radiogroup', { name: '和谁一起养' }).getByRole('radio', { checked: true }),
+  ).toBeVisible();
+
+  adopted = true;
   await page.emulateMedia({ reducedMotion: 'reduce' });
+  await openPetFromChat();
+  await expect(page).toHaveURL(`/pets/${pet.petId}`);
+  await expect(page.getByRole('heading', { name: '团子', level: 1 })).toBeVisible();
+
+  await page.clock.install();
   await page.goto('/services/pets');
-  await expect(page.getByRole('heading', { name: '成屋', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '宠物', level: 1 })).toBeVisible();
   await expect(page.getByText('3D 宠物试养')).toHaveCount(0);
   await page.getByRole('link', { name: /团子/ }).click();
   await expect(page.getByRole('heading', { name: '团子', level: 1 })).toBeVisible();
-  const room = page.getByRole('region', { name: '成屋' });
+  const room = page.getByRole('region', { name: '宠物' });
   const stage = room.locator('.pet-stage');
   const portrait = room.getByRole('button', { name: '叫团子' });
   await expect(stage).toHaveAttribute('data-action', 'idle');
@@ -82,12 +137,12 @@ test('成屋把宠物的动作、照顾和找球连在一起，回忆仍可只�
   await game.getByRole('button', { name: '一起找球' }).press('Enter');
   await expect(stage).toHaveAttribute('data-action', 'peek');
   await game.getByRole('button', { name: '花盆', exact: true }).click();
-  await expect(game.getByRole('status')).toContainText('跑向了另一头');
+  await expect(game.getByRole('status')).toContainText('球在另一头');
   await expect(stage).toHaveAttribute('data-action', 'listen');
   await game.getByRole('button', { name: '玩具箱', exact: true }).click();
   await expect(game.getByRole('status')).toContainText('球就在隔壁');
   await game.getByRole('button', { name: '花垫', exact: true }).click();
-  await expect(game.getByRole('status')).toContainText('叼着球跑回来了');
+  await expect(game.getByRole('status')).toContainText('花垫那里找到球啦');
   await expect(stage).toHaveAttribute('data-action', 'catch');
   await page.clock.fastForward(900);
   await expect(stage).toHaveAttribute('data-action', 'celebrate');
@@ -106,6 +161,7 @@ test('成屋把宠物的动作、照顾和找球连在一起，回忆仍可只�
     await room.getByRole('button', { name: label, exact: true }).click();
     await expect(stage).toHaveAttribute('data-action', action);
     await expect(page.locator('.pet-intimacy')).toHaveText(`亲密值 ${intimacy}`);
+    await expect(stage.getByRole('status')).toHaveCount(0);
   }
 
   await page.evaluate(setPageVisibility, 'hidden');

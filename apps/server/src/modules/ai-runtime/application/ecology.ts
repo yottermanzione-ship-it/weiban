@@ -156,6 +156,7 @@ const CHAT_ACTIONS: ReadonlySet<EcologyRunKind> = new Set([
   'care_absence',
   'care_late_night',
   'care_follow_up',
+  'play_pet',
 ]);
 
 /** 3.29：每轮最多执行几个动作。候选全部交给角色模型 评估；这里只防一轮刷屏。 */
@@ -214,6 +215,8 @@ interface Snapshot {
   absenceGreeted: boolean;
   /** 是否触发 3 天自动关（只看最后用户消息时间 + 主线次数）。 */
   autoOff: boolean;
+  /** 共同养的宠物；身份只供执行使用。 */
+  petVisitId: string | null;
   /** 到点的跟进事项（没有就是 null；问完标记只问一次）。 */
   followUpDue: {
     id: string;
@@ -952,8 +955,13 @@ export class EcologyService {
           ? 'sent'
           : `executor_failed:${done.map((item) => item.result.reason ?? 'unknown').join(',')}`
       }${trace}`,
-      // 多个动作时单条 actionKey 会误导；用 null，动作明细在 actionSummary。
-      actionKey: done.length === 1 ? done[0]!.action : null,
+      // 宠物邀请发到私聊，即使本轮同时做了其他动作，也要记入主线次数。
+      actionKey:
+        done.length === 1
+          ? done[0]!.action
+          : succeeded.some(({ action }) => action === 'play_pet')
+            ? 'play_pet'
+            : null,
       actionSummary: summaries.join('；').slice(0, 500),
       modelKey: asked.modelKey,
       chargedMicros: charged + (murmur?.chargedMicros ?? 0),
@@ -1251,6 +1259,26 @@ export class EcologyService {
       case 'care_anniversary':
       case 'care_absence':
         return viaChat();
+      case 'play_pet': {
+        if (!snapshot.petVisitId) return { ok: false, chargedMicros: 0, reason: 'no_target' };
+        const r = await this.proactive.sendEcology({
+          userId,
+          characterId,
+          runId: run.id,
+          brief,
+          extras: {
+            extra: null,
+            petVisit: {
+              petId: snapshot.petVisitId,
+              localDate: run.localDate,
+              contactEpoch: run.retryEpoch,
+            },
+          },
+        });
+        return r.ok
+          ? { ok: true, chargedMicros: r.chargedMicros }
+          : { ok: false, chargedMicros: r.chargedMicros ?? 0, reason: r.reason };
+      }
       case 'care_follow_up': {
         // 跟进问的是到点的那件具体事：brief 里写清事项，问完立刻标记已问、只问一次。
         // 单独线：发完不计入主线次数（计数口径见 ecology-counters）。
@@ -1557,6 +1585,7 @@ export class EcologyService {
     const busyBlocked = sinceUserMs < BUSY_MS;
     const lateNight = local.hour >= 23 || local.hour < 4;
     const tools: EcologyRunKind[] = [];
+    let petVisitId: string | null = null;
     const signatureRecent =
       !!ep?.signatureUpdatedAt && nowMs - ep.signatureUpdatedAt.getTime() < 3 * 86400_000;
     // 微博由 Muse 投稿，私人动态有独立排程；这两条发布链路无需等待模型选择。
@@ -1599,6 +1628,12 @@ export class EcologyService {
           case 'care_follow_up':
             // 定时跟进：只有 follow_ups 里到点、没问过、今天没超 2 条的事项才进候选。
             return followUpDue !== null;
+          case 'play_pet':
+            if (conversation?.contentScope !== 'normal' || spend?.insufficient) return false;
+            petVisitId = await this.proactive
+              .findPetVisitTarget(userId, characterId, profile.timeZone, local.date)
+              .catch(() => null);
+            return petVisitId !== null;
           case 'group_talk':
             return groups.length > 0;
           case 'signature':
@@ -1651,6 +1686,7 @@ export class EcologyService {
       mainUnreplied,
       absenceGreeted,
       autoOff,
+      petVisitId,
       followUpDue: followUpDue
         ? {
             id: followUpDue.id,

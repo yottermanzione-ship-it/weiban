@@ -2,7 +2,7 @@
  * 生态三线分账的纯规则（对照表 v3 第 9、10、25、26、28 项；多样性草案 §3）。
  *
  * 三条线各记各的账，绝不共用一个「未回复次数」字段：
- * - 主线：生态聊天类动作（message / voice / photo / sticker / nudge）
+ * - 主线：生态聊天类动作（message / voice / photo / sticker / nudge / play_pet）
  *   在用户最后一条消息之后成功执行的次数。满 3 次停发主线。
  *   （2026-11-02 清理：share_link / play_wish 已删，不再计入。）
  * - 久未问候（care_absence）：主线之外的 +1。主线满 3 次后、72 小时无互动时仍可发一次，
@@ -35,6 +35,7 @@ export const MAIN_LINE_ACTIONS: ReadonlySet<EcologyRunKind> = new Set([
   'photo',
   'sticker',
   'nudge',
+  'play_pet',
 ]);
 
 /** 单独线的动作：发了只记自己的账，绝不计入主线。 */

@@ -67,3 +67,25 @@ export function petPressure(text: string): boolean {
     /(?:别|不要|求你别)送走|真的要送走吗|再考虑一下吧|舍不得它走/u.test(text)
   );
 }
+
+/** 只给消息卡片留简短邀请；名字以实际领养记录为准。 */
+export function petVisitText(raw: string, petName: string): string | null {
+  const text = raw.trim();
+  if (!petName || !text.includes(petName) || [...text].length > 120 || /[\r\n]/u.test(text))
+    return null;
+  const copy = text.split(petName).join('宠物');
+  const invites =
+    /[？?]|要不要|想不想|想和[你我]|愿不愿意|来不来|(?:一起|一块儿?|咱们).{0,8}(?:看|瞧|陪|逗|玩|摸|喂)|来看看|来瞧瞧|有空(?:来|去|看看)|去看看.{0,10}(?:吧|吗)|\b(?:let['’]s|shall we|wanna|want to|would you like|come (?:see|look|visit|and see)|join me|together)\b/iu;
+  const petDistress =
+    /(?:宠物|它|牠|小家伙|猫咪|狗狗|小猫|小狗)(?:今天|现在|还|已经|肚子|看起来|好像|又|也|都|可|真|很|好|有点儿?|[，,：:\s]){0,6}(?:[饿餓]|[没沒]吃|[没沒]人喂|生病|受[伤傷]|孤[单單])|\b(?:is|looks?|seems?|has been) (?:so |still |really )?(?:hungry|starv(?:e|ing)|famished|sick|injured|lonely|neglect(?:ed)?|underfed)\b/iu;
+  if (
+    !invites.test(copy) ||
+    petPressure(copy) ||
+    petDistress.test(copy) ||
+    /等你照顾|一直在等|(?:赶紧|趕緊|必须|必須).{0,6}(?:喂|餵|照顾|照顧|来看|來看)|签到|簽到|\bemergency\b/iu.test(
+      copy,
+    )
+  )
+    return null;
+  return text;
+}

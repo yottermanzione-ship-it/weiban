@@ -38,6 +38,7 @@ import {
   CHAT_USER_PORT,
   CHAT_NOTIFICATION_READ_PORT,
   CHAT_GROUP_DIRECTORY,
+  CHAT_PET_VISIT_READ,
   CHAT_READ_PORT,
   type ChatGroupDirectory,
 } from './modules/chat/index.js';
@@ -90,6 +91,7 @@ import {
   GROWTH_CARD_LOOKUP,
   GROWTH_CARD_COPYWRITER,
   GROWTH_CARD_PORT,
+  GROWTH_PET_VISIT_READ_PORT,
   GROWTH_READ_PORT,
 } from './modules/growth/index.js';
 import { MomentsModule, MOMENTS_READ_PORT } from './modules/moments/index.js';
@@ -360,6 +362,14 @@ class MediaCompositionModule {}
 })
 class GrowthHolidayCompositionModule {}
 
+@Global()
+@Module({
+  imports: [GrowthModule],
+  providers: [{ provide: CHAT_PET_VISIT_READ, useExisting: GROWTH_PET_VISIT_READ_PORT }],
+  exports: [CHAT_PET_VISIT_READ],
+})
+class ChatPetVisitCompositionModule {}
+
 /**
  * T-078：library 收藏朋友圈动态、卡片分享图要读 moments 与 growth；library 不能 import 它们（上层白名单），
  * 由这里绑定到 library 自己的令牌。
@@ -513,6 +523,7 @@ export class AppModule {
           characterReadToken: CHARACTER_READ_PORT,
         }),
         GrowthHolidayCompositionModule,
+        ChatPetVisitCompositionModule,
         GrowthModule,
         MomentsModule,
         LibraryCompositionModule,

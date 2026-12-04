@@ -261,7 +261,7 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
             {/* v5 角色生态（批 C）：原「主动消息」「TA 的日常」由角色生态的角色开关代替（17 号 §1）。 */}
             <EcologyCharacterRow characterId={characterId} />
             {conversation.type === 'direct' && contact?.status === 'active' && (
-              <MenuRow to={petWithPath(characterId)} label="成屋" value="共同领养宠物" />
+              <MenuRow to={petWithPath(characterId)} label="宠物" />
             )}
           </MenuGroup>
           <GroupHeader>高级</GroupHeader>

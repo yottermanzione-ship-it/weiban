@@ -50,23 +50,18 @@ import { PetFindBall } from './pet-find-ball.js';
 
 /*
  * 共同领养宠物（PLAY-02；设计 pet.md）。只奖励不惩罚：没有饥饿值、没有「今天还没喂」、没有上限提示。
- * 按钮互动不调用模型；反应小字是预置文案。
+ * 按钮互动不调用模型，动作由宠物动画呈现。
  */
 
 const stageNames: Record<string, string> = { baby: '幼年', junior: '少年', adult: '成年' };
-const reactions = {
-  feed: ['低头嚼了嚼', '舔舔嘴巴', '把碗里的最后一口吃掉了'],
-  play: ['扑过去抱住球', '把球拨了回来', '追着球跳了一下'],
-  pat: ['把脑袋往你手心靠了靠', '眯起眼睛', '舒服得不想动了'],
-} as const;
-type PetInteraction = keyof typeof reactions;
 type PetAction = NonNullable<ComponentProps<typeof CompanionArt>['action']>;
 
 const careActions = {
   feed: 'eat',
   play: 'play',
   pat: 'pat',
-} as const satisfies Record<PetInteraction, PetAction>;
+} as const satisfies Record<string, PetAction>;
+type PetInteraction = keyof typeof careActions;
 
 function usePetsChanged(refresh: () => void) {
   useUpdates((update) => {
@@ -194,7 +189,7 @@ export function PetsPage() {
   };
   return (
     <main>
-      <NavBar title="成屋" fallback="/miniapps" />
+      <NavBar title="宠物" fallback="/miniapps" />
       {pets.loading && !pets.data && (
         <p className="page-note" role="status">
           正在读取宠物…
@@ -223,9 +218,7 @@ export function PetsPage() {
               在养 {active.length} 只（最多 {PET_LIMITS.activeTotal} 只）
             </p>
             <div className="panel rows">{active.map((p) => row(p, false))}</div>
-            {full ? (
-              <p className="hint center">最多同时养 {PET_LIMITS.activeTotal} 只</p>
-            ) : (
+            {!full && (
               <Link className="plain full" to="/pets/adopt">
                 ＋ 和 TA 一起领养
               </Link>
@@ -266,7 +259,7 @@ function PetGuide({ onStart }: { onStart(): void }) {
   const hasContacts = state.contacts.some((c) => c.status === 'active' && c.conversationId);
   return (
     <main>
-      <NavBar title="成屋" fallback="/miniapps" />
+      <NavBar title="宠物" fallback="/miniapps" />
       <section className="pet-guide" aria-label="宠物是什么">
         <div className="pet-guide-art" aria-hidden>
           {[guideCat, guideDog, guideRabbit].map((src) => (
@@ -326,7 +319,7 @@ export function PetWithPage() {
   }, [pets.data, characterId, navigate]);
   return (
     <main>
-      <NavBar title="成屋" fallback="/services/pets" />
+      <NavBar title="宠物" fallback="/services/pets" />
       {pets.error ? (
         <div className="empty">
           <p>加载失败</p>
@@ -614,7 +607,7 @@ function AdoptForm() {
 // ---------- 宠物主页 ----------
 
 type View = 'home' | 'timeline' | 'album' | 'settings' | 'rename';
-type PetCue = { action: PetAction; text?: string; duration?: number; next?: PetCue };
+type PetCue = { action: PetAction; duration?: number; next?: PetCue };
 type PetMotion = PetCue & { key: number };
 
 const idleCue: PetCue = { action: 'idle' };
@@ -709,7 +702,7 @@ function PetDetailPage({ petId }: { petId: string }) {
   if (!pet)
     return (
       <main>
-        <NavBar title="成屋" fallback="/services/pets" />
+        <NavBar title="宠物" fallback="/services/pets" />
         {remote.error ? (
           <div className="empty">
             <p>{remote.error}</p>
@@ -722,18 +715,13 @@ function PetDetailPage({ petId }: { petId: string }) {
         )}
       </main>
     );
-  const petName = pet.name;
   const who = name(pet.characterId);
   const conversationId = state.contacts.find(
     (c) => c.characterId === pet.characterId,
   )?.conversationId;
 
   async function interact(kind: PetInteraction) {
-    const options = reactions[kind];
-    perform({
-      action: careActions[kind],
-      text: options[Math.floor(Math.random() * options.length)],
-    });
+    perform({ action: careActions[kind] });
     setError('');
     try {
       const r = await api.call(PetEndpoints.interact, {
@@ -748,20 +736,16 @@ function PetDetailPage({ petId }: { petId: string }) {
 
   function tapPet() {
     if (motion.action === 'sleep') {
-      perform({ ...wakingCue, text: `${petName}伸了个懒腰` });
+      perform(wakingCue);
     } else if (motion.action === 'hello') {
-      perform({ action: 'listen', text: `${petName}竖起耳朵听你说话` });
+      perform({ action: 'listen' });
     } else {
-      perform({ action: 'hello', text: `${petName}凑过来和你打招呼` });
+      perform({ action: 'hello' });
     }
   }
 
   function toggleRest() {
-    perform(
-      motion.action === 'sleep'
-        ? { ...wakingCue, text: `${petName}伸了个懒腰` }
-        : { ...restingCue, text: `${petName}在小窝里睡着了` },
-    );
+    perform(motion.action === 'sleep' ? wakingCue : restingCue);
   }
 
   async function update(body: { name?: string; allowMomentsShare?: boolean }) {
@@ -925,7 +909,7 @@ function PetDetailPage({ petId }: { petId: string }) {
           }}
         >
           <h2 id={heading} className="pet-room-title">
-            成屋
+            宠物
           </h2>
           <span className="tag stage-tag">{stageNames[pet.stage] ?? ''}</span>
           {readOnly ? (
@@ -953,13 +937,6 @@ function PetDetailPage({ petId }: { petId: string }) {
                 <Moon size={17} aria-hidden />
                 小窝
               </button>
-              <div className="pet-reaction-status" role="status">
-                {motion.text && (
-                  <span key={motion.key} className="pet-reaction">
-                    {motion.text}
-                  </span>
-                )}
-              </div>
             </>
           )}
         </div>
@@ -982,7 +959,6 @@ function PetDetailPage({ petId }: { petId: string }) {
               ))}
             </div>
             <PetFindBall
-              petName={pet.name}
               onCue={(action) => {
                 if (action === 'catch') {
                   perform({ action, duration: 900, next: { action: 'celebrate' } });

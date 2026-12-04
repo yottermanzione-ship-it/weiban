@@ -121,6 +121,8 @@ export interface PostMessageInput {
   quoteMessageId?: string;
   /** AI缓存发送时核对当前内容范围，防止模式切换后错盖章。 */
   expectedScope?: ContentScope;
+  /** 宠物邀请新发送必填：生成邀请时使用的名字。chat 在同一事务核对，本字段不存入消息。 */
+  expectedPetName?: string;
   /**
    * 服务器端标签（v2.5 新增）。
    * 已定义取值：'health'（经期数据）、'self_chat'（群里角色自己聊）、

@@ -10,6 +10,7 @@ export {
   CHAT_GROUP_ADMIN_PORT,
   CHAT_RECAP_READ_PORT,
   CHAT_GROUP_DIRECTORY,
+  CHAT_PET_VISIT_READ,
   type ChatGroupDirectory,
 } from './tokens.js';
 export {

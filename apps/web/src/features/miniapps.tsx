@@ -68,7 +68,7 @@ export const miniApps: MiniApp[] = [
   },
   {
     id: 'pets',
-    name: '成屋',
+    name: '宠物',
     desc: '和 TA 一起领养、照顾宠物',
     icon: 'drawn/paw',
     tint: 'orange',

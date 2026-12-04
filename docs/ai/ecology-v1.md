@@ -59,7 +59,7 @@
 | status / signature | 决策输出里直接带文字，存 `ai_runtime.ecology_profiles`（只对该用户可见） |
 | group_talk | `GroupChatService.startTopicForEcology`（同自发话题链路与上限，不推送） |
 | care_period（已并入 message） | 走 health-care 自己的流程（不进决策工具），开关查 message |
-| play_pet | **留口子**（界面置灰「即将上线」） |
+| play_pet | 角色用当前聊天模型给共同领养的宠物写探望邀请，在日常私聊发可重复打开的宠物卡。遵循主动消息开关和免打扰时段。每个用户与角色组合按用户当地日期最多尝试一次。 |
 
 7. 记录：`ai_runtime.ecology_runs` 一行（状态、动作、结果、模型、本次合计扣费、耗时），碎碎念按用户密钥加密（ADR-0027 信封加密），管理端看不到。
 

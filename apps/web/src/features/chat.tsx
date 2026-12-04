@@ -22,6 +22,7 @@ import { DailyQuestionBubble, LetterBubble } from './play.js';
 import {
   ChatActionEndpoints,
   ChatEndpoints,
+  Id,
   IdentityEndpoints,
   MembershipEndpoints,
   CharacterEndpoints,
@@ -304,7 +305,7 @@ function ContactCardBubble({
   );
 }
 
-/** 带按钮的卡片（ADR-0026）：只能点一次。 */
+/** 宠物邀请打开原来的宠物页，其他卡片按 ADR-0026 记录一次选择。 */
 function ActionCardBubble({
   message,
   onChosen,
@@ -316,6 +317,27 @@ function ActionCardBubble({
   const [error, setError] = useState('');
   const navigateTo = useNavigate();
   if (message.content?.type !== 'action_card') return null;
+  if (message.content.cardKind === 'pet_visit') {
+    const { ref, text } = message.content;
+    if (ref?.kind !== 'pet' || !Id.safeParse(ref.id).success) {
+      return (
+        <div className="wx-card action-card">
+          <p className="wx-card-text">{text}</p>
+        </div>
+      );
+    }
+    return (
+      <Link className="wx-card action-card pet-visit-card" to={`/pets/${ref.id}`}>
+        <p className="wx-card-text">{text}</p>
+        <span className="wx-card-source pet-visit-footer">
+          <OldIcon name="drawn/paw" size={17} />
+          宠物
+          <span className="pet-visit-open">去看看</span>
+          <OldIcon name="wechat/chevron_right" size={14} />
+        </span>
+      </Link>
+    );
+  }
   const chosen = message.actionChoice?.actionId;
   return (
     <div className="wx-card action-card">
@@ -1629,6 +1651,15 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
               },
             ]
           : []),
+        ...(activeRole
+          ? [
+              {
+                label: '宠物',
+                icon: 'drawn/paw',
+                onClick: () => navigate(petWithPath(activeRole.refId)),
+              },
+            ]
+          : []),
         ...(callEntry
           ? [
               {
@@ -1681,21 +1712,13 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
         {selecting ? (
           <span />
         ) : (
-          <div className="wx-chat-actions">
-            {activeRole && (
-              <Link className="nav-bar-icon wx-chat-pets" to={petWithPath(activeRole.refId)}>
-                <OldIcon name="drawn/paw" size={16} />
-                成屋
-              </Link>
-            )}
-            <Link
-              to={group ? `/chat/${id}/group` : `/chat/${id}/settings`}
-              aria-label="聊天信息"
-              className="nav-bar-icon wx-more"
-            >
-              <OldIcon name="wechat/more" size={24} />
-            </Link>
-          </div>
+          <Link
+            to={group ? `/chat/${id}/group` : `/chat/${id}/settings`}
+            aria-label="聊天信息"
+            className="nav-bar-icon wx-more"
+          >
+            <OldIcon name="wechat/more" size={24} />
+          </Link>
         )}
       </header>
       <StickerPreferenceNotice

@@ -20,6 +20,7 @@ import {
   type ChatParticipantPort,
   type ChatReadPort,
   type ChatUserPort,
+  type Tx,
 } from '@weiban/contracts';
 import { AppModule } from '../src/app.module.js';
 import {
@@ -355,6 +356,153 @@ describeDb('chat 真实事务、HTTP、隔离和历史负记录', () => {
         messageId: newId(),
       }),
     ).toMatchObject({ ok: false, error: 'not_found' });
+  });
+  it('宠物邀请只写入领养人和对应角色的日常私聊，重试只同步一次，转发只带文字', async () => {
+    const characterId = newId();
+    const petId = newId();
+    const room = (owner: string, character: string) =>
+      db.transaction((tx) =>
+        admin.ensureDirectConversation(tx, {
+          userId: owner,
+          characterId: character,
+          restoreHistory: true,
+        }),
+      );
+    const direct = await room(userId, characterId);
+    const otherAccount = await room(otherId, characterId);
+    const otherRole = await room(userId, newId());
+    const group = await room(userId, newId());
+    await db.query("UPDATE chat.conversations SET type='group', character_id=NULL WHERE id=$1", [
+      group.conversationId,
+    ]);
+    await db.query(
+      `INSERT INTO growth.pets
+        (id,user_id,character_id,species_id,appearance_id,name,adopted_on,client_request_id,created_at,updated_at)
+        VALUES ($1,$2,$3,$4,$5,'团团',current_date,$6,now(),now())`,
+      [petId, userId, characterId, newId(), newId(), newId()],
+    );
+    const content = {
+      type: 'action_card',
+      cardKind: 'pet_visit',
+      text: '团团刚睡醒，要一起来看看它吗？',
+      actions: [{ actionId: 'visit', label: '去看看', style: 'primary' }],
+      ref: { kind: 'pet', id: petId },
+    } as const;
+    const post = (
+      conversation: Conversation,
+      options: {
+        kind?: 'user' | 'character';
+        pet?: string;
+        key?: string;
+        tx?: Tx;
+        expectedPetName?: string | null;
+      } = {},
+    ) =>
+      participant.postMessage(
+        {
+          conversationId: conversation.conversationId,
+          senderParticipantId: conversation.participants.find(
+            (p) => p.kind === (options.kind ?? 'character'),
+          )!.participantId,
+          content: {
+            ...content,
+            actions: [...content.actions],
+            ref: { kind: 'pet', id: options.pet ?? petId },
+          },
+          idempotencyKey: options.key ?? newId(),
+          expectedPetName:
+            options.expectedPetName === null ? undefined : (options.expectedPetName ?? '团团'),
+        },
+        options.tx,
+      );
+    const url = `/api/v1/conversations/${direct.conversationId}`;
+    const before = await updates.getState(userId);
+    await http()
+      .post(`${url}/messages`)
+      .set('Authorization', auth())
+      .send({ clientMsgId: newId(), content })
+      .expect(400);
+    for (const attempt of [
+      () => post(direct, { kind: 'user' }),
+      () => post(direct, { pet: newId() }),
+      () => post(direct, { expectedPetName: null }),
+      () => post(group),
+      () => post(otherRole),
+      () => post(otherAccount),
+    ])
+      await expect(attempt()).resolves.toMatchObject({ ok: false, error: 'invalid_content' });
+    await db.query("UPDATE chat.conversations SET content_scope='adult' WHERE id=$1", [
+      direct.conversationId,
+    ]);
+    await expect(post(direct)).resolves.toMatchObject({ ok: false, error: 'invalid_content' });
+    await db.query("UPDATE chat.conversations SET content_scope='normal' WHERE id=$1", [
+      direct.conversationId,
+    ]);
+    const key = newId();
+    const [created, retried] = await Promise.all([post(direct, { key }), post(direct, { key })]);
+    if (!created.ok) throw new Error(created.error);
+    expect(retried).toEqual(created);
+    const { messageId } = created.value;
+    expect(created.value.content).toEqual(content);
+    expect(created.value).not.toHaveProperty('expectedPetName');
+    const synced = await updates.getUpdates(userId, { since: before.latestUpdateSeq, limit: 10 });
+    expect(synced.items).toMatchObject([
+      { type: 'message.created', data: { message: { messageId, content } } },
+      {
+        type: 'conversation.updated',
+        data: { conversation: { lastMessage: { messageId, text: content.text } } },
+      },
+    ]);
+    await http()
+      .post(`${url}/messages/${messageId}/action`)
+      .set('Authorization', auth())
+      .send({ actionId: 'visit' })
+      .expect(400);
+    expect(await updates.getState(userId)).toMatchObject({
+      latestUpdateSeq: synced.latestUpdateSeq,
+    });
+    const forwarded = await http()
+      .post(`${url}/forward`)
+      .set('Authorization', auth())
+      .send({
+        clientRequestId: newId(),
+        targetConversationIds: [otherRole.conversationId],
+        messageIds: [messageId],
+        mode: 'individual',
+      })
+      .expect(200);
+    expect(forwarded.body.results[0]?.ok).toBe(true);
+    expect(
+      await reader.getMessage(forwarded.body.results[0].messageIds[0], ['normal']),
+    ).toMatchObject({
+      content: text(content.text),
+    });
+    await db.transaction(async (renameTx) => {
+      await renameTx.query("UPDATE growth.pets SET name='团' WHERE id=$1", [petId]);
+      await db.transaction(async (inviteTx) => {
+        await inviteTx.query("SET LOCAL lock_timeout = '500ms'");
+        await expect(post(direct, { tx: inviteTx })).resolves.toMatchObject({
+          ok: false,
+          error: 'invalid_content',
+        });
+      });
+    });
+    await expect(post(direct)).resolves.toMatchObject({ ok: false, error: 'invalid_content' });
+    await expect(post(direct, { key, expectedPetName: null })).resolves.toEqual(created);
+    await db.query("UPDATE growth.pets SET status='sent_away', sent_away_at=now() WHERE id=$1", [
+      petId,
+    ]);
+    await expect(post(direct, { expectedPetName: '团' })).resolves.toMatchObject({
+      ok: false,
+      error: 'invalid_content',
+    });
+    expect(
+      await reader.readMessages({
+        conversationId: direct.conversationId,
+        scopes: ['normal'],
+        limit: 10,
+      }),
+    ).toMatchObject([{ messageId, content }]);
   });
   it('普通私聊首气泡按触发键识别，交错送达、重试、合并和不可见记录不会多算', async () => {
     const room = await db.transaction((tx) =>

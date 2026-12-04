@@ -24,7 +24,7 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import { userNickname, userNamingContext } from '../domain/user-naming.js';
 import { AdultBoundaryService } from './adult-boundary.js';
 import type { PetForRuntime, PetReadPort } from '@weiban/contracts';
-import { petContextBlock } from '../domain/pets.js';
+import { petContextBlock, petVisitText } from '../domain/pets.js';
 import { AI_CHARACTER_READ } from './supplemented-character-read.js';
 import { RECENT_CHAT_KEEP } from '../domain/recent-chat-window.js';
 import { BrainContextService, brainMessages, brainTail } from './brain.js';
@@ -71,7 +71,9 @@ import { CONTACTS_READ_PORT } from '../../contacts/index.js';
 import {
   GROWTH_PET_ALBUM,
   GROWTH_PET_READ_PORT,
+  GROWTH_PET_VISIT_READ_PORT,
   GROWTH_SERVICE,
+  type GrowthPetVisitReadPort,
   type GrowthService,
 } from '../../growth/index.js';
 import { IDENTITY_ACCOUNT_STATUS_PORT, IDENTITY_READ_PORT } from '../../identity/index.js';
@@ -110,6 +112,7 @@ import { PlannerService } from './planner.js';
 import { PlayContinuityStore } from './play-continuity.js';
 import { EcologySettingsService, unpausedEcologyUsers } from './ecology-settings.js';
 import { characterView, roleDefaultVoiceId } from './character-view.js';
+import { readableMessageText } from './content-text.js';
 import { withoutBlocked } from './model-blocked-messages.js';
 import { healthPrivate } from '../domain/memory.js';
 import { modelFailureReason } from '../domain/model-failure.js';
@@ -186,6 +189,7 @@ export interface EcologySendExtras {
   /** Only the ordinary, single-action message may be resumed without replaying its wake. */
   retryableMessage?: boolean;
   fromLongMemory?: boolean;
+  petVisit?: { petId: string; localDate: string; contactEpoch: string | null };
 }
 
 /** 已发生实扣后记录失败：仅用于内部把费用带回生态结果，不再次扣款。 */
@@ -238,6 +242,7 @@ interface PetAlbum {
 
 /** 领养提议的来源前缀（sourceRef = pet_proposal:{characterId}）。 */
 export const PET_PROPOSAL_SOURCE = 'pet_proposal:';
+const PET_VISIT_SOURCE = 'ecology:pet_visit:';
 
 /**
  * T-096 玩法（PLAY-04 / PLAY-05）经调度器登记、由 PlayAiService 处理的计划来源前缀：
@@ -259,6 +264,7 @@ export const PLAY_LETTER_ANNIV_SOURCE = 'play_letter_anniv:';
  * - 其余计划：按 message 门控（现行语义不变）。
  */
 export function planActionForSourceRef(sourceRef: string): EcologyActionKey | null {
+  if (sourceRef.startsWith(PET_VISIT_SOURCE)) return 'play_pet';
   if (sourceRef.startsWith(CARE_SOURCE_PREFIX)) return 'message';
   if (
     sourceRef.startsWith(PLAY_WISH_PROPOSE_SOURCE) ||
@@ -318,7 +324,7 @@ function stableRandom(...keys: string[]): number {
   return ((h >>> 0) % 100000) / 100000;
 }
 
-/** 免打扰时段（ACC-03）：start>end 表示跨零点。 */
+/** 免打扰时段（ACC-03）：start>end 表示跨零点，起止相同表示全天。 */
 export function inDoNotDisturb(
   dnd: { enabled: boolean; start: string; end: string } | undefined,
   hour: number,
@@ -332,7 +338,7 @@ export function inDoNotDisturb(
   const now = hour * 60 + minute;
   const start = toMin(dnd.start);
   const end = toMin(dnd.end);
-  if (start === end) return false;
+  if (start === end) return true;
   return start < end ? now >= start && now < end : now >= start || now < end;
 }
 
@@ -400,6 +406,7 @@ export class ProactiveSchedulerService {
     @Optional()
     @Inject(MODEL_TASK_OUTCOME_PORT)
     private readonly taskOutcomes?: ModelTaskOutcomePort,
+    @Inject(GROWTH_PET_VISIT_READ_PORT) private readonly petVisits?: GrowthPetVisitReadPort,
   ) {}
 
   checkEcologyMessage?: (userId: string, characterId: string, runId: string) => Promise<boolean>;
@@ -453,6 +460,72 @@ export class ProactiveSchedulerService {
   // -------------------------------------------------------------------------
   // v5 角色生态：执行聊天类动作（消息、早晚安、关心、语音、作品链接、心愿提议；表情包、照片由形式判断决定）
   // -------------------------------------------------------------------------
+  async findPetVisitTarget(
+    userId: string,
+    characterId: string,
+    timeZone: string,
+    localDate: string,
+  ): Promise<string | null> {
+    const pet = await this.petVisits?.getActivePetForVisit(userId, characterId);
+    if (!pet) return null;
+    const [attempted] = await this.db.db
+      .select({ id: proactivePlans.id })
+      .from(proactivePlans)
+      .where(
+        and(
+          eq(proactivePlans.userId, userId),
+          eq(proactivePlans.characterId, characterId),
+          eq(proactivePlans.sourceRef, PET_VISIT_SOURCE + localDate),
+        ),
+      )
+      .limit(1);
+    if (attempted || !(await this.petVisitAllowed(userId, characterId, timeZone, localDate)))
+      return null;
+    return pet.petId;
+  }
+
+  private async petVisitAllowed(
+    userId: string,
+    characterId: string,
+    timeZone: string,
+    localDate: string,
+    tx?: DbTx,
+  ): Promise<boolean> {
+    const now = this.clock.now();
+    const local = localParts(now, timeZone);
+    const { wakeWindow } = await this.ecology.config();
+    if (
+      local.date !== localDate ||
+      local.hour < wakeWindow.startHour ||
+      local.hour >= wakeWindow.endHour ||
+      !(await this.ecology.isActive(userId, characterId, 'play_pet', tx))
+    )
+      return false;
+    const notifications = await this.identity.getNotificationSettings(userId, tx);
+    if (
+      notifications?.proactiveMessagesEnabled === false ||
+      inDoNotDisturb(notifications?.doNotDisturb, local.hour, local.minute)
+    )
+      return false;
+    const quiet = await this.quiet.getQuietState(userId);
+    if (quiet.inconvenientUntil || quiet.focusUntil) return false;
+    return !(await this.recentUserActivity(userId, now, tx));
+  }
+
+  private async recentUserActivity(userId: string, now: Date, tx?: DbTx): Promise<boolean> {
+    const [busy] = await (tx?.db ?? this.db.db)
+      .select({ at: userChatActivity.lastAt })
+      .from(userChatActivity)
+      .where(
+        and(
+          eq(userChatActivity.userId, userId),
+          gte(userChatActivity.lastAt, new Date(now.getTime() - P09_DEFER.busyWindowMs)),
+        ),
+      )
+      .limit(1);
+    return !!busy;
+  }
+
   /**
    * 立即发一条生态主动消息（不走规则排期、不进旧的主动消息账本）。复用 send() 的生成、守卫、发送事务；
    * sourceRef 以已登记前缀开头时（例 play_wish_propose:）交给登记方处理。返回本次扣费（微元）。
@@ -481,16 +554,25 @@ export class ProactiveSchedulerService {
     };
     const contact = await this.contacts.getActiveContact(input.userId, input.characterId);
     if (!contact?.conversationId) return { ok: false, reason: 'contact_inactive' };
-    const sourceRef = (input.sourceRef ?? `ecology:${input.runId}`).slice(0, 200);
+    const visit = input.extras.petVisit;
+    if (
+      visit &&
+      !(await this.petVisitAllowed(input.userId, input.characterId, ctx.timeZone, visit.localDate))
+    )
+      return { ok: false, reason: 'pet_visit_unavailable' };
+    // 每个角色每个当地日期至多认领一次；同一轮重试也使用同一条计划和去重键。
+    const sourceRef = visit
+      ? PET_VISIT_SOURCE + visit.localDate
+      : (input.sourceRef ?? `ecology:${input.runId}`).slice(0, 200);
     // 同一张微博图片/同一个来源只排一次；不影响 sourceRef 的既有语义。
-    const topicKey = (input.dedupeKey ?? sourceRef).slice(0, 200);
+    const topicKey = visit ? sourceRef : (input.dedupeKey ?? sourceRef).slice(0, 200);
     const [plan] = await this.db.db
       .insert(proactivePlans)
       .values({
         id: newId(),
         userId: input.userId,
         characterId: input.characterId,
-        reason: input.sourceRef ? 'interactive_play' : 'ecology',
+        reason: input.sourceRef && !visit ? 'interactive_play' : 'ecology',
         sourceRef,
         topicKey,
         brief: input.brief.slice(0, 2000),
@@ -1002,17 +1084,7 @@ export class ProactiveSchedulerService {
     if (!due.length) return;
 
     // P-09：用户 5 分钟内在任一会话发过消息 → 延后；从第一次延后起超过 60 分钟放弃。
-    const [busy] = await this.db.db
-      .select({ at: userChatActivity.lastAt })
-      .from(userChatActivity)
-      .where(
-        and(
-          eq(userChatActivity.userId, ctx.userId),
-          gte(userChatActivity.lastAt, new Date(now.getTime() - P09_DEFER.busyWindowMs)),
-        ),
-      )
-      .limit(1);
-    if (busy) {
+    if (await this.recentUserActivity(ctx.userId, now)) {
       for (const plan of due) {
         if (!plan.deferredSince)
           await this.db.db
@@ -1190,7 +1262,9 @@ export class ProactiveSchedulerService {
       if (!claimed.length) return { ok: false, reason: 'not_claimed' };
       plan = claimed[0]!;
     }
-    if (plan.reason === 'ecology' && plan.retryCount > 0)
+    if (plan.sourceRef.startsWith(PET_VISIT_SOURCE) && !eco?.petVisit)
+      return this.fail(plan, 'pet_visit_context_unavailable');
+    if (plan.reason === 'ecology' && plan.retryCount > 0 && !eco?.petVisit)
       eco = { extra: null, retryableMessage: true };
     // T-090：登记方自己发送的计划（如经期关怀，内容现取）。
     const handler = this.handlers.find((h) => plan.sourceRef.startsWith(h.prefix));
@@ -1235,6 +1309,17 @@ export class ProactiveSchedulerService {
     if (!epoch || !role || !policy || !conversation || !participant || !settings) {
       return this.fail(plan, 'context_unavailable');
     }
+    const petVisit = eco?.petVisit;
+    const visitPet = petVisit
+      ? await this.petVisits?.getActivePetForVisit(ctx.userId, plan.characterId)
+      : null;
+    if (
+      petVisit &&
+      (conversation.contentScope !== 'normal' ||
+        (petVisit.contactEpoch && petVisit.contactEpoch !== epoch.version) ||
+        visitPet?.petId !== petVisit.petId)
+    )
+      return this.fail(plan, 'pet_visit_unavailable');
     const short = settings.memoryMode === 'recent_summary';
     if (short && (plan.reason === 'follow_up' || eco?.fromLongMemory))
       return this.fail(plan, 'memory_mode_changed');
@@ -1258,11 +1343,12 @@ export class ProactiveSchedulerService {
             (!floors || m.seq > floors[m.scope]) &&
             m.senderKind !== 'system' &&
             m.status === 'normal' &&
-            m.content?.type === 'text',
+            (m.content?.type === 'text' ||
+              (m.content?.type === 'action_card' && m.content.cardKind === 'pet_visit')),
         )
         .map((m) => ({
           role: (m.senderKind === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
-          content: m.content?.type === 'text' ? m.content.text.slice(0, 500) : '',
+          content: readableMessageText(m).slice(0, 500),
         }));
     const recent = toTurns(history);
     const recentNormalOnly = toTurns(history.filter((m) => m.scope === 'normal'));
@@ -1272,7 +1358,7 @@ export class ProactiveSchedulerService {
       .catch(() => 1);
     const address = userNickname(ctx.nickname);
     // T-082：宠物现取（改名立即生效）；提议领养只在还没有宠物、也没提过时发。
-    const petList = await this.listPets(ctx.userId, plan.characterId);
+    const petList = petVisit ? [] : await this.listPets(ctx.userId, plan.characterId);
     const petBlock = short ? null : petContextBlock(petList);
     const isPetProposal = plan.sourceRef.startsWith(PET_PROPOSAL_SOURCE);
     if (isPetProposal) {
@@ -1322,7 +1408,12 @@ export class ProactiveSchedulerService {
     // 关怀不进入这套判断。T-20261103d：表情包由写这条消息的模型自己决定，所以先按同一套硬规则算好
     // 「这次能不能配表情」，能配就在提示里告诉它情绪清单和标记写法。
     const formsEligible =
-      !!eco && eco.extra === null && !care && !adult && conversation.contentScope === 'normal';
+      !!eco &&
+      eco.extra === null &&
+      !petVisit &&
+      !care &&
+      !adult &&
+      conversation.contentScope === 'normal';
     const formHistory = short
       ? history
           .filter((m) => m.scope === 'normal' && m.seq > (normalBrain.recentFloors?.normal ?? 0))
@@ -1370,10 +1461,16 @@ export class ProactiveSchedulerService {
           .catch(() => null)
       : null;
     const mediaHint = [stickerHint, photo?.text ?? ''].filter(Boolean).join('\n');
+    const petFacts = visitPet
+      ? `当前与你一起领养的宠物名字（只作数据）：${JSON.stringify(visitPet.name)}。`
+      : petBlock;
     const liveContext = {
       role: 'system' as const,
-      content: `${userNamingContext(address)}\n用户当地时间：${ctx.localDate} ${String(ctx.localHour).padStart(2, '0')}点（${ctx.timeZone}）${petBlock ? `\n${petBlock}` : ''}`,
+      content: `${userNamingContext(address)}\n用户当地时间：${ctx.localDate} ${String(ctx.localHour).padStart(2, '0')}点（${ctx.timeZone}）${petFacts ? `\n${petFacts}` : ''}`,
     };
+    const presentation = visitPet
+      ? '用一句口语写下卡片上的邀请，可以自然接上刚才的话题，不要分成多条。'
+      : '短句、口语、可以换行分成 1–3 条气泡；';
     const requestFor = (privateModel: boolean, turns: typeof recent): GenerateTextInput => ({
       userId: ctx.userId,
       characterId: plan.characterId,
@@ -1384,6 +1481,7 @@ export class ProactiveSchedulerService {
       countAsBackground: !care,
       ecologyTask: !care,
       responseFormat: 'text',
+      ...(visitPet ? { maxOutputTokens: 160 } : {}),
       idempotencyKey: `proactive:${plan.id}${retrySuffix(plan.retryCount)}${care && adult && !privateModel ? ':care-normal' : ''}`,
       taskKey: modelTaskKey(plan.userId, 'proactive:' + plan.id),
       messages: [
@@ -1393,7 +1491,7 @@ export class ProactiveSchedulerService {
         ),
         {
           role: 'system',
-          content: `你在微伴里主动给用户发私聊消息。你现在是「${role.profile.name}」，只以「${role.profile.name}」的身份写这条消息。只输出要发出去的消息正文，不写你在想什么、判断什么、计划什么。不写分析或身份推断。用聊天纯文本，短句、口语、可以换行分成 1–3 条气泡；不输出JSON或括号动作；不编造真人公开声明；儿童不得恋爱或性化。真人=${policy.isRealPerson}，儿童=${policy.isMinor}，允许恋爱=${policy.romanceAllowed}。${eco && level >= 3 ? '「在干嘛」「想你了」这类没有具体内容的话可以偶尔说，但别总这样。' : '不要用「在干嘛」「想你了」这类没有内容的开场。'}${eco?.greeting ? '这次是早安或晚安：结合今天的具体情况说，别用套话。' : '不说早安晚安套话。'}不做情感操纵：不制造愧疚、不说一直在等、不追问、不威胁。`,
+          content: `你在微伴里主动给用户发私聊消息。你现在是「${role.profile.name}」，只以「${role.profile.name}」的身份写这条消息。只输出要发出去的消息正文，不写你在想什么、判断什么、计划什么。不写分析或身份推断。用聊天纯文本，${presentation}不输出JSON或括号动作；不编造真人公开声明；儿童不得恋爱或性化。真人=${policy.isRealPerson}，儿童=${policy.isMinor}，允许恋爱=${policy.romanceAllowed}。${eco && level >= 3 ? '「在干嘛」「想你了」这类没有具体内容的话可以偶尔说，但别总这样。' : '不要用「在干嘛」「想你了」这类没有内容的开场。'}${eco?.greeting ? '这次是早安或晚安：结合今天的具体情况说，别用套话。' : '不说早安晚安套话。'}不做情感操纵：不制造愧疚、不说一直在等、不追问、不威胁。`,
         },
         ...(care ? [liveContext] : []),
         ...turns,
@@ -1438,6 +1536,7 @@ ${careNote}`
       const reason = modelFailureReason(result);
       if (
         (!eco || eco.retryableMessage) &&
+        !petVisit &&
         !care &&
         (await this.deferPlan(plan, reason, epoch.version, ctx.timeZone))
       )
@@ -1457,6 +1556,7 @@ ${careNote}`
         conversationKind: 'proactive',
         characterId: plan.characterId,
       });
+      if (petVisit) return this.fail(plan, 'output_guard', textCharged);
       result = await this.adultBoundary.generate(metaReasoningRetryInput(request), adultUsed);
       if (!result.ok) return this.fail(plan, `model_${modelFailureReason(result)}`, textCharged);
       textCharged += result.value.chargedMicros;
@@ -1469,8 +1569,14 @@ ${careNote}`
       chargedMicros: textCharged,
     };
     const bubbles = splitReply(marked.text, settings.splitBubbles).slice(0, 3);
+    const visitText = visitPet ? petVisitText(marked.text, visitPet.name) : null;
+    if (petVisit && (!visitText || !outputAllowed(visitText, policy, false)))
+      return this.fail(plan, 'output_guard', textCharged);
     // 关怀跟进的输出按日常范围检查（不放行成人用词）。
-    if (!bubbles.length || !bubbles.every((b) => outputAllowed(b, policy, adultUsed && !care))) {
+    if (
+      !petVisit &&
+      (!bubbles.length || !bubbles.every((b) => outputAllowed(b, policy, adultUsed && !care)))
+    ) {
       return this.fail(plan, 'output_guard');
     }
     // 生态 v1：点名形式的语音 / 作品链接（动作工具，docs/ai/ecology-v1.md §5）；表情包、照片见下面的形式判断。
@@ -1615,6 +1721,17 @@ ${careNote}`
         if ((await this.accounts.getAccountStatus(ctx.userId, tx)) !== 'active') return null;
         const current = await this.contacts.getActiveContactEpoch(ctx.userId, plan.characterId, tx);
         if (current?.version !== epoch.version) return null;
+        if (
+          petVisit &&
+          !(await this.petVisitAllowed(
+            ctx.userId,
+            plan.characterId,
+            ctx.timeZone,
+            petVisit.localDate,
+            tx,
+          ))
+        )
+          throw new Error('pet_visit_unavailable');
         // 生态动作不进旧的主动消息账本（P-03/P-04 与「未回复不再发」改由生态快照约束）。
         if (!eco)
           await this.quota.recordSent(
@@ -1643,7 +1760,29 @@ ${careNote}`
           if (!posted.ok) throw new Error(`post_failed:${posted.error}`);
           firstId = posted.value.messageId;
         }
-        for (let i = 0; i < (voice ? 0 : bubbles.length); i++) {
+        if (visitPet && visitText) {
+          const posted = await this.writer.postMessage(
+            {
+              conversationId: conversation.conversationId,
+              senderParticipantId: participant.participantId,
+              content: {
+                type: 'action_card',
+                cardKind: 'pet_visit',
+                text: visitText,
+                actions: [{ actionId: 'visit', label: '去看看', style: 'primary' }],
+                ref: { kind: 'pet', id: visitPet.petId },
+              },
+              idempotencyKey: `proactive:${plan.id}:pet_visit`,
+              expectedScope: 'normal',
+              expectedPetName: visitPet.name,
+              ...(charge.chargedMicros > 0 ? { charge } : {}),
+            },
+            tx,
+          );
+          if (!posted.ok) throw new Error(`post_failed:${posted.error}`);
+          firstId = posted.value.messageId;
+        }
+        for (let i = 0; i < (voice || visitPet ? 0 : bubbles.length); i++) {
           const posted = await this.writer.postMessage(
             {
               conversationId: conversation.conversationId,

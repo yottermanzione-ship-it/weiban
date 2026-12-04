@@ -14,13 +14,7 @@ interface Round {
   message: string;
 }
 
-export function PetFindBall({
-  petName,
-  onCue,
-}: {
-  petName: string;
-  onCue(action: 'peek' | 'listen' | 'catch'): void;
-}) {
+export function PetFindBall({ onCue }: { onCue(action: 'peek' | 'listen' | 'catch'): void }) {
   const heading = useId();
   const [round, setRound] = useState<Round | null>(null);
 
@@ -32,7 +26,7 @@ export function PetFindBall({
       ball,
       tried: [],
       found: false,
-      message: `${petName}把球藏好了。看看藏在哪儿？`,
+      message: '选一个地方找找看。',
     });
     onCue('peek');
   }
@@ -43,10 +37,10 @@ export function PetFindBall({
     const nearby = Math.abs(index - round.ball) === 1;
     const spot = hidingSpots[index]!;
     const message = found
-      ? `${spot.name}那里找到球啦！${petName}叼着球跑回来了。`
+      ? `${spot.name}那里找到球啦！`
       : nearby
-        ? `${spot.name}那里是空的。${petName}在旁边嗅了嗅，球就在隔壁。`
-        : `${spot.name}那里是空的。${petName}跑向了另一头。`;
+        ? `${spot.name}是空的，球就在隔壁。`
+        : `${spot.name}是空的，球在另一头。`;
     setRound({ ...round, tried: [...round.tried, index], found, message });
     onCue(found ? 'catch' : nearby ? 'peek' : 'listen');
   }

@@ -318,7 +318,8 @@ function messagePreview(
         : '对方撤回了一条消息'
       : last.scope === 'adult'
         ? PRIVATE_MESSAGE_PREVIEW
-        : content?.type === 'text'
+        : content?.type === 'text' ||
+            (content?.type === 'action_card' && content.cardKind === 'pet_visit')
           ? previewText(content.text)
           : content?.type === 'nudge'
             ? '[拍一拍]'

@@ -250,6 +250,7 @@ export class ChatForwardService {
           text: `${names.get(row.senderParticipantId) ?? '对方'}拍了拍${names.get(c.targetParticipantId) ?? '对方'}`,
         };
       case 'action_card':
+        if (c.cardKind === 'pet_visit') return { type: 'text', text: c.text };
         return {
           type: 'text',
           text: `[卡片快照] ${c.text}\n选项：${c.actions.map((a) => a.label).join(' / ')}${row.actionId ? `\n已选择：${c.actions.find((a) => a.actionId === row.actionId)?.label ?? row.actionId}` : '\n尚未选择'}（此转发不执行操作）`,

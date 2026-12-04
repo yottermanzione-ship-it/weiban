@@ -58,6 +58,8 @@ export class ChatActionService {
       const content = await this.store.content(tx, row, stored);
       if (stored.status !== 'normal' || content?.type !== 'action_card')
         throw new AppError('bad_request', '这条消息没有可点的按钮');
+      if (content.cardKind === 'pet_visit')
+        throw new AppError('bad_request', '请更新微伴后从邀请打开宠物详情');
       if (!content.actions.some((a) => a.actionId === actionId))
         throw new AppError('bad_request', '按钮不正确');
       const at = this.clock.now();

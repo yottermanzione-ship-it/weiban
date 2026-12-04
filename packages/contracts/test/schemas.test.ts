@@ -3,7 +3,10 @@
  * 并覆盖质量问题 Q-001、Q-003、Q-006 的修复（编号见 docs/quality/issues.md）。
  */
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import {
+  ActionCardContent,
+  ActionCardKind,
   AdminAlert,
   AdminAlertFacts,
   AdminCatalogEntryWrite,
@@ -39,6 +42,7 @@ import {
   SendMessageRequest,
   ServerFrame,
   ServerFrameStrict,
+  tolerantEnum,
   UpdateProfileRequest,
   UpdateUserPreferencesRequest,
   UserPreferences,
@@ -94,6 +98,25 @@ describe('契约版本', () => {
 });
 
 describe('消息与发送', () => {
+  it('宠物邀请沿用 action_card，旧版可显示正文，用户发送请求拒绝卡片', () => {
+    const content = {
+      type: 'action_card',
+      cardKind: 'pet_visit',
+      text: '团团醒啦，一起去看看它吧。',
+      actions: [{ actionId: 'visit', label: '去看看', style: 'primary' }],
+      ref: { kind: 'pet', id: ID2 },
+    };
+    expect(Message.parse({ ...textMessage, content }).content).toEqual(content);
+    const legacyCard = ActionCardContent.extend({
+      cardKind: tolerantEnum(z.enum(ActionCardKind.options.filter((key) => key !== 'pet_visit'))),
+    });
+    expect(legacyCard.parse(content)).toMatchObject({
+      type: 'action_card',
+      cardKind: 'unsupported',
+      text: content.text,
+    });
+    expect(SendMessageRequest.safeParse({ clientMsgId: ID, content }).success).toBe(false);
+  });
   it('合法的发送请求通过；用户不能发系统提示', () => {
     expect(
       SendMessageRequest.safeParse({ clientMsgId: ID, content: { type: 'text', text: 'hi' } })

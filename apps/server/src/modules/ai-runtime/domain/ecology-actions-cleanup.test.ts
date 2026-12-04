@@ -76,10 +76,7 @@ describe('生态动作清单清理（2026-11-02）', () => {
       if (key !== 'private_moments') expect(ACTION_DEF.get(key)).toBeDefined();
     expect(ACTION_DEF.get('private_moments')).toBeUndefined();
     expect(ACTION_DEF.get('group_talk')?.label).toBe('群聊主动话题');
-    // 唯一留口子的是照顾宠物（reserved）。
-    expect(ECOLOGY_ACTIONS.filter((a) => a.mode === 'reserved').map((a) => a.key)).toEqual([
-      'play_pet',
-    ]);
+    expect(ACTION_DEF.get('play_pet')?.mode).toBe('decision');
   });
 
   it('已删 / 已并入的 10 个 key 不在动作表、文字模型集合与计数集合里', () => {
@@ -130,7 +127,7 @@ describe('按对照表 v3 收拢开关（2026-11-03）', () => {
       ['private_moments', 'moments', '私人朋友圈'],
       ['status', 'life', '更新状态'],
       ['signature', 'life', '改个性签名'],
-      ['play_pet', 'play', '照顾宠物'],
+      ['play_pet', 'play', '邀请看宠物'],
       ['group_talk', 'group', '群聊主动话题'],
     ]);
   });
