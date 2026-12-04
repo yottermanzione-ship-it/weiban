@@ -144,8 +144,6 @@ export default defineConfig({
           'assets/old-ui/fonts/**',
           'assets/old-ui/audio/**',
           'assets/old-ui/brand/**',
-          // 三维互动在用户打开宠物模型时加载。
-          'assets/pet-model-stage-*.js',
         ],
         additionalManifestEntries: precacheOldUi.map((url) => ({
           url: `/${url}`,

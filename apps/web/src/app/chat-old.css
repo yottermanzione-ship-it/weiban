@@ -84,6 +84,21 @@ html[data-apple-mobile] .wx-chat-head {
   justify-self: end;
   margin-right: var(--wb-space-3);
 }
+.wx-chat-actions {
+  display: flex;
+  justify-self: end;
+  align-items: center;
+}
+.wx-chat-actions .wx-chat-pets {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: var(--wb-space-1);
+  min-width: 60px;
+  color: var(--ui-text-action);
+  font-size: var(--wb-font-size-body-small);
+  white-space: nowrap;
+}
 .wx-typing {
   margin: 0;
   padding: var(--wb-space-2) var(--wb-space-5);

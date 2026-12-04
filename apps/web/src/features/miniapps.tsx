@@ -42,6 +42,8 @@ export interface MiniApp {
   privateByDefault?: boolean;
 }
 
+export const petWithPath = (characterId: string) => `/pets/with/${characterId}`;
+
 export const miniApps: MiniApp[] = [
   {
     id: 'cards',
@@ -66,12 +68,12 @@ export const miniApps: MiniApp[] = [
   },
   {
     id: 'pets',
-    name: '宠物',
-    desc: '和 TA 一起养一只小家伙',
+    name: '成屋',
+    desc: '和 TA 一起领养、照顾宠物',
     icon: 'drawn/paw',
     tint: 'orange',
     home: '/services/pets',
-    taPath: (id) => `/pets/with/${id}`,
+    taPath: petWithPath,
     match: [/^\/services\/pets$/, /^\/pets(\/|$)/],
     data: '你和 TA 一起养的宠物、互动记录与相册',
   },

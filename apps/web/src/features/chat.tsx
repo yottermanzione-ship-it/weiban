@@ -84,6 +84,7 @@ import { ScenarioSheet, presetNames, useCurrentPreset } from './scenario.js';
 import { ChatAvatarLink, SelfNudgeAvatar } from './chat-avatar-link.js';
 import { ForwardPicker, ForwardedRecordBubble } from './chat-forward.js';
 import { OldIcon } from './old-icons.js';
+import { petWithPath } from './miniapps.js';
 import { getReadReceiptVisible } from '../data/display-prefs.js';
 import { useModelSetupGate } from './models.js';
 import { useAutoGuide } from './onboarding-auto.js';
@@ -543,6 +544,14 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
   const [readReceipt] = useState(getReadReceiptVisible);
   const members = groupMembers(conversation);
   const role = members[0];
+  const activeRole =
+    !group &&
+    role &&
+    chat.state.contacts.some(
+      (contact) => contact.characterId === role.refId && contact.status === 'active',
+    )
+      ? role
+      : undefined;
   const everyone = [
     ...conversation.participants,
     ...(conversation.group?.formerParticipants ?? []),
@@ -1665,24 +1674,28 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
           characterId={selecting ? undefined : role?.refId}
           mode={selecting ? undefined : preset.mode}
           modeLabel={selecting ? undefined : preset.presetName}
-          active={
-            !selecting &&
-            !!role &&
-            chat.state.contacts.some((c) => c.characterId === role.refId && c.status === 'active')
-          }
+          active={!selecting && !!activeRole}
           group={group}
           typing={!selecting && !!typing}
         />
         {selecting ? (
           <span />
         ) : (
-          <Link
-            to={group ? `/chat/${id}/group` : `/chat/${id}/settings`}
-            aria-label="聊天信息"
-            className="nav-bar-icon wx-more"
-          >
-            <OldIcon name="wechat/more" size={24} />
-          </Link>
+          <div className="wx-chat-actions">
+            {activeRole && (
+              <Link className="nav-bar-icon wx-chat-pets" to={petWithPath(activeRole.refId)}>
+                <OldIcon name="drawn/paw" size={16} />
+                成屋
+              </Link>
+            )}
+            <Link
+              to={group ? `/chat/${id}/group` : `/chat/${id}/settings`}
+              aria-label="聊天信息"
+              className="nav-bar-icon wx-more"
+            >
+              <OldIcon name="wechat/more" size={24} />
+            </Link>
+          </div>
         )}
       </header>
       <StickerPreferenceNotice
