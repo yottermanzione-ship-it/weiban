@@ -35,7 +35,6 @@ try {
             Content = "sourceCommit=$deployed`n"
         }
     }
-    $tags = @("weiban-bj-release/app:$fixtureCommit","weiban-bj-release/edge:$fixtureCommit")
     & (Join-Path $checkout 'deploy/beijing/New-Release.ps1') -Ref HEAD -OutputDirectory $output
     $meta = Get-Content -Raw -LiteralPath (Join-Path $output 'release.json') | ConvertFrom-Json
     $archive = Join-Path $output 'images.tar'
@@ -43,11 +42,21 @@ try {
         (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $meta.archiveSha256) {
         throw 'Package does not match its source or archive'
     }
+    $index = (& tar -xOf $archive index.json | Out-String) | ConvertFrom-Json
+    $tags = @($index.manifests | ForEach-Object { $_.annotations.'io.containerd.image.name' -replace '^docker.io/','' } |
+        Where-Object { $_ -cmatch "^weiban-bj-transport/(app|edge):$fixtureCommit-[a-f0-9]{32}$" })
+    if ($index.manifests.Count -ne 2 -or $tags.Count -ne 2 -or !($tags -cmatch "^weiban-bj-transport/app:$fixtureCommit-[a-f0-9]{32}$") -or
+        !($tags -cmatch "^weiban-bj-transport/edge:$fixtureCommit-[a-f0-9]{32}$")) {
+        throw 'OCI archive must name both transport images'
+    }
+    foreach ($tag in $tags) {
+        if (& docker image ls --filter "reference=$tag" -q) { throw 'Temporary build tag still exists' }
+    }
+    & docker load -i $archive
     foreach ($id in $meta.app,$meta.edge) {
         $revision = (& docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' $id).Trim()
         if ($revision -cne $fixtureCommit) { throw 'Incorrect image revision' }
     }
-    & docker load -i $archive
     $expected = (& git -C $checkout rev-parse 'HEAD:deploy/beijing/apply-release.py').Trim()
     $packaged = (& git -C $checkout hash-object --no-filters (Join-Path $output 'apply-release.py')).Trim()
     if ($packaged -cne $expected) {

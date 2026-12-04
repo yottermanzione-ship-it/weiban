@@ -3,11 +3,13 @@
 import argparse
 import fcntl
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import tarfile
 import tempfile
 import time
 
@@ -15,6 +17,14 @@ ROOT = Path("/var/lib/weiban-beijing-prod")
 PROJECT = ROOT / "project"
 RECEIPT = ROOT / "downloads/weiban-release.txt"
 DOCKER = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"]
+ROLES = {"app": "app", "edge": "caddy"}
+REVISION = "org.opencontainers.image.revision"
+DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
+MANIFESTS = {"application/vnd.oci.image.manifest.v1+json",
+             "application/vnd.docker.distribution.manifest.v2+json"}
+INDEXES = {"application/vnd.oci.image.index.v1+json",
+           "application/vnd.docker.distribution.manifest.list.v2+json"}
+METADATA_LIMIT = 4 * 1024 * 1024
 
 
 def require(ok, message):
@@ -61,6 +71,151 @@ def service_image(env, service):
     cid = compose(env, "ps", "-q", service, capture=True)
     require(bool(re.fullmatch(r"[a-f0-9]{12,64}", cid)), "Expected one running "+service)
     return docker("inspect", "-f", "{{.Image}}", cid, capture=True)
+
+
+def blob(digest):
+    require(isinstance(digest, str) and DIGEST.fullmatch(digest), "Invalid OCI digest")
+    return "blobs/sha256/"+digest[7:]
+
+
+def read_metadata(archive, member):
+    require(member.isreg() and member.size <= METADATA_LIMIT, "Invalid archive image metadata")
+    with archive.extractfile(member) as stream:
+        return stream.read()
+
+
+def release_images(archive, release):
+    members = {m.name: m for m in archive.getmembers() if not m.isdir()}
+    require(len(members) == sum(not m.isdir() for m in archive.getmembers()),
+            "Duplicate image archive entry")
+    legacy = json.loads(read_metadata(archive, members["manifest.json"]))
+    targets = {role: release[role] for role in ROLES}
+    source_indexes, manifests, images = {}, {}, {}
+    for name, member in members.items():
+        if not re.fullmatch(r"blobs/sha256/[a-f0-9]{64}", name) or member.size > METADATA_LIMIT:
+            continue
+        require(member.isreg(), "Invalid OCI blob entry")
+        with archive.extractfile(member) as stream:
+            if stream.read(1) != b"{":
+                continue
+            raw = b"{"+stream.read()
+        try:
+            manifest = json.loads(raw)
+        except (ValueError, UnicodeError):
+            continue
+        if not isinstance(manifest, dict) or manifest.get("schemaVersion") != 2:
+            continue
+        manifest_id = "sha256:"+name.rsplit("/", 1)[1]
+        if manifest.get("mediaType") in MANIFESTS:
+            manifests[manifest_id] = (manifest, raw, member)
+        elif manifest.get("mediaType") in INDEXES and manifest_id in targets.values():
+            require(hashlib.sha256(raw).hexdigest() == manifest_id[7:], "OCI image index digest mismatch")
+            candidates = [entry for entry in manifest["manifests"]
+                          if entry.get("platform", {}).get("os") == "linux" and
+                          entry.get("platform", {}).get("architecture") == "amd64"]
+            require(len(candidates) == 1 and candidates[0]["mediaType"] in MANIFESTS,
+                    "OCI image index must contain an unambiguous linux/amd64 image")
+            source_indexes[manifest_id] = candidates[0]
+
+    for manifest_id, (manifest, raw, member) in manifests.items():
+        config_id = manifest["config"]["digest"]
+        for role, expected in targets.items():
+            index_entry = source_indexes.get(expected)
+            if index_entry:
+                if index_entry["digest"] != manifest_id:
+                    continue
+                require(index_entry["size"] == member.size and index_entry["mediaType"] == manifest["mediaType"],
+                        "OCI index and image manifest disagree for "+role)
+            elif expected not in (config_id, manifest_id):
+                continue
+            require(role not in images and hashlib.sha256(raw).hexdigest() == manifest_id[7:],
+                    "Ambiguous or invalid OCI manifest for "+role)
+            config_path = blob(config_id)
+            layers = [blob(layer["digest"]) for layer in manifest["layers"]]
+            require(any(item["Config"] == config_path and item["Layers"] == layers for item in legacy),
+                    "Docker and OCI manifests disagree for "+role)
+            for desc in [manifest["config"], *manifest["layers"]]:
+                entry = members[blob(desc["digest"])]
+                require(entry.isreg() and entry.size == desc["size"], "Invalid OCI blob size")
+            raw_config = read_metadata(archive, members[config_path])
+            require(hashlib.sha256(raw_config).hexdigest() == config_id[7:], "OCI config digest mismatch")
+            cfg = json.loads(raw_config)
+            require(cfg["config"]["Labels"][REVISION] == release["commit"] and
+                    (cfg["os"], cfg["architecture"]) == ("linux", "amd64"),
+                    "Packaged image revision or platform mismatch for "+role)
+            images[role] = {
+                "tag": "weiban-bj-release/"+role+":"+release["commit"],
+                "descriptor": {"mediaType": manifest["mediaType"], "digest": manifest_id,
+                               "size": member.size},
+                "config": config_id,
+                "index": expected if index_entry else None,
+                "layers": layers,
+                "diff_ids": cfg["rootfs"]["diff_ids"],
+            }
+    require(images.keys() == ROLES.keys() and images["app"]["config"] != images["edge"]["config"],
+            "Image archive must contain distinct app and edge images")
+    return images
+
+
+def write_named_archive(source, stream, images):
+    # Docker's classic importer uses manifest.json. Its containerd importer uses index.json.
+    index = {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
+             "manifests": []}
+    legacy, blobs = [], set()
+    for image in images.values():
+        tag = image["tag"]
+        desc = image["descriptor"]
+        index["manifests"].append(dict(desc, annotations={
+            "io.containerd.image.name": "docker.io/"+tag,
+            "org.opencontainers.image.ref.name": tag.rsplit(":", 1)[1],
+        }))
+        legacy.append({"Config": blob(image["config"]), "RepoTags": [tag], "Layers": image["layers"]})
+        blobs.update([blob(desc["digest"]), blob(image["config"]), *image["layers"]])
+        if image["index"]:
+            blobs.add(blob(image["index"]))
+    with tarfile.open(fileobj=stream, mode="w|") as output:
+        for name, obj in [("index.json", index), ("manifest.json", legacy),
+                          ("oci-layout", {"imageLayoutVersion": "1.0.0"})]:
+            data = json.dumps(obj).encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            output.addfile(info, io.BytesIO(data))
+        for member in source.getmembers():
+            if member.name in blobs:
+                with source.extractfile(member) as data:
+                    output.addfile(member, data)
+
+
+def load_images(source, images):
+    with subprocess.Popen(DOCKER+["load"], stdin=subprocess.PIPE) as process:
+        with process.stdin:
+            write_named_archive(source, process.stdin, images)
+        require(process.wait() == 0, "Docker could not load the release images")
+
+
+def verify_image(reference, image, commit):
+    info = json.loads(docker("image", "inspect", "-f", "{{json .}}", reference, capture=True))
+    ids = image_ids(image)
+    descriptor = info.get("Descriptor")
+    require(info["Id"] in ids and
+            (not descriptor or descriptor["digest"] in ids[1:]) and
+            info["Config"]["Labels"][REVISION] == commit and
+            (info["Os"], info["Architecture"]) == ("linux", "amd64") and
+            info["RootFS"]["Layers"] == image["diff_ids"],
+            "Unexpected image content for "+image["tag"])
+
+
+def image_ids(image):
+    return (image["config"], image["descriptor"]["digest"]) + ((image["index"],) if image["index"] else ())
+
+
+def verify_running(env, images, commit):
+    for role, service in ROLES.items():
+        image = images[role]
+        actual = service_image(env, service)
+        require(actual in image_ids(image),
+                "Unexpected running image for "+service)
+        verify_image(actual, image, commit)
 
 
 def update_env(old, tags):
@@ -111,13 +266,18 @@ def apply(package, want, check_only):
             all(re.fullmatch(r"sha256:[a-f0-9]{64}", m[k]) for k in ("app","edge")),
             "Invalid release manifest")
     require(sha(package/"images.tar") == m["archiveSha256"], "Image archive SHA256 mismatch")
+    with tarfile.open(package/"images.tar", mode="r:") as source:
+        apply_archive(source, m, want, check_only)
+
+
+def apply_archive(source, m, want, check_only):
+    images = release_images(source, m)
     commit = m["commit"]
     live = re.findall(r"^sourceCommit=([a-f0-9]{40})$", RECEIPT.read_text(), re.MULTILINE)
     require(len(live) == 1 and live[0] in (commit, m["previous"]), "Release is out of date")
     env = PROJECT/"images.env"
     if live[0] == commit:
-        require(service_image(env,"app") == m["app"] and service_image(env,"caddy") == m["edge"],
-                "Commit is active with different images")
+        verify_running(env, images, commit)
         verify_health()
         print("Verified active release", commit)
         return
@@ -145,16 +305,10 @@ def apply(package, want, check_only):
         saved = latest_backup()
         require(saved is not None, "A recent complete backup is required")
         put(state/"backed-up",(str(saved)+"\n").encode())
-    docker("load", "-i", package/"images.tar")
-    tags = {}
-    for role in ("app","edge"):
-        revision = docker("image","inspect","-f",
-                          '{{index .Config.Labels "org.opencontainers.image.revision"}}',
-                          m[role],capture=True)
-        require(revision == commit, "Image revision mismatch")
-        tag = "weiban-bj-release/"+role+":"+commit
-        docker("tag",m[role],tag)
-        tags["PROD_"+role.upper()] = tag
+    load_images(source, images)
+    tags = {"PROD_"+role.upper(): image["tag"] for role, image in images.items()}
+    for image in images.values():
+        verify_image(image["tag"], image, commit)
     new = state/"next.env"
     put(new, update_env((state/"before.env").read_bytes(), tags))
     compose(new, "config", "--quiet")
@@ -164,8 +318,7 @@ def apply(package, want, check_only):
     try:
         compose(new, "up","-d","--no-build","--pull","never","--no-deps","--wait",
                 "--wait-timeout","180","app","caddy")
-        require(service_image(new,"app") == m["app"] and service_image(new,"caddy") == m["edge"],
-                "Unexpected running images")
+        verify_running(new, images, commit)
         verify_health()
     except Exception:
         if not m["migrations"]:
