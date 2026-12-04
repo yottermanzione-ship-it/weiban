@@ -216,7 +216,7 @@ export class SyncEngine {
         throw new Error('历史消息越界');
     const previous = this.state;
     try {
-      for (const message of page.items) this.upsertMessage(message);
+      this.upsertHistoryPage(page.items);
       if (page.coverage) this.coverage(conversationId, page.coverage);
     } catch (error) {
       this.value = previous;
@@ -687,7 +687,28 @@ export class SyncEngine {
         item.range.throughSeq >= seq,
     );
   }
-  private upsertMessage(value: Message): void {
+  private upsertHistoryPage(messages: Message[]): void {
+    if (messages.length < 2) {
+      for (const message of messages) this.upsertMessage(message);
+      return;
+    }
+    const byId = new Map<string, Message>();
+    for (const message of this.value.messages) byId.set(message.messageId, message);
+    // A legacy snapshot can contain repeated IDs. Keep its existing per-message merge semantics.
+    if (byId.size !== this.value.messages.length) {
+      for (const message of messages) this.upsertMessage(message);
+      return;
+    }
+    let changed = false;
+    for (const message of messages) {
+      if (this.upsertMessage(message, byId)) changed = true;
+    }
+    if (changed) {
+      this.value.messages = [...byId.values()];
+      this.sortMessages();
+    }
+  }
+  private upsertMessage(value: Message, byId?: Map<string, Message>): boolean {
     const message = Message.parse(value);
     const recalled = this.value.recalled.find((item) => item.messageId === message.messageId);
     if (recalled) {
@@ -699,25 +720,27 @@ export class SyncEngine {
       if (message.recalledAt && !recalled)
         this.value.recalled.push({ messageId: message.messageId, recalledAt: message.recalledAt });
     }
+    const quote = message.quote;
     if (
-      (message.quote &&
-        this.value.messages.some(
-          (m) => m.messageId === message.quote!.messageId && m.status === 'recalled',
-        )) ||
-      (message.quote &&
-        this.value.recalled.some((item) => item.messageId === message.quote!.messageId))
+      quote &&
+      ((byId
+        ? byId.get(quote.messageId)?.status === 'recalled'
+        : this.value.messages.some(
+            (m) => m.messageId === quote.messageId && m.status === 'recalled',
+          )) ||
+        this.value.recalled.some((item) => item.messageId === quote.messageId))
     )
-      message.quote.preview = null;
+      quote.preview = null;
     this.value.outbox = this.value.outbox.filter(
       (item) =>
         item.body.clientMsgId !== message.clientMsgId ||
         item.conversationId !== message.conversationId,
     );
-    if (this.isExcluded(message.conversationId, message.seq)) return;
+    if (this.isExcluded(message.conversationId, message.seq)) return false;
     const conversation = this.value.conversations.find(
       (item) => item.conversationId === message.conversationId,
     );
-    if (conversation && message.seq <= conversation.state.clearedThroughSeq) return;
+    if (conversation && message.seq <= conversation.state.clearedThroughSeq) return false;
     if (
       message.quote &&
       (message.quote.seq <= (conversation?.state.clearedThroughSeq ?? 0) ||
@@ -725,15 +748,27 @@ export class SyncEngine {
     )
       message.quote.preview = null;
     if (conversation) conversation.lastSeq = Math.max(conversation.lastSeq, message.seq);
-    const before = this.value.messages.find((item) => item.messageId === message.messageId);
+    const before = byId
+      ? byId.get(message.messageId)
+      : this.value.messages.find((item) => item.messageId === message.messageId);
     // 撤回是单向状态；后到的旧快照不能复原正文。
-    if (before?.status === 'recalled' && message.status === 'normal') return;
+    if (before?.status === 'recalled' && message.status === 'normal') return false;
     // 卡片只能选择一次；先收到选择更新、后收到旧历史页时，不能擦掉已确认的选择。
     if (before?.actionChoice && !message.actionChoice) message.actionChoice = before.actionChoice;
+    if (byId) {
+      // Replacements move to the end before sorting, including equal conversation/sequence keys.
+      byId.delete(message.messageId);
+      byId.set(message.messageId, message);
+      return true;
+    }
     this.value.messages = this.value.messages.filter(
       (item) => item.messageId !== message.messageId,
     );
     this.value.messages.push(message);
+    this.sortMessages();
+    return true;
+  }
+  private sortMessages(): void {
     this.value.messages.sort(
       (a, b) => a.conversationId.localeCompare(b.conversationId) || a.seq - b.seq,
     );

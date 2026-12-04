@@ -42,6 +42,41 @@ it('历史扫描的隐藏负记录删除旧缓存正文与引用，不等待更�
   expect(engine.state.messages).toEqual([]);
   expect(engine.state.excluded).toHaveLength(1);
 });
+it('整页合并保留逐条更新的顺序、撤回引用和已确认选择', () => {
+  const update = vector.steps[3]!.operation;
+  if (update.type !== 'update' || update.update.type !== 'message.created')
+    throw new Error('shared fixture changed');
+  const quoted = update.update.data.message;
+  const chosen = { ...quoted, actionChoice: { actionId: 'first', chosenAt: quoted.createdAt } };
+  const recalled = { ...original, status: 'recalled' as const, content: null };
+  const sameSeq = { ...chosen, messageId: cid };
+  const page = [recalled, chosen, sameSeq, quoted, original];
+
+  const sequential = new SyncEngine(vector.initialState);
+  for (const item of page) sequential.history(cid, 3, { items: [item], hasMore: false });
+
+  const batch = new SyncEngine(vector.initialState);
+  batch.history(cid, 3, { items: page, hasMore: false });
+  expect(batch.state).toEqual(sequential.state);
+  expect(batch.state.messages.map((item) => item.messageId)).toEqual([
+    original.messageId,
+    sameSeq.messageId,
+    quoted.messageId,
+  ]);
+  expect(batch.state.messages[0]!.status).toBe('recalled');
+  expect(batch.state.messages[2]!.quote?.preview).toBeNull();
+  expect(batch.state.messages[2]!.actionChoice).toEqual(chosen.actionChoice);
+
+  const rollback = new SyncEngine(vector.initialState);
+  expect(() =>
+    rollback.history(cid, 4, {
+      items: page,
+      hasMore: false,
+      coverage: { fromSeq: 1, throughSeq: 3, excludedRanges: [] },
+    }),
+  ).toThrow('扫描范围包含未解释的缺消息');
+  expect(rollback.state).toEqual(new SyncEngine(vector.initialState).state);
+});
 it('清空HTTP确认不改更新游标，重启后的迟到历史仍不能复活正文', () => {
   const engine = new SyncEngine(vector.initialState);
   engine.history(cid, 3, { items: [original], hasMore: false });
