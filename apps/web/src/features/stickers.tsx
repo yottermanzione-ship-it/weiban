@@ -7,6 +7,7 @@ import { useUpdates } from '../data/updates.js';
 import { prepareImage, uploadMedia } from '../data/upload.js';
 import { NavBar, Sheet } from './shell-kit.js';
 import { showToast } from './toast.js';
+import { SignedPicture } from './avatar-cache.js';
 
 /** 我 › 表情（me-and-services.md 1.5；MED-01 第 3 条）：4 列网格、从相册添加、整理（移到最前 / 删除）。 */
 export function MyStickersPage() {
@@ -143,7 +144,7 @@ export function MyStickersPage() {
                   {checked ? '✓' : ''}
                 </span>
               )}
-              <img src={s.url} alt="表情" loading="lazy" decoding="async" />
+              <SignedPicture url={s.url} alt="表情" eager={false} />
             </button>
           );
         })}
@@ -174,7 +175,7 @@ export function StickerPreview({ url, onClose }: { url: string; onClose(): void 
   return (
     <Sheet title="查看表情" closeLabel="关闭" onClose={onClose}>
       <div className="sticker-preview">
-        <img src={url} alt="表情" />
+        <SignedPicture url={url} alt="表情" />
       </div>
     </Sheet>
   );

@@ -5,6 +5,7 @@ import { StickerEndpoints } from '@weiban/contracts';
 import { useRemote } from '../data/use-remote.js';
 import { useUpdates } from '../data/updates.js';
 import { OldIcon } from './old-icons.js';
+import { SignedPicture } from './avatar-cache.js';
 
 /** 使用系统 Unicode 字形，不复制微信或其它厂商的表情图片。 */
 const EMOJI = [
@@ -129,7 +130,7 @@ export function StickerPanel({
             })
           }
         >
-          <img src={s.url} alt={s.description} loading="lazy" decoding="async" />
+          <SignedPicture url={s.url} alt={s.description} eager={false} />
         </button>
       )),
     );
@@ -173,7 +174,7 @@ export function StickerPanel({
             onClick={() => setTab(p.packId)}
           >
             {p.stickers[0] ? (
-              <img src={p.stickers[0].url} alt="" loading="lazy" decoding="async" />
+              <SignedPicture url={p.stickers[0].url} eager={false} />
             ) : (
               <OldIcon name="wechat/smile" size={20} />
             )}
@@ -231,7 +232,7 @@ export function StickerPanel({
                         })
                       }
                     >
-                      <img src={s.url} alt="个人表情" loading="lazy" decoding="async" />
+                      <SignedPicture url={s.url} alt="个人表情" eager={false} />
                     </button>
                   ))}
                 </>

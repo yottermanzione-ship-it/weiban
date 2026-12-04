@@ -2,7 +2,7 @@ import { expect, test } from './fixtures.js';
 import { loginUser } from './persona-ui.js';
 
 const asset = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jKMMAAAAASUVORK5CYII=',
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADElEQVQImWM4tu0RAASkAl9jRgdcAAAAAElFTkSuQmCC',
   'base64',
 );
 
@@ -18,6 +18,7 @@ test('角色资料的旧签名直接换新，被拒的有效期内签名只请�
   const mediaPath = '/api/v1/media/' + mediaId;
   const content = new URL(mediaPath + '/content', page.url()).href;
   let hint = '';
+  let renewal = 'renewed';
   let signed = 0;
   const requested: string[] = [];
   await page.route(profilePath, async (route) => {
@@ -38,7 +39,7 @@ test('角色资料的旧签名直接换新，被拒的有效期内签名只请�
         width: 1,
         height: 1,
         createdAt: '2026-10-05T12:00:00.000Z',
-        url: content + '?token=renewed#expires=' + deadline,
+        url: content + '?token=' + renewal + '#expires=' + deadline,
         urlExpiresAt: new Date(deadline).toISOString(),
       },
     });
@@ -51,10 +52,11 @@ test('角色资料的旧签名直接换新，被拒的有效期内签名只请�
       : route.fulfill({ status: 403, body: '' });
   });
   const avatar = page.getByRole('img', { name: '测试陪伴角色头像', exact: true }).locator('img');
-  for (const scenario of ['valid', 'expired', 'legacy', 'revoked'] as const) {
+  for (const scenario of ['valid', 'expired', 'legacy', 'revoked', 'rejected-twice'] as const) {
     await test.step(scenario, async () => {
       const deadline = Date.now() + (scenario === 'expired' ? -60_000 : 250_000);
       hint = content + '?token=' + scenario + (scenario === 'legacy' ? '' : '#expires=' + deadline);
+      renewal = scenario === 'rejected-twice' ? 'unusable-renewal' : 'renewed';
       // Keep the stale profile on disk across the next launch. Its media ID stays usable.
       await page.evaluate(
         async ({ id, mediaId, hint }) => {
@@ -93,6 +95,12 @@ test('角色资料的旧签名直接换新，被拒的有效期内签名只请�
       signed = 0;
       requested.length = 0;
       await page.reload();
+      if (scenario === 'rejected-twice') {
+        await expect.poll(() => requested).toEqual(['rejected-twice', 'unusable-renewal']);
+        await expect(avatar).toHaveCount(0);
+        expect(signed).toBe(1);
+        return;
+      }
       await expect(avatar).toHaveJSProperty('naturalWidth', 1);
       await expect(avatar).toHaveAttribute('src', /^blob:/);
       expect(signed).toBe(scenario === 'valid' ? 0 : 1);
@@ -171,4 +179,72 @@ test('宠物列表换掉旧链接，同一张图只下载一次，真正缺失�
   ).toBeVisible();
   expect(metadata).toBe(1);
   expect(transfers.sort()).toEqual(['missing', 'ok']);
+});
+
+test('广场作者的旧头像链接由另一账号续签，私有原图仍不可读取', async ({ page, request }) => {
+  const login = await request.post('/api/v1/auth/login', {
+    data: {
+      username: 'browser_other',
+      password: 'correct horse battery',
+      device: { platform: 'web', name: '头像回归', appVersion: '0.1.0', timeZone: 'Asia/Shanghai' },
+      kind: 'app',
+    },
+  });
+  await expect(login).toBeOK();
+  const headers = { Authorization: `Bearer ${(await login.json()).session.token}` };
+  const upload = await request.post('/api/v1/media?purpose=user_avatar', {
+    headers,
+    multipart: { file: { name: 'avatar.png', mimeType: 'image/png', buffer: asset } },
+  });
+  expect(upload.status()).toBe(201);
+  const privateId = (await upload.json()).mediaId;
+  const saved = await request.put('/api/v1/plaza/me/profile', {
+    headers,
+    data: { nickname: '旧头像作者', avatarMediaId: privateId },
+  });
+  await expect(saved).toBeOK();
+  const { authorId, avatarMediaId } = await saved.json();
+  expect(avatarMediaId).not.toBe(privateId);
+
+  await loginUser(page, 'browser_avatar');
+  const mediaPath = `/api/v1/media/${avatarMediaId}`;
+  let signed = 0;
+  let viewerAuthorization: string | undefined;
+  let expiredDownloaded = false;
+  let downloads = 0;
+  await page.route(`**/api/v1/plaza/authors/${authorId}`, async (route) => {
+    const response = await route.fetch();
+    const author = await response.json();
+    const url = new URL(new URL(author.avatarUrl).pathname, 'http://103.231.58.124');
+    url.searchParams.set('token', 'stale-grant');
+    url.hash = `expires=${Date.now() + 240_000}`;
+    await route.fulfill({ response, json: { ...author, avatarUrl: url.href } });
+  });
+  await page.route(`**${mediaPath}`, (route) => {
+    signed++;
+    viewerAuthorization = route.request().headers().authorization;
+    return route.continue();
+  });
+  await page.route(`**${mediaPath}/content?*`, (route) => {
+    if (new URL(route.request().url()).searchParams.get('token') === 'stale-grant') {
+      expiredDownloaded = true;
+      return route.abort();
+    }
+    downloads++;
+    return route.continue();
+  });
+
+  await page.goto(`/plaza/authors/${authorId}`);
+  await expect(
+    page.getByRole('img', { name: '旧头像作者头像', exact: true }).locator('img'),
+  ).toHaveJSProperty('naturalWidth', 1);
+  expect(signed).toBe(1);
+  expect(downloads).toBe(1);
+  expect(expiredDownloaded).toBe(false);
+  expect(viewerAuthorization).toBeTruthy();
+  expect(viewerAuthorization).not.toBe(headers.Authorization);
+  const privateMetadata = await request.get(`/api/v1/media/${privateId}`, {
+    headers: { Authorization: viewerAuthorization! },
+  });
+  expect(privateMetadata.status()).toBe(404);
 });

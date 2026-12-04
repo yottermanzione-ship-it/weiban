@@ -8,6 +8,7 @@ import { useUpdates } from '../data/updates.js';
 import { StickerPreview } from './stickers.js';
 import { MenuGroup, MenuRow, NavBar } from './shell-kit.js';
 import { PackCover } from './pack-cover.js';
+import { SignedPicture } from './avatar-cache.js';
 import { readStoreSnapshot, saveStoreSnapshot, type CachedPack } from './sticker-cache.js';
 
 /**
@@ -314,7 +315,7 @@ function StickerStoreDetail({ packId }: { packId: string }) {
                 aria-label={`查看${s.description || '表情'}`}
                 onClick={() => setPreview(s.url)}
               >
-                <img src={s.url} alt={s.description ?? '表情'} />
+                <SignedPicture url={s.url} alt={s.description ?? '表情'} eager={false} />
               </button>
             ))}
           </div>

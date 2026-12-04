@@ -37,6 +37,7 @@ import { friendlyError, useRemote } from '../data/use-remote.js';
 import { useUpdates } from '../data/updates.js';
 import { uploadMedia, prepareImage } from '../data/upload.js';
 import { CharacterAvatar } from './character-avatar.js';
+import { SignedPicture } from './avatar-cache.js';
 import { VirtualList } from './virtual-list.js';
 import { AlertDialog, Dialog, showSnackbar, showToast } from './toast.js';
 import { ActionSheet, Sheet } from './shell-kit.js';
@@ -142,8 +143,6 @@ export function PlazaAvatar({
   url: string | null;
   size?: number;
 }) {
-  const [loaded, setLoaded] = useState(false);
-  const [failed, setFailed] = useState(false);
   const palette = String(avatarPaletteIndex(id)).padStart(2, '0');
   const letters = avatarLetters(name || '广');
   return (
@@ -161,18 +160,7 @@ export function PlazaAvatar({
       }}
     >
       <span aria-hidden="true">{letters}</span>
-      {url && !failed && (
-        <img
-          src={url}
-          alt=""
-          aria-hidden="true"
-          loading="lazy"
-          decoding="async"
-          style={{ opacity: loaded ? 1 : 0 }}
-          onLoad={() => setLoaded(true)}
-          onError={() => setFailed(true)}
-        />
-      )}
+      {url && <SignedPicture url={url} width={size} height={size} eager={false} />}
     </span>
   );
 }

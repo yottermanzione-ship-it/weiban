@@ -1040,6 +1040,91 @@ describeDb('滚动摘要失败恢复和记忆资金等待', () => {
         ?.ready,
     ).toBe('ai_runtime.summary_refund_jobs');
   });
+
+  it('旧滚动摘要冻结只在真实新消息触发窗口压缩时解除，并保留已有版本', async () => {
+    const { app, db, calls, userId, memory } = ctx;
+    const characterId = await ctx.addCharacter('Frozen Summary Role');
+    const { conversationId } = (await app
+      .get<ChatReadPort>(CHAT_READ_PORT)
+      .findDirectConversation(userId, characterId))!;
+    const chatSummaries = memory().chatSummaries!;
+    const compact = (cutoff: number, trigger?: Awaited<ReturnType<typeof send>>) =>
+      memory().compactWindow(userId, characterId, 'normal', cutoff, 0, trigger);
+    const summaryCalls = () =>
+      calls.filter(
+        (call) =>
+          call.conversationId === conversationId &&
+          call.meta?.promptTemplateVersion === 'chat-summary-v3',
+      );
+    const frozenUntil = '2099-01-01T00:00:00.000Z';
+    const saved = await send('原有日程安排保留在旧摘要里。'.repeat(12), conversationId);
+    const previousAnswer = response.answer;
+    response.answer = fenced;
+    try {
+      await compact(saved.seq);
+      const pending = await send('新一批等待整理的日程安排。'.repeat(12), conversationId);
+      const { id, version } = (
+        await db.query<{ id: string; version: number }>(
+          `UPDATE ai_runtime.chat_summary_states s
+              SET retry_after=$2, target_seq=$3, attempts=4, updated_at=$4
+             FROM ai_runtime.memory_states p
+            WHERE p.id=s.parent_id AND p.conversation_id=$1
+          RETURNING s.id,s.version`,
+          [conversationId, frozenUntil, pending.seq, clock.now()],
+        )
+      ).rows[0]!;
+      expect(version).toBeGreaterThan(0);
+      clock.advance(1000);
+      const trigger = await send('我继续聊刚才的事情。', conversationId);
+      const before = summaryCalls().length;
+
+      await chatSummaries.reconcile();
+      await chatSummaries.run(id);
+      await compact(pending.seq);
+      await compact(pending.seq, pending);
+      await compact(saved.seq, trigger);
+      expect(summaryCalls()).toHaveLength(before);
+
+      for (const reason of ['insufficient_balance', 'budget_exceeded', 'interrupted']) {
+        await db.query('UPDATE ai_runtime.chat_summary_states SET last_failure=$2 WHERE id=$1', [
+          id,
+          reason,
+        ]);
+        await compact(pending.seq, trigger);
+        expect(summaryCalls()).toHaveLength(before);
+      }
+      const frozen = (
+        await db.query<{ retry_after: Date; covered_seq: string; version: number }>(
+          'UPDATE ai_runtime.chat_summary_states SET last_failure=NULL WHERE id=$1 RETURNING retry_after,covered_seq,version',
+          [id],
+        )
+      ).rows[0]!;
+      expect(frozen.retry_after.toISOString()).toBe(frozenUntil);
+      expect(Number(frozen.covered_seq)).toBe(saved.seq);
+      expect(frozen.version).toBe(version);
+
+      await Promise.all([compact(pending.seq, trigger), compact(pending.seq, trigger)]);
+      await chatSummaries.reconcile();
+      await chatSummaries.run(id);
+      expect(summaryCalls()).toHaveLength(before + 1);
+      const recovered = (
+        await db.query<{ covered_seq: string; version: number; retry_after: Date | null }>(
+          'SELECT covered_seq,version,retry_after FROM ai_runtime.chat_summary_states WHERE id=$1',
+          [id],
+        )
+      ).rows[0]!;
+      expect(recovered.retry_after).toBeNull();
+      expect(Number(recovered.covered_seq)).toBe(pending.seq);
+      expect(recovered.version).toBe(version + 1);
+      const versions = await db.query<{ version: number }>(
+        'SELECT version FROM ai_runtime.chat_summary_versions WHERE state_id=$1 ORDER BY version',
+        [id],
+      );
+      expect(versions.rows.map((row) => row.version)).toEqual([version, recovered.version]);
+    } finally {
+      response.answer = previousAnswer;
+    }
+  });
   it('同一群记忆游标连续被拒时缩小批次，保留进度等待模型切换再处理', async () => {
     const peer = await ctx.addCharacter('群记忆恢复测试');
     const group = await ctx.app
@@ -1327,6 +1412,62 @@ describeDb('群记忆从模型输出到可见事实', () => {
         )
       ).rows[0]!.n,
     );
+
+  it('收尾已无账号的空群记忆任务，后续恢复不再入队并保留真实群的余额积压', async () => {
+    const cid = await conversation();
+    await send(cid, '等余额恢复后整理这一段群聊。');
+    await waitForExtraction();
+    const real = await state(cid);
+    await ctx.db.query(
+      "UPDATE ai_runtime.group_memory_states SET pending_count=71,wait_reason='insufficient_balance' WHERE id=$1",
+      [real.id],
+    );
+    const orphanId = newId();
+    const orphanCid = newId();
+    await ctx.db.query(
+      'INSERT INTO ai_runtime.group_memory_states(id,user_id,conversation_id,last_user_seq,pending_count,last_user_at) VALUES($1,$2,$3,3,3,$4)',
+      [orphanId, newId(), orphanCid, new Date(clock.nowMs() - 11 * 60_000)],
+    );
+
+    const worker = ctx.app.get(ConversationMemoryService);
+    const enqueue = vi.spyOn(ctx.app.get<JobQueue>(JOB_QUEUE), 'sendCoalesced');
+    const before = ctx.calls.length;
+    try {
+      await worker.recover();
+      expect(enqueue).toHaveBeenCalledWith(
+        'ai.extract_group_memory',
+        { stateId: orphanId },
+        expect.anything(),
+      );
+      expect(enqueue).not.toHaveBeenCalledWith(
+        'ai.extract_group_memory',
+        { stateId: real.id },
+        expect.anything(),
+      );
+
+      await worker.group(orphanId);
+      expect(await state(orphanCid)).toMatchObject({ pending_count: 0, cursor_seq: '0' });
+      enqueue.mockClear();
+      for (let minute = 0; minute < 2; minute++) {
+        clock.advance(60_000);
+        await worker.recover();
+      }
+      await worker.group(orphanId);
+      expect(enqueue).not.toHaveBeenCalledWith(
+        'ai.extract_group_memory',
+        { stateId: orphanId },
+        expect.anything(),
+      );
+      expect(ctx.calls).toHaveLength(before);
+      expect(await state(cid)).toEqual({
+        ...real,
+        pending_count: 71,
+        wait_reason: 'insufficient_balance',
+      });
+    } finally {
+      enqueue.mockRestore();
+    }
+  });
 
   it('缩批成功后连续使用已验证的上限，写库重试免生成，到原积压终点恢复默认', async () => {
     // Use separate characters so these many saved facts do not displace another test's

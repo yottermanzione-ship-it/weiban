@@ -84,7 +84,7 @@ export const MediaImg = memo(function MediaImg({
           forgetPicture(mediaKey);
           setBroken(false);
           setAttempt((value) => value + 1);
-          reload();
+          reload(true);
         }}
       >
         <ImageBroken size={24} aria-hidden />

@@ -11,7 +11,6 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   ImporterEndpoints,
-  MediaEndpoints,
   UserCustomEndpoints,
   type AgeSetting,
   type CharacterBasis,
@@ -25,6 +24,7 @@ import { friendlyError } from '../data/use-remote.js';
 import { useAuth } from '../app/auth.js';
 import { CharacterTrial } from './character-trial.js';
 import { AvatarEditor } from './avatar-editor.js';
+import { CachedPicture } from './avatar-cache.js';
 import { CharacterVoicePage, useVoiceLibrary, voiceLabel } from './character-voice-select.js';
 import { FieldPage } from './edit-page.js';
 import { OldIcon } from './old-icons.js';
@@ -292,13 +292,6 @@ function CustomCharacterEditor({
               .map(([k]) => k),
           ),
         });
-        if (fields.avatarMediaId) {
-          const media = await api.call(MediaEndpoints.getMedia, {
-            params: { mediaId: fields.avatarMediaId },
-            networkOnly: true,
-          });
-          if (active) patch({ avatarUrl: media.url });
-        }
       } catch (e) {
         if (active) setError(friendlyError(e));
       }
@@ -632,12 +625,20 @@ function CustomCharacterEditor({
           <button
             type="button"
             className="persona-avatar"
-            aria-label={draft.avatarUrl ? '更换头像' : '设置头像'}
+            aria-label={draft.avatarMediaId ? '更换头像' : '设置头像'}
             disabled={busy}
             onClick={() => openRow(avatarSub)}
           >
-            {draft.avatarUrl ? (
-              <img src={draft.avatarUrl} alt="角色头像" width={88} height={88} />
+            {draft.avatarMediaId ? (
+              <CachedPicture
+                key={draft.avatarMediaId}
+                mediaId={draft.avatarMediaId}
+                hintUrl={draft.avatarUrl ?? undefined}
+                alt="角色头像"
+                width={88}
+                height={88}
+                fallback={<OldIcon name="wechat/camera" size={32} />}
+              />
             ) : draft.name.trim() ? (
               <span className="persona-avatar-initial">{Array.from(draft.name.trim())[0]}</span>
             ) : (
@@ -647,7 +648,7 @@ function CustomCharacterEditor({
               <OldIcon name="wechat/camera" size={14} />
             </span>
           </button>
-          <small>{draft.avatarUrl ? '点按更换头像' : '设置头像'}</small>
+          <small>{draft.avatarMediaId ? '点按更换头像' : '设置头像'}</small>
           {fromImport('avatarMediaId')}
         </div>
       )}
@@ -736,11 +737,7 @@ function CustomCharacterEditor({
           onPendingChange={setUploadPending}
           onClose={() => setAvatarOpen(false)}
           onSaved={async (mediaId) => {
-            const media = await api.call(MediaEndpoints.getMedia, {
-              params: { mediaId },
-              networkOnly: true,
-            });
-            patch({ avatarMediaId: mediaId, avatarUrl: media.url });
+            patch({ avatarMediaId: mediaId, avatarUrl: null });
             touch('avatarMediaId');
           }}
           onRestore={
