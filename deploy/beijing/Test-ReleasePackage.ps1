@@ -23,18 +23,23 @@ try {
     & git -C $checkout add .
     & git -C $checkout -c user.name=CI -c user.email=fixture@localhost commit --quiet -m 'Isolated release package'
     & git -C $checkout remote add origin $checkout
+    $deployed = (& git -C $checkout rev-parse HEAD).Trim()
+    $schema = [IO.Directory]::CreateDirectory((Join-Path $checkout 'apps/server/drizzle')).FullName
+    [IO.File]::WriteAllText((Join-Path $schema '0001_fixture.sql'),'SELECT 1;')
+    & git -C $checkout add apps/server/drizzle
+    & git -C $checkout -c user.name=CI -c user.email=fixture@localhost commit --quiet -m 'Fixture migration'
     $fixtureCommit = (& git -C $checkout rev-parse HEAD).Trim()
     function Invoke-WebRequest {
         return [pscustomobject]@{
             Headers = @{'Content-Type'='text/plain; charset=utf-8'}
-            Content = "sourceCommit=$fixtureCommit`n"
+            Content = "sourceCommit=$deployed`n"
         }
     }
     $tags = @("weiban-bj-release/app:$fixtureCommit","weiban-bj-release/edge:$fixtureCommit")
     & (Join-Path $checkout 'deploy/beijing/New-Release.ps1') -Ref HEAD -OutputDirectory $output
     $meta = Get-Content -Raw -LiteralPath (Join-Path $output 'release.json') | ConvertFrom-Json
     $archive = Join-Path $output 'images.tar'
-    if ($meta.commit -cne $fixtureCommit -or $meta.previous -cne $fixtureCommit -or $meta.migrations -or
+    if ($meta.commit -cne $fixtureCommit -or $meta.previous -cne $deployed -or -not $meta.migrations -or
         (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne $meta.archiveSha256) {
         throw 'Package does not match its source or archive'
     }
@@ -62,4 +67,3 @@ try {
         Remove-Item -LiteralPath $actual -Recurse -Force
     }
 }
-

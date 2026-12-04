@@ -17,11 +17,11 @@ if (-not $match.Success) { throw 'Cannot identify the active Beijing release.' }
 $previous = $match.Groups[1].Value
 & git -C $repo merge-base --is-ancestor $previous $commit
 if ($LASTEXITCODE -ne 0) { throw 'Beijing advanced past the requested source.' }
-& git -C $repo diff --quiet $previous $commit -- apps/server/drizzle
-$diff = $LASTEXITCODE
-if ($diff -notin 0,1) { throw 'Cannot compare database migrations.' }
+$changedMigrations = @(& git -C $repo diff --name-only $previous $commit -- apps/server/drizzle)
+if ($LASTEXITCODE -ne 0) { throw 'Cannot compare database migrations.' }
+$hasMigrations = $changedMigrations.Count -gt 0
 if ($CheckOnly) {
-    Write-Output "Verified Beijing source: $previous -> $commit; schema changes: $([bool]$diff)"
+    Write-Output "Verified Beijing source: $previous -> $commit; schema changes: $hasMigrations"
     return
 }
 if (-not $OutputDirectory) { throw 'Supply an empty output directory outside the repository.' }
@@ -42,7 +42,7 @@ try {
     $source = [IO.Directory]::CreateDirectory((Join-Path $temp 'source')).FullName
     Invoke-Checked git @('-C',$repo,'archive','--format=tar','-o',$tar,$commit)
     Invoke-Checked tar @('-xf',$tar,'-C',$source)
-    $manifest = [ordered]@{ version=1; previous=$previous; commit=$commit; migrations=[bool]$diff }
+    $manifest = [ordered]@{ version=1; previous=$previous; commit=$commit; migrations=$hasMigrations }
     foreach ($target in 'app','edge') {
         $tag = "weiban-bj-release/${target}:$commit"
         Invoke-Checked docker @('buildx','build','--load','--platform','linux/amd64','--target',$target,'--label',"org.opencontainers.image.revision=$commit",'-t',$tag,'-f',(Join-Path $source 'deploy/prod/Dockerfile'),$source)
