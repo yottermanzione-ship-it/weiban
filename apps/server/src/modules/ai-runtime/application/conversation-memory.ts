@@ -426,11 +426,30 @@ export class ConversationMemoryService implements OnModuleInit {
         id,
       ])
     ).rows[0];
-    if (!base) return;
+    if (!base || base.pending_count <= 0) return;
     const config = await this.tiers.config();
     const token = newId();
     const state = await this.db.transaction(async (tx) => {
-      if (!(await this.store.lock(tx, base.user_id))) return null;
+      if (!(await this.store.lock(tx, base.user_id))) {
+        // A legacy state without an owner can never progress. Retire the empty work so
+        // the recovery sweep stops selecting it, while leaving staged data and live leases alone.
+        if ((await this.accounts.getAccountStatus(base.user_id, tx)) === null)
+          await tx.query(
+            `UPDATE ai_runtime.group_memory_states SET pending_count=0
+             WHERE id=$1 AND user_id=$2 AND cursor_seq=$3 AND last_user_seq=$4 AND pending_count=$5
+               AND prepared_ciphertext IS NULL AND result_ciphertext IS NULL
+               AND (lease_until IS NULL OR lease_until<=$6)`,
+            [
+              id,
+              base.user_id,
+              base.cursor_seq,
+              base.last_user_seq,
+              base.pending_count,
+              this.clock.now(),
+            ],
+          );
+        return null;
+      }
       const row = (
         await tx.query<GroupState>(
           'SELECT * FROM ai_runtime.group_memory_states WHERE id=$1 FOR UPDATE',

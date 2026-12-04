@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { memoryCover, preloadCover } from './sticker-cache.js';
+import { api } from '../data/client.js';
+import { signedMediaId } from './avatar-cache.js';
 
 /**
  * 系列封面：优先用本地缓存的 Blob，只有版本变化或首次才真正下载。
@@ -35,5 +37,14 @@ export function PackCover({
     };
   }, [packId, url, updatedAt]);
   if (!url) return null;
-  return <img className={className} src={src ?? url} alt={alt} loading="lazy" />;
+  const signed = signedMediaId(url);
+  const waitForCover = signed && (api.ownerKey() !== 'public' || !signedMediaId(url, false));
+  return (
+    <img
+      className={className}
+      src={src ?? (waitForCover ? undefined : url)}
+      alt={alt}
+      loading="lazy"
+    />
+  );
 }

@@ -847,6 +847,7 @@ export class MemoryService {
     scope: 'normal' | 'adult',
     toSeq: number,
     minimumFloorSeq = 0,
+    recoveryTrigger?: Pick<Message, 'seq' | 'createdAt'>,
   ): Promise<void> {
     if (!this.chatSummaries) return;
     const job = await this.guard(userId, characterId);
@@ -922,7 +923,15 @@ export class MemoryService {
         bytes.fill(0);
       }
     }
-    await this.chatSummaries.request(parent, scope, toSeq, previous.slice(-30), floor);
+    await this.chatSummaries.request(
+      parent,
+      scope,
+      toSeq,
+      previous.slice(-30),
+      floor,
+      'model_window',
+      recoveryTrigger,
+    );
   }
   /**
    * 回复 / 通话 / 抽取用的记忆上下文。传 window（私聊回复）时同时维护分段稳定窗口：

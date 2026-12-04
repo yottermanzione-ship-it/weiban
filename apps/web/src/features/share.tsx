@@ -8,7 +8,6 @@ import {
   GrowthCardEndpoints,
   GrowthEndpoints,
   IdentityEndpoints,
-  MediaEndpoints,
   ShareEndpoints,
   ShareRejectedDetails,
   ShareSource as ShareSourceSchema,
@@ -40,6 +39,7 @@ import {
 } from './share-render.js';
 import { showToast } from './toast.js';
 import { EmptyState, NavBar } from './shell-kit.js';
+import { readSignedPicture, signedMediaId } from './avatar-cache.js';
 
 /*
  * 分享图编辑页（share-templates.md 第 5、7 节；EXP-01、EXP-02）。
@@ -146,15 +146,6 @@ function paletteColor(id: string, part: 'bg' | 'on') {
     .trim();
 }
 
-async function mediaUrl(mediaId: string | null | undefined) {
-  if (!mediaId) return null;
-  try {
-    return (await api.call(MediaEndpoints.getMedia, { params: { mediaId } })).url;
-  } catch {
-    return null;
-  }
-}
-
 export function ShareEditorPage() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -259,11 +250,16 @@ export function ShareEditorPage() {
           const name = contact?.remark || profile?.name || '角色';
           const supplied = profile?.avatar.display?.supportColors[0];
           // 头像优先级（SAFE-01 第 5 条）：用户上传 > 管理员上传 > 默认头像。
-          const url = contact?.customAvatarMediaId
-            ? await mediaUrl(contact.customAvatarMediaId)
-            : (profile?.avatar.image?.url ?? null);
-          const image = await loadImage(url);
-          if (url && !image) missing += 1;
+          const avatar = profile?.avatar.image;
+          const mediaId = contact?.customAvatarMediaId ?? avatar?.mediaId;
+          const image = mediaId
+            ? await readSignedPicture(
+                mediaId,
+                loadImage,
+                mediaId === avatar?.mediaId ? avatar.url : undefined,
+              )
+            : null;
+          if (mediaId && !image) missing += 1;
           people[id] = {
             name,
             letters: avatarLetters(profile?.name ?? name, profile?.avatar.display?.avatarText),
@@ -285,7 +281,9 @@ export function ShareEditorPage() {
       let me = anonymousMe;
       try {
         const profile = await api.call(IdentityEndpoints.getProfile);
-        const image = await loadImage(await mediaUrl(profile.avatarMediaId));
+        const image = profile.avatarMediaId
+          ? await readSignedPicture(profile.avatarMediaId, loadImage)
+          : null;
         me = {
           ...anonymousMe,
           name: profile.nickname || '我',
@@ -301,7 +299,7 @@ export function ShareEditorPage() {
             item.content.type === 'image' || item.content.type === 'sticker'
               ? item.content.mediaId
               : null;
-          const image = mediaId ? await loadImage(await mediaUrl(mediaId)) : null;
+          const image = mediaId ? await readSignedPicture(mediaId, loadImage) : null;
           if (mediaId && !image) missing += 1;
           return {
             mine: item.senderKind === 'user',
@@ -318,7 +316,11 @@ export function ShareEditorPage() {
           const detail = await api.call(GrowthCardEndpoints.getCard, {
             params: { cardId: data.cardId },
           });
-          const face = await loadImage(detail.face.url);
+          const faceId = detail.face.url ? signedMediaId(detail.face.url) : undefined;
+          const face =
+            faceId && detail.face.url
+              ? await readSignedPicture(faceId, loadImage, detail.face.url)
+              : await loadImage(detail.face.url);
           if (detail.face.url && !face) missing += 1;
           card = {
             title: detail.title,

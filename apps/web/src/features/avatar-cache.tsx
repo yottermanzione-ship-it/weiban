@@ -29,6 +29,7 @@ import { runtimeLogs } from '../data/runtime-logs.js';
 
 /** 媒体链接是服务器签的 5 分钟；快过期时留 30 秒余量，避免把马上失效的链接交给页面。 */
 const MARGIN_MS = 30_000;
+const RENEWAL_COOLDOWN_MS = 60_000;
 /** 缓存上限：刷得再久也不会无限涨，同时远大于一屏会话 / 聊天的图片数量，不会互相挤掉。 */
 const LINK_LIMIT = 2000;
 const LOADED_LIMIT = 5000;
@@ -53,11 +54,13 @@ export type MediaLink = {
   height?: number | null;
   durationMs?: number | null;
   expiresAt: number;
+  renewed?: boolean;
 };
 
 const links = new Map<string, MediaLink>();
 /** Signed URLs rejected by the server must not be re-adopted from a cached profile. */
 const rejectedUrls = new Map<string, true>();
+const blockedRenewals = new Map<string, number>();
 let serverOffsetMs = 0;
 /** 图片缓存键 → 上次画成功用的链接（按 mediaId 记，不按 URL）。 */
 const painted = new Map<string, string>();
@@ -66,7 +69,7 @@ const blobs = new Map<string, { url: string; bytes: number }>();
 /** 角色 ID → 头像 mediaId。 */
 const avatarOf = new Map<string, string>();
 /** 图片缓存键 → 正在进行的字节请求。 */
-type ByteResult = string | { failedUrl: string; status: number } | undefined;
+type ByteResult = string | { failedUrl: string; status: number | 'expired' } | undefined;
 const inFlight = new Map<string, Promise<ByteResult>>();
 /** 图片缓存键 → 可撤销的字节请求。 */
 const transfers = new Map<string, AbortController>();
@@ -99,6 +102,7 @@ export function ensureScope(): void {
   pendingBytes.clear();
   links.clear();
   rejectedUrls.clear();
+  blockedRenewals.clear();
   serverOffsetMs = 0;
   painted.clear();
   avatarOf.clear();
@@ -127,10 +131,26 @@ function trim<K, V>(map: Map<K, V>, limit: number): void {
 
 // ---------- 链接 ----------
 
+function isRejected(url: string): boolean {
+  return rejectedUrls.has(url.split('#', 1)[0]!);
+}
+
+function rejectedLink(hit: MediaLink): boolean {
+  return isRejected(hit.url) || Boolean(hit.thumbnailUrl && isRejected(hit.thumbnailUrl));
+}
+
+function renewalBlocked(mediaId: string): boolean {
+  const until = blockedRenewals.get(mediaId);
+  if (until === undefined) return false;
+  if (performance.now() < until) return true;
+  blockedRenewals.delete(mediaId);
+  links.delete(mediaId);
+  return false;
+}
+
 function freshLink(mediaId: string): MediaLink | undefined {
   const hit = touch(links, mediaId);
-  if (!hit || rejectedUrls.has(hit.url) || (hit.thumbnailUrl && rejectedUrls.has(hit.thumbnailUrl)))
-    return undefined;
+  if (!hit || rejectedLink(hit)) return undefined;
   return usableDeadline(hit.expiresAt) ? hit : undefined;
 }
 
@@ -141,8 +161,14 @@ function usableDeadline(expiresAt: number): boolean {
 }
 
 function rejectUrl(url: string) {
-  rejectedUrls.set(url, true);
+  rejectedUrls.set(url.split('#', 1)[0]!, true);
   trim(rejectedUrls, LINK_LIMIT);
+  const mediaId = signedMediaId(url, false);
+  const link = mediaId ? links.get(mediaId) : undefined;
+  if (mediaId && link?.renewed && (link.url === url || link.thumbnailUrl === url)) {
+    blockedRenewals.set(mediaId, performance.now() + RENEWAL_COOLDOWN_MS);
+    trim(blockedRenewals, LINK_LIMIT);
+  }
 }
 
 function storeLink(mediaId: string, link: MediaLink): MediaLink {
@@ -154,15 +180,20 @@ function storeLink(mediaId: string, link: MediaLink): MediaLink {
 
 function adoptHint(mediaId: string, url: string): MediaLink | undefined {
   const hit = freshLink(mediaId);
-  if (hit || rejectedUrls.has(url)) return hit;
+  if (hit || isRejected(url)) return hit;
+  if (renewalBlocked(mediaId) || signedMediaId(url, false) !== mediaId) return undefined;
   // Old profiles persisted only the opaque grant. A missing deadline needs a fresh link.
   const stamp = /#expires=(\d+)$/.exec(url);
   if (!stamp) return undefined;
   const expiresAt = Number(stamp[1]) - serverOffsetMs;
-  return usableDeadline(expiresAt) ? storeLink(mediaId, { url, expiresAt }) : undefined;
+  const prior = links.get(mediaId);
+  return usableDeadline(expiresAt)
+    ? storeLink(mediaId, { url, expiresAt, renewed: prior !== undefined && rejectedLink(prior) })
+    : undefined;
 }
 
 async function fetchLink(mediaId: string, needMetadata = false): Promise<MediaLink | undefined> {
+  if (renewalBlocked(mediaId)) return undefined;
   // A warmup can complete between a component rendering and its effect starting.
   const cached = freshLink(mediaId);
   if (cached && (!needMetadata || cached.mimeType)) return cached;
@@ -178,9 +209,11 @@ async function fetchLink(mediaId: string, needMetadata = false): Promise<MediaLi
       runtimeLogs.captureResourceFailure('img');
     throw error;
   }
-  if (owner !== api.ownerKey() || rejectedUrls.has(media.url)) return undefined;
+  if (owner !== api.ownerKey() || isRejected(media.url) || renewalBlocked(mediaId))
+    return undefined;
   serverOffsetMs = Date.parse(media.urlExpiresAt) - MEDIA_LINK_TTL_MS - requestedAt;
   const hit = freshLink(mediaId);
+  const prior = links.get(mediaId);
   return storeLink(mediaId, {
     url: hit?.url ?? media.url,
     thumbnailUrl: hit?.thumbnailUrl ?? media.thumbnailUrl ?? null,
@@ -189,14 +222,38 @@ async function fetchLink(mediaId: string, needMetadata = false): Promise<MediaLi
     height: media.height,
     durationMs: media.durationMs,
     expiresAt: hit?.expiresAt ?? requestedAt + MEDIA_LINK_TTL_MS,
+    renewed: hit?.renewed || (prior !== undefined && rejectedLink(prior)),
   });
+}
+
+/** Use the same grants for pictures drawn outside React, such as share previews. */
+export async function readSignedPicture<T>(
+  mediaId: string,
+  read: (url: string) => Promise<T | null>,
+  hintUrl?: string,
+): Promise<T | null> {
+  ensureScope();
+  const owner = scope;
+  const fresh = () => fetchLink(mediaId).catch(() => undefined);
+  const link = (hintUrl ? adoptHint(mediaId, hintUrl) : freshLink(mediaId)) ?? (await fresh());
+  if (!link || api.ownerKey() !== owner) return null;
+  const result = await read(link.url);
+  if (api.ownerKey() !== owner) return null;
+  if (result !== null) return result;
+  rejectUrl(link.url);
+  const renewed = await fresh();
+  if (!renewed || api.ownerKey() !== owner) return null;
+  const retried = await read(renewed.url);
+  if (api.ownerKey() !== owner) return null;
+  if (retried === null) rejectUrl(renewed.url);
+  return retried;
 }
 
 export type MediaLinkResult = {
   link: MediaLink | undefined;
   error: boolean;
   /** 链接取不到（过期 / 失败）时重新请求一次；已知失效的链接不再复用。 */
-  reload(): void;
+  reload(manual?: boolean): void;
 };
 
 /**
@@ -234,19 +291,23 @@ export function useMediaLink(
     settled?.owner === owner && settled.mediaId === mediaId && settled.failed && needsFetch;
   useEffect(() => {
     if (!error) return;
-    const retry = () => setAttempt((value) => value + 1);
+    const retry = () => {
+      if (mediaId && blockedRenewals.delete(mediaId)) links.delete(mediaId);
+      setAttempt((value) => value + 1);
+    };
     window.addEventListener('online', retry);
     window.addEventListener('weiban:settings-updated', retry);
     return () => {
       window.removeEventListener('online', retry);
       window.removeEventListener('weiban:settings-updated', retry);
     };
-  }, [error]);
-  const reload = () => {
+  }, [error, mediaId]);
+  const reload = (manual = false) => {
     if (link) {
       rejectUrl(link.url);
       if (link.thumbnailUrl) rejectUrl(link.thumbnailUrl);
     }
+    if (manual && mediaId && blockedRenewals.delete(mediaId)) links.delete(mediaId);
     setAttempt((value) => value + 1);
   };
   return {
@@ -366,7 +427,11 @@ function drainPending(): void {
 function loadBytes(key: string, url: string): Promise<ByteResult> {
   const cached = blobs.get(key);
   if (cached) return Promise.resolve(cached.url);
-  if (rejectedUrls.has(url)) return Promise.resolve({ failedUrl: url, status: 403 });
+  if (isRejected(url)) return Promise.resolve({ failedUrl: url, status: 403 });
+  // Check again on dequeue: a PWA may have been suspended while the transfer was waiting.
+  const link = links.get(key.slice(key.indexOf(':') + 1));
+  if (link && (link.url === url || link.thumbnailUrl === url) && link.expiresAt <= Date.now())
+    return Promise.resolve({ failedUrl: url, status: 'expired' });
   if (tooBig.has(url) || typeof fetch !== 'function') return Promise.resolve(undefined);
   const existing = inFlight.get(key) ?? pendingBytes.get(key)?.promise;
   if (existing) {
@@ -518,9 +583,13 @@ export function CachedImage({
           if (!live || api.ownerKey() !== owner) return;
           if (typeof src === 'object' && src.failedUrl === url) {
             setState({ src: url, loaded: false, failed: true });
-            if ((src.status === 401 || src.status === 403) && recoverLink()) return;
+            if (
+              (src.status === 401 || src.status === 403 || src.status === 'expired') &&
+              recoverLink()
+            )
+              return;
             // fetch observed the actual HTTP failure; don't download it again just to raise an img error.
-            runtimeLogs.captureResourceFailure('img');
+            if (src.status !== 'expired') runtimeLogs.captureResourceFailure('img');
             broken.current?.();
           } else if (typeof src === 'string') setState({ src, loaded: true, failed: false });
           else setState({ src: url, loaded: false, failed: false });
@@ -608,6 +677,8 @@ export function CachedPicture({
   alt = '',
   width,
   height,
+  eager = true,
+  thumbnail = false,
   fallback = null,
 }: {
   mediaId: string;
@@ -618,15 +689,36 @@ export function CachedPicture({
   /** 固定宽高，图片晚到也不撑开行。 */
   width?: number;
   height?: number;
+  eager?: boolean;
+  thumbnail?: boolean;
   /** 图片加载失败时显示（如昵称缩写）。 */
   fallback?: ReactNode;
 }) {
-  const { link, reload, error } = useMediaLink(mediaId, hintUrl);
-  if (error && !link && !pictureSource(`a:${mediaId}`)) return <>{fallback}</>;
+  const mediaKey = `${thumbnail ? 't' : 'a'}:${mediaId}`;
+  const placeholder = useRef<HTMLImageElement>(null);
+  const [nearViewport, setNearViewport] = useState(false);
+  const canLoad = eager || nearViewport || typeof IntersectionObserver === 'undefined';
+  useEffect(() => {
+    const element = placeholder.current;
+    if (canLoad || !element) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setNearViewport(true);
+      },
+      { rootMargin: '240px' },
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [canLoad]);
+  const { link, reload, error } = useMediaLink(canLoad ? mediaId : undefined, hintUrl);
+  // Delay the grant itself, so a lazy image first scrolled into view hours later gets a fresh one.
+  if (!canLoad)
+    return <img ref={placeholder} className={className} alt="" width={width} height={height} />;
+  if (error && !link && !pictureSource(mediaKey)) return <>{fallback}</>;
   return (
     <CachedImage
-      mediaKey={`a:${mediaId}`}
-      url={link?.url}
+      mediaKey={mediaKey}
+      url={thumbnail ? (link?.thumbnailUrl ?? link?.url) : link?.url}
       className={className}
       alt={alt}
       width={width}
@@ -635,6 +727,65 @@ export function CachedPicture({
       onLinkBroken={reload}
     />
   );
+}
+
+/** Older list records can carry only the URL. Recover the ID from our download route. */
+const retiredMediaOrigins = new Set([
+  'http://103.231.58.124',
+  'http://app.weiban.online',
+  'https://app.weiban.online',
+  'http://weiban.online',
+  'https://weiban.online',
+  'http://www.weiban.online',
+  'https://www.weiban.online',
+]);
+
+export function signedMediaId(url: string, acceptRetiredOrigin = true): string | undefined {
+  try {
+    const parsed = new URL(url, window.location.origin);
+    const local = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+    if (
+      (parsed.origin !== window.location.origin &&
+        !(local && parsed.origin === 'http://127.0.0.1:3000') &&
+        !(acceptRetiredOrigin && retiredMediaOrigins.has(parsed.origin))) ||
+      !parsed.searchParams.has('token')
+    )
+      return undefined;
+    return /^\/api\/v1\/media\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/content$/i.exec(
+      parsed.pathname,
+    )?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+/** For older records containing a signed URL, and views which also accept external images. */
+export function SignedPicture({
+  url,
+  alt = '',
+  eager = true,
+  ...props
+}: {
+  url: string;
+  alt?: string;
+  eager?: boolean;
+  width?: number;
+  height?: number;
+}) {
+  const mediaId = signedMediaId(url);
+  if (mediaId && api.ownerKey() !== 'public')
+    return (
+      <CachedPicture
+        key={mediaId}
+        mediaId={mediaId}
+        hintUrl={url}
+        alt={alt}
+        eager={eager}
+        {...props}
+      />
+    );
+  if (mediaId && !signedMediaId(url, false)) return null;
+  return <img src={url} alt={alt} loading={eager ? 'eager' : 'lazy'} decoding="async" {...props} />;
 }
 
 // ---------- 角色头像 mediaId ----------

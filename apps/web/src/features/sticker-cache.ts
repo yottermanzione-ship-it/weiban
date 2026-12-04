@@ -1,3 +1,6 @@
+import { api } from '../data/client.js';
+import { readSignedPicture, signedMediaId } from './avatar-cache.js';
+
 /**
  * 表情商店的本地缓存。
  *
@@ -118,6 +121,7 @@ export function saveStoreSnapshot(items: CachedPack[]): void {
  * PackCover 首帧直接用，不再先画网络图、等读完本机库再换一次；启动预加载也写这里。有上限，淘汰时回收。
  */
 const coverUrls = new Map<string, string>();
+const pendingCovers = new Map<string, Promise<boolean>>();
 const COVER_URL_LIMIT = 200;
 const coverKey = (packId: string, updatedAt: string) => `${packId}|${updatedAt}`;
 
@@ -141,11 +145,20 @@ export function rememberCover(packId: string, updatedAt: string, blob: Blob): st
 }
 
 /** 本机库里有就读进内存；没有就下载一次并存进本机库。返回是否就绪。 */
-export async function preloadCover(
+export function preloadCover(
   packId: string,
   updatedAt: string,
   url: string | null,
 ): Promise<boolean> {
+  const key = coverKey(packId, updatedAt);
+  const pending = pendingCovers.get(key);
+  if (pending) return pending;
+  const started = loadCover(packId, updatedAt, url).finally(() => pendingCovers.delete(key));
+  pendingCovers.set(key, started);
+  return started;
+}
+
+async function loadCover(packId: string, updatedAt: string, url: string | null): Promise<boolean> {
   if (memoryCover(packId, updatedAt)) return true;
   const cached = await readCover(packId, updatedAt);
   if (cached) {
@@ -154,9 +167,17 @@ export async function preloadCover(
   }
   if (!url) return false;
   try {
-    const response = await fetch(url);
-    if (!response.ok) return false;
-    const blob = await response.blob();
+    const read = async (src: string) => {
+      const response = await fetch(src, { credentials: 'omit' });
+      return response.ok ? response.blob() : null;
+    };
+    const mediaId = signedMediaId(url);
+    if (mediaId && api.ownerKey() === 'public' && !signedMediaId(url, false)) return false;
+    const blob =
+      mediaId && api.ownerKey() !== 'public'
+        ? await readSignedPicture(mediaId, read, url)
+        : await read(url);
+    if (!blob) return false;
     void writeCover(packId, updatedAt, blob);
     rememberCover(packId, updatedAt, blob);
     return true;

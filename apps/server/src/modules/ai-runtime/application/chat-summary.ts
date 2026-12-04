@@ -64,6 +64,9 @@ import { sinceDay } from '../domain/memory-tier.js';
 export const CHAT_SUMMARY_JOB = 'ai.compact_chat';
 type Parent = typeof memoryStates.$inferSelect;
 type Scope = 'normal' | 'adult';
+const legacySummaryHold = `memory_mode='model_window'
+  AND retry_after IS NOT DISTINCT FROM timestamptz '2099-01-01T00:00:00Z'
+  AND last_failure IS NULL`;
 const Prepared = z.object({
   epoch: z.string(),
   barrier: z.number(),
@@ -167,6 +170,7 @@ export class ChatSummaryService {
     previous: ChatSummaryItem[],
     minimumFloorSeq = 0,
     mode: ChatMemoryMode = 'model_window',
+    recoveryTrigger?: Pick<Message, 'seq' | 'createdAt'>,
   ): Promise<void> {
     const id = newId();
     const floor = Math.max(
@@ -216,6 +220,7 @@ export class ChatSummaryService {
         .onConflictDoNothing();
       // 免费档窗口前移时，把旧范围直接标成已覆盖，旧摘要一并作废；后台不再补、不再扣费；
       // 窗口内未完成的部分仍保留在 target 里继续增量摘要。
+      // 旧停用标记只由写入后到达的新用户消息解除，并且本轮已触发正常的模型窗口压缩。
       await tx.query(
         `UPDATE ai_runtime.chat_summary_states
             SET target_seq=greatest(target_seq,$3),
@@ -229,9 +234,21 @@ export class ChatSummaryService {
                 lease_until = CASE WHEN covered_seq < $4 THEN NULL ELSE lease_until END,
                 prepared_ciphertext = CASE WHEN covered_seq < $4 THEN NULL ELSE prepared_ciphertext END,
                 attempts = CASE WHEN covered_seq < $4 THEN 0 ELSE attempts END,
-                retry_after = CASE WHEN covered_seq < $4 THEN NULL ELSE retry_after END
-          WHERE parent_id=$1 AND scope=$2 AND memory_mode=$5`,
-        [parent.id, scope, toSeq, floor, mode],
+                retry_after = CASE WHEN covered_seq < $4 OR (${legacySummaryHold}) THEN NULL ELSE retry_after END
+          WHERE parent_id=$1 AND scope=$2 AND memory_mode=$5
+            AND (NOT (${legacySummaryHold}) OR (
+              $6::bigint > greatest(target_seq,$3) AND $7::timestamptz > updated_at
+              AND $3 > greatest(covered_seq,$4)
+            ))`,
+        [
+          parent.id,
+          scope,
+          toSeq,
+          floor,
+          mode,
+          recoveryTrigger?.seq ?? null,
+          recoveryTrigger?.createdAt ?? null,
+        ],
       );
     });
     if (toSeq <= floor) return;

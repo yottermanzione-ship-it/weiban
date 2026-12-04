@@ -32,6 +32,7 @@ import { CharacterAvatar } from './character-avatar.js';
 import { UserAvatar } from './user-avatar.js';
 import { AvatarEditor } from './avatar-editor.js';
 import { MediaImg } from './media.js';
+import { CachedPicture } from './avatar-cache.js';
 import { Lightbox } from './lightbox.js';
 import { AlertDialog, showToast, Dialog } from './toast.js';
 import { OldIcon } from './old-icons.js';
@@ -116,14 +117,9 @@ function MomentImage({
   single: boolean;
   onOpen?(): void;
 }) {
-  const media = useRemote(MediaEndpoints.getMedia, { params: { mediaId } });
-  const url = single ? media.data?.url : (media.data?.thumbnailUrl ?? media.data?.url);
+  const image = <CachedPicture mediaId={mediaId} thumbnail={!single} eager={false} />;
   if (!onOpen)
-    return (
-      <span className={single ? 'moment-image single' : 'moment-image'}>
-        {url && <img src={url} alt="" loading="lazy" decoding="async" />}
-      </span>
-    );
+    return <span className={single ? 'moment-image single' : 'moment-image'}>{image}</span>;
   return (
     <button
       type="button"
@@ -131,7 +127,7 @@ function MomentImage({
       onClick={onOpen}
       className={single ? 'moment-image single' : 'moment-image'}
     >
-      {url && <img src={url} alt="" loading="lazy" decoding="async" />}
+      {image}
     </button>
   );
 }

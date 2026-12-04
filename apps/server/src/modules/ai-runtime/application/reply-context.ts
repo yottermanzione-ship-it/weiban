@@ -1099,6 +1099,10 @@ export class ReplyContext {
         : contextTokens(messages);
     // 免费档只在 7 天窗口内摘要；窗口外不生成、不扣费。PRO+（summaryDays = null）保持全量。
     const summaryFloor = bounds.minimumFloor;
+    const recoveryTrigger =
+      !row.manualRequested && source?.conversationId === row.conversationId && isCurrent(source)
+        ? source
+        : undefined;
     if (!short && this.memory.chatSummaries) {
       for (let pass = 0; pass < 2; pass++) {
         const historyGap =
@@ -1138,7 +1142,14 @@ export class ReplyContext {
         if (!cutoff) break;
         const before = JSON.stringify(remembered.rawFromSeqByScope);
         for (const s of historyScopes)
-          await this.memory.compactWindow(row.userId, row.characterId, s, cutoff, summaryFloor);
+          await this.memory.compactWindow(
+            row.userId,
+            row.characterId,
+            s,
+            cutoff,
+            summaryFloor,
+            recoveryTrigger,
+          );
         remembered = await this.memory.context(
           row.userId,
           row.characterId,
