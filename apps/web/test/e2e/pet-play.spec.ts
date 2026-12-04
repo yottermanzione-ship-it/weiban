@@ -39,7 +39,7 @@ test('在养宠物可以重复找球，已有互动和回忆页仍保留原来�
   );
   await page.route(`**${petApi}`, (route) => route.fulfill({ json: pet }));
   await page.route(`**${interactionApi}`, (route) => {
-    const body = PetEndpoints.interact.body.parse(route.request().postDataJSON());
+    const body = PetEndpoints.interact.body!.parse(route.request().postDataJSON());
     expect(body.kind).toBe('feed');
     interactions++;
     return route.fulfill({
