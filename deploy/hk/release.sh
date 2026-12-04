@@ -39,6 +39,8 @@ die() {
   echo "发版停止：$1" >&2
   exit 1
 }
+
+[[ ! -e $WEIBAN_STATE_DIR/production-relocated ]] || die '此节点已退出生产，请按北京发版流程操作。'
 usage() {
   echo "用法：$0 [--pr 号] [--note 说明] [--no-prune] [--force-backup] [--enable-webpush] <完整提交号>" >&2
   exit 2

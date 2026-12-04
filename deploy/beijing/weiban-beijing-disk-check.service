@@ -1,0 +1,15 @@
+[Unit]
+Description=Check storage for the Beijing Weiban production database and archives
+After=docker.service
+ConditionPathExists=/var/lib/weiban-beijing-prod/records/active
+ConditionPathExists=!/var/lib/weiban-beijing-prod/fenced
+
+[Service]
+Type=oneshot
+Environment=DISK_CHECK_MOUNTS=/
+Environment=WEIBAN_DEPLOY_ENV=/var/lib/weiban-beijing-prod/project/images.env
+Environment=WEIBAN_COMPOSE_PROJECT=weiban-bj-prod
+Environment=WEIBAN_COMPOSE_BASE=/var/lib/weiban-beijing-prod/project/compose.yaml
+Environment=WEIBAN_COMPOSE_OVERRIDE=/var/lib/weiban-beijing-prod/project/live.json
+ExecStart=/bin/bash /var/lib/weiban-beijing-prod/program/disk-check/disk-check.sh
+TimeoutStartSec=2min

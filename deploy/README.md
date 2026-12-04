@@ -9,6 +9,8 @@
 | `local/`             | Windows 本机部署（见 `docs/ops/local-deploy.md`）                                                            | 运行中                         |
 | `hk/`                | 香港服务器：覆盖配置、初始化、每日备份、上传与发版、回滚、发版后清理、磁盘告警（见 `docs/ops/hk-server.md`） | 2026-10-13 上线                |
 
+正式服务在北京。发布、恢复和旧站兼容入口见[北京运维说明](../docs/ops/beijing-server.md)。`hk/` 保留迁移前的操作记录和共用的发布来源检查。
+
 本机开发数据库的使用方法见 `docs/ops/local-dev.md`。
 
 操作手册见 `docs/ops/production-deploy.md`，密钥轮换见 `docs/ops/kek-rotation.md`。

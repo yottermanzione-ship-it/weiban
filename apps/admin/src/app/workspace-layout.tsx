@@ -192,8 +192,8 @@ export function WorkspaceLayout({
       <span className="os-brand-copy">
         <strong>
           Weiban OS{' '}
-          <code title={preview ? '本地预览 · 测试库样本' : '香港站'}>
-            {preview ? 'LOCAL' : 'HK'}
+          <code title={preview ? '本地预览 · 测试库样本' : '北京站'}>
+            {preview ? 'LOCAL' : 'BJ'}
           </code>
         </strong>
         <small>微伴中枢控制台</small>
