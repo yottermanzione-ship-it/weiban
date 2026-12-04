@@ -3,7 +3,8 @@
  * 1 元 = 100 积分；界面只用接口下发的 *Points 字段（契约 3.3），格式见 points.ts。
  * 聊天、通话、朋友圈里不出现积分数；消耗在「积分明细」按日期、角色和类别汇总查看。
  */
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import {
   BillingEndpoints,
@@ -29,7 +30,7 @@ import {
   NavBar,
   TextTabs,
 } from './shell-kit.js';
-import { Dialog } from './toast.js';
+import { Dialog, InlineAlert } from './toast.js';
 import { formatPoints, pointsText, signedPoints, spendCategoryName, yuanText } from './points.js';
 import { ModelPriceLine } from './models.js';
 import { isUserPriceModel } from './model-prices.js';
@@ -131,18 +132,42 @@ export function RechargePage() {
   const options = useRemote(BillingEndpoints.getRechargeOptions);
   const [selected, setSelected] = useState<string | null>(null);
   const [amount, setAmount] = useState('');
+  const [validateAmount, setValidateAmount] = useState(false);
+  const amountInput = useRef<HTMLInputElement>(null);
+  const amountErrorId = useId();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const [contact, setContact] = useState<{ hint: string; points?: number } | null>(null);
   const data = options.data;
   const custom = selected === 'custom';
   const tier = data?.tiers.find((t) => t.tierId === selected) ?? data?.tiers[0];
-  const validDecimal = /^\d+(\.\d{1,2})?$/.test(amount.trim());
-  const [whole = '', decimal = ''] = amount.trim().split('.');
-  const fen = validDecimal ? Number(whole) * 100 + Number(decimal.padEnd(2, '0')) : NaN;
-  const valid = Number.isSafeInteger(fen) && fen >= RECHARGE_MIN_FEN && fen <= RECHARGE_MAX_FEN;
+  const input = amount.trim();
+  const [whole = '', decimal = ''] = input.split('.');
+  const fen = Number(whole) * 100 + Number(decimal.padEnd(2, '0'));
+  const amountError = !input
+    ? '请输入充值金额'
+    : !/^\d+(\.\d+)?$/.test(input)
+      ? '请输入有效的充值金额'
+      : decimal.length > 2
+        ? '充值金额最多保留两位小数'
+        : fen < RECHARGE_MIN_FEN
+          ? '最低充值金额为 5 元'
+          : fen > RECHARGE_MAX_FEN
+            ? '最高充值金额为 10,000 元'
+            : '';
+  const visibleAmountError = custom && validateAmount ? amountError : '';
+  function selectAmount(selection: string) {
+    setSelected(selection);
+    setValidateAmount(false);
+    setError('');
+  }
   async function quote() {
-    if (pending || !data || (custom && !valid)) return;
+    if (pending || !data) return;
+    if (custom && amountError) {
+      setValidateAmount(true);
+      amountInput.current?.focus();
+      return;
+    }
     if (scan.data?.enabled) {
       setCheckout(custom ? fen : Math.round((tier?.priceMicros ?? 0) / 10_000));
       return;
@@ -163,75 +188,86 @@ export function RechargePage() {
   return (
     <main className="recharge-page">
       <NavBar title="充值" fallback="/wallet" />
-      <p className="recharge-section">选择金额</p>
-      <div className="recharge-tiers" role="radiogroup" aria-label="选择金额">
-        {data?.tiers.map((t) => (
-          <button
-            key={t.tierId}
-            type="button"
-            role="radio"
-            aria-checked={!custom && t.tierId === tier?.tierId}
-            className={`recharge-tier ${!custom && t.tierId === tier?.tierId ? 'on' : ''}`}
-            disabled={pending}
-            onClick={() => setSelected(t.tierId)}
-          >
-            <span className="recharge-points">
-              <b>{pointsText(t.points)}</b>
-              {t.bonusPoints > 0 && <small>送 {formatPoints(t.bonusPoints)} 积分</small>}
-            </span>
-            <span className="recharge-price tabular">{yuanText(t.priceMicros)}</span>
-          </button>
-        ))}
-        <button
-          type="button"
-          role="radio"
-          aria-checked={custom}
-          disabled={pending}
-          className={`recharge-tier ${custom ? 'on' : ''}`}
-          onClick={() => setSelected('custom')}
-        >
-          自定义金额
-        </button>
-      </div>
-      {custom && (
-        <div className="field-rows">
-          <label className="field-row">
-            <span>金额（元）</span>
-            <input
-              aria-label="自定义充值金额"
-              inputMode="decimal"
-              value={amount}
-              maxLength={12}
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void quote();
+        }}
+      >
+        <p id="recharge-amount-heading" className="recharge-section">
+          选择金额
+        </p>
+        <div className="recharge-tiers" role="group" aria-labelledby="recharge-amount-heading">
+          {data?.tiers.map((t) => (
+            <button
+              key={t.tierId}
+              type="button"
+              aria-pressed={!custom && t.tierId === tier?.tierId}
+              className={`recharge-tier ${!custom && t.tierId === tier?.tierId ? 'on' : ''}`}
               disabled={pending}
-              onChange={(e) => {
-                setAmount(e.target.value);
-                setError('');
+              onClick={() => selectAmount(t.tierId)}
+            >
+              <span className="recharge-points">
+                <b>{pointsText(t.points)}</b>
+                {t.bonusPoints > 0 && <small>送 {formatPoints(t.bonusPoints)} 积分</small>}
+              </span>
+              <span className="recharge-price tabular">{yuanText(t.priceMicros)}</span>
+            </button>
+          ))}
+          {custom ? (
+            <div className="recharge-custom-entry">
+              <label className="recharge-tier recharge-custom on">
+                <span>自定义金额</span>
+                <span className="recharge-custom-value recharge-price tabular">
+                  {amount && <span aria-hidden="true">¥</span>}
+                  <input
+                    ref={amountInput}
+                    inputMode="decimal"
+                    enterKeyHint="go"
+                    value={amount}
+                    disabled={pending}
+                    aria-invalid={visibleAmountError ? true : undefined}
+                    aria-describedby={visibleAmountError ? amountErrorId : undefined}
+                    onChange={(event) => {
+                      setAmount(event.target.value);
+                      setValidateAmount(false);
+                      setError('');
+                    }}
+                    placeholder="最低5元"
+                  />
+                </span>
+              </label>
+              <InlineAlert id={amountErrorId}>{visibleAmountError}</InlineAlert>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={pending}
+              className="recharge-tier recharge-custom"
+              onClick={() => {
+                // 在点击事件内挂载并聚焦，移动 Safari 才能同时打开数字键盘。
+                flushSync(() => selectAmount('custom'));
+                amountInput.current?.focus();
               }}
-              placeholder="最低5元"
-            />
-          </label>
-          <p className="hint page-note">5～10,000元，最多两位小数</p>
-          {amount && !valid && (
-            <p role="alert" className="error page-note">
-              请输入5～10,000元的金额，最多两位小数
-            </p>
+            >
+              自定义金额
+            </button>
           )}
         </div>
-      )}
-      {options.loading && <p className="empty">正在读取档位…</p>}
-      <div className="recharge-bottom">
-        <button
-          type="button"
-          className="primary full"
-          disabled={!data || pending || (custom ? !valid : !tier)}
-          onClick={() => void quote()}
-        >
-          {pending ? '正在确认金额…' : scan.data?.enabled ? '扫码充值' : '联系管理员充值'}
-        </button>
-        <p className="recharge-note">
-          积分仅用于本应用内的 AI 对话、通话等消耗，不可提现、不可转让。1 元 = 100 积分。
-        </p>
-      </div>
+        {options.loading && <p className="empty">正在读取档位…</p>}
+        <div className="recharge-bottom">
+          <button
+            type="submit"
+            className="primary full"
+            disabled={!data || pending || (!custom && !tier)}
+          >
+            {pending ? '正在确认金额…' : scan.data?.enabled ? '扫码充值' : '联系管理员充值'}
+          </button>
+          <p className="recharge-note">
+            积分仅用于本应用内的 AI 对话、通话等消耗，不可提现、不可转让。1 元 = 100 积分。
+          </p>
+        </div>
+      </form>
       {(error || options.error) && (
         <p role="alert" className="notice-bar">
           {error || options.error}

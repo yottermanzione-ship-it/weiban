@@ -31,11 +31,11 @@ export const SCENARIOS: Array<{ key: ModelScenario; label: string; hint: string 
   {
     key: 'chat',
     label: '文本聊天',
-    hint: '私聊、群聊回复（含看你发的图片），以及记忆整理等后台文字任务',
+    hint: '用于私聊、群聊、看图和整理记忆。',
   },
-  { key: 'voice_message', label: '语音消息', hint: '角色发语音时的声音合成' },
-  { key: 'speech_recognition', label: '语音识别', hint: '把你的语音转成文字（含通话）' },
-  { key: 'voice_call', label: '语音通话', hint: '通话时角色说话用的模型' },
+  { key: 'voice_message', label: '语音消息', hint: '生成角色发来的语音。' },
+  { key: 'speech_recognition', label: '语音识别', hint: '将语音消息和通话中的声音转成文字。' },
+  { key: 'voice_call', label: '语音通话', hint: '用于角色在通话中回复你。' },
 ];
 const TEXT_SCENARIOS: readonly ModelScenario[] = ['chat', 'voice_call', 'private'];
 const scenarioLabel = (s: ModelScenario) => SCENARIOS.find((x) => x.key === s)?.label ?? s;
@@ -190,7 +190,6 @@ function ScenarioView() {
       {config.data?.needsSetup && (
         <p className="notice-bar">还没选「文本聊天」模型，选好后才能和角色聊天</p>
       )}
-      <GroupHeader>每个场景单独选一个模型</GroupHeader>
       <MenuGroup>
         {SCENARIOS.map((s) => {
           const row = rows.find((r) => r.scenario === s.key);
@@ -200,7 +199,6 @@ function ScenarioView() {
               key={s.key}
               to={`/models/scenario/${s.key}`}
               label={s.label}
-              subtitle={s.hint}
               value={
                 chosen ? (
                   row?.selection?.available === false ? (
@@ -226,14 +224,10 @@ function ScenarioView() {
             disabled={pending}
             onClick={() => void recommend()}
           >
-            一键选推荐（只填未配置的场景）
+            为未选场景推荐模型
           </button>
         </div>
       )}
-      <p className="hint page-note">
-        角色的文字和语音按对应场景使用模型；表情包、网上找图不调用生图模型，无需单独配置。
-      </p>
-      <p className="hint page-note">私密模式使用平台统一配置的模型，不能自行选择。</p>
       {(config.error || models.error) && (
         <p role="alert" className="notice-bar">
           {config.error || models.error}
@@ -249,7 +243,7 @@ function CharacterView() {
   const names = useCharacterNames(contacts.map((c) => c.characterId));
   return (
     <>
-      <GroupHeader>给某个角色单独指定（未指定的场景跟随场景设置）</GroupHeader>
+      <GroupHeader>选择角色</GroupHeader>
       <MenuGroup>
         {contacts.map((c) => (
           <MenuRow
@@ -455,7 +449,7 @@ export function CharacterModelPage() {
   return (
     <main>
       <NavBar title="TA 用的模型" fallback="/models" />
-      <p className="hint page-note">{`给「${title}」单独指定；没指定的场景跟随「模型配置 › 按场景」。`}</p>
+      <p className="hint page-note">{`「${title}」默认跟随你的场景设置。`}</p>
       <MenuGroup>
         {SCENARIOS.map((s) => {
           const row = config.data?.scenarios.find((r) => r.scenario === s.key);
@@ -472,8 +466,6 @@ export function CharacterModelPage() {
         })}
       </MenuGroup>
       {config.error && <p role="alert">{config.error}</p>}
-      <p className="hint page-note">只影响这个角色；群聊里每个角色也按各自的设置回复。</p>
-      <p className="hint page-note">私密模式由平台统一配置，不在这里按角色选择。</p>
     </main>
   );
 }

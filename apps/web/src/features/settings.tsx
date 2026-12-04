@@ -208,7 +208,7 @@ export function SettingsPage() {
       <MenuGroup>
         <SwitchRow
           label="新消息通知"
-          subtitle="接收角色回复和好友通过提醒（只对这台设备）"
+          subtitle="仅此设备"
           checked={push}
           disabled={pending}
           onChange={(value) => void togglePush(value)}
@@ -216,7 +216,6 @@ export function SettingsPage() {
         {isAndroidShell() && (
           <MenuRow
             label="系统通知设置"
-            subtitle="后台补收受系统省电影响，通知可能延迟"
             onClick={() =>
               void nativeNoticeRequest('settings').catch((e: unknown) =>
                 setPushProblem(friendlyError(e)),
@@ -241,8 +240,7 @@ export function SettingsPage() {
           />
         )}
         <SwitchRow
-          label="消息提示音"
-          subtitle="聊天界面消息收发提示音"
+          label="聊天收发提示音"
           checked={messageSound}
           onChange={(value) => {
             setMessageSoundEnabled(value);
@@ -268,7 +266,6 @@ export function SettingsPage() {
         <MenuRow to={aiStickerSettingsPath} label="角色表情包" />
         <SwitchRow
           label="角色状态表情"
-          subtitle="在资料昵称和私聊标题旁显示当天已有的状态"
           checked={statusVisible}
           onChange={(visible) => {
             setCharacterStatusVisible(visible);
@@ -277,7 +274,6 @@ export function SettingsPage() {
         />
         <SwitchRow
           label="显示消息已读状态"
-          subtitle="关闭后，私聊气泡下不再显示「已读」「已送达」"
           checked={readVisible}
           onChange={(visible) => {
             setReadReceiptVisible(visible);

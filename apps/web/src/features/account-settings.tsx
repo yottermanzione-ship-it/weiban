@@ -182,7 +182,6 @@ export function PrivacySettingsPage() {
       <MenuGroup>
         <SwitchRow
           label="允许角色拉我进群"
-          subtitle="关闭后，角色不会自动把你加入群聊"
           checked={remote.data?.allowCharacterGroupInvites ?? true}
           disabled={pending || !remote.data}
           onChange={(value) => void toggle('allowCharacterGroupInvites', value)}
@@ -314,14 +313,12 @@ export function ProactiveSettingsPage() {
           <MenuGroup>
             <SwitchRow
               label="主动消息总开关"
-              subtitle="关闭后所有角色都不会主动发消息"
               checked={data.proactiveMessagesEnabled}
               disabled={pending}
               onChange={(proactiveMessagesEnabled) => void save({ proactiveMessagesEnabled })}
             />
             <SwitchRow
               label="主动来电总开关"
-              subtitle="默认关闭。开启后角色可能主动发起语音通话"
               checked={data.proactiveCallsEnabled}
               disabled={pending}
               onChange={(proactiveCallsEnabled) => void save({ proactiveCallsEnabled })}
@@ -331,7 +328,7 @@ export function ProactiveSettingsPage() {
           <MenuGroup>
             <SwitchRow
               label="免打扰时段"
-              subtitle="时段内不发主动消息、不主动来电；你自己发消息时角色照常回复"
+              subtitle="暂停主动消息和来电，你发的消息仍会收到回复。"
               checked={dnd.enabled}
               disabled={pending}
               onChange={(enabled) => {

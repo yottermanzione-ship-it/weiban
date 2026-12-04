@@ -35,6 +35,8 @@ import { MediaImg } from './media.js';
 import { CachedPicture } from './avatar-cache.js';
 import { AlertDialog, showToast } from './toast.js';
 import { IconTile, NavBar, useEscape } from './shell-kit.js';
+import { PetModelPreview } from './pet-model-preview.js';
+import { PetFindBall } from './pet-find-ball.js';
 
 /*
  * 共同领养宠物（PLAY-02；设计 pet.md）。只奖励不惩罚：没有饥饿值、没有「今天还没喂」、没有上限提示。
@@ -43,10 +45,11 @@ import { IconTile, NavBar, useEscape } from './shell-kit.js';
 
 const stageNames: Record<string, string> = { baby: '幼年', junior: '少年', adult: '成年' };
 const reactions = {
-  feed: ['吧唧吧唧', '吃得好香', '还要一口'],
-  play: ['扑！', '转圈圈', '开心地跳起来'],
-  pat: ['呼噜呼噜～', '蹭蹭你的手', '眯起眼睛'],
+  feed: ['低头嚼了嚼', '舔舔嘴巴', '把碗里的最后一口吃掉了'],
+  play: ['扑过去抱住球', '把球拨了回来', '追着球跳了一下'],
+  pat: ['把脑袋往你手心靠了靠', '眯起眼睛', '舒服得不想动了'],
 } as const;
+type PetInteraction = keyof typeof reactions;
 
 function usePetsChanged(refresh: () => void) {
   useUpdates((update) => {
@@ -211,6 +214,7 @@ export function PetsPage() {
           </>
         )
       )}
+      {pets.data && <PetModelPreview />}
     </main>
   );
 }
@@ -281,6 +285,7 @@ function PetGuide({ onStart }: { onStart(): void }) {
         )}
         <p className="hint center">每个 TA 可以一起养 1 只，最多 {PET_LIMITS.activeTotal} 只</p>
       </section>
+      <PetModelPreview />
     </main>
   );
 }
@@ -534,7 +539,6 @@ function AdoptForm() {
           ))}
         </div>
       )}
-
       <h2 className="adopt-step">③ 起个名字</h2>
       <div className="stack">
         <label>
@@ -616,14 +620,21 @@ type View = 'home' | 'timeline' | 'album' | 'settings' | 'rename';
 
 export function PetPage() {
   const { petId = '' } = useParams();
+  return <PetDetailPage key={petId} petId={petId} />;
+}
+
+function PetDetailPage({ petId }: { petId: string }) {
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const remote = useRemote(PetEndpoints.getPet, { params: { petId }, networkOnly: true });
   usePetsChanged(remote.refresh);
   const [pet, setPet] = useState<PetDetail | null>(null);
   const [view, setView] = useState<View>('home');
-  const [reaction, setReaction] = useState<{ text: string; key: number } | null>(null);
-  const [bounce, setBounce] = useState(0);
+  const [reaction, setReaction] = useState<{
+    kind: PetInteraction;
+    text: string;
+    key: number;
+  } | null>(null);
   const [error, setError] = useState('');
   const [confirmSendAway, setConfirmSendAway] = useState(false);
   const [newName, setNewName] = useState('');
@@ -658,10 +669,14 @@ export function PetPage() {
     (c) => c.characterId === pet.characterId,
   )?.conversationId;
 
-  async function interact(kind: 'feed' | 'play' | 'pat') {
+  function react(kind: PetInteraction, text: string) {
+    setReaction((previous) => ({ kind, text, key: (previous?.key ?? 0) + 1 }));
+  }
+
+  async function interact(kind: PetInteraction) {
     const options = reactions[kind];
-    setReaction({ text: options[Math.floor(Math.random() * options.length)]!, key: Date.now() });
-    setBounce((v) => v + 1);
+    react(kind, options[Math.floor(Math.random() * options.length)]!);
+    setError('');
     try {
       const r = await api.call(PetEndpoints.interact, {
         params: { petId },
@@ -824,15 +839,21 @@ export function PetPage() {
         ),
       )}
       <div className={`pet-stage ${pop ? 'card-pop' : ''}`} onAnimationEnd={() => setPop(false)}>
-        <span key={bounce} className={bounce ? 'pet-bounce' : ''}>
+        <span
+          className="pet-portrait"
+          data-reaction={readOnly ? undefined : reaction?.kind}
+          data-replay={reaction ? reaction.key % 2 : undefined}
+        >
           <PetImage image={pet.image} alt={pet.name} />
         </span>
         <span className="tag stage-tag">{stageNames[pet.stage] ?? ''}</span>
-        {reaction && (
-          <span key={reaction.key} className="pet-reaction">
-            「{reaction.text}」
-          </span>
-        )}
+        <div className="pet-reaction-status" role="status">
+          {!readOnly && reaction && (
+            <span key={reaction.key} className="pet-reaction">
+              {reaction.text}
+            </span>
+          )}
+        </div>
       </div>
       <h2 className="pet-name">{pet.name}</h2>
       <p className="hint pet-with">
@@ -865,6 +886,12 @@ export function PetPage() {
           ))}
         </div>
       )}
+      {!readOnly && (
+        <PetFindBall
+          petName={pet.name}
+          onFound={() => react('play', `${pet.name}叼起球跑回来了`)}
+        />
+      )}
       <ol className="growth-steps" aria-label="成长阶段">
         {stages.map((stage, i) => (
           <li key={stage} className={i <= stageIndex ? 'done' : ''}>
@@ -891,6 +918,7 @@ export function PetPage() {
         </Link>
       )}
       {error && <p role="alert">{error}</p>}
+      {!readOnly && <PetModelPreview />}
     </main>
   );
 }
