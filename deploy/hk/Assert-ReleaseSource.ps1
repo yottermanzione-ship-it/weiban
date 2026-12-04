@@ -2,11 +2,11 @@
 param(
     [string]$Ref = 'HEAD',
     [ValidatePattern('^[A-Za-z0-9.-]+$')]
-    [string]$Server = '103.231.58.124',
-    [string]$IdentityFile = (Join-Path $env:USERPROFILE '.ssh/weiban_deploy'),
+    [string]$Server,
+    [string]$IdentityFile = (Join-Path $HOME '.ssh/weiban_deploy'),
     # Explicit local-first release mode, authorized by the operator; never skips ancestry checks.
     [switch]$LocalOnly,
-    [string]$LocalIntegrationPath = (Join-Path $env:USERPROFILE 'Desktop/weiban')
+    [string]$LocalIntegrationPath = (Join-Path $HOME 'Desktop/weiban')
 )
 
 # Read-only release guard: an old task branch must never replace the consolidated live version.
@@ -49,8 +49,17 @@ if ($sourceChanges.Count -gt 0) {
     throw 'Uncommitted source files would be omitted from git archive. Commit and integrate them first.'
 }
 
-$liveManifest = & ssh -o BatchMode=yes -o ConnectTimeout=15 -i $IdentityFile "root@$Server" 'cat /srv/weiban/deployment-version.txt'
-if ($LASTEXITCODE -ne 0) { throw 'Cannot read the current live release identity.' }
+if ($Server) {
+    # Explicit server inspection for older deployment layouts.
+    $liveManifest = & ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -i $IdentityFile "root@$Server" 'cat /srv/weiban/deployment-version.txt'
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot read the requested server release identity.' }
+} else {
+    $response = Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 15 -Uri 'https://app.weiban.online/.well-known/weiban-release'
+    if (($response.Headers['Content-Type'] -join ',') -notmatch '^text/plain(?:;|$)') {
+        throw 'Production did not return its deployment manifest.'
+    }
+    $liveManifest = $response.Content
+}
 $liveMatch = [regex]::Match(($liveManifest -join "`n"), '(?m)^sourceCommit=([a-f0-9]{40})\r?$')
 if (-not $liveMatch.Success) { throw 'Live release has no verifiable full commit identity. Inventory the server first.' }
 $liveCommit = $liveMatch.Groups[1].Value

@@ -12,7 +12,8 @@ WEIBAN_VERSION_FILE=${WEIBAN_VERSION_FILE:-/srv/weiban/deployment-version.txt}
 WEIBAN_HISTORY=${WEIBAN_RELEASE_HISTORY:-$WEIBAN_STATE_DIR/history.tsv}
 # shellcheck disable=SC2034 # 由引用本文件的脚本使用
 weiban_compose=(docker compose --env-file "$WEIBAN_DEPLOY_ENV" -p "${WEIBAN_COMPOSE_PROJECT:-weiban-prod}"
-  -f "$WEIBAN_SRC/deploy/prod/compose.yml" -f "$WEIBAN_SRC/deploy/hk/compose.override.yml")
+  -f "${WEIBAN_COMPOSE_BASE:-$WEIBAN_SRC/deploy/prod/compose.yml}"
+  -f "${WEIBAN_COMPOSE_OVERRIDE:-$WEIBAN_SRC/deploy/hk/compose.override.yml}")
 
 # 字节数写成 3.2G 这样的人看得懂的形式。
 human_bytes() { numfmt --to=iec -- "$1" 2>/dev/null || printf '%s 字节' "$1"; }

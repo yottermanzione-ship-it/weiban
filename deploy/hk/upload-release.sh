@@ -33,6 +33,7 @@ tree=$(git -C "$repo" rev-parse "$commit^{tree}")
 # ---------- 1. 闸门 ----------
 # RELEASE_GATE=skip 只给 CI 的行为用例用，真实发布不要跳过。
 if [[ ${RELEASE_GATE:-assert} != skip ]]; then
+  [[ -n ${WEIBAN_HK_HOST:-} ]] || die '生产已迁北京，使用 deploy/beijing/New-Release.ps1。'
   command -v powershell.exe >/dev/null || die '找不到 powershell.exe，无法运行发布闸门 Assert-ReleaseSource.ps1'
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$repo/deploy/hk/Assert-ReleaseSource.ps1" -Ref "$commit" ||
     die '发布闸门没通过（见上面的说明）'

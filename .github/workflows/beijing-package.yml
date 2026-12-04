@@ -1,0 +1,27 @@
+name: Package Beijing release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Check source and build production images
+        shell: pwsh
+        run: |
+          ./deploy/beijing/New-Release.ps1 -Ref $env:GITHUB_SHA -OutputDirectory (Join-Path $env:RUNNER_TEMP 'weiban-package')
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: beijing-release-${{ github.sha }}
+          path: ${{ runner.temp }}/weiban-package/
+          if-no-files-found: error
+          retention-days: 3

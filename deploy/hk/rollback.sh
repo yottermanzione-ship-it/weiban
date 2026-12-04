@@ -37,6 +37,10 @@ while (($#)); do
   esac
   shift
 done
+
+if ((!list)) && [[ -e $WEIBAN_STATE_DIR/production-relocated ]]; then
+  die '此节点已退出生产，禁止在旧库恢复写入。'
+fi
 ((list)) || [[ -n $target ]] || usage
 
 # ---------- 当前版本 ----------
