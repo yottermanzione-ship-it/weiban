@@ -1,5 +1,5 @@
 {
   "extends": "@weiban/tsconfig/node.json",
-  "compilerOptions": { "lib": ["ES2023", "DOM"] },
+  "compilerOptions": { "lib": ["ES2023", "DOM"], "jsx": "react-jsx" },
   "include": ["vite.config.ts", "playwright.config.ts", "test/**/*.ts", "src/build-info.d.ts"]
 }
