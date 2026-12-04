@@ -1870,6 +1870,59 @@ button.primary.wx-auth-submit {
   font-size: 18px;
   font-weight: var(--wb-font-weight-semibold);
 }
+.recharge-custom {
+  flex-direction: row;
+  font-size: var(--wb-font-size-body);
+  min-height: 52px;
+  padding-block: 8px;
+}
+.recharge-custom > span:first-child {
+  flex: none;
+}
+.recharge-custom-value {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+}
+.recharge-custom-value input {
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: inherit;
+}
+.recharge-custom-value input:focus-visible {
+  outline: 0;
+}
+.recharge-custom-value:has(input:focus-visible) {
+  box-shadow: 0 1px var(--wb-color-border-focus);
+}
+.recharge-custom-entry {
+  position: relative;
+}
+.recharge-custom-entry > .inline-alert {
+  position: absolute;
+  z-index: 1;
+  inset: calc(100% + var(--wb-space-2)) 0 auto auto;
+  max-width: 100%;
+  margin: 0;
+  padding: var(--wb-space-2) var(--wb-space-3);
+  border-radius: var(--wb-radius-sm);
+  background: var(--wb-color-bg-surface);
+  box-shadow: var(--wb-shadow-md);
+  pointer-events: none;
+}
+.recharge-custom-value input::placeholder {
+  color: var(--wb-color-text-secondary);
+  font-size: var(--wb-font-size-body);
+  font-weight: var(--wb-font-weight-regular);
+  opacity: 1;
+}
 .recharge-radio {
   display: grid;
   place-items: center;
