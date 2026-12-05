@@ -9,6 +9,7 @@ import {
   type CharacterReadPort,
   type ChatAdminPort,
   type ChatGroupAdminPort,
+  type ContactsWritePort,
   type IdentityAccountStatusPort,
   type IdentityReadPort,
   type MediaReadPort,

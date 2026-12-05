@@ -105,9 +105,10 @@ export class PlazaLifecycle implements OnModuleInit {
     );
     await tx.query('DELETE FROM plaza.official_comments WHERE character_id = $1', [characterId]);
     await tx.query('DELETE FROM plaza.adoptions WHERE character_id = $1', [characterId]);
-    await tx.query('UPDATE plaza.role_requests SET character_id = NULL WHERE character_id = $1', [
-      characterId,
-    ]);
+    await tx.query(
+      'UPDATE plaza.role_requests SET character_id = NULL, fulfillment_attach_pending = NULL WHERE character_id = $1',
+      [characterId],
+    );
     await tx.query(
       `DELETE FROM plaza.publish_drafts
         WHERE source->>'presetCharacterId' = $1 OR source->>'characterId' = $1`,
