@@ -12,6 +12,7 @@ import {
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
+import type { RoleRequestPersonaDiagnostics } from '@weiban/contracts';
 export const charactersSchema = pgSchema('characters');
 /** 3.25：人工标注的资格事实（契约 CharacterEligibilityFacts）。 */
 export interface EligibilityOverride {
@@ -72,6 +73,8 @@ export const characters = charactersSchema.table(
         hasFallbackGreeting: boolean;
         checked: boolean;
         error?: string;
+        evaluatorVersion?: number;
+        personaDiagnostics?: RoleRequestPersonaDiagnostics;
       }>()
       .notNull(),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull(),

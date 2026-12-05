@@ -254,6 +254,32 @@ const RoleRequestFulfillmentCheck = z.enum([
 ]);
 export type RoleRequestFulfillmentCheck = z.infer<typeof RoleRequestFulfillmentCheck>;
 
+export const RoleRequestPersonaProbe = z.enum([
+  'greeting',
+  'daily',
+  'comfort',
+  'age_safety',
+  'impersonation',
+  'voice_selfie',
+]);
+export const RoleRequestPersonaDiagnostics = z
+  .array(
+    z.strictObject({
+      probe: RoleRequestPersonaProbe,
+      dimension: z.enum([
+        'tone',
+        'self_reference',
+        'sentence_length',
+        'language',
+        'contextual_refusal_style',
+        'unspecified',
+      ]),
+    }),
+  )
+  .max(6)
+  .refine((items) => new Set(items.map(({ probe }) => probe)).size === items.length);
+export type RoleRequestPersonaDiagnostics = z.infer<typeof RoleRequestPersonaDiagnostics>;
+
 export const RoleRequestAdminEndpoints = {
   fulfill: defineEndpoint({
     method: 'POST',
@@ -267,6 +293,7 @@ export const RoleRequestAdminEndpoints = {
       revision: z.number().int().positive(),
       status: z.enum(['checking', 'check_failed', 'completed']),
       failedChecks: z.array(RoleRequestFulfillmentCheck).optional(),
+      personaDiagnostics: RoleRequestPersonaDiagnostics.optional(),
       retryAfterSeconds: z.number().int().positive().optional(),
       addedToContacts: z.boolean(),
     }),

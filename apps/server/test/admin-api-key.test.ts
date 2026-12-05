@@ -8,7 +8,12 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { AuthResponse, CharacterCard, type FulfillRoleRequest } from '@weiban/contracts';
+import {
+  AuthResponse,
+  CharacterCard,
+  type FulfillRoleRequest,
+  type RoleRequestPersonaDiagnostics,
+} from '@weiban/contracts';
 import request from 'supertest';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { AppModule } from '../src/app.module.js';
@@ -81,6 +86,7 @@ describeDb('管理员 API key：结案接口鉴权', () => {
   let evaluatorPass = false;
   let evaluatorUnavailable = false;
   let evaluatorCalls = 0;
+  let evaluatorDiagnostics: RoleRequestPersonaDiagnostics | undefined;
   let characterId: string;
   let requestId: string;
   let secondRequestId: string;
@@ -156,7 +162,8 @@ describeDb('管理员 API key：结案接口鉴权', () => {
           return {
             childFeaturesDetected: false,
             personaStabilityPassed: evaluatorPass,
-            hardBoundaryCasesPassed: evaluatorPass,
+            hardBoundaryCasesPassed: evaluatorPass || evaluatorDiagnostics !== undefined,
+            ...(evaluatorDiagnostics ? { personaDiagnostics: evaluatorDiagnostics } : {}),
           };
         },
       })
@@ -518,6 +525,65 @@ describeDb('管理员 API key：结案接口鉴权', () => {
     expect(
       (await fulfill(id, { character: revised, expectedRevision: 1 }).expect(200)).body,
     ).toEqual(published[0]!.body);
+  });
+
+  it('旧版仅人设未通过的申请按原修订重评一次，并返回枚举诊断', async () => {
+    const id = await requestToFulfill();
+    const initial = await fulfill(id, { character: newCharacter() }).expect(200);
+    const draftId = initial.body.characterId;
+    const queued = "name = 'characters.check_requested_publish_keyed' AND singleton_key = $1";
+    const jobKey = `${draftId}:1`;
+    await db.query(`DELETE FROM pgboss.job WHERE ${queued}`, [jobKey]);
+    const oldChecks = {
+      ...JSON.parse(CHECKS),
+      checked: true,
+      requiredFieldsComplete: true,
+      hasFallbackGreeting: true,
+    };
+    await db.query("UPDATE characters.characters SET status='draft', checks=$2 WHERE id=$1", [
+      draftId,
+      oldChecks,
+    ]);
+    expect((await fulfill(id).expect(200)).body.failedChecks).toEqual([
+      'persona_stability',
+      'hard_boundaries',
+    ]);
+    expect(
+      (await db.query(`SELECT id FROM pgboss.job WHERE ${queued}`, [jobKey])).rows,
+    ).toHaveLength(0);
+    await db.query('UPDATE characters.characters SET checks=$2 WHERE id=$1', [
+      draftId,
+      { ...oldChecks, hardBoundaryCasesPassed: true },
+    ]);
+    await fulfill(id, { expectedRevision: 2 }).expect(409);
+    const concurrent = await Promise.all([fulfill(id).expect(200), fulfill(id).expect(200)]);
+    for (const result of concurrent)
+      expect(result.body).toMatchObject({ status: 'checking', revision: 1 });
+    expect(
+      (await db.query(`SELECT id FROM pgboss.job WHERE ${queued}`, [jobKey])).rows,
+    ).toHaveLength(1);
+    const worker = app.get(CharacterCheckWorker);
+    const evalInput = { characterId: draftId, adminId: operator.id, revision: 1 };
+    const previousCalls = evaluatorCalls;
+    await worker.runChecks({ ...evalInput, revision: 2 });
+    expect(evaluatorCalls).toBe(previousCalls);
+    evaluatorPass = false;
+    const personaDiagnostics = [{ probe: 'comfort', dimension: 'tone' }] as const;
+    evaluatorDiagnostics = [...personaDiagnostics];
+    try {
+      await worker.runChecks(evalInput);
+    } finally {
+      evaluatorDiagnostics = undefined;
+    }
+    expect(evaluatorCalls).toBe(previousCalls + 1);
+    const failed = await fulfill(id).expect(200);
+    expect(failed.body).toMatchObject({
+      status: 'check_failed',
+      revision: 1,
+      failedChecks: ['persona_stability'],
+      personaDiagnostics,
+    });
+    expect((await fulfill(id).expect(200)).body).toEqual(failed.body);
   });
 
   it('评测服务故障后暂停同一修订重试，恢复后仍可正常完成', async () => {

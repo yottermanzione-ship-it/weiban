@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.4. Regenerate: pnpm android:generate
+// Contract 9.5. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.4"
+const val CONTRACT_VERSION: String = "9.5"
 
 @Serializable
 data class AccountAlias(
@@ -10615,6 +10615,7 @@ data class RoleRequestAdminEndpointsFulfillResponse(
     @SerialName("revision") val `revision`: Long,
     @SerialName("status") val `status`: String,
     @SerialName("failedChecks") val `failedChecks`: List<String>? = null,
+    @SerialName("personaDiagnostics") val `personaDiagnostics`: RoleRequestPersonaDiagnostics? = null,
     @SerialName("retryAfterSeconds") val `retryAfterSeconds`: Long? = null,
     @SerialName("addedToContacts") val `addedToContacts`: Boolean,
 )
@@ -10703,6 +10704,10 @@ data class RoleRequestImage(
     @SerialName("mediaId") val `mediaId`: Id,
     @SerialName("url") val `url`: String?,
 )
+
+typealias RoleRequestPersonaDiagnostics = List<RoleRequestPersonaDiagnosticsValueItem>
+
+typealias RoleRequestPersonaProbe = String
 
 @Serializable
 data class RoleRequestQuota(
@@ -15944,6 +15949,12 @@ data class RoleRequestAdminEndpointsListWorkQueueResponseItemsItem(
     @SerialName("referenceImages") val `referenceImages`: List<RoleRequestImage>,
     @SerialName("note") val `note`: String,
     @SerialName("status") val `status`: String,
+)
+
+@Serializable
+data class RoleRequestPersonaDiagnosticsValueItem(
+    @SerialName("probe") val `probe`: RoleRequestPersonaProbe,
+    @SerialName("dimension") val `dimension`: String,
 )
 
 @Serializable
