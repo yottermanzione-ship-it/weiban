@@ -215,7 +215,32 @@ export type AdminRoleRequest = z.infer<typeof AdminRoleRequest>;
 
 const AdminMessage = z.object({ message: z.string().trim().max(500).optional() });
 
+const RoleRequestWorkStatus = RoleRequestStatus.extract(['pending', 'in_progress']);
+
+const RoleRequestWorkItem = RoleRequest.pick({
+  requestId: true,
+  roleName: true,
+  basis: true,
+  categoryId: true,
+  sourceWork: true,
+  referenceText: true,
+  referenceImages: true,
+  note: true,
+}).extend({ status: RoleRequestWorkStatus });
+
 export const RoleRequestAdminEndpoints = {
+  listWorkQueue: defineEndpoint({
+    method: 'GET',
+    path: `${API_PREFIX}/admin/role-requests/work-queue`,
+    auth: 'admin',
+    query: z.object({
+      status: RoleRequestWorkStatus.optional(),
+      cursor: Id.optional(),
+      limit: z.coerce.number().int().min(1).max(50).default(20),
+    }),
+    response: cursorPage(RoleRequestWorkItem),
+    summary: '角色制作队列（role-requests:complete）；仅开放申请及制作资料，按申请编号升序分页',
+  }),
   list: defineEndpoint({
     method: 'GET',
     path: `${API_PREFIX}/admin/role-requests`,

@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.1. Regenerate: pnpm android:generate
+// Contract 9.2. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.1"
+const val CONTRACT_VERSION: String = "9.2"
 
 @Serializable
 data class AccountAlias(
@@ -10601,6 +10601,19 @@ data class RoleRequestAdminEndpointsListResponse(
 )
 
 @Serializable
+data class RoleRequestAdminEndpointsListWorkQueueQuery(
+    @SerialName("status") val `status`: String? = null,
+    @SerialName("cursor") val `cursor`: Id? = null,
+    @SerialName("limit") val `limit`: Long? = null,
+)
+
+@Serializable
+data class RoleRequestAdminEndpointsListWorkQueueResponse(
+    @SerialName("items") val `items`: List<RoleRequestAdminEndpointsListWorkQueueResponseItemsItem>,
+    @SerialName("nextCursor") val `nextCursor`: String?,
+)
+
+@Serializable
 data class RoleRequestAdminEndpointsProgressBody(
     @SerialName("message") val `message`: String,
 )
@@ -15844,6 +15857,19 @@ data class ReconciliationRunUpstreamDiffsItem(
     @SerialName("estimatedUsageCalls") val `estimatedUsageCalls`: Long? = null,
     @SerialName("diffRatio") val `diffRatio`: Double,
     @SerialName("flagged") val `flagged`: Boolean,
+)
+
+@Serializable
+data class RoleRequestAdminEndpointsListWorkQueueResponseItemsItem(
+    @SerialName("requestId") val `requestId`: Id,
+    @SerialName("roleName") val `roleName`: String,
+    @SerialName("basis") val `basis`: String?,
+    @SerialName("categoryId") val `categoryId`: String?,
+    @SerialName("sourceWork") val `sourceWork`: String,
+    @SerialName("referenceText") val `referenceText`: String,
+    @SerialName("referenceImages") val `referenceImages`: List<RoleRequestImage>,
+    @SerialName("note") val `note`: String,
+    @SerialName("status") val `status`: String,
 )
 
 @Serializable

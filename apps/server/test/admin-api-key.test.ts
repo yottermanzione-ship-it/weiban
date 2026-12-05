@@ -1,8 +1,7 @@
 /**
  * 管理员 API key：结案接口用 key 鉴权（迁移 0172）。
  * 真实 HTTP + 真实 PostgreSQL：合法 key 调通 complete；作废 / 过期 / 随机串 401；
- * key 调 complete 以外的管理员接口 403（scope fail-closed）；普通用户 token 调 complete
- * 仍 403；管理员会话调 complete 仍通过（回归）。
+ * 结案 key 可读取精简制作队列，其它管理员接口保持 403；普通用户和管理员会话也覆盖回归。
  */
 import 'reflect-metadata';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -16,6 +15,7 @@ import { configureHttpApp } from '../src/main.js';
 import { AdminApiKeyService, IdentityCommands } from '../src/modules/identity/index.js';
 import {
   DATABASE,
+  SCOPE_MUSE_WEIBO_PUBLISH,
   SCOPE_ROLE_REQUESTS_COMPLETE,
   TestClock,
   type Database,
@@ -44,6 +44,7 @@ describeDb('管理员 API key：结案接口鉴权', () => {
   let characterId: string;
   let requestId: string;
   let secondRequestId: string;
+  let inProgressRequestId: string;
   let ip = 0;
   const clock = new TestClock('2026-11-10T01:00:00.000Z');
   const { logger } = captureLogger();
@@ -68,6 +69,11 @@ describeDb('管理员 API key：结案接口鉴权', () => {
     const req = request(url).post(`/api/v1/admin/role-requests/${id}/complete`);
     if (bearer) req.set('Authorization', `Bearer ${bearer}`);
     return req.send({ characterId: character, message: '已做好' });
+  }
+
+  function workQueue(bearer?: string) {
+    const req = request(url).get('/api/v1/admin/role-requests/work-queue');
+    return bearer ? req.set('Authorization', `Bearer ${bearer}`) : req;
   }
 
   beforeAll(async () => {
@@ -114,7 +120,7 @@ describeDb('管理员 API key：结案接口鉴权', () => {
     apiKey = created.key;
     secrets.add(apiKey);
 
-    // 一个已上架的旧卡预设角色 + 两单待处理的申请。
+    // 一个已上架的旧卡预设角色 + 各状态的申请。
     characterId = randomUUID();
     await db.query(
       `INSERT INTO characters.characters
@@ -126,16 +132,68 @@ describeDb('管理员 API key：结案接口鉴权', () => {
     );
     requestId = randomUUID();
     secondRequestId = randomUUID();
-    for (const id of [requestId, secondRequestId]) {
+    inProgressRequestId = randomUUID();
+    for (const [id, status] of [
+      [requestId, 'pending'],
+      [secondRequestId, 'pending'],
+      [inProgressRequestId, 'in_progress'],
+      [randomUUID(), 'cancelled'],
+      [randomUUID(), 'rejected'],
+      [randomUUID(), 'completed'],
+    ]) {
       await db.query(
-        `INSERT INTO plaza.role_requests (id, user_id, client_request_id, role_name, status, created_at, updated_at)
-         VALUES ($1, $2, $3, 'Key 测试', 'pending', $4, $4)`,
-        [id, applicant.id, randomUUID(), clock.now()],
+        `INSERT INTO plaza.role_requests
+          (id, user_id, client_request_id, role_name, status, source_work, reference_text, note, admin_message, created_at, updated_at)
+         VALUES ($1, $2, $3, 'Key 测试', $4, '测试出处', '测试资料', '测试备注', '内部留言', $5, $5)`,
+        [id, applicant.id, randomUUID(), status, clock.now()],
       );
     }
   }, 120_000);
   afterAll(async () => {
     await app?.close();
+  });
+
+  it('合法 key 分页读取待处理与制作中的申请，只返回制作资料', async () => {
+    const ids = [requestId, secondRequestId, inProgressRequestId].sort();
+    const workItem = (requestId: string) => ({
+      requestId,
+      roleName: 'Key 测试',
+      basis: null,
+      categoryId: null,
+      sourceWork: '测试出处',
+      referenceText: '测试资料',
+      referenceImages: [],
+      note: '测试备注',
+      status: requestId === inProgressRequestId ? 'in_progress' : 'pending',
+    });
+    const first = await workQueue(apiKey).query({ limit: 2 }).expect(200);
+    expect(first.body).toEqual({ items: ids.slice(0, 2).map(workItem), nextCursor: ids[1] });
+    const second = await workQueue(apiKey)
+      .query({ limit: 2, cursor: first.body.nextCursor })
+      .expect(200);
+    expect(second.body).toEqual({ items: [workItem(ids[2]!)], nextCursor: null });
+    const filtered = await workQueue(apiKey).query({ status: 'in_progress' }).expect(200);
+    expect(filtered.body).toEqual({ items: [workItem(inProgressRequestId)], nextCursor: null });
+    await workQueue(apiKey).query({ status: 'completed' }).expect(400);
+    await workQueue(apiKey).query({ cursor: 'invalid' }).expect(400);
+    await workQueue(apiKey).query({ limit: 51 }).expect(400);
+  });
+
+  it('制作队列要求管理员会话或匹配的 key，普通后台列表维持原权限', async () => {
+    const other = await keys.create('publish-test', SCOPE_MUSE_WEIBO_PUBLISH, operator.id);
+    secrets.add(other.key);
+    await workQueue().expect(401);
+    await workQueue(userToken).expect(403);
+    await workQueue(other.key).expect(403);
+    await workQueue(adminToken).expect(200);
+    const adminList = (token: string) =>
+      request(url).get('/api/v1/admin/role-requests').set('Authorization', `Bearer ${token}`);
+    await adminList(apiKey).expect(403);
+    const admin = await adminList(adminToken).query({ status: 'pending' }).expect(200);
+    expect(admin.body.items[0]).toMatchObject({
+      userId: applicant.id,
+      username: applicant.username,
+    });
   });
 
   it('合法 key 调 complete 通过（200），申请变 completed，last_used_at 被更新', async () => {
@@ -177,7 +235,7 @@ describeDb('管理员 API key：结案接口鉴权', () => {
     ).expect(401);
   });
 
-  it('合法 key 调 complete 以外的管理员接口返回 403（scope fail-closed）', async () => {
+  it('合法 key 仍不能读取后台申请详情（scope fail-closed）', async () => {
     await request(url)
       .get(`/api/v1/admin/role-requests/${secondRequestId}`)
       .set('Authorization', `Bearer ${apiKey}`)
