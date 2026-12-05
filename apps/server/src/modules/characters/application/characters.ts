@@ -76,6 +76,17 @@ type Row = typeof characters.$inferSelect;
 type RequestedPresetPublish = Parameters<
   NonNullable<CharacterPlazaPort['publishRequestedPreset']>
 >[0];
+const EVALUATION_UNAVAILABLE_COOLDOWN_MS = 60_000;
+
+function checkRetryAfterSeconds(row: Row, nowMs: number): number {
+  if (row.checks.error !== 'evaluation_unavailable' || row.checks.revision !== row.revision)
+    return 0;
+  return Math.max(
+    0,
+    Math.ceil((row.updatedAt.getTime() + EVALUATION_UNAVAILABLE_COOLDOWN_MS - nowMs) / 1000),
+  );
+}
+
 /** 旧卡名字直接进新库 name（≤32）；旧卡原文仍留在 legacy_card，不改。 */
 function legacyName(legacy: LegacyCharacterCard): string {
   return (legacy.displayName || legacy.nickname || '未命名角色').slice(0, 32);
@@ -639,6 +650,8 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
       .where(eq(characters.id, input.characterId));
     if (!row || row.revision !== input.revision) return;
     if (row.checks.checked) return;
+    // A poll may have queued a follow-up before the active evaluation recorded the outage.
+    if (row.roleRequestId && checkRetryAfterSeconds(row, this.clock.nowMs()) > 0) return;
     const body = await this.decode(row);
     const checks = this.checks(body, row.revision);
     if (!checks.requiredFieldsComplete || !checks.hasFallbackGreeting) return;
@@ -742,6 +755,8 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
       !row.checks.hardBoundaryCasesPassed
     ) {
       if (!row.checks.checked) {
+        const retryAfterSeconds = request ? checkRetryAfterSeconds(row, this.clock.nowMs()) : 0;
+        if (retryAfterSeconds > 0) return { status: 'checking', retryAfterSeconds };
         await this.database.transaction(async (tx) => {
           const payload = { characterId: id, adminId, revision: row.revision };
           const options = { tx, singletonKey: `${id}:${row.revision}` };

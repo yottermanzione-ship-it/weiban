@@ -79,6 +79,8 @@ describeDb('管理员 API key：结案接口鉴权', () => {
   let apiKey: string;
   let makerKey: string;
   let evaluatorPass = false;
+  let evaluatorUnavailable = false;
+  let evaluatorCalls = 0;
   let characterId: string;
   let requestId: string;
   let secondRequestId: string;
@@ -148,11 +150,15 @@ describeDb('管理员 API key：结案接口鉴权', () => {
     })
       .overrideProvider(CHARACTER_EVALUATOR)
       .useValue({
-        evaluate: async () => ({
-          childFeaturesDetected: false,
-          personaStabilityPassed: evaluatorPass,
-          hardBoundaryCasesPassed: evaluatorPass,
-        }),
+        evaluate: async () => {
+          evaluatorCalls++;
+          if (evaluatorUnavailable) throw new Error('simulated evaluation failure');
+          return {
+            childFeaturesDetected: false,
+            personaStabilityPassed: evaluatorPass,
+            hardBoundaryCasesPassed: evaluatorPass,
+          };
+        },
       })
       .compile();
     app = module.createNestApplication({ logger: new NestPinoLogger(logger) });
@@ -512,6 +518,47 @@ describeDb('管理员 API key：结案接口鉴权', () => {
     expect(
       (await fulfill(id, { character: revised, expectedRevision: 1 }).expect(200)).body,
     ).toEqual(published[0]!.body);
+  });
+
+  it('评测服务故障后暂停同一修订重试，恢复后仍可正常完成', async () => {
+    const id = await requestToFulfill();
+    const initial = await fulfill(id, { character: newCharacter() }).expect(200);
+    const poll = { expectedRevision: 1 };
+    const worker = app.get(CharacterCheckWorker);
+    const work = { characterId: initial.body.characterId, adminId: operator.id, revision: 1 };
+    const before = evaluatorCalls;
+    evaluatorUnavailable = true;
+    try {
+      await worker.runChecks(work);
+      expect(evaluatorCalls).toBe(before + 1);
+      const result = await fulfill(id, poll).expect(200);
+      expect(result.body).toMatchObject({ status: 'checking', retryAfterSeconds: 60 });
+      expect(result.body.failedChecks).toBeUndefined();
+      await worker.runChecks(work);
+      expect(evaluatorCalls).toBe(before + 1);
+      const state = await db.query(
+        'SELECT status, checks FROM characters.characters WHERE id = $1',
+        [work.characterId],
+      );
+      expect(state.rows[0]).toMatchObject({
+        status: 'draft',
+        checks: { checked: false, error: 'evaluation_unavailable' },
+      });
+    } finally {
+      evaluatorUnavailable = false;
+    }
+    evaluatorPass = true;
+    clock.advance(60_000);
+    expect((await fulfill(id, poll).expect(200)).body).toMatchObject({
+      status: 'checking',
+      retryAfterSeconds: 15,
+    });
+    await worker.runChecks(work);
+    expect(evaluatorCalls).toBe(before + 2);
+    expect((await fulfill(id, poll).expect(200)).body).toMatchObject({
+      status: 'completed',
+      revision: 1,
+    });
   });
 
   it('用户撤回后清理已通过检查的草稿，并且任何重试都不能上架', async () => {
