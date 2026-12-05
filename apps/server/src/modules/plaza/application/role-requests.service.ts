@@ -554,9 +554,16 @@ export class RoleRequestService {
       };
     });
     const { characterId, revision } = draft;
+    const publishInput = {
+      adminId,
+      requestId,
+      characterId,
+      revision,
+      ...(!body.character ? { resume: true as const } : {}),
+    };
     const publication = draft.completed
       ? { status: 'completed' as const }
-      : await publish({ adminId, requestId, characterId, revision }, async (tx) => {
+      : await publish(publishInput, async (tx) => {
           const dbTx = asDbTx(tx);
           const current = await this.lock(dbTx, requestId);
           if (

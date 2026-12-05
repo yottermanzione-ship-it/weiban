@@ -15,7 +15,10 @@ import type {
   CharacterSummary,
 } from '../http/characters.js';
 import type { CharacterRelation, SupplementConflict } from '../http/character-extras.js';
-import type { RoleRequestFulfillmentCheck } from '../http/role-requests.js';
+import type {
+  RoleRequestFulfillmentCheck,
+  RoleRequestPersonaDiagnostics,
+} from '../http/role-requests.js';
 import type {
   PlazaOfficialPersona,
   PlazaSnapshot,
@@ -116,7 +119,11 @@ export interface CharacterVoiceReadPort {
  */
 export type RequestedPresetPublishResult =
   | { status: 'checking'; retryAfterSeconds: number }
-  | { status: 'check_failed'; failedChecks: RoleRequestFulfillmentCheck[] }
+  | {
+      status: 'check_failed';
+      failedChecks: RoleRequestFulfillmentCheck[];
+      personaDiagnostics?: RoleRequestPersonaDiagnostics;
+    }
   | { status: 'completed' };
 
 export interface CharacterPlazaPort {
@@ -132,7 +139,13 @@ export interface CharacterPlazaPort {
   ): Promise<{ characterId: string; revision: number }>;
   /** 仅在同一发布事务中结案；回调负责锁住申请并核对状态。 */
   publishRequestedPreset?(
-    input: { adminId: string; requestId: string; characterId: string; revision: number },
+    input: {
+      adminId: string;
+      requestId: string;
+      characterId: string;
+      revision: number;
+      resume?: true;
+    },
     complete: (tx: Tx) => Promise<void>,
   ): Promise<RequestedPresetPublishResult>;
   discardRequestedPreset?(tx: Tx, requestId: string): Promise<void>;

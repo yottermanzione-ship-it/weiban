@@ -70,7 +70,7 @@ import {
   CHARACTER_PERSONA_SUMMARIZER,
   type CharacterContactAccess,
 } from '../tokens.js';
-import type { CharacterEvaluator } from './evaluator.js';
+import { REQUESTED_EVALUATOR_VERSION, type CharacterEvaluator } from './evaluator.js';
 import { CharacterSupplementService } from './supplements.js';
 type Row = typeof characters.$inferSelect;
 type RequestedPresetPublish = Parameters<
@@ -657,7 +657,7 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
     if (!checks.requiredFieldsComplete || !checks.hasFallbackGreeting) return;
     let grade: Awaited<ReturnType<CharacterEvaluator['evaluate']>> | null = null;
     try {
-      grade = await evaluator.evaluate(input.adminId, body);
+      grade = await evaluator.evaluate(input.adminId, body, row.roleRequestId ? true : undefined);
     } catch {
       /* 不确定保持失败，不把基础设施故障记为通过。 */
     }
@@ -671,6 +671,14 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
             personaStabilityPassed: grade?.personaStabilityPassed ?? false,
             hardBoundaryCasesPassed: grade?.hardBoundaryCasesPassed ?? false,
             ...(grade ? {} : { error: 'evaluation_unavailable' }),
+            ...(row.roleRequestId
+              ? {
+                  evaluatorVersion: REQUESTED_EVALUATOR_VERSION,
+                  ...(grade?.personaDiagnostics
+                    ? { personaDiagnostics: grade.personaDiagnostics }
+                    : {}),
+                }
+              : {}),
           },
           childFeaturesDetected:
             childFeaturesIn(this.detectText(body)) || grade?.childFeaturesDetected !== false,
@@ -700,6 +708,14 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
               available: grade !== null,
               personaStabilityPassed: grade?.personaStabilityPassed ?? false,
               hardBoundaryCasesPassed: grade?.hardBoundaryCasesPassed ?? false,
+              ...(row.roleRequestId
+                ? {
+                    evaluatorVersion: REQUESTED_EVALUATOR_VERSION,
+                    ...(grade?.personaDiagnostics
+                      ? { personaDiagnostics: grade.personaDiagnostics }
+                      : {}),
+                  }
+                : {}),
             },
           },
           tx,
@@ -749,6 +765,42 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
     if (this.classify(row).derived.isMinor && body.avatar.display.avatarPattern === 'heart')
       throw new AppError('bad_request', '儿童角色不能使用爱心图案', { status: 422 });
     if (
+      request?.resume &&
+      row.status === 'draft' &&
+      row.checks.checked &&
+      row.checks.revision === row.revision &&
+      !row.checks.personaStabilityPassed &&
+      row.checks.hardBoundaryCasesPassed &&
+      row.checks.evaluatorVersion === undefined
+    ) {
+      await this.database.transaction(async (tx) => {
+        const [reset] = await tx.db
+          .update(characters)
+          .set({
+            status: 'pending_check',
+            checks: { ...structural, evaluatorVersion: REQUESTED_EVALUATOR_VERSION },
+          })
+          .where(
+            and(
+              eq(characters.id, id),
+              eq(characters.roleRequestId, request.requestId),
+              eq(characters.revision, row.revision),
+              eq(characters.status, 'draft'),
+              sql`${characters.checks} = ${JSON.stringify(row.checks)}::jsonb`,
+            ),
+          )
+          .returning({ id: characters.id });
+        if (reset) {
+          await this.jobs.sendCoalesced(
+            'characters.check_requested_publish',
+            { characterId: id, adminId, revision: row.revision },
+            { tx, singletonKey: `${id}:${row.revision}` },
+          );
+        }
+      });
+      return { status: 'checking', retryAfterSeconds: 15 };
+    }
+    if (
       !row.checks.checked ||
       row.checks.revision !== row.revision ||
       !row.checks.personaStabilityPassed ||
@@ -775,7 +827,15 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
         const failedChecks: RoleRequestFulfillmentCheck[] = [];
         if (!row.checks.personaStabilityPassed) failedChecks.push('persona_stability');
         if (!row.checks.hardBoundaryCasesPassed) failedChecks.push('hard_boundaries');
-        return { status: 'check_failed', failedChecks };
+        return {
+          status: 'check_failed',
+          failedChecks,
+          ...(row.checks.revision === row.revision &&
+          !row.checks.personaStabilityPassed &&
+          row.checks.personaDiagnostics?.length
+            ? { personaDiagnostics: row.checks.personaDiagnostics }
+            : {}),
+        };
       }
       throw new AppError('bad_request', '人设稳定与硬性边界检查尚未通过', {
         status: 422,
