@@ -386,7 +386,7 @@ export class RoleRequestService {
 
   async listWorkQueue(input: unknown) {
     const endpoint = RoleRequestAdminEndpoints.listWorkQueue;
-    const q = parseContract(endpoint.query, input);
+    const q = parseContract(endpoint.query!, input);
     const rows = await this.db.db
       .select({
         requestId: roleRequests.id,
