@@ -1,0 +1,315 @@
+#!/usr/bin/python3 -I
+"""Fixed SSH release command. This program never runs code from the release package."""
+
+import base64
+import concurrent.futures
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+
+PROD = Path('/var/lib/weiban-beijing-prod')
+CACHE = Path('/var/cache/weiban-beijing-release')
+SIGNERS = Path('/etc/weiban-beijing-release/allowed_signers')
+INSTALLER = Path('/usr/local/libexec/weiban-beijing-release/apply-release.py')
+HOST_KEY = Path('/etc/ssh/ssh_host_ed25519_key')
+FINGERPRINT = 'SHA256:BGkARWwwCkp02xR9jnMLL67xYn7SYnVqVwiQ5XMZp9Y'
+PRINCIPAL = 'weiban-beijing-release'
+NAMESPACE = 'weiban-beijing-release-v1'
+BLOCK_SIZE = 16 * 1024 * 1024
+MAX_REQUEST = 64 * 1024
+COMMIT = re.compile(r'[a-f0-9]{40}')
+DIGEST = re.compile(r'[a-f0-9]{64}')
+CONFIG_FIELDS = {
+    'mode', 'commit', 'previous', 'zipSHA', 'zipSize', 'installerSHA', 'sealed', 'blockSize', 'blocks',
+}
+ARCHIVE_FILES = {'release.json', 'images.tar', 'apply-release.py', 'SHA256SUMS'}
+ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root', 'LANG': 'C.UTF-8'}
+ORIGINS = ('.blob.core.windows.net', '.githubusercontent.com', '.actions.githubusercontent.com')
+
+
+class ReleaseError(RuntimeError):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise ReleaseError(message)
+
+
+def trusted(path, directory=False, private=False):
+    mask = 0o077 if private else 0o022
+    for item in (path, *path.parents):
+        info = item.lstat()
+        test = stat.S_ISREG if item == path and not directory else stat.S_ISDIR
+        require(
+            test(info.st_mode) and info.st_uid == 0 and not info.st_mode & (mask if item == path else 0o022),
+            'Untrusted server file or directory',
+        )
+
+
+def sha(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def subprocess_output(args, *, input=None):
+    result = subprocess.run(args, input=input, capture_output=True, env=ENV, timeout=15)
+    require(result.returncode == 0, 'A host or signature verification command failed')
+    return result.stdout
+
+
+def host_status():
+    trusted(PROD, directory=True)
+    trusted(PROD / 'records', directory=True)
+    require(
+        (PROD / 'ownership-claimed').is_file() and (PROD / 'records/active').is_file()
+        and not os.path.lexists(PROD / 'fenced'),
+        'This server does not hold production ownership',
+    )
+    pub = Path(str(HOST_KEY) + '.pub')
+    trusted(pub)
+    result = subprocess_output(['/usr/bin/ssh-keygen', '-lf', str(pub), '-E', 'sha256'])
+    require(result.split()[1].decode('ascii') == FINGERPRINT, 'Wrong production host fingerprint')
+    receipt = PROD / 'downloads/weiban-release.txt'
+    trusted(receipt)
+    with receipt.open('rb') as stream:
+        current = stream.read(128).decode('ascii').strip()
+    match = re.fullmatch(r'sourceCommit=([a-f0-9]{40})', current)
+    require(match, 'Invalid current release receipt')
+    return match[1]
+
+
+def unique_object(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs), 'Duplicate JSON key')
+    return result
+
+
+def parse_json(raw):
+    try:
+        result = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_object)
+    except (UnicodeError, ValueError, RecursionError):
+        raise ReleaseError('Invalid JSON') from None
+    require(isinstance(result, dict), 'Expected a JSON object')
+    return result
+
+
+def read_request():
+    def timed_out(*_):
+        raise ReleaseError('Request timed out')
+
+    signal.signal(signal.SIGALRM, timed_out)
+    signal.alarm(15)
+    try:
+        line = sys.stdin.buffer.readline(MAX_REQUEST + 1)
+        require(len(line) <= MAX_REQUEST and line.endswith(b'\n'), 'Expected one bounded JSON line')
+        require(not sys.stdin.buffer.read(1), 'Expected one bounded JSON line')
+    finally:
+        signal.alarm(0)
+    return parse_json(line)
+
+
+def decode(value, max_size):
+    require(type(value) is str and len(value) <= (max_size + 2) // 3 * 4, 'Invalid Base64 field')
+    try:
+        data = base64.b64decode(value, validate=True)
+    except ValueError:
+        raise ReleaseError('Invalid Base64 field') from None
+    require(0 < len(data) <= max_size, 'Invalid Base64 field')
+    return data
+
+
+def verify_request(request):
+    mode = request.get('op')
+    if mode == 'status':
+        require(set(request) == {'op'}, 'Invalid status request fields')
+        return None
+    require(mode in ('check', 'apply') and set(request) == {'op', 'payload', 'signature'},
+            'Invalid release operation or request fields')
+    payload = decode(request['payload'], 32768)
+    signature = decode(request['signature'], 8192)
+    trusted(CACHE, directory=True, private=True)
+    trusted(SIGNERS)
+    with tempfile.NamedTemporaryFile(dir=CACHE, prefix='sshsig-') as sig:
+        sig.write(signature)
+        sig.flush()
+        subprocess_output(['/usr/bin/ssh-keygen', '-Y', 'verify', '-f', str(SIGNERS),
+                           '-I', PRINCIPAL, '-n', NAMESPACE, '-s', sig.name], input=payload)
+    cfg = parse_json(payload)
+    require(set(cfg) == CONFIG_FIELDS and cfg['mode'] == mode, 'Invalid signed release fields or mode')
+    for field, regex in [('commit', COMMIT), ('previous', COMMIT), ('zipSHA', DIGEST),
+                         ('installerSHA', DIGEST)]:
+        require(type(cfg[field]) is str and regex.fullmatch(cfg[field]), 'Invalid release identifier')
+    size = cfg['zipSize']
+    require(type(size) is int and 0 < size < 2**31
+            and type(cfg['blockSize']) is int and cfg['blockSize'] == BLOCK_SIZE,
+            'Invalid release archive bounds')
+    blocks = cfg['blocks']
+    require(type(blocks) is list and len(blocks) == (size + BLOCK_SIZE - 1) // BLOCK_SIZE
+            and all(type(block) is str and DIGEST.fullmatch(block) for block in blocks),
+            'Invalid signed block checksums')
+    cfg['sealed'] = decode(cfg['sealed'], 16384)
+    return cfg
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def download_url(sealed):
+    trusted(HOST_KEY, private=True)
+    url = subprocess_output(['/usr/bin/age', '-d', '-i', str(HOST_KEY)], input=sealed).decode('ascii')
+    parsed = urllib.parse.urlsplit(url)
+    require(parsed.scheme == 'https' and parsed.hostname and parsed.hostname.endswith(ORIGINS)
+            and parsed.username is None and parsed.password is None and parsed.port in (None, 443)
+            and not parsed.fragment and not any(ord(char) <= 32 or ord(char) == 127 for char in url),
+            'Unexpected release archive origin')
+    return url
+
+
+def fetch_blocks(url, cfg, archive, blocks):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    size = cfg['zipSize']
+    hashes = cfg['blocks']
+
+    def fetch(index):
+        lo = index * BLOCK_SIZE
+        end = min(size, lo + BLOCK_SIZE)
+        target = blocks / f'block-{index}'
+        partial = blocks / f'partial-{index}'
+        if target.is_file() and target.stat().st_size == end - lo and sha(target) == hashes[index]:
+            return
+        for trial in range(4):
+            try:
+                offset = partial.stat().st_size if partial.exists() else 0
+                require(offset <= end - lo, 'Oversized partial download')
+                if offset < end - lo:
+                    request = urllib.request.Request(url, headers={
+                        'User-Agent': 'weiban-release-operator',
+                        'Range': f'bytes={lo + offset}-{end - 1}', 'Accept-Encoding': 'identity',
+                    })
+                    with opener.open(request, timeout=70) as response, partial.open('ab') as out:
+                        require(response.status == 206 and response.headers.get('Content-Range')
+                                == f'bytes {lo + offset}-{end - 1}/{size}', 'Range not served')
+                        while data := response.read(64 * 1024):
+                            require(out.tell() + len(data) <= end - lo, 'Oversized download block')
+                            out.write(data)
+                        out.flush()
+                        os.fsync(out.fileno())
+                require(partial.stat().st_size == end - lo, 'Incomplete download block')
+                if sha(partial) != hashes[index]:
+                    partial.unlink()
+                    raise ReleaseError('Block checksum mismatch')
+                os.replace(partial, target)
+                return
+            except urllib.error.HTTPError as error:
+                if error.code in (401, 403):
+                    raise ReleaseError('Artifact link expired; progress retained') from None
+                if trial == 3:
+                    raise ReleaseError(f'Range HTTP {error.code}; progress retained') from None
+            except (OSError, ReleaseError):
+                if trial == 3:
+                    raise ReleaseError('Range download failed; progress retained') from None
+            time.sleep(trial + 1)
+
+    print(f'Verifying {len(hashes)} release blocks', file=sys.stderr, flush=True)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(hashes), 24)) as workers:
+        tasks = [workers.submit(fetch, i) for i in range(len(hashes))]
+        for finished, task in enumerate(concurrent.futures.as_completed(tasks), 1):
+            task.result()
+            print(f'Verified release blocks {finished}/{len(hashes)}', file=sys.stderr, flush=True)
+    with archive.open('xb') as out:
+        for i in range(len(hashes)):
+            with (blocks / f'block-{i}').open('rb') as stream:
+                shutil.copyfileobj(stream, out, 1024 * 1024)
+
+
+def unpack(archive, destination, cfg):
+    require(archive.stat().st_size == cfg['zipSize'] and sha(archive) == cfg['zipSHA'],
+            'Invalid release archive checksum')
+    with zipfile.ZipFile(archive) as release:
+        require(len(release.infolist()) == len(ARCHIVE_FILES) and set(release.namelist()) == ARCHIVE_FILES,
+                'Unexpected release archive file set')
+        for name in ARCHIVE_FILES:
+            limit = cfg['zipSize'] * 4 if name == 'images.tar' else 262144
+            require(0 < release.getinfo(name).file_size <= limit, 'Invalid release archive member size')
+        with release.open('apply-release.py') as stream:
+            require(hashlib.file_digest(stream, 'sha256').hexdigest() == cfg['installerSHA'],
+                    'Packaged installer does not match the trusted template')
+        for name in ('release.json', 'images.tar'):
+            with release.open(name) as source, (destination / name).open('xb') as target:
+                shutil.copyfileobj(source, target, 1024 * 1024)
+    manifest = parse_json((destination / 'release.json').read_bytes())
+    require(manifest.get('commit') == cfg['commit'] and manifest.get('previous') == cfg['previous']
+            and manifest.get('migrations') is False, 'Unexpected release chain or migration')
+
+
+def deploy(cfg):
+    flags = os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR
+    with os.fdopen(os.open(CACHE / 'gateway.lock', flags, 0o600), 'r+b') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ReleaseError('Another release is already running') from None
+        require(host_status() in (cfg['previous'], cfg['commit']), 'Unexpected current release')
+        trusted(INSTALLER)
+        require(sha(INSTALLER) == cfg['installerSHA'], 'Signed installer is not the trusted template')
+        require(shutil.disk_usage(CACHE).free > cfg['zipSize'] * 6 + 3 * 1024**3,
+                'Not enough release working space')
+        url = download_url(cfg['sealed'])
+        blocks = CACHE / f"blocks-{cfg['zipSHA']}"
+        blocks.mkdir(mode=0o700, exist_ok=True)
+        trusted(blocks, directory=True, private=True)
+        with tempfile.TemporaryDirectory(dir=CACHE, prefix='stage-') as directory:
+            package = Path(directory)
+            archive = package / 'build.zip'
+            fetch_blocks(url, cfg, archive, blocks)
+            unpack(archive, package, cfg)
+            archive.unlink()
+            trusted(INSTALLER)
+            require(sha(INSTALLER) == cfg['installerSHA'], 'Trusted installer changed during transfer')
+            args = ['/usr/bin/python3', '-I', str(INSTALLER), str(package), sha(package / 'release.json')]
+            subprocess.run(args + ['--check'], check=True, env=ENV, stdout=sys.stderr)
+            if cfg['mode'] == 'apply':
+                subprocess.run(args, check=True, env=ENV, stdout=sys.stderr)
+                require(host_status() == cfg['commit'], 'Release did not update the current receipt')
+                shutil.rmtree(blocks)
+
+
+def main():
+    os.umask(0o077)
+    os.chdir('/')
+    require(os.geteuid() == 0 and len(sys.argv) == 1, 'Expected the fixed root release command')
+    request = read_request()
+    cfg = verify_request(request)
+    if cfg is None:
+        commit = host_status()
+    else:
+        deploy(cfg)
+        commit = cfg['commit']
+    print(json.dumps({'ok': True, 'mode': request['op'], 'commit': commit, 'fingerprint': FINGERPRINT}))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as error:
+        # Only our static errors may be printed. Other exceptions could embed the signed URL.
+        message = str(error) if isinstance(error, ReleaseError) else type(error).__name__
+        print(json.dumps({'ok': False, 'error': message}))
+        sys.exit(1)
