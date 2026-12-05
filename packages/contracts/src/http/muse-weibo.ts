@@ -39,7 +39,39 @@ export const MuseWeiboReceipt = z.object({
 });
 export type MuseWeiboReceipt = z.infer<typeof MuseWeiboReceipt>;
 
+export const MuseWeiboBindingQuery = z.object({ cursor: Id.optional() }).strict();
+export type MuseWeiboBindingQuery = z.infer<typeof MuseWeiboBindingQuery>;
+
+export const MuseWeiboBindingPage = z
+  .object({
+    items: z.array(
+      z
+        .object({
+          characterId: Id,
+          name: z.string(),
+          authorNickname: z.string(),
+          authorWeiboId: z
+            .string()
+            .regex(/^\d{5,20}$/u)
+            .nullable(),
+        })
+        .strict(),
+    ),
+    /** 可能有空页。持续请求到 nextCursor 为 null。 */
+    nextCursor: Id.nullable(),
+  })
+  .strict();
+export type MuseWeiboBindingPage = z.infer<typeof MuseWeiboBindingPage>;
+
 export const MuseWeiboAdminEndpoints = {
+  bindings: defineEndpoint({
+    method: 'GET',
+    path: `${API_PREFIX}/admin/ecology/muse-weibo/bindings`,
+    auth: 'admin',
+    query: MuseWeiboBindingQuery,
+    response: MuseWeiboBindingPage,
+    summary: '分页读取可投稿的公开预设角色与微博绑定。可能有空页，继续读取至 nextCursor 为 null。',
+  }),
   submit: defineEndpoint({
     method: 'POST',
     path: `${API_PREFIX}/admin/ecology/muse-weibo`,

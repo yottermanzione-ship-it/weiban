@@ -1,5 +1,19 @@
-import { Body, Controller, Get, HttpCode, Inject, Param, Post } from '@nestjs/common';
-import { MuseWeiboAdminEndpoints as E, type MuseWeiboSubmission } from '@weiban/contracts';
+import {
+  Body,
+  Controller,
+  Get,
+  Header,
+  HttpCode,
+  Inject,
+  Param,
+  Post,
+  Query,
+} from '@nestjs/common';
+import {
+  MuseWeiboAdminEndpoints as E,
+  type MuseWeiboBindingQuery,
+  type MuseWeiboSubmission,
+} from '@weiban/contracts';
 import {
   ContractPipe,
   RequireAuth,
@@ -18,6 +32,12 @@ export class MuseWeiboController {
   @HttpCode(202)
   submit(@Body(new ContractPipe(E.submit.body!)) body: MuseWeiboSubmission) {
     return this.service.submit(body);
+  }
+
+  @Get('bindings')
+  @Header('Cache-Control', 'no-store')
+  bindings(@Query(new ContractPipe(E.bindings.query!)) query: MuseWeiboBindingQuery) {
+    return this.service.listBindings(query.cursor);
   }
 
   @Get(':receiptId')

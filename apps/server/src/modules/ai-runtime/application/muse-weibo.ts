@@ -233,6 +233,10 @@ export class MuseWeiboService implements OnModuleInit {
     return receipt(row);
   }
 
+  listBindings(cursor?: string) {
+    return this.db.transaction((tx) => this.publication.listBindings(tx, cursor));
+  }
+
   async get(receiptId: string): Promise<MuseWeiboReceipt> {
     const row = (
       await this.db.query<InboxRow>('SELECT * FROM ai_runtime.muse_weibo_inbox WHERE id=$1', [

@@ -1,7 +1,11 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { createHash } from 'node:crypto';
-import { AdminCharacterWrite, type WeiboPublicationPort } from '@weiban/contracts';
-import { eq } from 'drizzle-orm';
+import {
+  AdminCharacterWrite,
+  type MuseWeiboBindingPage,
+  type WeiboPublicationPort,
+} from '@weiban/contracts';
+import { and, eq, gt, sql } from 'drizzle-orm';
 import {
   asDbTx,
   CLOCK,
@@ -9,10 +13,28 @@ import {
   PLATFORM_KEY_OWNER,
   newId,
   type Clock,
+  type DbTx,
   type EnvelopeCrypto,
 } from '../../../platform/index.js';
 import { characters, publicUpdates } from '../infra/db/schema.js';
 import { parseLegacyCard } from '../domain/legacy-card.js';
+
+const BINDING_SCAN_SIZE = 100;
+const publicPreset = and(
+  eq(characters.kind, 'preset'),
+  eq(characters.status, 'published'),
+  sql`coalesce(${characters.eligibilityOverride}->>'realPersonKind', ${characters.realPersonKind})
+      IS DISTINCT FROM 'private_person'`,
+);
+const bindingColumns = {
+  id: characters.id,
+  legacyCard: characters.legacyCard,
+  publishedCiphertext: characters.publishedCiphertext,
+  personaVersion: characters.personaVersion,
+};
+
+type BindingRow = Pick<typeof characters.$inferSelect, keyof typeof bindingColumns>;
+
 /** H4-specific verified public-source import. Ordinary auto_search candidates still require review. */
 @Injectable()
 export class WeiboPublication implements WeiboPublicationPort {
@@ -26,37 +48,74 @@ export class WeiboPublication implements WeiboPublicationPort {
   ) {
     const tx = asDbTx(transaction);
     const [role] = await tx.db
-      .select()
+      .select(bindingColumns)
       .from(characters)
-      .where(eq(characters.id, input.characterId))
+      .where(and(eq(characters.id, input.characterId), publicPreset))
       .for('share');
-    if (
-      !role ||
-      role.kind !== 'preset' ||
-      role.status !== 'published' ||
-      (role.eligibilityOverride?.realPersonKind ?? role.realPersonKind) === 'private_person' ||
-      (!role.legacyCard && !role.publishedCiphertext)
-    )
-      return false;
-    const matches = (marker: { nickname: string; userId?: string } | null | undefined) =>
-      !!marker &&
-      (marker.userId
-        ? marker.userId === input.weiboUserId
-        : marker.nickname.normalize('NFKC').toLowerCase() ===
-          input.nickname.normalize('NFKC').toLowerCase());
-    if (role.legacyCard) {
-      const marker = parseLegacyCard(role.legacyCard)?.weiboProfile;
-      return !!marker?.enabled && matches(marker);
+    const binding = role && (await this.publicBinding(tx, role));
+    return (
+      !!binding &&
+      (binding.authorWeiboId
+        ? binding.authorWeiboId === input.weiboUserId
+        : binding.authorNickname.normalize('NFKC').toLowerCase() ===
+          input.nickname.normalize('NFKC').toLowerCase())
+    );
+  }
+
+  async listBindings(
+    transaction: Parameters<WeiboPublicationPort['listBindings']>[0],
+    cursor?: string,
+  ): Promise<MuseWeiboBindingPage> {
+    const tx = asDbTx(transaction);
+    const rows = await tx.db
+      .select(bindingColumns)
+      .from(characters)
+      .where(and(publicPreset, cursor ? gt(characters.id, cursor) : undefined))
+      .orderBy(characters.id)
+      .limit(BINDING_SCAN_SIZE);
+    const items: MuseWeiboBindingPage['items'] = [];
+    for (const row of rows) {
+      const binding = await this.publicBinding(tx, row);
+      if (binding) items.push(binding);
     }
+    return {
+      items,
+      nextCursor: rows.length === BINDING_SCAN_SIZE ? rows.at(-1)!.id : null,
+    };
+  }
+
+  private async publicBinding(
+    tx: DbTx,
+    role: BindingRow,
+  ): Promise<MuseWeiboBindingPage['items'][number] | null> {
+    if (role.legacyCard) {
+      const legacy = parseLegacyCard(role.legacyCard);
+      const marker = legacy?.weiboProfile;
+      if (!legacy || !marker?.enabled) return null;
+      return {
+        characterId: role.id,
+        name: (legacy.displayName || legacy.nickname || '未命名角色').slice(0, 32),
+        authorNickname: marker.nickname,
+        authorWeiboId: marker.userId ?? null,
+      };
+    }
+    if (!role.publishedCiphertext) return null;
     const plain = await this.crypto.open(
       PLATFORM_KEY_OWNER,
       `character:${role.id}:published:${role.personaVersion}`,
-      role.publishedCiphertext!,
+      role.publishedCiphertext,
       tx,
     );
     try {
       const body = AdminCharacterWrite.parse(JSON.parse(plain.toString('utf8')));
-      return matches(body.card?.data.profileExtra?.weibo);
+      const marker = body.card?.data.profileExtra?.weibo;
+      if (!marker) return null;
+      return {
+        characterId: role.id,
+        name: body.name,
+        authorNickname: marker.nickname,
+        authorWeiboId: marker.userId ?? null,
+      };
     } finally {
       plain.fill(0);
     }
