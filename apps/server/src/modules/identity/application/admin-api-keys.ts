@@ -12,6 +12,7 @@ import {
   DATABASE,
   newId,
   SCOPE_ROLE_REQUESTS_COMPLETE,
+  SCOPE_ROLE_REQUESTS_FULFILL,
   SCOPE_MUSE_WEIBO_PUBLISH,
   type AuthPrincipal,
   type Clock,
@@ -49,7 +50,11 @@ export interface AdminApiKeySummary {
   revokedAt: Date | null;
 }
 
-const ALLOWED_SCOPES: readonly string[] = [SCOPE_ROLE_REQUESTS_COMPLETE, SCOPE_MUSE_WEIBO_PUBLISH];
+const ALLOWED_SCOPES: readonly string[] = [
+  SCOPE_ROLE_REQUESTS_COMPLETE,
+  SCOPE_ROLE_REQUESTS_FULFILL,
+  SCOPE_MUSE_WEIBO_PUBLISH,
+];
 
 @Injectable()
 export class AdminApiKeyService {

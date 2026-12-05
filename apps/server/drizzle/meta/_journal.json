@@ -1213,6 +1213,13 @@
       "when": 1796353200000,
       "tag": "0185_retire_decision_protocol",
       "breakpoints": true
+    },
+    {
+      "idx": 186,
+      "version": "7",
+      "when": 1796432400000,
+      "tag": "0186_role_fulfillment_scope",
+      "breakpoints": true
     }
   ]
 }

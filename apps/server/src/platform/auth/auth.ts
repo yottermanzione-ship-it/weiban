@@ -26,6 +26,7 @@ const SCOPE_KEY = 'weiban:required-scope';
 
 /** 管理员 API key 的作用域（identity.admin_api_keys.scope 的取值）。 */
 export const SCOPE_ROLE_REQUESTS_COMPLETE = 'role-requests:complete' as const;
+export const SCOPE_ROLE_REQUESTS_FULFILL = 'role-requests:fulfill' as const;
 export const SCOPE_MUSE_WEIBO_PUBLISH = 'muse-weibo:publish' as const;
 
 export interface AuthPrincipal {
@@ -55,7 +56,8 @@ export const RequireAuth = (level: AuthLevel) => SetMetadata(AUTH_LEVEL_KEY, lev
  * 没有标注 scope 的接口一律不接受带 scope 的 key（防止一把只给结案的 key 被拿去调别的接口）。
  * 会话登录（scope 为 null）不受它约束。
  */
-export const RequireScope = (scope: string) => SetMetadata(SCOPE_KEY, scope);
+export const RequireScope = (scope: string, ...alternatives: string[]) =>
+  SetMetadata(SCOPE_KEY, [scope, ...alternatives]);
 
 type RequestWithPrincipal = Request & { principal?: AuthPrincipal };
 
@@ -91,11 +93,11 @@ export class AuthGuard implements CanActivate {
     }
     // 带 scope 的 API key：接口必须标注同一 scope，否则拒绝（fail-closed）。
     if (principal.scope != null) {
-      const requiredScope = this.reflector.getAllAndOverride<string | undefined>(SCOPE_KEY, [
+      const allowedScopes = this.reflector.getAllAndOverride<readonly string[]>(SCOPE_KEY, [
         context.getHandler(),
         context.getClass(),
       ]);
-      if (requiredScope !== principal.scope) {
+      if (!allowedScopes?.includes(principal.scope)) {
         throw new AppError('forbidden', '该凭证无权调用此接口');
       }
     }

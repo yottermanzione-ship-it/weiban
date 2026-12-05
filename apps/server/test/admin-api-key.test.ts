@@ -17,6 +17,7 @@ import {
   DATABASE,
   SCOPE_MUSE_WEIBO_PUBLISH,
   SCOPE_ROLE_REQUESTS_COMPLETE,
+  SCOPE_ROLE_REQUESTS_FULFILL,
   TestClock,
   type Database,
 } from '../src/platform/index.js';
@@ -181,14 +182,19 @@ describeDb('管理员 API key：结案接口鉴权', () => {
 
   it('制作队列要求管理员会话或匹配的 key，普通后台列表维持原权限', async () => {
     const other = await keys.create('publish-test', SCOPE_MUSE_WEIBO_PUBLISH, operator.id);
+    const maker = await keys.create('fulfill-test', SCOPE_ROLE_REQUESTS_FULFILL, operator.id);
     secrets.add(other.key);
+    secrets.add(maker.key);
     await workQueue().expect(401);
     await workQueue(userToken).expect(403);
     await workQueue(other.key).expect(403);
+    await workQueue(maker.key).expect(200);
+    await complete(secondRequestId, maker.key, characterId).expect(403);
     await workQueue(adminToken).expect(200);
     const adminList = (token: string) =>
       request(url).get('/api/v1/admin/role-requests').set('Authorization', `Bearer ${token}`);
     await adminList(apiKey).expect(403);
+    await adminList(maker.key).expect(403);
     const admin = await adminList(adminToken).query({ status: 'pending' }).expect(200);
     expect(admin.body.items[0]).toMatchObject({
       userId: applicant.id,

@@ -7,6 +7,8 @@ import {
   RequireAuth,
   RequireScope,
   SCOPE_ROLE_REQUESTS_COMPLETE,
+  SCOPE_ROLE_REQUESTS_FULFILL,
+  SCOPE_ROLE_REQUESTS_FULFILL,
   type AuthPrincipal,
 } from '../../../platform/index.js';
 import { RoleRequestService } from '../application/role-requests.service.js';
@@ -82,7 +84,7 @@ export class RoleRequestAdminController {
   }
 
   @Get('work-queue')
-  @RequireScope(SCOPE_ROLE_REQUESTS_COMPLETE)
+  @RequireScope(SCOPE_ROLE_REQUESTS_COMPLETE, SCOPE_ROLE_REQUESTS_FULFILL)
   listWorkQueue(@Query() query: unknown) {
     return this.requests.listWorkQueue(query);
   }
@@ -121,6 +123,17 @@ export class RoleRequestAdminController {
     @Body(new ContractPipe(A.complete.body!)) body: unknown,
   ) {
     return this.requests.complete(p.userId, params.requestId, body);
+  }
+
+  @Post(':requestId/fulfill')
+  @HttpCode(200)
+  @RequireScope(SCOPE_ROLE_REQUESTS_FULFILL)
+  fulfill(
+    @CurrentPrincipal() p: AuthPrincipal,
+    @Param(requestParams) params: { requestId: string },
+    @Body(new ContractPipe(A.fulfill.body!)) body: unknown,
+  ) {
+    return this.requests.fulfill(p.userId, params.requestId, body);
   }
 
   @Post(':requestId/reject')
