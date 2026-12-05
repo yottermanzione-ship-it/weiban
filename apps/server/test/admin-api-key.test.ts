@@ -114,11 +114,7 @@ describeDb('管理员 API key：结案接口鉴权', () => {
     return bearer ? req.set('Authorization', `Bearer ${bearer}`) : req;
   }
 
-  function fulfill(
-    id: string,
-    body: FulfillRoleRequest = { expectedRevision: 1 },
-    bearer = makerKey,
-  ) {
+  function fulfill(id: string, body: object = { expectedRevision: 1 }, bearer = makerKey) {
     return request(url)
       .post(`/api/v1/admin/role-requests/${id}/fulfill`)
       .set('Authorization', `Bearer ${bearer}`)
@@ -362,6 +358,92 @@ describeDb('管理员 API key：结案接口鉴权', () => {
       id,
     ]);
     expect(rows.rows).toHaveLength(0);
+  });
+
+  it('真人申请支持分隔的完整作品清单，并且只回传失败字段路径', async () => {
+    const id = await requestToFulfill();
+    const sourceWork = 'X战警，通缉令，赎罪，成为简奥斯汀，恋爱学分';
+    await db.query(
+      "UPDATE plaza.role_requests SET basis = 'real_person', source_work = $2 WHERE id = $1",
+      [id, sourceWork],
+    );
+    const character = newCharacter();
+    character.works = ['X战警', '通缉令', '赎罪', '成为简奥斯汀', '恋爱学分'];
+    character.classification = {
+      basis: 'real_person',
+      realPersonKind: 'celebrity',
+      ageSetting: 'adult',
+      childAppearance: false,
+    };
+    const response = await fulfill(id, {
+      character: { ...character, works: ['另一部作品'], name: '另一个名字', categoryId: null },
+    }).expect(422);
+    expect(response.body.error).toMatchObject({
+      code: 'bad_request',
+      details: { fields: ['character.name', 'character.categoryId', 'character.works'] },
+    });
+    expect(response.text).not.toContain(sourceWork);
+    expect(response.text).not.toContain('自动制作角色');
+    const withoutWorks = { ...character, works: undefined };
+    const omitted = await fulfill(id, { character: withoutWorks }).expect(422);
+    expect(omitted.body.error.details).toEqual({ fields: ['character.works'] });
+    const partial = await fulfill(id, {
+      character: { ...character, works: [...character.works.slice(0, -1), '恋爱学分续集'] },
+    }).expect(422);
+    expect(partial.body.error.details).toEqual({ fields: ['character.works'] });
+    await fulfill(id, { character }).expect(200);
+    await db.query('UPDATE plaza.role_requests SET source_work = $2 WHERE id = $1', [
+      id,
+      'Ｘ战警, 通缉令、赎罪， 成为简奥斯汀，恋爱学分',
+    ]);
+    await fulfill(id, { character }).expect(200);
+  });
+
+  it('仍接受含标点的完整作品名，虚构角色仍须完整匹配出处', async () => {
+    const id = await requestToFulfill();
+    const sourceWork = '潮汐、图书馆';
+    await db.query(
+      "UPDATE plaza.role_requests SET basis = 'fictional', source_work = $2 WHERE id = $1",
+      [id, sourceWork],
+    );
+    const character = newCharacter();
+    character.classification.basis = 'fictional';
+    character.card.data.profileExtra.workSource = sourceWork;
+    const split = await fulfill(id, {
+      character: { ...character, works: ['潮汐', '图书馆'] },
+    }).expect(422);
+    expect(split.body.error.details).toEqual({ fields: ['character.works'] });
+    await fulfill(id, { character: { ...character, works: [sourceWork] } }).expect(200);
+  });
+
+  it('分别定位不宜公开的申请字段，并继续拦截跨字段的匹配', async () => {
+    const id = await requestToFulfill();
+    const character = newCharacter();
+    const cases = [
+      { roleName: '自动制作\n角色', sourceWork: '自动制作出处', field: 'request.roleName' },
+      { roleName: '自动制作角色', sourceWork: '自动制作\n出处', field: 'request.sourceWork' },
+      { roleName: '测试www', sourceWork: '.作品', field: 'request.roleNameAndSourceWork' },
+    ];
+    for (const { roleName, sourceWork, field } of cases) {
+      await db.query(
+        'UPDATE plaza.role_requests SET role_name = $2, source_work = $3 WHERE id = $1',
+        [id, roleName, sourceWork],
+      );
+      const response = await fulfill(id, {
+        character: { ...character, name: roleName, works: [sourceWork] },
+      }).expect(422);
+      expect(response.body.error.details).toEqual({ fields: [field] });
+    }
+  });
+
+  it('兼容未填写类型、分类和出处的旧申请', async () => {
+    const id = await requestToFulfill();
+    await db.query(
+      "UPDATE plaza.role_requests SET basis = NULL, category_id = NULL, source_work = '' WHERE id = $1",
+      [id],
+    );
+    const character = newCharacter();
+    await fulfill(id, { character: { ...character, works: [] } }).expect(200);
   });
 
   it('并发提交只有一份草稿，失败后按修订号修改，正常评测通过才上架并自动结案', async () => {
