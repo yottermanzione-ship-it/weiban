@@ -38,6 +38,10 @@ export interface SharedWebSearchPort {
   >;
 }
 export interface WeiboPublicationPort {
+  listBindings(
+    tx: import('./common.js').Tx,
+    cursor?: string,
+  ): Promise<import('../http/muse-weibo.js').MuseWeiboBindingPage>;
   sourceMatches(
     tx: import('./common.js').Tx,
     input: { characterId: string; nickname: string; weiboUserId?: string },

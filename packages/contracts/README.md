@@ -161,6 +161,10 @@ v2.0 将 WB-Card 1.0 完整卡、可保存未完成的草稿卡与媒体下载/�
 
 ## 变更记录
 
+### 9.3（2026-12-05，Muse 微博绑定目录）
+
+- `GET /api/v1/admin/ecology/muse-weibo/bindings` 使用管理会话或 `muse-weibo:publish` 凭证，返回可投稿的公开预设角色编号、显示名、微博昵称及已填写的微博账号 ID。每页最多扫描 100 个候选角色。即使当前页没有匹配项，也要用 `nextCursor` 继续请求，直到游标为 `null`。
+
 ### 9.2（2026-12-05，角色制作队列）
 
 - `GET /api/v1/admin/role-requests/work-queue` 使用管理会话或 `role-requests:complete` 凭证读取开放申请的制作资料。支持按状态筛选和游标分页。返回的资料限定在申请编号、状态、角色设定及用户随申请提交的参考资料。

@@ -1,8 +1,10 @@
 import 'reflect-metadata';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import {
+  AdminCharacterWrite,
   AuthResponse,
   MuseWeiboReceipt,
   type BillingReadPort,
@@ -38,10 +40,13 @@ import {
 import { HOLIDAY_EVENT_PORT } from '../src/modules/proactive/index.js';
 import {
   DATABASE,
+  ENVELOPE_CRYPTO,
+  PLATFORM_KEY_OWNER,
   SCOPE_MUSE_WEIBO_PUBLISH,
   SCOPE_ROLE_REQUESTS_COMPLETE,
   TestClock,
   type Database,
+  type EnvelopeCrypto,
 } from '../src/platform/index.js';
 import { NestPinoLogger } from '../src/platform/logging/nest-logger.js';
 import { describeDb, resetTestDatabase, roundTripMigration } from './support/db.js';
@@ -185,6 +190,138 @@ describeDb('Muse 公开微博：HTTP、PostgreSQL、朋友圈', () => {
   }, 120_000);
 
   afterAll(async () => app?.close());
+
+  it('只向有投稿权限的调用方提供公开角色的微博绑定', async () => {
+    const bindings = `${path}/bindings`;
+    await request(url).get(bindings).expect(401);
+    await request(url)
+      .get(bindings)
+      .set('Authorization', 'Bearer ' + closingKey)
+      .expect(403);
+    const response = await request(url)
+      .get(bindings)
+      .set('Authorization', 'Bearer ' + key)
+      .expect('Cache-Control', 'no-store')
+      .expect(200);
+    expect(response.body).toEqual({
+      items: [{ characterId: role, name: author, authorNickname: author, authorWeiboId: uid }],
+      nextCursor: null,
+    });
+    const after = await request(url)
+      .get(bindings)
+      .query({ cursor: role })
+      .set('Authorization', 'Bearer ' + key)
+      .expect(200);
+    expect(after.body).toEqual({ items: [], nextCursor: null });
+  });
+
+  it('用已上架版本的字段，并让空扫描页返回可继续的游标', async () => {
+    const modernRole = '00000000-0000-4000-8000-000000000101';
+    const sample = JSON.parse(
+      readFileSync(
+        new URL('../../../docs/ai/samples/S-01-cheng-che.md', import.meta.url),
+        'utf8',
+      ).match(/```json\s*([\s\S]*?)```/)![1]!,
+    );
+    const published = AdminCharacterWrite.parse({
+      name: '已发布角色名',
+      tagline: '',
+      intro: '',
+      categoryId: null,
+      avatar: {
+        imageMediaId: null,
+        display: { supportColors: [], avatarText: null, avatarPattern: 'none', themeColor: null },
+      },
+      birthday: null,
+      fanName: null,
+      classification: {
+        basis: 'original',
+        realPersonKind: null,
+        ageSetting: 'adult',
+        childAppearance: false,
+      },
+      card: {
+        ...sample.card,
+        data: {
+          ...sample.card.data,
+          profileExtra: {
+            occupation: '作家',
+            weibo: { nickname: '公开账号', avatarUrl: 'https://example.com/avatar.png' },
+          },
+        },
+      },
+    });
+    const crypto = app.get<EnvelopeCrypto>(ENVELOPE_CRYPTO);
+    const ciphertext = await crypto.seal(
+      PLATFORM_KEY_OWNER,
+      `character:${modernRole}:published:1`,
+      JSON.stringify(published),
+    );
+    const draft = await crypto.seal(
+      PLATFORM_KEY_OWNER,
+      `character:${modernRole}:draft:1`,
+      JSON.stringify({ ...published, name: '未发布草稿名' }),
+    );
+    await db.query(
+      `INSERT INTO characters.characters
+        (id,kind,status,name,search_text,basis,real_person_kind,eligibility_override,
+        age_setting,child_appearance,child_features_detected,checks,legacy_card,draft_ciphertext,
+        published_ciphertext,persona_version,created_at,updated_at)
+        SELECT synthetic.id,kind,status,'未发布草稿名','',basis,real_person_kind,synthetic.override,
+               age_setting,child_appearance,
+               child_features_detected,checks,synthetic.legacy,synthetic.draft,
+               synthetic.ciphertext,1,created_at,updated_at
+          FROM characters.characters AS fixture
+          CROSS JOIN (
+            SELECT ('00000000-0000-4000-8000-' || lpad(i::text,12,'0'))::uuid AS id,
+                   CASE WHEN i = 101 THEN $2::bytea END AS ciphertext,
+                   CASE WHEN i = 101 THEN $3::bytea END AS draft,
+                   CASE WHEN i <> 101 THEN $4::jsonb END AS legacy,
+                   CASE WHEN i = 0 THEN '{"realPersonKind":"private_person"}'::jsonb END AS override
+            FROM generate_series(0,101) AS i
+          ) AS synthetic
+          WHERE fixture.id=$1`,
+      [
+        role,
+        ciphertext,
+        draft,
+        JSON.stringify({
+          display_name: '关闭微博标记的角色',
+          weibo_profile_json: JSON.stringify({ enabled: false, nickname: '未启用账号' }),
+        }),
+      ],
+    );
+    try {
+      const bindings = `${path}/bindings`;
+      const first = await request(url)
+        .get(bindings)
+        .set('Authorization', 'Bearer ' + key)
+        .expect(200);
+      expect(first.body).toEqual({ items: [], nextCursor: '00000000-0000-4000-8000-000000000100' });
+      const second = await request(url)
+        .get(bindings)
+        .query({ cursor: first.body.nextCursor })
+        .set('Authorization', 'Bearer ' + key)
+        .expect(200);
+      expect(second.body).toEqual({
+        items: [
+          {
+            characterId: modernRole,
+            name: '已发布角色名',
+            authorNickname: '公开账号',
+            authorWeiboId: null,
+          },
+          { characterId: role, name: author, authorNickname: author, authorWeiboId: uid },
+        ],
+        nextCursor: null,
+      });
+    } finally {
+      await db.query('DELETE FROM characters.characters WHERE id BETWEEN $1 AND $2', [
+        '00000000-0000-4000-8000-000000000000',
+        modernRole,
+      ]);
+    }
+  });
 
   it('限制机器凭证、角色和来源，手机和桌面重试使用同一回执', async () => {
     const body = {

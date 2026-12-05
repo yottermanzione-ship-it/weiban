@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.2. Regenerate: pnpm android:generate
+// Contract 9.3. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.2"
+const val CONTRACT_VERSION: String = "9.3"
 
 @Serializable
 data class AccountAlias(
@@ -8496,6 +8496,17 @@ data class MuseWeiboAdminEndpointsGetParams(
 )
 
 @Serializable
+data class MuseWeiboBindingPage(
+    @SerialName("items") val `items`: List<MuseWeiboBindingPageItemsItem>,
+    @SerialName("nextCursor") val `nextCursor`: Id?,
+)
+
+@Serializable
+data class MuseWeiboBindingQuery(
+    @SerialName("cursor") val `cursor`: Id? = null,
+)
+
+@Serializable
 data class MuseWeiboReceipt(
     @SerialName("receiptId") val `receiptId`: Id,
     @SerialName("characterId") val `characterId`: Id,
@@ -15604,6 +15615,14 @@ data class MomentsPostLink(
     @SerialName("description") val `description`: String?,
     @SerialName("coverMediaId") val `coverMediaId`: Id?,
     @SerialName("appHint") val `appHint`: String,
+)
+
+@Serializable
+data class MuseWeiboBindingPageItemsItem(
+    @SerialName("characterId") val `characterId`: Id,
+    @SerialName("name") val `name`: String,
+    @SerialName("authorNickname") val `authorNickname`: String,
+    @SerialName("authorWeiboId") val `authorWeiboId`: String?,
 )
 
 @Serializable
