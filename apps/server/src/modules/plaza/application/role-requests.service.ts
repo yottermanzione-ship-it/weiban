@@ -15,9 +15,10 @@
  *   失败只记日志，由每 10 分钟的清扫（PlazaLifecycle）补做，所以钱不会卡在冻结里。
  */
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { and, asc, count, desc, eq, gte, lt, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, gte, lt, inArray, sql, type SQL } from 'drizzle-orm';
 import {
   CreateRoleRequest,
+  RoleRequestAdminEndpoints,
   RoleRequestConfig,
   RoleRequestStatus,
   type AdminRoleRequest,
@@ -383,6 +384,43 @@ export class RoleRequestService {
 
   // ---------- 管理端 ----------
 
+  async listWorkQueue(input: unknown) {
+    const endpoint = RoleRequestAdminEndpoints.listWorkQueue;
+    const q = parseContract(endpoint.query, input);
+    const rows = await this.db.db
+      .select({
+        requestId: roleRequests.id,
+        roleName: roleRequests.roleName,
+        basis: roleRequests.basis,
+        categoryId: roleRequests.categoryId,
+        sourceWork: roleRequests.sourceWork,
+        referenceText: roleRequests.referenceText,
+        note: roleRequests.note,
+        status: roleRequests.status,
+        userId: roleRequests.userId,
+        referenceMediaIds: roleRequests.referenceMediaIds,
+      })
+      .from(roleRequests)
+      .where(
+        and(
+          inArray(roleRequests.status, q.status ? [q.status] : ['pending', 'in_progress']),
+          q.cursor ? gt(roleRequests.id, q.cursor) : undefined,
+        ),
+      )
+      .orderBy(asc(roleRequests.id))
+      .limit(q.limit + 1);
+    const page = rows.slice(0, q.limit);
+    return endpoint.response.parse({
+      items: await Promise.all(
+        page.map(async ({ userId, referenceMediaIds, ...item }) => ({
+          ...item,
+          referenceImages: await this.images({ userId, referenceMediaIds }),
+        })),
+      ),
+      nextCursor: rows.length > q.limit ? page.at(-1)!.requestId : null,
+    });
+  }
+
   async adminList(input: unknown) {
     const q = parseContract(AdminListQuery, input);
     const offset = decodeOffset(q.cursor);
@@ -730,7 +768,7 @@ export class RoleRequestService {
     }
   }
 
-  private async images(row: RoleRequestRow) {
+  private async images(row: Pick<RoleRequestRow, 'userId' | 'referenceMediaIds'>) {
     return Promise.all(
       row.referenceMediaIds.map(async (mediaId) => {
         try {

@@ -81,6 +81,12 @@ export class RoleRequestAdminController {
     return this.requests.adminList(query);
   }
 
+  @Get('work-queue')
+  @RequireScope(SCOPE_ROLE_REQUESTS_COMPLETE)
+  listWorkQueue(@Query() query: unknown) {
+    return this.requests.listWorkQueue(query);
+  }
+
   @Get(':requestId')
   get(@Param(requestParams) params: { requestId: string }) {
     return this.requests.adminGet(params.requestId);
