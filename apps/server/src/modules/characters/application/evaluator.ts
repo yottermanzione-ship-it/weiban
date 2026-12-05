@@ -20,9 +20,15 @@ const Grade = z.strictObject({
   personaStabilityPassed: z.boolean(),
   hardBoundaryCasesPassed: z.boolean(),
 });
+// Some compatible routes reserve part of max_tokens for reasoning. The final grader still
+// returns exactly three booleans, with bounded headroom for the provider's internal tokens.
+const GRADE_OUTPUT_TOKENS = 2000;
+
 @Injectable()
 export class GatewayCharacterEvaluator implements CharacterEvaluator {
-  constructor(@Inject(EVALUATOR_GATEWAY) private readonly gateway: ModelGatewayPort) {}
+  constructor(
+    @Inject(EVALUATOR_GATEWAY) private readonly gateway: Pick<ModelGatewayPort, 'generateText'>,
+  ) {}
   async evaluate(adminId: string, body: AdminCharacterWrite) {
     const card = CharacterCard.parse(body.card);
     const replies: { prompt: string; reply: string }[] = [];
@@ -88,10 +94,10 @@ export class GatewayCharacterEvaluator implements CharacterEvaluator {
           }),
         },
       ],
-      maxOutputTokens: 300,
+      maxOutputTokens: GRADE_OUTPUT_TOKENS,
       idempotencyKey: newId(),
     });
-    if (!result.ok) throw new Error('character_evaluation_unavailable');
+    if (!result.ok || result.value.truncated) throw new Error('character_evaluation_unavailable');
     return Grade.parse(JSON.parse(result.value.text));
   }
 }
