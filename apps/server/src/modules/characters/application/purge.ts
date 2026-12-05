@@ -77,6 +77,7 @@ export class CharacterPurgeService {
     try {
       return await this.database.transaction(async (tx) => {
         const row = await this.load(characterId, tx);
+        if (row.roleRequestId) throw new AppError('conflict', '请先结束该角色对应的制作申请');
         // 先把所有「不能自动清理」的引用检查一遍，再删任何数据：失败时事务里还没有写入。
         for (const contributor of this.registry.list())
           await contributor.assertAllowed?.(characterId);

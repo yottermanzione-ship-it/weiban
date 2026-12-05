@@ -8,12 +8,14 @@ export interface ScenarioModeReadPort {
 import type { CharacterCard } from '../character-card.js';
 import type { LegacyDialogueExample, LegacyKnowledgeEntry } from '../legacy-character-card.js';
 import type {
+  AdminCharacterWrite,
   CharacterClassification,
   CharacterClassificationInput,
   CharacterProfile,
   CharacterSummary,
 } from '../http/characters.js';
 import type { CharacterRelation, SupplementConflict } from '../http/character-extras.js';
+import type { RoleRequestFulfillmentCheck } from '../http/role-requests.js';
 import type {
   PlazaOfficialPersona,
   PlazaSnapshot,
@@ -112,7 +114,28 @@ export interface CharacterVoiceReadPort {
  * 广场配合（persona-plaza.md 第 2 节，D-L7-03）。提供方 characters；调用方只有 plaza。
  * 幂等键：createFromSnapshot / applyVariant 以 plaza 的 adoptionId 为幂等键，重试不会建出两个角色。
  */
+export type RequestedPresetPublishResult =
+  | { status: 'checking'; retryAfterSeconds: number }
+  | { status: 'check_failed'; failedChecks: RoleRequestFulfillmentCheck[] }
+  | { status: 'completed' };
+
 export interface CharacterPlazaPort {
+  /** 持有申请锁时写入唯一草稿。 */
+  stageRequestedPreset?(
+    tx: Tx,
+    input: {
+      adminId: string;
+      requestId: string;
+      body?: AdminCharacterWrite;
+      expectedRevision?: number;
+    },
+  ): Promise<{ characterId: string; revision: number }>;
+  /** 仅在同一发布事务中结案；回调负责锁住申请并核对状态。 */
+  publishRequestedPreset?(
+    input: { adminId: string; requestId: string; characterId: string; revision: number },
+    complete: (tx: Tx) => Promise<void>,
+  ): Promise<RequestedPresetPublishResult>;
+  discardRequestedPreset?(tx: Tx, requestId: string): Promise<void>;
   /** 按白名单生成自定义角色快照；everPrivatePerson = true 返回 forbidden。 */
   buildPublishSnapshot(
     userId: string,

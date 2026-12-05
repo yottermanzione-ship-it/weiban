@@ -52,7 +52,12 @@ export interface ContactsWritePort {
     userId: string;
     characterId: string;
     idempotencyKey: string;
+    /** 系统交付重试保留用户已删除的联系人。 */
+    preserveDeleted?: boolean;
   }): Promise<
-    PortResult<Contact, 'contact_limit_reached' | 'character_not_available' | 'unauthenticated'>
+    PortResult<
+      Contact,
+      'contact_limit_reached' | 'character_not_available' | 'unauthenticated' | 'contact_deleted'
+    >
   >;
 }

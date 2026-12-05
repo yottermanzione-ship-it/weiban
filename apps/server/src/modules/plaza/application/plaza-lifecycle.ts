@@ -69,6 +69,7 @@ export class PlazaLifecycle implements OnModuleInit {
     await this.jobs.schedule(PLAZA_DRAFT_SWEEP_JOB, '23 * * * *', { notify: true });
     await this.jobs.work(PLAZA_ROLE_REQUEST_FEE_SWEEP_JOB, async () => {
       await this.roleRequests.sweepFees();
+      await this.roleRequests.sweepFulfillmentDelivery();
     });
     await this.jobs.schedule(PLAZA_ROLE_REQUEST_FEE_SWEEP_JOB, '*/10 * * * *');
   }

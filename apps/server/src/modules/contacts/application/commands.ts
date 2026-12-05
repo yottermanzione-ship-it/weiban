@@ -14,7 +14,6 @@ import {
   type MediaReadPort,
   type SyncPort,
   type PolicyPort,
-  type PortResult,
 } from '@weiban/contracts';
 import {
   AppError,
@@ -107,11 +106,17 @@ export class ContactsCommands {
     userId: string;
     characterId: string;
     idempotencyKey: string;
-  }): Promise<
-    PortResult<Contact, 'contact_limit_reached' | 'character_not_available' | 'unauthenticated'>
-  > {
+    preserveDeleted?: boolean;
+  }): Promise<Awaited<ReturnType<ContactsWritePort['addForUser']>>> {
     try {
-      return { ok: true, value: await this.add(input.userId, { characterId: input.characterId }) };
+      return {
+        ok: true,
+        value: await this.add(
+          input.userId,
+          { characterId: input.characterId },
+          input.preserveDeleted,
+        ),
+      };
     } catch (error) {
       if (error instanceof AppError) {
         if (error.code === 'contact_exists' || error.code === 'restore_choice_required') {
@@ -120,6 +125,8 @@ export class ContactsCommands {
           );
           if (existing && existing.status !== 'deleted')
             return { ok: true, value: contactDto(existing) };
+          if (error.code === 'restore_choice_required' && input.preserveDeleted)
+            return { ok: false, error: 'contact_deleted', message: '用户曾删除该联系人' };
           if (error.code === 'restore_choice_required')
             return {
               ok: true,
@@ -139,7 +146,7 @@ export class ContactsCommands {
       throw error;
     }
   }
-  async add(userId: string, input: unknown): Promise<Contact> {
+  async add(userId: string, input: unknown, preserveDeleted = false): Promise<Contact> {
     const body = parseContract(AddContactRequest, input);
     const profile = await this.identity.getProfile(userId);
     if (!profile) throw new AppError('unauthenticated', '账号已失效');
@@ -147,6 +154,8 @@ export class ContactsCommands {
       await this.lockUser(tx, userId);
       let previous = await this.row(tx, userId, body.characterId);
       const wasDeleted = previous?.status === 'deleted';
+      if (wasDeleted && preserveDeleted)
+        throw new AppError('restore_choice_required', '用户曾删除该联系人');
       if (previous && previous.status !== 'deleted')
         throw new AppError('contact_exists', '已经添加或正在等待通过');
       if (!(await this.characters.canAdd(userId, body.characterId, tx)))

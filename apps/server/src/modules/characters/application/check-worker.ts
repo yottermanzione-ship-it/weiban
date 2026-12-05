@@ -14,6 +14,11 @@ export class CharacterCheckWorker implements OnModuleInit {
   ) {}
   async onModuleInit(): Promise<void> {
     await this.jobs.work<CheckInput>('characters.check_publish', (job) => this.runChecks(job.data));
+    await this.jobs.workCoalesced<CheckInput>(
+      'characters.check_requested_publish',
+      (job) => this.runChecks(job.data),
+      ({ characterId, revision }) => `${characterId}:${revision}`,
+    );
   }
   runChecks(input: CheckInput): Promise<void> {
     return this.characters.runChecks(input, this.evaluator);

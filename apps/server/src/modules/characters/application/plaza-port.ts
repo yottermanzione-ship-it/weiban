@@ -113,6 +113,17 @@ const sameClassification = (a: PlazaSnapshotClassification, b: PlazaSnapshotClas
 export class CharacterPlazaService
   implements CharacterPlazaPort, CharacterChildFeaturesWritePort, OnModuleInit
 {
+  stageRequestedPreset: NonNullable<CharacterPlazaPort['stageRequestedPreset']> = (tx, input) =>
+    this.characters.stageRequestedPreset(tx, input);
+
+  publishRequestedPreset: NonNullable<CharacterPlazaPort['publishRequestedPreset']> = (
+    input,
+    complete,
+  ) => this.characters.publishRequestedPreset(input, complete);
+
+  discardRequestedPreset: NonNullable<CharacterPlazaPort['discardRequestedPreset']> = (tx, id) =>
+    this.characters.discardRequestedPreset(tx, id);
+
   constructor(
     @Inject(EVENT_BUS) private readonly bus: EventBus,
     @Inject(DATABASE) private readonly db: Database,

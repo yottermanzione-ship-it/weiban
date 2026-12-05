@@ -323,6 +323,9 @@ export const roleRequests = plazaSchema.table(
     adminMessage: text('admin_message'),
     characterId: uuid('character_id'),
     addedToContacts: boolean('added_to_contacts').notNull().default(false),
+    /** null 为普通结案，true 为自动结案后待添加，false 为自动添加已处理。 */
+    fulfillmentAttachPending: boolean('fulfillment_attach_pending'),
+    fulfillmentRevision: integer('fulfillment_revision'),
     pointsCost: integer('points_cost').notNull().default(0),
     pointsCharged: integer('points_charged').notNull().default(0),
     freeQuotaApplied: boolean('free_quota_applied').notNull().default(false),
@@ -349,6 +352,9 @@ export const roleRequests = plazaSchema.table(
     uniqueIndex('role_requests_client_idx').on(t.userId, t.clientRequestId),
     index('role_requests_user_idx').on(t.userId, t.createdAt),
     index('role_requests_status_idx').on(t.status, t.createdAt),
+    index('role_requests_fulfillment_pending_idx')
+      .on(t.id)
+      .where(sql`${t.fulfillmentAttachPending} = true`),
     index('role_requests_fee_idx').on(t.feeState),
     index('role_requests_free_quota_idx')
       .on(t.userId, t.createdAt)
