@@ -60,6 +60,7 @@ export const characters = charactersSchema.table(
     avatarMediaId: uuid('avatar_media_id'),
     publishedCiphertext: bytea('published_ciphertext'),
     publishedRevision: integer('published_revision'),
+    roleRequestId: uuid('role_request_id').unique(),
     revision: integer('revision').notNull().default(1),
     personaVersion: integer('persona_version').notNull().default(1),
     checks: jsonb('checks')

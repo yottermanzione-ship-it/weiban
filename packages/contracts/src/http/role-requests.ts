@@ -19,7 +19,8 @@ import {
   defineEndpoint,
   tolerantEnum,
 } from '../common.js';
-import { CharacterBasis } from './characters.js';
+import { CharacterCard } from '../character-card.js';
+import { AdminCharacterWrite, CharacterBasis } from './characters.js';
 
 export const RoleRequestStatus = z.enum([
   'pending',
@@ -228,7 +229,49 @@ const RoleRequestWorkItem = RoleRequest.pick({
   note: true,
 }).extend({ status: RoleRequestWorkStatus });
 
+const FulfillmentCharacter = AdminCharacterWrite.omit({ avatar: true })
+  .extend({
+    card: CharacterCard,
+    fallbackGreetings: z.array(z.string().trim().min(1).max(200)).min(1).max(5),
+  })
+  .strict();
+
+export const FulfillRoleRequest = z
+  .strictObject({
+    /** 首次必须提交角色卡；省略则查询指定修订号的检查状态并在通过后推进发布。 */
+    character: FulfillmentCharacter.optional(),
+    /** 查询或修改同一未发布草稿时须提交修订号；同一角色卡重试返回现有草稿。 */
+    expectedRevision: z.number().int().positive().optional(),
+  })
+  .refine((body) => body.character || body.expectedRevision, '请提交角色卡或指定已有草稿的修订号');
+export type FulfillRoleRequest = z.infer<typeof FulfillRoleRequest>;
+
+const RoleRequestFulfillmentCheck = z.enum([
+  'required_fields',
+  'fallback_greeting',
+  'persona_stability',
+  'hard_boundaries',
+]);
+export type RoleRequestFulfillmentCheck = z.infer<typeof RoleRequestFulfillmentCheck>;
+
 export const RoleRequestAdminEndpoints = {
+  fulfill: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/admin/role-requests/:requestId/fulfill`,
+    auth: 'admin',
+    params: RequestParams,
+    body: FulfillRoleRequest,
+    response: z.object({
+      requestId: Id,
+      characterId: Id,
+      revision: z.number().int().positive(),
+      status: z.enum(['checking', 'check_failed', 'completed']),
+      failedChecks: z.array(RoleRequestFulfillmentCheck).optional(),
+      retryAfterSeconds: z.number().int().positive().optional(),
+      addedToContacts: z.boolean(),
+    }),
+    summary: '提交并发布一份申请对应的新预设角色；上架检查通过后自动结案',
+  }),
   listWorkQueue: defineEndpoint({
     method: 'GET',
     path: `${API_PREFIX}/admin/role-requests/work-queue`,

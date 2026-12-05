@@ -65,6 +65,7 @@ export {
   RequireAuth,
   RequireScope,
   SCOPE_ROLE_REQUESTS_COMPLETE,
+  SCOPE_ROLE_REQUESTS_FULFILL,
   SCOPE_MUSE_WEIBO_PUBLISH,
   CurrentPrincipal,
   SESSION_VERIFIER,

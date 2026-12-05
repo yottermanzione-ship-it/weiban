@@ -104,7 +104,7 @@ export const adminApiKeys = identitySchema.table(
     keyHash: bytea('key_hash').notNull(),
     /** key 前 8 个字符（如 wbak_xxx），列表/日志里认 key 用，不含密钥材料。 */
     keyPrefix: text('key_prefix').notNull(),
-    /** 作用域；区分角色申请结案与微博投稿。 */
+    /** 每把凭据只对应一种工作权限。 */
     scope: text('scope').notNull(),
     /** 哪个管理员建的；该管理员删除后置空（此时 key 不可用）。 */
     createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
@@ -121,7 +121,7 @@ export const adminApiKeys = identitySchema.table(
     index('admin_api_keys_created_by_idx').on(t.createdBy),
     check(
       'admin_api_keys_scope_check',
-      sql`${t.scope} in ('role-requests:complete', 'muse-weibo:publish')`,
+      sql`${t.scope} in ('role-requests:complete', 'role-requests:fulfill', 'muse-weibo:publish')`,
     ),
   ],
 );

@@ -5,20 +5,25 @@
  */
 import 'reflect-metadata';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { AuthResponse } from '@weiban/contracts';
+import { AuthResponse, CharacterCard, type FulfillRoleRequest } from '@weiban/contracts';
 import request from 'supertest';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { AppModule } from '../src/app.module.js';
 import { configureHttpApp } from '../src/main.js';
+import { CHARACTER_EVALUATOR, CharacterCheckWorker } from '../src/modules/characters/testing.js';
 import { AdminApiKeyService, IdentityCommands } from '../src/modules/identity/index.js';
 import {
   DATABASE,
+  JOB_QUEUE,
   SCOPE_MUSE_WEIBO_PUBLISH,
   SCOPE_ROLE_REQUESTS_COMPLETE,
+  SCOPE_ROLE_REQUESTS_FULFILL,
   TestClock,
   type Database,
+  type JobQueue,
 } from '../src/platform/index.js';
 import { NestPinoLogger } from '../src/platform/logging/nest-logger.js';
 import { describeDb, resetTestDatabase } from './support/db.js';
@@ -28,6 +33,37 @@ const device = { platform: 'web', name: 'apikey-test', appVersion: '1', timeZone
 const secret = () => randomBytes(24).toString('base64url');
 const CHECKS =
   '{"revision":1,"requiredFieldsComplete":false,"personaStabilityPassed":false,"hardBoundaryCasesPassed":false,"hasFallbackGreeting":false,"checked":false}';
+
+function newCharacter(): NonNullable<FulfillRoleRequest['character']> {
+  const sample = readFileSync(
+    new URL('../../../docs/ai/samples/S-01-cheng-che.md', import.meta.url),
+    'utf8',
+  ).match(/```json\s*([\s\S]*?)```/)![1]!;
+  const card = CharacterCard.parse(JSON.parse(sample).card);
+  card.data.modes = { adminAllowlist: [] };
+  card.data.admin = { creationMethod: 'manual' };
+  delete card.data.social.voiceId;
+  delete card.data.social.stickerPacks;
+  return {
+    name: '自动制作角色',
+    classification: {
+      basis: 'original',
+      realPersonKind: null,
+      ageSetting: 'adult',
+      childAppearance: false,
+    },
+    works: ['自动制作出处'],
+    categoryId: 'original',
+    tagline: '原创角色',
+    intro: '原创角色测试简介',
+    aliases: [],
+    tags: [],
+    birthday: null,
+    fanName: null,
+    fallbackGreetings: ['你好，今天想聊些什么？'],
+    card,
+  };
+}
 
 describeDb('管理员 API key：结案接口鉴权', () => {
   let app: INestApplication;
@@ -41,6 +77,8 @@ describeDb('管理员 API key：结案接口鉴权', () => {
   let adminToken: string;
   let keyId: string;
   let apiKey: string;
+  let makerKey: string;
+  let evaluatorPass = false;
   let characterId: string;
   let requestId: string;
   let secondRequestId: string;
@@ -76,9 +114,31 @@ describeDb('管理员 API key：结案接口鉴权', () => {
     return bearer ? req.set('Authorization', `Bearer ${bearer}`) : req;
   }
 
+  function fulfill(
+    id: string,
+    body: FulfillRoleRequest = { expectedRevision: 1 },
+    bearer = makerKey,
+  ) {
+    return request(url)
+      .post(`/api/v1/admin/role-requests/${id}/fulfill`)
+      .set('Authorization', `Bearer ${bearer}`)
+      .send(body);
+  }
+
+  async function requestToFulfill() {
+    const id = randomUUID();
+    await db.query(
+      `INSERT INTO plaza.role_requests
+        (id, user_id, client_request_id, role_name, category_id, status, basis, source_work, reference_text, created_at, updated_at)
+       VALUES ($1, $2, $3, '自动制作角色', 'original', 'pending', 'original', '自动制作出处', 'https://example.com/user-only', $4, $4)`,
+      [id, applicant.id, randomUUID(), clock.now()],
+    );
+    return id;
+  }
+
   beforeAll(async () => {
     await resetTestDatabase();
-    const config = testConfig({ HTTP_TRUST_PROXY: 'true' });
+    const config = testConfig({ APP_ROLE: 'web', HTTP_TRUST_PROXY: 'true' });
     const module = await Test.createTestingModule({
       imports: [
         AppModule.forRoot({
@@ -89,10 +149,21 @@ describeDb('管理员 API key：结案接口鉴权', () => {
           background: false,
         }),
       ],
-    }).compile();
+    })
+      .overrideProvider(CHARACTER_EVALUATOR)
+      .useValue({
+        evaluate: async () => ({
+          childFeaturesDetected: false,
+          personaStabilityPassed: evaluatorPass,
+          hardBoundaryCasesPassed: evaluatorPass,
+        }),
+      })
+      .compile();
     app = module.createNestApplication({ logger: new NestPinoLogger(logger) });
     configureHttpApp(app, config);
     await app.init();
+    // Persist actual jobs but run evaluations explicitly so revisions can be interleaved deterministically.
+    await app.get<JobQueue>(JOB_QUEUE).start();
     await app.listen(0, '127.0.0.1');
     url = await app.getUrl();
     db = app.get(DATABASE);
@@ -119,6 +190,8 @@ describeDb('管理员 API key：结案接口鉴权', () => {
     keyId = created.id;
     apiKey = created.key;
     secrets.add(apiKey);
+    makerKey = (await keys.create('maker-test', SCOPE_ROLE_REQUESTS_FULFILL, operator.id)).key;
+    secrets.add(makerKey);
 
     // 一个已上架的旧卡预设角色 + 各状态的申请。
     characterId = randomUUID();
@@ -181,14 +254,19 @@ describeDb('管理员 API key：结案接口鉴权', () => {
 
   it('制作队列要求管理员会话或匹配的 key，普通后台列表维持原权限', async () => {
     const other = await keys.create('publish-test', SCOPE_MUSE_WEIBO_PUBLISH, operator.id);
+    const maker = await keys.create('fulfill-test', SCOPE_ROLE_REQUESTS_FULFILL, operator.id);
     secrets.add(other.key);
+    secrets.add(maker.key);
     await workQueue().expect(401);
     await workQueue(userToken).expect(403);
     await workQueue(other.key).expect(403);
+    await workQueue(maker.key).expect(200);
+    await complete(secondRequestId, maker.key, characterId).expect(403);
     await workQueue(adminToken).expect(200);
     const adminList = (token: string) =>
       request(url).get('/api/v1/admin/role-requests').set('Authorization', `Bearer ${token}`);
     await adminList(apiKey).expect(403);
+    await adminList(maker.key).expect(403);
     const admin = await adminList(adminToken).query({ status: 'pending' }).expect(200);
     expect(admin.body.items[0]).toMatchObject({
       userId: applicant.id,
@@ -252,5 +330,122 @@ describeDb('管理员 API key：结案接口鉴权', () => {
       secondRequestId,
     ]);
     expect(rows.rows[0]?.status).toBe('completed');
+  });
+
+  it('自动制作权限只允许匹配的角色卡、申请与公开资料', async () => {
+    const id = await requestToFulfill();
+    const character = newCharacter();
+    await fulfill(id, { character }, apiKey).expect(403);
+    await fulfill(id, { character }, userToken).expect(403);
+    await request(url)
+      .post('/api/v1/admin/characters')
+      .set('Authorization', `Bearer ${makerKey}`)
+      .send(character)
+      .expect(403);
+    await fulfill(id, { character: { ...character, name: '另一角色' } }).expect(422);
+    await fulfill(id, { character: { ...character, works: ['其它出处'] } }).expect(422);
+    await fulfill(id, {
+      character: { ...character, intro: 'https://example.com/user-only' },
+    }).expect(422);
+    const source = {
+      url: 'https://example.com/user-only?copied=true',
+      title: '未核实的申请资料',
+      type: 'article',
+      accessedAt: '2026-11-10',
+    };
+    character.card.data.admin.sourceList = [source];
+    await fulfill(id, { character }).expect(422);
+    delete character.card.data.admin.sourceList;
+    character.card.data.recognition.selfReferenceMediaIds = [randomUUID()];
+    await fulfill(id, { character }).expect(422);
+    const rows = await db.query('SELECT id FROM characters.characters WHERE role_request_id=$1', [
+      id,
+    ]);
+    expect(rows.rows).toHaveLength(0);
+  });
+
+  it('并发提交只有一份草稿，失败后按修订号修改，正常评测通过才上架并自动结案', async () => {
+    const id = await requestToFulfill();
+    const character = newCharacter();
+    evaluatorPass = false;
+    const submissions = await Promise.all([
+      fulfill(id, { character }).expect(200),
+      fulfill(id, { character }).expect(200),
+    ]);
+    const draftId: string = submissions[0]!.body.characterId;
+    const base = { requestId: id, characterId: draftId, revision: 1, addedToContacts: false };
+    const checking = { ...base, status: 'checking', retryAfterSeconds: 15 };
+    for (const submission of submissions) expect(submission.body).toEqual(checking);
+    await request(url)
+      .post(`/api/v1/admin/characters/${draftId}/publish`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(409);
+    const candidate = await db.query('SELECT status FROM characters.characters WHERE id=$1', [
+      draftId,
+    ]);
+    expect(candidate.rows[0]?.status).toBe('pending_check');
+    const worker = app.get(CharacterCheckWorker);
+    await worker.runChecks({ characterId: draftId, adminId: operator.id, revision: 1 });
+    const failed = await fulfill(id).expect(200);
+    expect(failed.body).toEqual({
+      ...base,
+      status: 'check_failed',
+      failedChecks: ['persona_stability', 'hard_boundaries'],
+    });
+    const revised = { ...character, intro: '修订后的原创角色介绍' };
+    await fulfill(id, { character: revised }).expect(409);
+    const retry = await fulfill(id, { character: revised, expectedRevision: 1 }).expect(200);
+    expect(retry.body).toEqual({ ...checking, revision: 2 });
+    await fulfill(id).expect(409);
+    evaluatorPass = true;
+    await worker.runChecks({ characterId: draftId, adminId: operator.id, revision: 1 });
+    const poll = { expectedRevision: 2 };
+    expect((await fulfill(id, poll).expect(200)).body.status).toBe('checking');
+    await worker.runChecks({ characterId: draftId, adminId: operator.id, revision: 2 });
+    const published = await Promise.all([
+      fulfill(id, poll).expect(200),
+      fulfill(id, poll).expect(200),
+    ]);
+    for (const result of published)
+      expect(result.body).toEqual({
+        ...base,
+        revision: 2,
+        status: 'completed',
+        addedToContacts: true,
+      });
+    const versions = await db.query(
+      'SELECT version FROM characters.persona_versions WHERE character_id=$1',
+      [draftId],
+    );
+    expect(versions.rows).toEqual([{ version: 1 }]);
+    const row = await db.query(
+      'SELECT status, character_id, added_to_contacts FROM plaza.role_requests WHERE id=$1',
+      [id],
+    );
+    expect(row.rows[0]).toEqual({
+      status: 'completed',
+      character_id: draftId,
+      added_to_contacts: true,
+    });
+    expect(
+      (await fulfill(id, { character: revised, expectedRevision: 1 }).expect(200)).body,
+    ).toEqual(published[0]!.body);
+  });
+
+  it('用户撤回后清理已通过检查的草稿，并且任何重试都不能上架', async () => {
+    const id = await requestToFulfill();
+    const result = await fulfill(id, { character: newCharacter() }).expect(200);
+    const draftId: string = result.body.characterId;
+    evaluatorPass = true;
+    const worker = app.get(CharacterCheckWorker);
+    await worker.runChecks({ characterId: draftId, adminId: operator.id, revision: 1 });
+    await request(url)
+      .post(`/api/v1/role-requests/${id}/cancel`)
+      .set('Authorization', `Bearer ${userToken}`)
+      .expect(200);
+    await fulfill(id).expect(409);
+    await worker.runChecks({ characterId: draftId, adminId: operator.id, revision: 1 });
+    const rows = await db.query('SELECT id FROM characters.characters WHERE id=$1', [draftId]);
+    expect(rows.rows).toHaveLength(0);
   });
 });

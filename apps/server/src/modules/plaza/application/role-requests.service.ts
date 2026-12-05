@@ -18,6 +18,7 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { and, asc, count, desc, eq, gt, gte, lt, inArray, sql, type SQL } from 'drizzle-orm';
 import {
   CreateRoleRequest,
+  FulfillRoleRequest,
   RoleRequestAdminEndpoints,
   RoleRequestConfig,
   RoleRequestStatus,
@@ -40,6 +41,7 @@ import { z } from 'zod';
 import {
   AUDIT_LOG,
   AppError,
+  asDbTx,
   newId,
   parseContract,
   type AuditLog,
@@ -52,6 +54,7 @@ import { MEDIA_READ_PORT, MEDIA_SYSTEM_PORT } from '../../media/index.js';
 import { PUSH_PORT } from '../../push/index.js';
 import { SYNC_PORT } from '../../realtime/index.js';
 import { decodeOffset, encodeOffset } from '../domain/rules.js';
+import { requestedCharacter } from '../domain/role-request-fulfillment.js';
 import { computeRoleRequestQuota, quotaWeekWindow } from '../domain/role-request-quota.js';
 import {
   plazaSettings,
@@ -518,6 +521,141 @@ export class RoleRequestService {
     });
   }
 
+  async fulfill(adminId: string, requestId: string, input: unknown) {
+    const body = parseContract(FulfillRoleRequest, input);
+    const stage = this.characters?.stageRequestedPreset?.bind(this.characters);
+    const publish = this.characters?.publishRequestedPreset?.bind(this.characters);
+    if (!stage || !publish) throw new AppError('service_unavailable', '角色制作服务暂不可用');
+    const draft = await this.db.transaction(async (tx) => {
+      const current = await this.lock(tx, requestId);
+      if (current.status === 'completed' && current.fulfillmentRevision && current.characterId) {
+        if (!body.character && body.expectedRevision !== current.fulfillmentRevision)
+          throw new AppError('conflict', '申请已用另一修订完成', {
+            details: { revision: current.fulfillmentRevision },
+          });
+        return {
+          characterId: current.characterId,
+          revision: current.fulfillmentRevision,
+          completed: true,
+        };
+      }
+      if (current.status !== 'pending' && current.status !== 'in_progress')
+        throw this.closed(current);
+      return {
+        ...(await stage(tx, {
+          adminId,
+          requestId,
+          ...(body.character ? { body: requestedCharacter(current, body.character) } : {}),
+          ...(body.expectedRevision === undefined
+            ? {}
+            : { expectedRevision: body.expectedRevision }),
+        })),
+        completed: false,
+      };
+    });
+    const { characterId, revision } = draft;
+    const publication = draft.completed
+      ? { status: 'completed' as const }
+      : await publish({ adminId, requestId, characterId, revision }, async (tx) => {
+          const dbTx = asDbTx(tx);
+          const current = await this.lock(dbTx, requestId);
+          if (
+            current.status === 'completed' &&
+            current.characterId === characterId &&
+            current.fulfillmentRevision === revision
+          )
+            return;
+          if (current.status !== 'pending' && current.status !== 'in_progress')
+            throw this.closed(current);
+          await this.transition(
+            dbTx,
+            current,
+            'completed',
+            `「${current.roleName}」已做好`,
+            'admin',
+            {
+              handledBy: adminId,
+              characterId,
+              fulfillmentRevision: revision,
+              fulfillmentAttachPending: true,
+            },
+          );
+          await this.audit.record(
+            {
+              module: 'plaza',
+              action: 'plaza.role_request_fulfilled',
+              actorType: 'admin',
+              actorId: adminId,
+              targetType: 'plaza_role_request',
+              targetId: requestId,
+              details: { characterId, revision },
+            },
+            dbTx,
+          );
+        });
+    const addedToContacts =
+      publication.status === 'completed'
+        ? await this.deliverFulfilledRequest(await this.find(requestId))
+        : false;
+    return { requestId, characterId, revision, ...publication, addedToContacts };
+  }
+
+  /** 联系人写入用原申请编号幂等。后台清扫可恢复发布后进程中断造成的待交付。 */
+  private async deliverFulfilledRequest(row: RoleRequestRow): Promise<boolean> {
+    const { characterId } = row;
+    if (!row.fulfillmentAttachPending || !characterId) return row.addedToContacts;
+    let added: boolean;
+    try {
+      const result = await this.contactsWrite.addForUser({
+        userId: row.userId,
+        characterId,
+        idempotencyKey: row.id,
+        preserveDeleted: true,
+      });
+      added = result.ok;
+    } catch (error) {
+      this.logger.warn(`申请 ${row.id} 自动添加角色失败：${String(error)}`);
+      return false;
+    }
+    const [delivered] = await this.db.transaction(async (tx) => {
+      const out = await tx.db
+        .update(roleRequests)
+        .set({
+          fulfillmentAttachPending: false,
+          addedToContacts: added,
+          updatedAt: this.clock.now(),
+          adminMessage: added
+            ? `「${row.roleName}」已做好，已加到你的通讯录`
+            : `「${row.roleName}」已做好，去角色广场添加 TA 吧`,
+        })
+        .where(
+          and(
+            eq(roleRequests.id, row.id),
+            eq(roleRequests.fulfillmentAttachPending, true),
+            eq(roleRequests.characterId, characterId),
+          ),
+        )
+        .returning();
+      if (out.length) await this.changed(tx, row.userId, row.id);
+      return out;
+    });
+    if (delivered) {
+      await this.pushStatus(delivered);
+      await this.syncFee(delivered);
+    }
+    return delivered?.addedToContacts ?? added;
+  }
+
+  async sweepFulfillmentDelivery(limit = 50): Promise<void> {
+    const rows = await this.db.db
+      .select()
+      .from(roleRequests)
+      .where(eq(roleRequests.fulfillmentAttachPending, true))
+      .orderBy(asc(roleRequests.id))
+      .limit(limit);
+    for (const row of rows) await this.deliverFulfilledRequest(row);
+  }
+
   async reject(adminId: string, requestId: string, input: unknown): Promise<AdminRoleRequest> {
     const { message } = parseContract(RequiredMessageBody, input);
     return this.adminTransition(adminId, requestId, 'reject', async (tx, current) => {
@@ -534,9 +672,11 @@ export class RoleRequestService {
     const rows = await tx.db
       .delete(roleRequests)
       .where(eq(roleRequests.userId, userId))
-      .returning({ media: roleRequests.referenceMediaIds });
-    for (const r of rows)
+      .returning({ id: roleRequests.id, media: roleRequests.referenceMediaIds });
+    for (const r of rows) {
+      await this.characters?.discardRequestedPreset?.(tx, r.id);
       for (const m of r.media) await this.media.deleteObject(m, tx as never).catch(() => undefined);
+    }
     return rows.length;
   }
 
@@ -702,8 +842,23 @@ export class RoleRequestService {
     status: RoleRequestStatusValue,
     message: string | null,
     by: 'user' | 'admin',
-    extra: Partial<Pick<RoleRequestRow, 'handledBy' | 'characterId' | 'addedToContacts'>>,
+    extra: Partial<
+      Pick<
+        RoleRequestRow,
+        | 'handledBy'
+        | 'characterId'
+        | 'addedToContacts'
+        | 'fulfillmentRevision'
+        | 'fulfillmentAttachPending'
+      >
+    >,
   ): Promise<RoleRequestRow> {
+    if (
+      status === 'cancelled' ||
+      status === 'rejected' ||
+      (status === 'completed' && !extra.fulfillmentRevision)
+    )
+      await this.characters?.discardRequestedPreset?.(tx, current.id);
     const now = this.clock.now();
     const history = [...current.history, { status, message, at: now.toISOString(), by }].slice(-50);
     const [next] = await tx.db

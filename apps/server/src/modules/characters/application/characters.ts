@@ -1,5 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
 import { Inject, Injectable, Optional, type OnModuleInit } from '@nestjs/common';
-import { and, asc, count, desc, eq, gt, ilike, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, ilike, inArray, isNull, sql, type SQL } from 'drizzle-orm';
 import {
   CharacterCard,
   CharacterSummary,
@@ -9,6 +10,9 @@ import {
   type AdminCharacterIndexItem,
   type AdminCharacterUpdate,
   type CharacterReadPort,
+  type CharacterPlazaPort,
+  type RequestedPresetPublishResult,
+  type RoleRequestFulfillmentCheck,
   type LegacyRuntimeContext,
   type Tx,
   type CharacterForRuntime,
@@ -69,6 +73,9 @@ import {
 import type { CharacterEvaluator } from './evaluator.js';
 import { CharacterSupplementService } from './supplements.js';
 type Row = typeof characters.$inferSelect;
+type RequestedPresetPublish = Parameters<
+  NonNullable<CharacterPlazaPort['publishRequestedPreset']>
+>[0];
 /** 旧卡名字直接进新库 name（≤32）；旧卡原文仍留在 legacy_card，不改。 */
 function legacyName(legacy: LegacyCharacterCard): string {
   return (legacy.displayName || legacy.nickname || '未命名角色').slice(0, 32);
@@ -352,12 +359,19 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
       throw new AppError('bad_request', '请选择自定义角色头像', { status: 422 });
     return { mediaId, url: media.url };
   }
-  private async validateAvatar(adminId: string, body: AdminCharacterWrite): Promise<void> {
+  private async validateAvatar(
+    adminId: string,
+    body: AdminCharacterWrite,
+    tx?: DbTx,
+  ): Promise<void> {
     if (body.avatar.imageMediaId) await this.avatar(adminId, body);
     if (
       body.categoryId &&
       !(
-        await this.database.db.select().from(categories).where(eq(categories.id, body.categoryId))
+        await (tx ?? this.database).db
+          .select()
+          .from(categories)
+          .where(eq(categories.id, body.categoryId))
       )[0]
     )
       throw new AppError('bad_request', '分类不存在');
@@ -404,53 +418,73 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
   }
   async create(adminId: string, body: AdminCharacterWrite): Promise<AdminCharacter> {
     await this.validateAvatar(adminId, body);
+    const id = await this.database.transaction((tx) => this.createPresetDraft(tx, adminId, body));
+    return this.admin(adminId, await this.row(id));
+  }
+  private async createPresetDraft(
+    tx: DbTx,
+    adminId: string,
+    body: AdminCharacterWrite,
+    requestId?: string,
+  ): Promise<string> {
     const id = newId();
     const now = this.clock.now();
     const sealed = await this.crypto.seal(
       PLATFORM_KEY_OWNER,
       `character:${id}:draft:1`,
       JSON.stringify(body),
+      tx,
     );
-    await this.database.transaction(async (tx) => {
-      await tx.db.insert(characters).values({
-        id,
-        kind: 'preset',
-        ownerId: null,
-        status: 'draft',
-        name: body.name,
-        avatarMediaId: body.avatar.imageMediaId,
-        searchText: [
-          body.name,
-          ...body.aliases,
-          ...body.works,
-          ...(body.card.data.profileExtra?.searchKeywords ?? []),
-        ].join('\n'),
-        categoryId: body.categoryId,
-        ...body.classification,
-        childFeaturesDetected: true,
-        everPrivatePerson: body.classification.realPersonKind === 'private_person',
-        draftCiphertext: sealed,
-        checks: this.checks(body, 1),
-        createdAt: now,
-        updatedAt: now,
-      });
-      await this.audit.record(
-        {
-          module: 'characters',
-          action: 'preset.created',
-          actorType: 'admin',
-          actorId: adminId,
-          targetType: 'character',
-          targetId: id,
-        },
-        tx,
-      );
+    await tx.db.insert(characters).values({
+      id,
+      kind: 'preset',
+      roleRequestId: requestId,
+      ownerId: null,
+      status: 'draft',
+      name: body.name,
+      avatarMediaId: body.avatar.imageMediaId,
+      searchText: [
+        body.name,
+        ...body.aliases,
+        ...body.works,
+        ...(body.card.data.profileExtra?.searchKeywords ?? []),
+      ].join('\n'),
+      categoryId: body.categoryId,
+      ...body.classification,
+      childFeaturesDetected: true,
+      everPrivatePerson: body.classification.realPersonKind === 'private_person',
+      draftCiphertext: sealed,
+      checks: this.checks(body, 1),
+      createdAt: now,
+      updatedAt: now,
     });
-    return this.admin(adminId, await this.row(id));
+    await this.audit.record(
+      {
+        module: 'characters',
+        action: 'preset.created',
+        actorType: 'admin',
+        actorId: adminId,
+        targetType: 'character',
+        targetId: id,
+      },
+      tx,
+    );
+    return id;
   }
   async update(adminId: string, id: string, patch: AdminCharacterUpdate): Promise<AdminCharacter> {
     const current = await this.presetRow(id);
-    const before = await this.decode(current);
+    if (current.roleRequestId) throw new AppError('conflict', '该草稿由角色制作申请管理');
+    await this.updatePresetDraft(adminId, current, patch);
+    return this.admin(adminId, await this.row(id));
+  }
+  private async updatePresetDraft(
+    adminId: string,
+    current: Row,
+    patch: AdminCharacterUpdate,
+    tx?: DbTx,
+  ): Promise<number> {
+    const id = current.id;
+    const before = await this.decode(current, false, tx);
     const body = AdminCharacterWrite.parse({ ...before, ...patch });
     if (
       !classificationCanChange(
@@ -460,19 +494,20 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
       )
     )
       throw new AppError('classification_change_forbidden', '分类不能向更宽松方向修改');
-    await this.validateAvatar(adminId, body);
+    await this.validateAvatar(adminId, body, tx);
     const revision = current.revision + 1;
     const sealed = await this.crypto.seal(
       current.ownerId ?? PLATFORM_KEY_OWNER,
       `character:${id}:draft:${revision}`,
       JSON.stringify(body),
+      tx,
     );
     const requiresCheck =
       patch.card !== undefined ||
       patch.classification !== undefined ||
       patch.fallbackGreetings !== undefined ||
       patch.intro !== undefined;
-    await this.database.transaction(async (tx) => {
+    const write = async (tx: DbTx) => {
       const [row] = await tx.db
         .update(characters)
         .set({
@@ -512,8 +547,58 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
         },
         tx,
       );
-    });
-    return this.admin(adminId, await this.row(id));
+    };
+    if (tx) await write(tx);
+    else await this.database.transaction(write);
+    return revision;
+  }
+  async stageRequestedPreset(
+    tx: Tx,
+    {
+      adminId,
+      requestId,
+      body,
+      expectedRevision,
+    }: Parameters<NonNullable<CharacterPlazaPort['stageRequestedPreset']>>[1],
+  ): Promise<{ characterId: string; revision: number }> {
+    const dbTx = asDbTx(tx);
+    const [draft] = await dbTx.db
+      .select()
+      .from(characters)
+      .where(eq(characters.roleRequestId, requestId))
+      .for('update');
+    if (!draft) {
+      if (!body) throw new AppError('bad_request', '首次制作需要提交完整角色卡');
+      if (expectedRevision !== undefined) throw new AppError('conflict', '申请还没有草稿');
+      await this.validateAvatar(adminId, body, dbTx);
+      return {
+        characterId: await this.createPresetDraft(dbTx, adminId, body, requestId),
+        revision: 1,
+      };
+    }
+    if (draft.status !== 'draft' && draft.status !== 'pending_check')
+      throw new AppError('conflict', '制作草稿当前不可发布');
+    if (!body && expectedRevision !== draft.revision)
+      throw new AppError('conflict', '制作草稿已修改', { details: { revision: draft.revision } });
+    if (!body || isDeepStrictEqual(body, await this.decode(draft, false, dbTx)))
+      return { characterId: draft.id, revision: draft.revision };
+    if (expectedRevision !== draft.revision)
+      throw new AppError('conflict', '制作草稿已存在或已修改', {
+        details: { revision: draft.revision },
+      });
+    if (draft.status === 'pending_check')
+      throw new AppError('conflict', '当前修订正在检查，请稍后再试', {
+        details: { revision: draft.revision },
+      });
+    return {
+      characterId: draft.id,
+      revision: await this.updatePresetDraft(adminId, draft, body, dbTx),
+    };
+  }
+  async discardRequestedPreset(tx: Tx, requestId: string): Promise<void> {
+    await asDbTx(tx)
+      .db.delete(characters)
+      .where(and(eq(characters.roleRequestId, requestId), isNull(characters.publishedRevision)));
   }
   /**
    * B7 遗留：某位用户套用了检出儿童特征的预设改版（永久标记第一次写入）。
@@ -548,8 +633,11 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
     },
     evaluator: CharacterEvaluator,
   ): Promise<void> {
-    const row = await this.row(input.characterId);
-    if (row.revision !== input.revision) return;
+    const [row] = await this.database.db
+      .select()
+      .from(characters)
+      .where(eq(characters.id, input.characterId));
+    if (!row || row.revision !== input.revision) return;
     if (row.checks.checked) return;
     const body = await this.decode(row);
     const checks = this.checks(body, row.revision);
@@ -611,11 +699,40 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
     return (await this.presetRow(id)).revision;
   }
   async publish(adminId: string, id: string): Promise<AdminCharacter> {
+    await this.publishPreset(adminId, id);
+    return this.admin(adminId, await this.row(id));
+  }
+  publishRequestedPreset(
+    input: RequestedPresetPublish,
+    complete: (tx: Tx) => Promise<void>,
+  ): Promise<RequestedPresetPublishResult> {
+    return this.publishPreset(input.adminId, input.characterId, { ...input, complete });
+  }
+  private async publishPreset(
+    adminId: string,
+    id: string,
+    request?: RequestedPresetPublish & { complete: (tx: Tx) => Promise<void> },
+  ): Promise<RequestedPresetPublishResult> {
     const row = await this.presetRow(id);
+    if (request) {
+      if (row.status === 'published' && row.publishedRevision === request.revision) {
+        // The request and its character publish atomically, including concurrent retries.
+        return { status: 'completed' };
+      }
+      if (row.roleRequestId !== request.requestId || row.revision !== request.revision)
+        throw new AppError('conflict', '申请绑定的草稿已变更');
+    } else if (row.roleRequestId) {
+      throw new AppError('conflict', '该草稿由角色制作申请管理');
+    }
     const body = await this.decode(row);
     const structural = this.checks(body, row.revision);
-    if (!structural.requiredFieldsComplete || !structural.hasFallbackGreeting)
-      throw new AppError('bad_request', '角色卡或备用开场白未补齐', { status: 422 });
+    if (!structural.requiredFieldsComplete || !structural.hasFallbackGreeting) {
+      if (!request) throw new AppError('bad_request', '角色卡或备用开场白未补齐', { status: 422 });
+      const failedChecks: RoleRequestFulfillmentCheck[] = [];
+      if (!structural.requiredFieldsComplete) failedChecks.push('required_fields');
+      if (!structural.hasFallbackGreeting) failedChecks.push('fallback_greeting');
+      return { status: 'check_failed', failedChecks };
+    }
     if (this.classify(row).derived.isMinor && body.avatar.display.avatarPattern === 'heart')
       throw new AppError('bad_request', '儿童角色不能使用爱心图案', { status: 422 });
     if (
@@ -626,17 +743,24 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
     ) {
       if (!row.checks.checked) {
         await this.database.transaction(async (tx) => {
-          await this.jobs.send(
-            'characters.check_publish',
-            { characterId: id, adminId, revision: row.revision },
-            { tx, singletonKey: `${id}:${row.revision}` },
-          );
+          const payload = { characterId: id, adminId, revision: row.revision };
+          const options = { tx, singletonKey: `${id}:${row.revision}` };
+          if (request)
+            await this.jobs.sendCoalesced('characters.check_requested_publish', payload, options);
+          else await this.jobs.send('characters.check_publish', payload, options);
           if (row.status === 'draft')
             await tx.db
               .update(characters)
               .set({ status: 'pending_check' })
               .where(and(eq(characters.id, id), eq(characters.revision, row.revision)));
         });
+      }
+      if (request) {
+        if (!row.checks.checked) return { status: 'checking', retryAfterSeconds: 15 };
+        const failedChecks: RoleRequestFulfillmentCheck[] = [];
+        if (!row.checks.personaStabilityPassed) failedChecks.push('persona_stability');
+        if (!row.checks.hardBoundaryCasesPassed) failedChecks.push('hard_boundaries');
+        return { status: 'check_failed', failedChecks };
       }
       throw new AppError('bad_request', '人设稳定与硬性边界检查尚未通过', {
         status: 422,
@@ -651,16 +775,20 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
       JSON.stringify(body),
     );
     await this.database.transaction(async (tx) => {
+      if (request) await request.complete(tx);
       const [locked] = await tx.db
         .select()
         .from(characters)
         .where(eq(characters.id, id))
         .for('update');
       if (locked?.publishedRevision === row.revision && locked.status === 'published') return;
+      if (request && locked?.roleRequestId !== request.requestId)
+        throw new AppError('conflict', '申请绑定的草稿已变更');
       const [updated] = await tx.db
         .update(characters)
         .set({
           publishedRevision: row.revision,
+          roleRequestId: null,
           status: 'published',
           personaVersion: version,
           publishedCiphertext: sealed,
@@ -700,7 +828,7 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
         tx,
       );
     });
-    return this.admin(adminId, await this.row(id));
+    return { status: 'completed' };
   }
   async unpublish(adminId: string, id: string): Promise<AdminCharacter> {
     await this.database.transaction(async (tx) => {

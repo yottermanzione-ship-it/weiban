@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.3. Regenerate: pnpm android:generate
+// Contract 9.4. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.3"
+const val CONTRACT_VERSION: String = "9.4"
 
 @Serializable
 data class AccountAlias(
@@ -6587,6 +6587,18 @@ data class ForwardedRecordContent(
 )
 
 @Serializable
+data class FulfillRoleRequest(
+    @SerialName("character") val `character`: FulfillRoleRequestCharacter? = null,
+    @SerialName("expectedRevision") val `expectedRevision`: Long? = null,
+)
+
+@Serializable
+data class FulfillRoleRequestInput(
+    @SerialName("character") val `character`: FulfillRoleRequestInputCharacter? = null,
+    @SerialName("expectedRevision") val `expectedRevision`: Long? = null,
+)
+
+@Serializable
 data class GatewayLimits(
     @SerialName("perUserConcurrency") val `perUserConcurrency`: Long?,
     @SerialName("perUserRpm") val `perUserRpm`: Long?,
@@ -10592,8 +10604,19 @@ data class RoleRequestAdminEndpointsCompleteBody(
 )
 
 @Serializable
-data class RoleRequestAdminEndpointsGetParams(
+data class RoleRequestAdminEndpointsFulfillParams(
     @SerialName("requestId") val `requestId`: Id,
+)
+
+@Serializable
+data class RoleRequestAdminEndpointsFulfillResponse(
+    @SerialName("requestId") val `requestId`: Id,
+    @SerialName("characterId") val `characterId`: Id,
+    @SerialName("revision") val `revision`: Long,
+    @SerialName("status") val `status`: String,
+    @SerialName("failedChecks") val `failedChecks`: List<String>? = null,
+    @SerialName("retryAfterSeconds") val `retryAfterSeconds`: Long? = null,
+    @SerialName("addedToContacts") val `addedToContacts`: Boolean,
 )
 
 @Serializable
@@ -15389,6 +15412,38 @@ data class ForwardedRecordContentItemsItem(
     @SerialName("senderKind") val `senderKind`: ParticipantKind,
     @SerialName("createdAt") val `createdAt`: Timestamp,
     @SerialName("content") val `content`: ForwardSnapshotContent,
+)
+
+@Serializable
+data class FulfillRoleRequestCharacter(
+    @SerialName("name") val `name`: String,
+    @SerialName("aliases") val `aliases`: List<String>,
+    @SerialName("works") val `works`: List<String>,
+    @SerialName("tagline") val `tagline`: String,
+    @SerialName("intro") val `intro`: String,
+    @SerialName("tags") val `tags`: List<String>,
+    @SerialName("categoryId") val `categoryId`: String?,
+    @SerialName("birthday") val `birthday`: LocalDate?,
+    @SerialName("fanName") val `fanName`: String?,
+    @SerialName("classification") val `classification`: CharacterClassificationInput,
+    @SerialName("fallbackGreetings") val `fallbackGreetings`: List<String>,
+    @SerialName("card") val `card`: CharacterCard,
+)
+
+@Serializable
+data class FulfillRoleRequestInputCharacter(
+    @SerialName("name") val `name`: String,
+    @SerialName("aliases") val `aliases`: List<String>? = null,
+    @SerialName("works") val `works`: List<String>? = null,
+    @SerialName("tagline") val `tagline`: String,
+    @SerialName("intro") val `intro`: String,
+    @SerialName("tags") val `tags`: List<String>? = null,
+    @SerialName("categoryId") val `categoryId`: String?,
+    @SerialName("birthday") val `birthday`: LocalDate?,
+    @SerialName("fanName") val `fanName`: String?,
+    @SerialName("classification") val `classification`: CharacterClassificationInputInput,
+    @SerialName("fallbackGreetings") val `fallbackGreetings`: List<String>,
+    @SerialName("card") val `card`: CharacterCard,
 )
 
 @Serializable
