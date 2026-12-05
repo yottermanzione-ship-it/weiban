@@ -1,3 +1,5 @@
+import type { DbTx } from '../../platform/index.js';
+
 /** 契约 ChatReadPort（5.7 起每个读方法都有可选 tx，拿着事务时必须传，见 docs/backend/kernel.md「事务与端口」）。 */
 export const CHAT_READ_PORT = Symbol('weiban.chat.read-port');
 export const CHAT_REPLY_TRIGGER_READ_PORT = Symbol('weiban.chat.reply-trigger-read-port');
@@ -9,6 +11,15 @@ export const CHAT_GROUP_READ_PORT = Symbol('weiban.chat.group-read-port');
 export const CHAT_GROUP_ADMIN_PORT = Symbol('weiban.chat.group-admin-port');
 /** 10-25：年度回忆用的只读聚合端口（只给数字/日期，不给正文）。 */
 export const CHAT_RECAP_READ_PORT = Symbol('weiban.chat.recap-read-port');
+/** 组合根将宠物归属检查绑定到 growth，避免 chat 依赖上层模块。 */
+export const CHAT_PET_VISIT_READ = Symbol('weiban.chat.pet-visit-read');
+export interface ChatPetVisitRead {
+  getActivePetForVisit(
+    userId: string,
+    characterId: string,
+    tx: DbTx,
+  ): Promise<{ petId: string; name: string } | null>;
+}
 /**
  * 群聊需要的通讯录与名字查询（T-063）。chat 与 contacts / characters 同层且被它们 import，不能反向 import，
  * 由装配入口（app.module.ts）绑定实现（同 CHARACTER_CONTACT_ACCESS 的做法），chat 以可选注入使用。

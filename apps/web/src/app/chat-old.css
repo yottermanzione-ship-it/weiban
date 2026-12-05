@@ -579,6 +579,15 @@ html[data-apple-mobile] .wx-chat-head {
   gap: var(--wb-space-4);
   font-size: var(--wb-font-size-body-small);
 }
+.pet-visit-card .pet-visit-footer {
+  display: flex;
+  align-items: center;
+  gap: var(--wb-space-2);
+  color: var(--wb-color-text-secondary);
+}
+.pet-visit-open {
+  margin-inline-start: auto;
+}
 .wx-card-actions {
   display: flex;
   flex-wrap: wrap;

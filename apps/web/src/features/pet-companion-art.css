@@ -1,0 +1,183 @@
+.pet-stage.companion-room-stage {
+  background: #f4e2c9 url('./pet-companion-media/room.webp') center 63% / cover no-repeat;
+}
+.pet-guide .pet-guide-art {
+  align-items: end;
+  gap: 0;
+  padding: 12% 4% 4%;
+  background: #f4e2c9 url('./pet-companion-media/room.webp') center 72% / cover no-repeat;
+  border-radius: var(--wb-radius-lg);
+}
+.pet-guide-art img {
+  width: 30%;
+  max-width: 120px;
+  height: auto;
+}
+.companion-art {
+  isolation: isolate;
+}
+.companion-body,
+.companion-drawing {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.companion-body {
+  transform-origin: 50% 85%;
+}
+.companion-art[data-stage='baby'] .companion-body {
+  transform: scale(0.81);
+}
+.companion-art[data-stage='junior'] .companion-body {
+  transform: scale(0.91);
+}
+.companion-drawing {
+  overflow: hidden;
+  transform-origin: 50% 83%;
+}
+.companion-art .companion-atlas {
+  position: absolute;
+  display: block;
+  width: 400%;
+  height: 300%;
+  max-width: none;
+  max-height: none;
+  pointer-events: none;
+}
+.companion-art .companion-still {
+  display: block;
+  object-fit: contain;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .companion-drawing[data-pose] {
+    animation: var(--companion-motion, companion-breathe) var(--companion-time, 1.8s) ease-in-out
+      var(--companion-count, 1);
+  }
+  .companion-drawing[data-pose='hello'] {
+    --companion-motion: companion-wave;
+  }
+  .companion-drawing[data-pose='pat'] {
+    --companion-motion: companion-nuzzle;
+  }
+  .companion-drawing[data-pose='eat'] {
+    --companion-motion: companion-nibble;
+    --companion-time: 0.44s;
+    --companion-count: 4;
+  }
+  .companion-drawing[data-pose='play'] {
+    --companion-motion: companion-pounce;
+  }
+  .companion-drawing[data-pose='sleep'] {
+    --companion-time: 2.5s;
+    --companion-count: 2;
+  }
+  .companion-drawing[data-pose='stretch'] {
+    --companion-motion: companion-stretch;
+  }
+  .companion-drawing[data-pose='peek'] {
+    --companion-motion: companion-peek;
+  }
+  .companion-drawing[data-pose='listen'] {
+    --companion-motion: companion-listen;
+  }
+  .companion-drawing[data-pose='groom'] {
+    --companion-motion: companion-wash;
+    --companion-time: 0.7s;
+    --companion-count: 3;
+  }
+  .companion-drawing[data-pose='catch'] {
+    --companion-motion: companion-catch;
+  }
+  .companion-drawing[data-pose='celebrate'] {
+    --companion-motion: companion-hop;
+  }
+}
+@keyframes companion-breathe {
+  50% {
+    transform: scale(1.012, 0.977);
+  }
+}
+@keyframes companion-wave {
+  22%,
+  66% {
+    transform: rotate(-4deg) translateY(-2%);
+  }
+  44% {
+    transform: rotate(3deg);
+  }
+}
+@keyframes companion-nuzzle {
+  40%,
+  62% {
+    transform: translateX(3%) rotate(5deg) scale(1.025);
+  }
+}
+@keyframes companion-nibble {
+  45% {
+    transform: scale(1.025, 0.955) rotate(1.2deg);
+  }
+}
+@keyframes companion-pounce {
+  16% {
+    transform: scale(1.04, 0.91);
+  }
+  43% {
+    transform: translate(-4%, -7%) rotate(-4deg);
+  }
+  63% {
+    transform: translateX(-2%) scale(1.03, 0.96);
+  }
+}
+@keyframes companion-stretch {
+  38%,
+  66% {
+    transform: translateX(-2%) scale(1.065, 0.94);
+  }
+}
+@keyframes companion-peek {
+  18% {
+    transform: translateY(4%) rotate(-3deg);
+  }
+  58%,
+  72% {
+    transform: translate(2%, -2%) rotate(4deg);
+  }
+}
+@keyframes companion-listen {
+  32%,
+  66% {
+    transform: rotate(-6deg);
+  }
+  82% {
+    transform: rotate(2deg);
+  }
+}
+@keyframes companion-wash {
+  40% {
+    transform: translate(1%, 1%) rotate(3deg) scale(0.99);
+  }
+}
+@keyframes companion-catch {
+  18% {
+    transform: translateX(3%) scale(1.02, 0.92);
+  }
+  47% {
+    transform: translate(-5%, -8%) rotate(-6deg);
+  }
+  75% {
+    transform: translateX(-2%) scale(1.05, 0.94);
+  }
+}
+@keyframes companion-hop {
+  18%,
+  68% {
+    transform: scale(1.04, 0.92);
+  }
+  38% {
+    transform: translateY(-11%) rotate(3deg);
+  }
+  80% {
+    transform: translateY(-4%) rotate(-2deg);
+  }
+}

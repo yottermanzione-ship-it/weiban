@@ -1,11 +1,17 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ComponentProps,
+  type ReactNode,
+} from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
-  Cat,
-  Dog,
   HandTap,
   Plant,
-  Rabbit,
   UsersThree,
   CaretLeft,
   CaretRight,
@@ -15,6 +21,7 @@ import {
   Plus,
   TennisBall,
   Fish,
+  Moon,
 } from './old-icons.js';
 import {
   PET_LIMITS,
@@ -34,22 +41,27 @@ import { CharacterAvatar } from './character-avatar.js';
 import { MediaImg } from './media.js';
 import { CachedPicture } from './avatar-cache.js';
 import { AlertDialog, showToast } from './toast.js';
-import { IconTile, NavBar, useEscape } from './shell-kit.js';
-import { PetModelPreview } from './pet-model-preview.js';
+import { NavBar, useEscape } from './shell-kit.js';
+import guideCat from './pet-companion-media/cat-calico-idle.webp';
+import guideDog from './pet-companion-media/dog-shiba-idle.webp';
+import guideRabbit from './pet-companion-media/rabbit-gray-idle.webp';
+import { CompanionArt, resolveCompanionLook } from './pet-companion-art.js';
 import { PetFindBall } from './pet-find-ball.js';
 
 /*
  * 共同领养宠物（PLAY-02；设计 pet.md）。只奖励不惩罚：没有饥饿值、没有「今天还没喂」、没有上限提示。
- * 按钮互动不调用模型；反应小字是预置文案。
+ * 按钮互动不调用模型，动作由宠物动画呈现。
  */
 
 const stageNames: Record<string, string> = { baby: '幼年', junior: '少年', adult: '成年' };
-const reactions = {
-  feed: ['低头嚼了嚼', '舔舔嘴巴', '把碗里的最后一口吃掉了'],
-  play: ['扑过去抱住球', '把球拨了回来', '追着球跳了一下'],
-  pat: ['把脑袋往你手心靠了靠', '眯起眼睛', '舒服得不想动了'],
-} as const;
-type PetInteraction = keyof typeof reactions;
+type PetAction = NonNullable<ComponentProps<typeof CompanionArt>['action']>;
+
+const careActions = {
+  feed: 'eat',
+  play: 'play',
+  pat: 'pat',
+} as const satisfies Record<string, PetAction>;
+type PetInteraction = keyof typeof careActions;
 
 function usePetsChanged(refresh: () => void) {
   useUpdates((update) => {
@@ -110,6 +122,14 @@ function PetImage({ image, alt, size }: { image: Pet['image']; alt: string; size
   );
 }
 
+function PetArt(props: ComponentProps<typeof CompanionArt>) {
+  return resolveCompanionLook(props.image) ? (
+    <CompanionArt {...props} />
+  ) : (
+    <PetImage image={props.image} alt={props.alt} size={props.size} />
+  );
+}
+
 /** 聊天信息页「和 TA 的相处 › 我们的宠物」。 */
 export function PetRow({ characterId }: { characterId: string }) {
   const pets = useRemote(PetEndpoints.listPets, { query: { characterId } });
@@ -151,7 +171,7 @@ export function PetsPage() {
     const deleted = !memory && !contacts.has(pet.characterId);
     return (
       <Link key={pet.petId} to={`/pets/${pet.petId}`} className={memory || deleted ? 'muted' : ''}>
-        <PetImage image={pet.image} alt={pet.name} size={56} />
+        <PetArt image={pet.image} alt={pet.name} size={56} />
         <span className="overview-name">
           {pet.name}
           <small className="hint">
@@ -198,9 +218,7 @@ export function PetsPage() {
               在养 {active.length} 只（最多 {PET_LIMITS.activeTotal} 只）
             </p>
             <div className="panel rows">{active.map((p) => row(p, false))}</div>
-            {full ? (
-              <p className="hint center">最多同时养 {PET_LIMITS.activeTotal} 只</p>
-            ) : (
+            {!full && (
               <Link className="plain full" to="/pets/adopt">
                 ＋ 和 TA 一起领养
               </Link>
@@ -214,7 +232,6 @@ export function PetsPage() {
           </>
         )
       )}
-      {pets.data && <PetModelPreview />}
     </main>
   );
 }
@@ -222,7 +239,6 @@ export function PetsPage() {
 // ---------- 首次引导（docs/refactor/02 第 6.3 节） ----------
 
 const GUIDE_SEEN = 'weiban:pet-guide-seen';
-const TIP_SEEN = 'weiban:pet-tip-seen';
 function flag(key: string) {
   try {
     return localStorage.getItem(key) === '1';
@@ -246,9 +262,9 @@ function PetGuide({ onStart }: { onStart(): void }) {
       <NavBar title="宠物" fallback="/miniapps" />
       <section className="pet-guide" aria-label="宠物是什么">
         <div className="pet-guide-art" aria-hidden>
-          <IconTile icon={Cat} tint="orange" size="lg" />
-          <IconTile icon={Dog} tint="gold" size="lg" />
-          <IconTile icon={Rabbit} tint="pink" size="lg" />
+          {[guideCat, guideDog, guideRabbit].map((src) => (
+            <img key={src} src={src} alt="" />
+          ))}
         </div>
         <h2>和 TA 一起养一只小家伙</h2>
         <div className="guide-lines">
@@ -285,7 +301,6 @@ function PetGuide({ onStart }: { onStart(): void }) {
         )}
         <p className="hint center">每个 TA 可以一起养 1 只，最多 {PET_LIMITS.activeTotal} 只</p>
       </section>
-      <PetModelPreview />
     </main>
   );
 }
@@ -451,7 +466,7 @@ function AdoptForm() {
       <NavBar title="一起领养" fallback="/services/pets" />
       <div className="adopt-preview" aria-live="polite">
         {appearance ? (
-          <PetImage image={appearance.images.baby} alt={appearance.name} size={96} />
+          <PetArt image={appearance.images.baby} alt={appearance.name} size={96} />
         ) : (
           <span className="adopt-placeholder">选一只吧</span>
         )}
@@ -519,10 +534,11 @@ function AdoptForm() {
               key={a.appearanceId}
               type="button"
               role="radio"
+              aria-label={a.name}
               aria-checked={pick?.appearanceId === a.appearanceId}
               onClick={() => setPick({ speciesId: s.speciesId, appearanceId: a.appearanceId })}
             >
-              <PetImage image={a.images.baby} alt={a.name} />
+              <PetArt image={a.images.baby} alt={a.name} />
               {a.name}
             </button>
           )),
@@ -533,7 +549,7 @@ function AdoptForm() {
           长大后：
           {(['baby', 'junior', 'adult'] as const).map((stage) => (
             <span key={stage} className="stage-thumb">
-              <PetImage image={appearance.images[stage]} alt={stageNames[stage]!} size={48} />
+              <PetArt image={appearance.images[stage]} alt={stageNames[stage]!} size={48} />
               <small>{stageNames[stage]}</small>
             </span>
           ))}
@@ -588,35 +604,68 @@ function AdoptForm() {
   );
 }
 
-/** 领养后第一次进宠物主页的一次性新手提示（第 6.6 节）。 */
-function PetTip({ petName, who }: { petName: string; who: string }) {
-  const [open, setOpen] = useState(() => !flag(TIP_SEEN));
-  if (!open) return null;
-  return (
-    <div className="inline-tip" role="note">
-      <p>
-        点下面的按钮和{petName}玩
-        <br />
-        {who} 会在聊天里提起{petName}
-        <br />第 {PET_LIMITS.stageStartDay.junior} 天长成少年，第 {PET_LIMITS.stageStartDay.adult}{' '}
-        天长成成年
-      </p>
-      <button
-        className="text-button"
-        onClick={() => {
-          setFlag(TIP_SEEN);
-          setOpen(false);
-        }}
-      >
-        知道了
-      </button>
-    </div>
-  );
-}
-
 // ---------- 宠物主页 ----------
 
 type View = 'home' | 'timeline' | 'album' | 'settings' | 'rename';
+type PetCue = { action: PetAction; duration?: number; next?: PetCue };
+type PetMotion = PetCue & { key: number };
+
+const idleCue: PetCue = { action: 'idle' };
+const wakingCue: PetCue = { action: 'stretch' };
+const restingCue: PetCue = { action: 'sleep', duration: 6_000, next: wakingCue };
+const ambientCues = [wakingCue, { action: 'groom' }, restingCue] satisfies PetCue[];
+
+function usePetRoom(active: boolean, ambient: boolean, welcome: boolean) {
+  const stageFrame = useRef<HTMLDivElement>(null);
+  const ambientIndex = useRef(0);
+  const [inView, setInView] = useState(() => typeof IntersectionObserver === 'undefined');
+  const [visible, setVisible] = useState(() => !document.hidden);
+  const [motion, setMotion] = useState<PetMotion>(() => ({
+    action: welcome ? 'celebrate' : 'idle',
+    key: 0,
+  }));
+
+  useEffect(() => {
+    if (!active || !stageFrame.current || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(([entry]) => setInView(!!entry?.isIntersecting));
+    observer.observe(stageFrame.current);
+    return () => observer.disconnect();
+  }, [active]);
+
+  useEffect(() => {
+    if (!active) return;
+    function visibilityChanged() {
+      setVisible(!document.hidden);
+      if (document.hidden) setMotion((previous) => ({ ...idleCue, key: previous.key + 1 }));
+    }
+    visibilityChanged();
+    document.addEventListener('visibilitychange', visibilityChanged);
+    return () => document.removeEventListener('visibilitychange', visibilityChanged);
+  }, [active]);
+
+  useEffect(() => {
+    if (!active || !inView || !visible || document.hidden) return;
+    const idle = motion.action === 'idle';
+    if (idle && !ambient) return;
+    const timer = window.setTimeout(
+      () => {
+        if (document.hidden) return;
+        const next = idle
+          ? ambientCues[ambientIndex.current++ % ambientCues.length]!
+          : (motion.next ?? idleCue);
+        setMotion((current) => (current === motion ? { ...next, key: motion.key + 1 } : current));
+      },
+      idle ? 9_000 : (motion.duration ?? 2_050),
+    );
+    return () => window.clearTimeout(timer);
+  }, [active, ambient, inView, visible, motion]);
+
+  function perform(cue: PetCue) {
+    setMotion((previous) => ({ ...cue, key: previous.key + 1 }));
+  }
+
+  return { stageFrame, motion, perform };
+}
 
 export function PetPage() {
   const { petId = '' } = useParams();
@@ -630,11 +679,6 @@ function PetDetailPage({ petId }: { petId: string }) {
   usePetsChanged(remote.refresh);
   const [pet, setPet] = useState<PetDetail | null>(null);
   const [view, setView] = useState<View>('home');
-  const [reaction, setReaction] = useState<{
-    kind: PetInteraction;
-    text: string;
-    key: number;
-  } | null>(null);
   const [error, setError] = useState('');
   const [confirmSendAway, setConfirmSendAway] = useState(false);
   const [newName, setNewName] = useState('');
@@ -645,6 +689,16 @@ function PetDetailPage({ petId }: { petId: string }) {
     if (remote.data) setPet(remote.data);
   }, [remote.data]);
   const name = useNames(pet ? [pet.characterId] : []);
+  const memory = pet?.status === 'sent_away';
+  const deleted = !!pet && !memory && !contacts.has(pet.characterId);
+  const readOnly = memory || deleted;
+  const builtIn = !!pet && !!resolveCompanionLook(pet.image);
+  const heading = useId();
+  const { stageFrame, motion, perform } = usePetRoom(
+    !!pet && !readOnly && view === 'home',
+    builtIn,
+    pop,
+  );
   if (!pet)
     return (
       <main>
@@ -661,21 +715,13 @@ function PetDetailPage({ petId }: { petId: string }) {
         )}
       </main>
     );
-  const memory = pet.status === 'sent_away';
-  const deleted = !memory && !contacts.has(pet.characterId);
-  const readOnly = memory || deleted;
   const who = name(pet.characterId);
   const conversationId = state.contacts.find(
     (c) => c.characterId === pet.characterId,
   )?.conversationId;
 
-  function react(kind: PetInteraction, text: string) {
-    setReaction((previous) => ({ kind, text, key: (previous?.key ?? 0) + 1 }));
-  }
-
   async function interact(kind: PetInteraction) {
-    const options = reactions[kind];
-    react(kind, options[Math.floor(Math.random() * options.length)]!);
+    perform({ action: careActions[kind] });
     setError('');
     try {
       const r = await api.call(PetEndpoints.interact, {
@@ -687,6 +733,21 @@ function PetDetailPage({ petId }: { petId: string }) {
       setError(friendlyError(e));
     }
   }
+
+  function tapPet() {
+    if (motion.action === 'sleep') {
+      perform(wakingCue);
+    } else if (motion.action === 'hello') {
+      perform({ action: 'listen' });
+    } else {
+      perform({ action: 'hello' });
+    }
+  }
+
+  function toggleRest() {
+    perform(motion.action === 'sleep' ? wakingCue : restingCue);
+  }
+
   async function update(body: { name?: string; allowMomentsShare?: boolean }) {
     setError('');
     try {
@@ -732,7 +793,7 @@ function PetDetailPage({ petId }: { petId: string }) {
     );
   if (view === 'album')
     return <PetAlbum pet={pet} who={who} readOnly={readOnly} onBack={() => setView('home')} />;
-  if (view === 'rename')
+  if (view === 'rename' && !readOnly)
     return (
       <main>
         {header(
@@ -769,7 +830,7 @@ function PetDetailPage({ petId }: { petId: string }) {
         {error && <p role="alert">{error}</p>}
       </main>
     );
-  if (view === 'settings')
+  if (view === 'settings' && !readOnly)
     return (
       <main>
         {header('设置', () => setView('home'))}
@@ -838,24 +899,77 @@ function PetDetailPage({ petId }: { petId: string }) {
           </button>
         ),
       )}
-      <div className={`pet-stage ${pop ? 'card-pop' : ''}`} onAnimationEnd={() => setPop(false)}>
-        <span
-          className="pet-portrait"
-          data-reaction={readOnly ? undefined : reaction?.kind}
-          data-replay={reaction ? reaction.key % 2 : undefined}
+      <section className="pet-room" aria-labelledby={heading}>
+        <div
+          ref={stageFrame}
+          className={`pet-stage ${builtIn && !readOnly ? 'companion-room-stage' : ''} ${pop ? 'card-pop' : ''}`}
+          data-action={!readOnly ? motion.action : undefined}
+          onAnimationEnd={(event) => {
+            if (event.target === event.currentTarget) setPop(false);
+          }}
         >
-          <PetImage image={pet.image} alt={pet.name} />
-        </span>
-        <span className="tag stage-tag">{stageNames[pet.stage] ?? ''}</span>
-        <div className="pet-reaction-status" role="status">
-          {!readOnly && reaction && (
-            <span key={reaction.key} className="pet-reaction">
-              {reaction.text}
+          <h2 id={heading} className="pet-room-title">
+            宠物
+          </h2>
+          <span className="tag stage-tag">{stageNames[pet.stage] ?? ''}</span>
+          {readOnly ? (
+            <span className="pet-portrait">
+              <PetArt image={pet.image} alt={pet.name} />
             </span>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="pet-portrait"
+                aria-label={`叫${pet.name}`}
+                data-reaction={!builtIn && motion.action !== 'idle' ? motion.action : undefined}
+                data-replay={!builtIn ? motion.key % 2 : undefined}
+                onClick={tapPet}
+              >
+                <PetArt image={pet.image} alt="" action={motion.action} replay={motion.key} />
+              </button>
+              <button
+                type="button"
+                className="pet-rest"
+                aria-label={`小窝，${motion.action === 'sleep' ? '叫醒' : '让它休息'}`}
+                onClick={toggleRest}
+              >
+                <Moon size={17} aria-hidden />
+                小窝
+              </button>
+            </>
           )}
         </div>
-      </div>
-      <h2 className="pet-name">{pet.name}</h2>
+        {!readOnly && (
+          <>
+            <div className="pet-actions">
+              {(
+                [
+                  ['feed', '喂食', Fish],
+                  ['play', '玩耍', TennisBall],
+                  ['pat', '摸摸', Hand],
+                ] as const
+              ).map(([kind, label, Icon]) => (
+                <button key={kind} className="pet-action" onClick={() => void interact(kind)}>
+                  <span className="pet-action-icon">
+                    <Icon size={28} aria-hidden />
+                  </span>
+                  <small>{label}</small>
+                </button>
+              ))}
+            </div>
+            <PetFindBall
+              onCue={(action) => {
+                if (action === 'catch') {
+                  perform({ action, duration: 900, next: { action: 'celebrate' } });
+                } else {
+                  perform({ action });
+                }
+              }}
+            />
+          </>
+        )}
+      </section>
       <p className="hint pet-with">
         <Link to={`/characters/${pet.characterId}`} aria-label="查看资料">
           <CharacterAvatar id={pet.characterId} size={20} />
@@ -867,31 +981,6 @@ function PetDetailPage({ petId }: { petId: string }) {
       <p className="pet-intimacy">
         亲密值 <strong className="numeric">{pet.intimacy}</strong>
       </p>
-      {!readOnly && <PetTip petName={pet.name} who={who} />}
-      {!readOnly && (
-        <div className="pet-actions">
-          {(
-            [
-              ['feed', '喂食', Fish],
-              ['play', '玩耍', TennisBall],
-              ['pat', '摸摸', Hand],
-            ] as const
-          ).map(([kind, label, Icon]) => (
-            <button key={kind} className="pet-action" onClick={() => void interact(kind)}>
-              <span className="pet-action-icon">
-                <Icon size={28} />
-              </span>
-              <small>{label}</small>
-            </button>
-          ))}
-        </div>
-      )}
-      {!readOnly && (
-        <PetFindBall
-          petName={pet.name}
-          onFound={() => react('play', `${pet.name}叼起球跑回来了`)}
-        />
-      )}
       <ol className="growth-steps" aria-label="成长阶段">
         {stages.map((stage, i) => (
           <li key={stage} className={i <= stageIndex ? 'done' : ''}>
@@ -918,7 +1007,6 @@ function PetDetailPage({ petId }: { petId: string }) {
         </Link>
       )}
       {error && <p role="alert">{error}</p>}
-      {!readOnly && <PetModelPreview />}
     </main>
   );
 }

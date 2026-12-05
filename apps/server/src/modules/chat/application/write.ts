@@ -46,6 +46,7 @@ import {
   userConversationStates,
 } from '../infra/db/schema.js';
 import { ChatStore, type ConversationRow, type MessageView } from './store.js';
+import { CHAT_PET_VISIT_READ, type ChatPetVisitRead } from '../tokens.js';
 
 import { allowStickerDelivery, writeStickerOptions } from './sticker-preferences.js';
 import {
@@ -77,6 +78,7 @@ export class ChatWriteService {
     @Inject(MEDIA_STICKER_CHECK) private readonly stickers: MediaStickerCheck,
     @Inject(MEDIA_READ_PORT) private readonly mediaRead: MediaReadPort,
     @Inject(IDENTITY_READ_PORT) private readonly identity: IdentityReadPort,
+    @Inject(CHAT_PET_VISIT_READ) private readonly petVisit: ChatPetVisitRead,
   ) {}
   async post(
     tx: DbTx,
@@ -141,6 +143,23 @@ export class ChatWriteService {
       return { ok: false, error: 'not_conversation_member', message: '发送者不在此会话中' };
     if ((content.type === 'system') !== system)
       return { ok: false, error: 'invalid_content', message: '不能以该身份发送系统消息' };
+    const petVisitCard =
+      content.type === 'action_card' && content.cardKind === 'pet_visit' ? content : null;
+    if (
+      petVisitCard &&
+      (row.type !== 'direct' ||
+        row.contentScope !== 'normal' ||
+        row.trialExpiresAt ||
+        row.officialIdentityKey ||
+        !row.characterId ||
+        sender?.kind !== 'character' ||
+        sender.refId !== row.characterId ||
+        petVisitCard.ref?.kind !== 'pet' ||
+        !Id.safeParse(petVisitCard.ref.id).success ||
+        petVisitCard.actions.length !== 1 ||
+        petVisitCard.actions[0]?.actionId !== 'visit')
+    )
+      return { ok: false, error: 'invalid_content', message: '宠物邀请只能发送到对应的日常私聊' };
     const view = await this.store.view(tx, row, row.ownerUserId);
     const [existing] = await tx.db
       .select()
@@ -168,6 +187,18 @@ export class ChatWriteService {
         value.quote = null;
       }
       return { ok: true, value };
+    }
+    if (petVisitCard) {
+      if (!input.expectedPetName)
+        return { ok: false, error: 'invalid_content', message: '宠物邀请缺少生成时的名字' };
+      const pet = await this.petVisit.getActivePetForVisit(row.ownerUserId, sender!.refId, tx);
+      if (
+        !pet ||
+        pet.petId !== petVisitCard.ref?.id ||
+        pet.name !== input.expectedPetName ||
+        !petVisitCard.text.includes(input.expectedPetName)
+      )
+        return { ok: false, error: 'invalid_content', message: '邀请对应的宠物已变化' };
     }
     if (
       sender?.kind === 'character' &&

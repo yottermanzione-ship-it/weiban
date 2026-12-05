@@ -22,6 +22,7 @@ import { DailyQuestionBubble, LetterBubble } from './play.js';
 import {
   ChatActionEndpoints,
   ChatEndpoints,
+  Id,
   IdentityEndpoints,
   MembershipEndpoints,
   CharacterEndpoints,
@@ -84,6 +85,7 @@ import { ScenarioSheet, presetNames, useCurrentPreset } from './scenario.js';
 import { ChatAvatarLink, SelfNudgeAvatar } from './chat-avatar-link.js';
 import { ForwardPicker, ForwardedRecordBubble } from './chat-forward.js';
 import { OldIcon } from './old-icons.js';
+import { petWithPath } from './miniapps.js';
 import { getReadReceiptVisible } from '../data/display-prefs.js';
 import { useModelSetupGate } from './models.js';
 import { useAutoGuide } from './onboarding-auto.js';
@@ -303,7 +305,7 @@ function ContactCardBubble({
   );
 }
 
-/** 带按钮的卡片（ADR-0026）：只能点一次。 */
+/** 宠物邀请打开原来的宠物页，其他卡片按 ADR-0026 记录一次选择。 */
 function ActionCardBubble({
   message,
   onChosen,
@@ -315,6 +317,27 @@ function ActionCardBubble({
   const [error, setError] = useState('');
   const navigateTo = useNavigate();
   if (message.content?.type !== 'action_card') return null;
+  if (message.content.cardKind === 'pet_visit') {
+    const { ref, text } = message.content;
+    if (ref?.kind !== 'pet' || !Id.safeParse(ref.id).success) {
+      return (
+        <div className="wx-card action-card">
+          <p className="wx-card-text">{text}</p>
+        </div>
+      );
+    }
+    return (
+      <Link className="wx-card action-card pet-visit-card" to={`/pets/${ref.id}`}>
+        <p className="wx-card-text">{text}</p>
+        <span className="wx-card-source pet-visit-footer">
+          <OldIcon name="drawn/paw" size={17} />
+          宠物
+          <span className="pet-visit-open">去看看</span>
+          <OldIcon name="wechat/chevron_right" size={14} />
+        </span>
+      </Link>
+    );
+  }
   const chosen = message.actionChoice?.actionId;
   return (
     <div className="wx-card action-card">
@@ -543,6 +566,14 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
   const [readReceipt] = useState(getReadReceiptVisible);
   const members = groupMembers(conversation);
   const role = members[0];
+  const activeRole =
+    !group &&
+    role &&
+    chat.state.contacts.some(
+      (contact) => contact.characterId === role.refId && contact.status === 'active',
+    )
+      ? role
+      : undefined;
   const everyone = [
     ...conversation.participants,
     ...(conversation.group?.formerParticipants ?? []),
@@ -1620,6 +1651,15 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
               },
             ]
           : []),
+        ...(activeRole
+          ? [
+              {
+                label: '宠物',
+                icon: 'drawn/paw',
+                onClick: () => navigate(petWithPath(activeRole.refId)),
+              },
+            ]
+          : []),
         ...(callEntry
           ? [
               {
@@ -1665,11 +1705,7 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
           characterId={selecting ? undefined : role?.refId}
           mode={selecting ? undefined : preset.mode}
           modeLabel={selecting ? undefined : preset.presetName}
-          active={
-            !selecting &&
-            !!role &&
-            chat.state.contacts.some((c) => c.characterId === role.refId && c.status === 'active')
-          }
+          active={!selecting && !!activeRole}
           group={group}
           typing={!selecting && !!typing}
         />

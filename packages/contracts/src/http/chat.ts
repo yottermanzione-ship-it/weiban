@@ -212,18 +212,21 @@ export const MessageActionStyle = z.enum(['primary', 'secondary']);
  * - pet_proposal：角色提议领养，「去看看」（PLAY-02 第 2 条，ai-runtime 记已提议；客户端跳转领养页）
  * - pet_names：「让 TA 起名」的 3 个候选名（PLAY-02 第 3 条，growth 处理）
  * - wishlist_proposal：「加进去 / 先不了」（PLAY-04 第 4 条，play 处理）
+ * - pet_visit：角色发来的探望邀请，`ref` 是 `{ kind: 'pet', id: 宠物 ID }`，`visit` 按钮可重复打开宠物页。
  */
 export const ActionCardKind = z.enum([
   'call_permission',
   'pet_proposal',
   'pet_names',
   'wishlist_proposal',
+  'pet_visit',
 ]);
 export type ActionCardKind = z.infer<typeof ActionCardKind>;
 
 /**
  * 带按钮的卡片消息（ADR-0026）。只有服务器端发送方能发；用户点按钮走 chooseMessageAction，
  * 只能点一次，结果写在 Message.actionChoice，并发出 chat.message_action_chosen 由 ref 所属模块处理。
+ * pet_visit 的按钮只导航，不走 chooseMessageAction，也不触发宠物互动。
  */
 export const ActionCardContent = z.object({
   type: z.literal('action_card'),
@@ -239,7 +242,7 @@ export const ActionCardContent = z.object({
     )
     .min(1)
     .max(4),
-  /** 卡片关联的业务对象，例 { kind: 'pet_naming_request', id }；chat 只原样存取。 */
+  /** 卡片关联的业务对象，例 { kind: 'pet_naming_request', id }。 */
   ref: z.object({ kind: z.string().max(32), id: z.string().max(64) }).nullable(),
 });
 

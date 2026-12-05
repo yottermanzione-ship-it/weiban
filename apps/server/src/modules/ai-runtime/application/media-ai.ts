@@ -23,6 +23,7 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import {
   forwardedRecordText,
   nudgeText,
+  readableMessageText,
   snapshotText,
   callTranscriptText,
 } from './content-text.js';
@@ -424,6 +425,10 @@ export class MediaAiService {
       }
       case 'contact_card':
         return { text: `[${mine ? '你' : '对方'}发了一张名片：${c.name}]` };
+      case 'action_card': {
+        const text = readableMessageText(m);
+        return text ? { text } : null;
+      }
       case 'nudge':
         // 3.27（H1）：拍一拍进上下文，角色才看得到、按人设回应。
         return { text: nudgeText(c, m.senderKind) };

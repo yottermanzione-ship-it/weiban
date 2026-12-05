@@ -20,6 +20,7 @@ import { GrowthService } from './application/growth.service.js';
 import { FamiliarityStageSettingsService } from './application/stage-settings.js';
 import { GrowthAdminController } from './http/growth-admin.controller.js';
 import { PetsService } from './application/pets.service.js';
+import { PetVisitReadService } from './application/pet-visit-read.js';
 import { PetSpeciesAdminController, PetsController } from './http/pets.controller.js';
 import { GrowthCardsController } from './http/growth-cards.controller.js';
 import { GrowthController } from './http/growth.controller.js';
@@ -29,6 +30,7 @@ import {
   GROWTH_CARD_LOOKUP,
   GROWTH_PET_NAMING_PORT,
   GROWTH_PET_READ_PORT,
+  GROWTH_PET_VISIT_READ_PORT,
   GROWTH_READ_PORT,
   GROWTH_SERVICE,
 } from './tokens.js';
@@ -60,6 +62,7 @@ import {
     PetsService,
     GrowthEvents,
     { provide: GROWTH_PET_READ_PORT, useExisting: PetsService },
+    { provide: GROWTH_PET_VISIT_READ_PORT, useClass: PetVisitReadService },
     { provide: GROWTH_PET_NAMING_PORT, useExisting: PetsService },
     { provide: GROWTH_PET_ALBUM, useExisting: PetsService },
     { provide: GROWTH_SERVICE, useExisting: GrowthService },
@@ -90,6 +93,7 @@ import {
     GROWTH_READ_PORT,
     GROWTH_CARD_PORT,
     GROWTH_PET_READ_PORT,
+    GROWTH_PET_VISIT_READ_PORT,
     GROWTH_PET_NAMING_PORT,
     GROWTH_PET_ALBUM,
     GROWTH_CARD_LOOKUP,

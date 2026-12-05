@@ -14,7 +14,7 @@ interface Round {
   message: string;
 }
 
-export function PetFindBall({ petName, onFound }: { petName: string; onFound(): void }) {
+export function PetFindBall({ onCue }: { onCue(action: 'peek' | 'listen' | 'catch'): void }) {
   const heading = useId();
   const [round, setRound] = useState<Round | null>(null);
 
@@ -26,21 +26,23 @@ export function PetFindBall({ petName, onFound }: { petName: string; onFound(): 
       ball,
       tried: [],
       found: false,
-      message: `${petName}把球藏好了。看看藏在哪儿？`,
+      message: '选一个地方找找看。',
     });
+    onCue('peek');
   }
 
   function look(index: number) {
     if (!round || round.found || round.tried.includes(index)) return;
     const found = index === round.ball;
+    const nearby = Math.abs(index - round.ball) === 1;
     const spot = hidingSpots[index]!;
     const message = found
-      ? `${spot.name}那里找到球啦！${petName}叼着球跑回来了。`
-      : Math.abs(index - round.ball) === 1
-        ? `${spot.name}那里是空的。${petName}在旁边嗅了嗅，球就在隔壁。`
-        : `${spot.name}那里是空的。${petName}跑向了另一头。`;
+      ? `${spot.name}那里找到球啦！`
+      : nearby
+        ? `${spot.name}是空的，球就在隔壁。`
+        : `${spot.name}是空的，球在另一头。`;
     setRound({ ...round, tried: [...round.tried, index], found, message });
-    if (found) onFound();
+    onCue(found ? 'catch' : nearby ? 'peek' : 'listen');
   }
 
   return (
@@ -85,9 +87,11 @@ export function PetFindBall({ petName, onFound }: { petName: string; onFound(): 
           })}
         </div>
       )}
-      <p role="status" className="pet-find-hint">
-        {round?.message ?? `等${petName}藏好球，再跟着它的线索找。`}
-      </p>
+      {round && (
+        <p role="status" className="pet-find-hint">
+          {round.message}
+        </p>
+      )}
     </section>
   );
 }

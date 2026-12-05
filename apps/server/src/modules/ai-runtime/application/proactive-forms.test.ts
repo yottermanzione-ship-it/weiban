@@ -20,6 +20,7 @@ import type {
   ModelGatewayMediaPort,
 } from '@weiban/contracts';
 import { MediaAiService } from './media-ai.js';
+import { ACTION_DEF, DEFAULT_ECOLOGY_CONFIG } from '../domain/ecology.js';
 import type { PlanBatchRequest, PlanResult } from './planner.js';
 import { ProactiveSchedulerService, type EcologySendExtras } from './proactive-scheduler.js';
 
@@ -27,6 +28,8 @@ const USER = 'user-1';
 const CHARACTER = 'character-1';
 const CONVERSATION = 'conversation-1';
 const REPLY = '哈哈，好开心';
+const PET_ID = '00000000-0000-4000-8000-000000000001';
+const PET_VISIT_DAY = '2026-11-03';
 /** 模型原文：正文最后一行是表情标记。 */
 const RAW = `${REPLY}
 [表情:开心]`;
@@ -136,6 +139,7 @@ function harness(
     photos?: ReturnType<typeof photoStub>;
     localHour?: number;
     petInteractions?: number;
+    visitPet?: { petId: string; name: string };
   } = {},
 ) {
   const media = mediaAi(opts.photos);
@@ -149,14 +153,46 @@ function harness(
   const update = () => ({
     set: () => ({ where: () => ({ returning: async () => [{ id: 'plan-1' }] }) }),
   });
-  const tx = { query: async () => undefined, db: { update } };
+  const plans = new Set<string>();
+  const insert = () => ({
+    values: (p: { sourceRef: string }) => ({
+      onConflictDoNothing: () => ({
+        returning: async () => {
+          if (plans.has(p.sourceRef)) return [];
+          plans.add(p.sourceRef);
+          return [p];
+        },
+      }),
+    }),
+  });
+  const activity = vi.fn().mockResolvedValue([]);
+  const select = (fields: { id?: unknown }) => ({
+    from: () => ({
+      where: () => ({ limit: fields.id ? async () => [...plans] : activity }),
+    }),
+  });
+  const tx = { query: async () => undefined, db: { update, select } };
   const transaction = vi.fn(async (fn: (t: typeof tx) => unknown) => fn(tx));
+  const isActive = vi.fn().mockResolvedValue(true);
+  const quiet = vi.fn().mockResolvedValue({ inconvenientUntil: null, focusUntil: null });
+  const getNotificationSettings = vi.fn().mockResolvedValue(null);
+  const petVisit = vi.fn().mockResolvedValue(opts.visitPet ?? null);
   const service = Object.create(ProactiveSchedulerService.prototype) as ProactiveSchedulerService;
   Object.assign(service, {
     handlers: [],
     clock: { now: () => new Date('2026-11-03T12:00:00Z'), nowMs: () => 1000 },
-    db: { db: { update }, transaction },
-    contacts: { getActiveContactEpoch: async () => ({ version: 1 }) },
+    db: { db: { update, insert, select }, transaction },
+    contacts: {
+      getActiveContactEpoch: async () => ({ version: 'epoch-1' }),
+      getActiveContact: async () => ({ conversationId: CONVERSATION }),
+    },
+    identity: {
+      getProfile: async () => ({ timeZone: 'Asia/Shanghai', nickname: '小明', birthday: null }),
+      getNotificationSettings,
+    },
+    ecology: { config: async () => DEFAULT_ECOLOGY_CONFIG, isActive },
+    quiet: { getQuietState: quiet },
+    petVisits: { getActivePetForVisit: petVisit },
     characters: {
       getForRuntime: async () => ({
         profile: { kind: 'preset', name: '林晚' },
@@ -265,7 +301,36 @@ function harness(
     (
       generate.mock.calls[0]?.[0] as { messages?: Array<{ content: string }> } | undefined
     )?.messages?.at(-1)?.content ?? '';
-  return { ...media, send, posted, generate, hinted, prompt, transaction, warn };
+  const invite = (runId = 'run-1') =>
+    service.sendEcology({
+      userId: USER,
+      characterId: CHARACTER,
+      runId,
+      brief: ACTION_DEF.get('play_pet')!.tool,
+      extras: {
+        extra: null,
+        petVisit: { petId: PET_ID, localDate: PET_VISIT_DAY, contactEpoch: 'epoch-1' },
+      },
+    });
+  const findVisit = () =>
+    service.findPetVisitTarget(USER, CHARACTER, 'Asia/Shanghai', PET_VISIT_DAY);
+  return {
+    ...media,
+    send,
+    invite,
+    findVisit,
+    posted,
+    generate,
+    hinted,
+    prompt,
+    transaction,
+    warn,
+    activity,
+    quiet,
+    isActive,
+    petVisit,
+    getNotificationSettings,
+  };
 }
 
 const META_SAMPLES = [
@@ -273,6 +338,130 @@ const META_SAMPLES = [
   '用户给我发了今天日常的事实底稿，还有个系统提示要我自己主动发起聊天。',
   'user and assistant chatting in Chinese. Assistant is a persona? Need send...',
 ];
+
+describe('共同领养宠物的生态邀请', () => {
+  const pet = { petId: PET_ID, name: '皮皮' };
+  const text = '刚说到周末，等你有空，要不要一起看看皮皮？';
+
+  it('只有当前共同养的宠物能进入候选，认领后当天不再成为候选', async () => {
+    const empty = harness();
+    expect(await empty.findVisit()).toBeNull();
+    expect(empty.petVisit).toHaveBeenCalledWith(USER, CHARACTER);
+    const h = harness({ text, visitPet: pet });
+    expect(await h.findVisit()).toBe(PET_ID);
+    expect(await h.invite()).toMatchObject({ ok: true });
+    expect(await h.findVisit()).toBeNull();
+  });
+
+  it('用该角色的聊天上下文和宠物现名写一张卡，同一天重复唤醒也只生成和发送一次', async () => {
+    const h = harness({ text, visitPet: pet, history: [message(1, 'user', '我们周末有空。')] });
+    const [first, nextWake] = await Promise.all([h.invite(), h.invite('run-2')]);
+    expect(first).toEqual({ ok: true, chargedMicros: 100, messageId: 'msg-1' });
+    expect(nextWake).toEqual({ ok: false, reason: 'duplicate' });
+    expect(await h.invite()).toEqual({ ok: false, reason: 'duplicate' });
+    expect(h.generate).toHaveBeenCalledOnce();
+    expect(h.generate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        characterId: CHARACTER,
+        purpose: 'proactive',
+        modelRole: 'chat',
+        ecologyTask: true,
+        billingOwner: 'user',
+      }),
+      false,
+    );
+    const input = h.generate.mock.calls[0]![0];
+    expect(input.messages.map((m) => m.content).join('\n')).toContain('真实');
+    expect(input.messages).toContainEqual({ role: 'user', content: '我们周末有空。' });
+    expect(input.messages.some((m) => m.role === 'system' && m.content.includes('"皮皮"'))).toBe(
+      true,
+    );
+    expect(h.planExtras).not.toHaveBeenCalled();
+    expect(h.posted).toHaveLength(1);
+    expect(h.posted[0]).toMatchObject({
+      content: {
+        type: 'action_card',
+        cardKind: 'pet_visit',
+        text,
+        actions: [{ actionId: 'visit', label: '去看看', style: 'primary' }],
+        ref: { kind: 'pet', id: PET_ID },
+      },
+      charge: { chargedMicros: 100, usageRecordId: 'text-usage' },
+      expectedPetName: '皮皮',
+    });
+  });
+
+  it('没有共同养的宠物、已更换宠物或进入私密范围时不生成', async () => {
+    const cases = [
+      harness({ text }),
+      harness({ text, visitPet: { ...pet, petId: 'new-pet' } }),
+      harness({ text, visitPet: pet, privateMode: true }),
+    ];
+    for (const h of cases) {
+      expect(await h.invite()).toMatchObject({ ok: false, reason: 'pet_visit_unavailable' });
+      expect(h.generate).not.toHaveBeenCalled();
+      expect(h.posted).toHaveLength(0);
+    }
+  });
+
+  it('在静默、专注、最近发过消息或关掉邀请时不生成', async () => {
+    const focus = harness({ text, visitPet: pet });
+    focus.quiet.mockResolvedValue({ focusUntil: 'later', inconvenientUntil: null });
+    const quiet = harness({ text, visitPet: pet });
+    quiet.quiet.mockResolvedValue({ focusUntil: null, inconvenientUntil: 'later' });
+    const off = harness({ text, visitPet: pet });
+    off.isActive.mockResolvedValue(false);
+    const busy = harness({ text, visitPet: pet });
+    busy.activity.mockResolvedValue([{ at: new Date() }]);
+    const dnd = harness({ text, visitPet: pet });
+    dnd.getNotificationSettings.mockResolvedValue({
+      doNotDisturb: { enabled: true, start: '19:30', end: '07:00' },
+    });
+    const allDayDnd = harness({ text, visitPet: pet });
+    allDayDnd.getNotificationSettings.mockResolvedValue({
+      doNotDisturb: { enabled: true, start: '08:00', end: '08:00' },
+    });
+    const proactiveOff = harness({ text, visitPet: pet });
+    proactiveOff.getNotificationSettings.mockResolvedValue({ proactiveMessagesEnabled: false });
+    for (const h of [focus, quiet, off, busy, dnd, allDayDnd, proactiveOff]) {
+      expect(await h.invite()).toMatchObject({ ok: false, reason: 'pet_visit_unavailable' });
+      expect(h.generate).not.toHaveBeenCalled();
+      expect(h.posted).toHaveLength(0);
+    }
+  });
+
+  it.each([
+    '有空要不要去看看皮皮，顺便喂点零食？',
+    '我有点饿了，吃完饭要不要一起看看皮皮？',
+    '去看看皮皮吧。',
+    '给皮皮挑颗小鱼干，走？',
+    '先赶紧把外套穿上，有空再来看看皮皮吧。',
+  ])('允许轻松邀请 %s', async (invitation) => {
+    const h = harness({ text: invitation, visitPet: pet });
+    expect(await h.invite()).toMatchObject({ ok: true });
+    expect(h.posted).toHaveLength(1);
+  });
+
+  it('生成间隙关掉开关时拦住发送，保留已经发生的费用', async () => {
+    const h = harness({ text, visitPet: pet });
+    h.isActive.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    expect(await h.invite()).toMatchObject({ ok: false, chargedMicros: 100 });
+    expect(h.generate).toHaveBeenCalledOnce();
+    expect(h.posted).toHaveLength(0);
+  });
+
+  it.each([
+    '皮皮今天都饿坏了，快来看看它吧。',
+    'Mochi is hungry, come and see 皮皮.',
+    '一起去看团子吧。',
+    '我刚看过皮皮。',
+  ])('过滤宠物虚假处境、没有真实名字或没有邀请的正文 %s', async (wrong) => {
+    const h = harness({ text: wrong, visitPet: pet });
+    expect(await h.invite()).toEqual({ ok: false, reason: 'output_guard', chargedMicros: 100 });
+    expect(h.generate).toHaveBeenCalledOnce();
+    expect(h.posted).toHaveLength(0);
+  });
+});
 
 describe('主动消息绑定角色并拦截思考', () => {
   it.each(META_SAMPLES.map((text, index) => ({ text, index: index + 1 })))(

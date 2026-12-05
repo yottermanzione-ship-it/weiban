@@ -65,7 +65,8 @@ export function readableMessageText(m: Message, captions?: CaptionMap): string {
   if (!c) return '';
   if (c.type === 'forwarded_record') return forwardedRecordText(c, captions);
   if (c.type === 'call_record') return callTranscriptText(c.transcript ?? []);
-  if (c.type === 'unsupported' || c.type === 'system' || c.type === 'action_card') return '';
+  if (c.type === 'action_card') return c.cardKind === 'pet_visit' ? c.text : '';
+  if (c.type === 'unsupported' || c.type === 'system') return '';
   if (c.type === 'nudge') return nudgeText(c, m.senderKind);
   return snapshotText(c, captions);
 }

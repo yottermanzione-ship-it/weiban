@@ -161,6 +161,12 @@ v2.0 将 WB-Card 1.0 完整卡、可保存未完成的草稿卡与媒体下载/�
 
 ## 变更记录
 
+### 9.1（2026-12-05，宠物探望邀请）
+
+- `ActionCardKind` 新增 `pet_visit`。角色可在与用户的日常私聊里邀请对方探望共同领养的有效宠物。邀请沿现有卡片消息同步，旧客户端仍可读取卡片正文。
+- `ref` 是 `{ kind: 'pet', id: 宠物 ID }`，`visit` 按钮可重复打开宠物详情。点击不记录 `actionChoice`，宠物互动仍由用户在详情页发起。转发时只保留邀请正文。
+- 服务端发送新邀请时通过 `PostMessageInput.expectedPetName` 带上生成时的名字，与存储的宠物名字核对。此字段仅在服务端传递。
+
 ### 5.7（2026-11-04，ChatReadPort 全部读方法可选事务、上游权限类拒绝提醒）
 
 - 端口 `ChatReadPort`：`getParticipants`、`findDirectConversation`、`findOfficialConversation`、`readMessages` 新增可选参数 `tx`（`getConversation`、`getMessage` 原来就有）。调用方拿着事务时必须传，见 `docs/backend/kernel.md`「事务与端口」。传 `tx` 时在调用方事务里执行：`getParticipants` 不锁会话行；其余方法锁会话行（`FOR UPDATE`）到调用方事务结束。不传时行为不变。服务器内部过渡类型 `ChatReadInTxPort`（T-20261104c）随之删除。

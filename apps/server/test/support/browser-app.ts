@@ -108,6 +108,7 @@ let guideUser = '';
 let scenarioGuideUser = '';
 let importUser = '';
 let avatarUser = '';
+let petUser = '';
 let layoutUser = '';
 let stickerQuoteUser = '';
 const isolatedChatAccounts = new Set([
@@ -284,6 +285,7 @@ for (const [name, balance] of [
   ['browser_guide_legacy', 1_000_000],
   ['browser_guide_offline', 1_000_000],
   ['browser_avatar', 1_000_000],
+  ['browser_pet', 1_000_000],
   ['browser_layout', 1_000_000],
   ['browser_quote_sticker', 1_000_000],
   ...Array.from(isolatedChatAccounts, (name) => [name, 1_000_000] as const),
@@ -294,6 +296,7 @@ for (const [name, balance] of [
   if (name === 'browser_guide_scenario') scenarioGuideUser = user;
   if (name === 'browser_other') importUser = user;
   if (name === 'browser_avatar') avatarUser = user;
+  if (name === 'browser_pet') petUser = user;
   if (name === 'browser_layout') layoutUser = user;
   if (name === 'browser_quote_sticker') stickerQuoteUser = user;
   if (isolatedChatAccounts.has(name)) isolatedChatUsers.push(user);
@@ -302,7 +305,13 @@ for (const [name, balance] of [
   if (
     name.startsWith('browser_guide') ||
     isolatedChatAccounts.has(name) ||
-    ['browser_other', 'browser_avatar', 'browser_layout', 'browser_quote_sticker'].includes(name)
+    [
+      'browser_other',
+      'browser_avatar',
+      'browser_pet',
+      'browser_layout',
+      'browser_quote_sticker',
+    ].includes(name)
   )
     await app.get(SettingsService).updateProfile(user, { nickname: '其他用户' });
   await app.get(BillingAdminService).adjust(admin, user, {
@@ -409,6 +418,29 @@ await seedConversation(chatUser, 70);
 await seedConversation(guideUser, 1);
 await seedConversation(scenarioGuideUser, 1);
 await seedConversation(avatarUser, 1);
+const petConversation = await seedConversation(petUser, 0);
+const petId = newId();
+await app.get<Database>(DATABASE).query(
+  `INSERT INTO growth.pets
+     (id,user_id,character_id,species_id,appearance_id,name,adopted_on,client_request_id,created_at,updated_at)
+   VALUES ($1,$2,$3,'5e7a0000-0000-4000-8000-000000000001','5e7a0000-0000-4000-8000-000000000011',
+     '团子',$4,$5,$6,$6)`,
+  [petId, petUser, role.characterId, clock.now().toISOString().slice(0, 10), newId(), clock.now()],
+);
+const invitation = await app.get<ChatParticipantPort>(CHAT_PARTICIPANT_PORT).postMessage({
+  ...petConversation,
+  expectedScope: 'normal',
+  expectedPetName: '团子',
+  idempotencyKey: `browser-pet-visit:${petId}`,
+  content: {
+    type: 'action_card',
+    cardKind: 'pet_visit',
+    text: '要一起去看看团子吗？',
+    actions: [{ actionId: 'visit', label: '去看看', style: 'primary' }],
+    ref: { kind: 'pet', id: petId },
+  },
+});
+if (!invitation.ok) throw new Error('browser pet invitation seed failed');
 // Each camera/album/batch test starts with its own real conversation and no pending user message.
 for (const userId of isolatedChatUsers) await seedConversation(userId, 0);
 // A stored library sticker makes both quoting and copying it to My Stickers testable over HTTP.

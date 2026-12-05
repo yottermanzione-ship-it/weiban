@@ -67,6 +67,20 @@ describe('固定候选的判断解读（纯规则）', () => {
     expect(r.dropped).toEqual(['message']);
   });
 
+  it('看宠物邀请与普通主动消息互斥', () => {
+    expect(gateKeyForRunKind('play_pet')).toBe('play_pet');
+    expect(wakeQuestion('play_pet')).toContain('共同领养');
+    const r = resolveEcologyConflicts(
+      [
+        { action: 'play_pet', confidence: 0.9 },
+        { action: 'message', confidence: 0.8 },
+      ],
+      2,
+    );
+    expect(r.selected).toEqual(['play_pet']);
+    expect(r.dropped).toEqual(['message']);
+  });
+
   it('程序排冲突：同轮只发一条聊天、状态签名二选一、微博同步与转发二选一，总数受上限', () => {
     const r = resolveEcologyConflicts(
       [
@@ -166,6 +180,27 @@ function fixture(
 }
 afterEach(() => vi.useRealTimers());
 describe('角色聊天模型的唤醒判断', () => {
+  it('看宠物邀请由角色自己决定，并在与其他非聊天动作同轮做完时仍记入主线', async () => {
+    const approved = fixture(
+      ['play_pet', 'status'],
+      JSON.stringify({
+        actions: [
+          { id: 'play_pet', confidence: 0.9 },
+          { id: 'status', confidence: 0.8 },
+        ],
+      }),
+    );
+    await approved.run();
+    expect(approved.generateText).toHaveBeenCalledOnce();
+    expect(approved.perform.mock.calls.map(([, action]) => action)).toEqual(['play_pet', 'status']);
+    expect(approved.finish).toHaveBeenCalledWith(
+      testRun.id,
+      expect.objectContaining({ status: 'done', actionKey: 'play_pet' }),
+    );
+    const declined = fixture(['play_pet'], '{"actions":[]}');
+    await declined.run();
+    expect(declined.perform).not.toHaveBeenCalled();
+  });
   it('一次判断全部候选，只送数字情境；保留计费与角色选择并在程序侧排除互斥', async () => {
     const f = fixture(
       ['message', 'nudge', 'status', 'moment_interact'],

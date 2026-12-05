@@ -47,7 +47,7 @@ export const ECOLOGY_ACTION_KEYS = [
   'care_absence',
   'care_late_night',
   'care_follow_up',
-  // 4.5 小程序与玩法（只剩留口子的照顾宠物）
+  // 4.5 小程序与玩法：邀请一起看宠物。
   'play_pet',
   // 4.6 群聊
   'group_talk',

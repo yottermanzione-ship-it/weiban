@@ -174,11 +174,10 @@ export const ECOLOGY_ACTIONS: readonly EcologyActionDef[] = [
   {
     key: 'play_pet',
     group: 'play',
-    label: '照顾宠物',
-    tool: '',
-    mode: 'reserved',
-    reservedReason: '即将上线',
-    summary: '照顾了宠物',
+    label: '邀请去看共同养的宠物',
+    tool: '用一句自然的话邀请对方一起去看看你们养的宠物。完整写出提供的真实名字，按你的口吻接上平常聊天。轻松随意，让对方有空再看。只输出文案正文。可以随口提议陪它玩或喂点零食，不指定必须做什么。除了名字和一起领养这个事实，不给宠物添加近况，不说饿了、急需喂食、生病、独自在等，不暗示必须签到或照顾。',
+    mode: 'decision',
+    summary: '邀请你一起去看宠物',
   },
   {
     key: 'group_talk',
@@ -226,7 +225,7 @@ export const ECOLOGY_SWITCHES: readonly EcologySwitchDef[] = [
   },
   { key: 'status', group: 'life', label: '更新状态', covers: ['status'] },
   { key: 'signature', group: 'life', label: '改个性签名', covers: ['signature'] },
-  { key: 'play_pet', group: 'play', label: '照顾宠物', covers: ['play_pet'] },
+  { key: 'play_pet', group: 'play', label: '邀请看宠物', covers: ['play_pet'] },
   { key: 'group_talk', group: 'group', label: '群聊主动话题', covers: ['group_talk'] },
 ];
 
@@ -406,6 +405,7 @@ export const TEXT_MODEL_ACTIONS: ReadonlySet<EcologyActionKey> = new Set([
   'care_absence',
   'care_late_night',
   'care_follow_up',
+  'play_pet',
   'moment_reply',
   'status',
   'signature',
@@ -431,6 +431,7 @@ const WAKE_HINT: Partial<Record<EcologyRunKind, string>> = {
   care_absence: '对方很久没来时问候一句，不制造愧疚。',
   care_late_night: '对方深夜还活跃时催对方早点睡。',
   care_follow_up: '跟进对方之前提过的事。',
+  play_pet: '轻松地邀请对方看看共同领养的宠物，时机合适时才做；宠物没有需要紧急照顾的情况。',
   group_talk: '在共同的群里起一个话头。',
 };
 
@@ -554,6 +555,7 @@ const CHAT_FAMILY: ReadonlySet<EcologyRunKind> = new Set([
   'care_absence',
   'care_late_night',
   'care_follow_up',
+  'play_pet',
 ]);
 /** 互斥组：组内同一轮只做一个。 */
 const EXCLUSIVE_GROUPS: ReadonlyArray<ReadonlySet<EcologyRunKind>> = [
@@ -570,6 +572,7 @@ const PRIORITY: readonly EcologyRunKind[] = [
   'care_absence',
   'greeting',
   'message',
+  'play_pet',
   'voice',
   'photo',
   'sticker',
