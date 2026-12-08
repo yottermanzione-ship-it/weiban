@@ -279,11 +279,11 @@ export class LinkPreviewService implements LinkPreviewPort {
     maxBytes: number,
     source?: 'weibo-image',
   ): Promise<FetchDiagnostic> {
-    const started = Date.now();
+    const started = this.clock.nowMs();
     const failed = (error: string): FetchDiagnostic => ({
       result: null,
       error,
-      elapsedMs: Date.now() - started,
+      elapsedMs: this.clock.nowMs() - started,
     });
     let url: URL;
     try {
@@ -322,7 +322,7 @@ export class LinkPreviewService implements LinkPreviewPort {
       return {
         result: { ...result, finalUrl: url },
         error: null,
-        elapsedMs: Date.now() - started,
+        elapsedMs: this.clock.nowMs() - started,
       };
     }
     return failed('too_many_redirects');

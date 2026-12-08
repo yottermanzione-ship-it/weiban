@@ -15,6 +15,7 @@ vi.mock('node:https', async (original) => ({
   request: network.request,
 }));
 import { LinkPreviewService } from './link-preview.js';
+import { TestClock } from '../../../platform/index.js';
 
 const imageUrl = 'https://wx1.sinaimg.cn/large/example.jpg';
 const secondImageUrl = 'https://wx2.sinaimg.cn/large/example.jpg';
@@ -56,7 +57,7 @@ beforeEach(() => {
     );
 });
 
-const service = () => new LinkPreviewService(null!, null!);
+const service = () => new LinkPreviewService(null!, new TestClock());
 
 it('a Weibo image request sends the fixed Referer across accepted image redirects with pinned public DNS', async () => {
   redirect = secondImageUrl;
