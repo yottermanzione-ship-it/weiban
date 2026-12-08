@@ -66,6 +66,27 @@ export function isPublicAddress(ip: string): boolean {
   return false;
 }
 
+function classifyFetchError(error: unknown): string {
+  const code =
+    typeof error === 'object' && error && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+  const message = error instanceof Error ? error.message : '';
+  if (message === 'timeout' || code === 'ETIMEDOUT') return 'timeout';
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return 'dns_failed';
+  if (code === 'ECONNREFUSED') return 'connection_refused';
+  if (code === 'ECONNRESET') return 'connection_reset';
+  if (
+    code.startsWith('CERT_') ||
+    code.startsWith('ERR_TLS') ||
+    code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' ||
+    code === 'DEPTH_ZERO_SELF_SIGNED_CERT' ||
+    code === 'SELF_SIGNED_CERT_IN_CHAIN'
+  )
+    return 'tls_error';
+  return 'network_error';
+}
+
 const SOURCES: Array<{ host: RegExp; source: string; hint: 'music' | 'video' | 'web' }> = [
   { host: /(^|\.)music\.163\.com$|(^|\.)163cn\.tv$/, source: '网易云音乐', hint: 'music' },
   { host: /(^|\.)y\.qq\.com$|(^|\.)c\.y\.qq\.com$/, source: 'QQ 音乐', hint: 'music' },
@@ -133,6 +154,13 @@ interface FetchResult {
   finalUrl: URL;
   contentType: string;
   body: Buffer;
+}
+
+/** 诊断结果只给运维看：不返回图片正文，只返回状态码、失败类别和耗时。 */
+export interface FetchDiagnostic {
+  result: FetchResult | null;
+  error: string | null;
+  elapsedMs: number;
 }
 
 export interface ParsedPreview {
@@ -239,11 +267,29 @@ export class LinkPreviewService implements LinkPreviewPort {
     maxBytes: number,
     source?: 'weibo-image',
   ): Promise<FetchResult | null> {
+    return (await this.safeFetchDetailed(raw, maxBytes, source)).result;
+  }
+
+  /**
+   * 与 safeFetch 相同，但失败时给出可诊断的类别（timeout / dns / tls / 网络 / 不允许的地址）。
+   * 只给后台诊断用，不返回图片正文。
+   */
+  async safeFetchDetailed(
+    raw: string,
+    maxBytes: number,
+    source?: 'weibo-image',
+  ): Promise<FetchDiagnostic> {
+    const started = Date.now();
+    const failed = (error: string): FetchDiagnostic => ({
+      result: null,
+      error,
+      elapsedMs: Date.now() - started,
+    });
     let url: URL;
     try {
       url = new URL(raw);
     } catch {
-      return null;
+      return failed('invalid_url');
     }
     for (let i = 0; i <= MAX_REDIRECTS; i++) {
       // A Weibo image's fixed Referer is only sent to its HTTPS image hosts, including redirects.
@@ -260,22 +306,26 @@ export class LinkPreviewService implements LinkPreviewPort {
           (!url.hostname.endsWith('.sinaimg.cn') &&
             !/\.(?:jpe?g|png|webp|gif)$/iu.test(url.pathname)))
       )
-        return null;
+        return failed('url_not_allowed');
       const address = await this.resolvePublic(url);
-      if (!address) return null;
+      if (!address) return failed('address_unavailable');
       let result: FetchResult;
       try {
         result = await this.requestOnce(url, address, maxBytes, source);
-      } catch {
-        return null;
+      } catch (error) {
+        return failed(classifyFetchError(error));
       }
       if (result.status >= 300 && result.status < 400 && result.finalUrl.href !== url.href) {
         url = result.finalUrl;
         continue;
       }
-      return { ...result, finalUrl: url };
+      return {
+        result: { ...result, finalUrl: url },
+        error: null,
+        elapsedMs: Date.now() - started,
+      };
     }
-    return null;
+    return failed('too_many_redirects');
   }
 
   async inspect(raw: string): Promise<ParsedPreview> {

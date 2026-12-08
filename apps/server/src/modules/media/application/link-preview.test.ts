@@ -103,6 +103,21 @@ it('retains private-address rejection for the permitted image domain', async () 
   expect(network.request).not.toHaveBeenCalled();
 });
 
+it('reports a diagnostic reason instead of only null', async () => {
+  expect(
+    await service().safeFetchDetailed(
+      'http://wx1.sinaimg.cn/large/example.jpg',
+      1024,
+      'weibo-image',
+    ),
+  ).toMatchObject({ result: null, error: 'url_not_allowed' });
+  network.lookup.mockResolvedValue([{ address: '127.0.0.1', family: 4 }]);
+  expect(await service().safeFetchDetailed(imageUrl, 1024, 'weibo-image')).toMatchObject({
+    result: null,
+    error: 'address_unavailable',
+  });
+});
+
 it('retains ordinary preview redirects without a Weibo header', async () => {
   redirect = 'https://example.com/landing';
   const result = await service().safeFetch(imageUrl, 1024);

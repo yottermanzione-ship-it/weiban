@@ -4,6 +4,7 @@ import type {
   IdentityAccountStatusPort,
   MomentsCharacterPort,
   MediaSystemPort,
+  MuseWeiboImageDiagnostics,
   MuseWeiboReceipt,
   MuseWeiboSubmission,
   WeiboPublicationPort,
@@ -245,6 +246,49 @@ export class MuseWeiboService implements OnModuleInit {
     ).rows[0];
     if (!row) throw new AppError('not_found', '微博投稿回执不存在');
     return receipt(row);
+  }
+
+  /**
+   * 后台诊断：按回执号重新抓一次原图，返回每张图的地址、HTTP 状态、失败类别和耗时。
+   * 只给管理员排查用，不保存图片、不改回执状态、不返回正文。
+   */
+  async imageDiagnostics(receiptId: string): Promise<MuseWeiboImageDiagnostics> {
+    const row = (
+      await this.db.query<InboxRow>('SELECT * FROM ai_runtime.muse_weibo_inbox WHERE id=$1', [
+        receiptId,
+      ])
+    ).rows[0];
+    if (!row) throw new AppError('not_found', '微博投稿回执不存在');
+    const images: MuseWeiboImageDiagnostics['images'] = [];
+    for (const [index, url] of row.image_urls.entries()) {
+      const diagnostic = await this.fetcher.safeFetchDetailed(
+        url,
+        MEDIA_LIMITS.imageMaxBytes,
+        'weibo-image',
+      );
+      images.push({
+        position: index + 1,
+        url,
+        key: weiboImageKey(url),
+        ok: diagnostic.result?.status === 200,
+        status: diagnostic.result?.status ?? null,
+        error: diagnostic.error,
+        elapsedMs: diagnostic.elapsedMs,
+        finalUrl: diagnostic.result?.finalUrl.href ?? null,
+        contentType: diagnostic.result?.contentType ?? null,
+        bytes: diagnostic.result?.body.length ?? null,
+      });
+    }
+    return {
+      receiptId: row.id,
+      state: row.state,
+      acceptedAt: row.accepted_at.toISOString(),
+      imageCount: row.image_urls.length,
+      storedImageCount: row.image_media_ids.length,
+      lastError: row.last_error,
+      imageAttempts: row.image_attempts,
+      images,
+    };
   }
 
   async sweep(): Promise<void> {
