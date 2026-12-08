@@ -19,11 +19,13 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { AppModule } from '../src/app.module.js';
 import { configureHttpApp } from '../src/main.js';
 import { CHARACTER_EVALUATOR, CharacterCheckWorker } from '../src/modules/characters/testing.js';
+import { PriceService } from '../src/modules/billing/index.js';
 import { AdminApiKeyService, IdentityCommands } from '../src/modules/identity/index.js';
 import {
   DATABASE,
   JOB_QUEUE,
   SCOPE_MUSE_WEIBO_PUBLISH,
+  SCOPE_PRICES_READ,
   SCOPE_ROLE_REQUESTS_COMPLETE,
   SCOPE_ROLE_REQUESTS_FULFILL,
   TestClock,
@@ -83,6 +85,9 @@ describeDb('管理员 API key：结案接口鉴权', () => {
   let keyId: string;
   let apiKey: string;
   let makerKey: string;
+  let priceKey: string;
+  let priceVersionId: string;
+  const priceModelKey = 'deepseek/deepseek-flash';
   let evaluatorPass = false;
   let evaluatorUnavailable = false;
   let evaluatorCalls = 0;
@@ -119,6 +124,11 @@ describeDb('管理员 API key：结案接口鉴权', () => {
 
   function workQueue(bearer?: string) {
     const req = request(url).get('/api/v1/admin/role-requests/work-queue');
+    return bearer ? req.set('Authorization', `Bearer ${bearer}`) : req;
+  }
+
+  function activePriceTable(bearer?: string) {
+    const req = request(url).get('/api/v1/admin/billing/prices');
     return bearer ? req.set('Authorization', `Bearer ${bearer}`) : req;
   }
 
@@ -201,6 +211,24 @@ describeDb('管理员 API key：结案接口鉴权', () => {
     secrets.add(apiKey);
     makerKey = (await keys.create('maker-test', SCOPE_ROLE_REQUESTS_FULFILL, operator.id)).key;
     secrets.add(makerKey);
+    priceKey = (await keys.create('price-read-test', SCOPE_PRICES_READ, operator.id)).key;
+    secrets.add(priceKey);
+    const prices = app.get(PriceService);
+    const draft = await prices.createDraft(operator.id, {
+      versionLabel: 'price-test',
+      note: null,
+      items: [
+        {
+          modelKey: priceModelKey,
+          unit: 'input_tokens_per_million',
+          priceMicros: 2_000_000,
+          costMicros: 1_200_000,
+          band: null,
+        },
+      ],
+    });
+    priceVersionId = draft.priceVersionId;
+    await prices.activate(operator.id, priceVersionId, null);
 
     // 一个已上架的旧卡预设角色 + 各状态的申请。
     characterId = randomUUID();
@@ -281,6 +309,33 @@ describeDb('管理员 API key：结案接口鉴权', () => {
       userId: applicant.id,
       username: applicant.username,
     });
+  });
+
+  it('价目表只读 key 返回生效版本、状态及每模型售价与成本', async () => {
+    const response = await activePriceTable(priceKey).expect(200);
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.body).toMatchObject({
+      priceVersionId,
+      versionLabel: 'price-test',
+      status: 'active',
+      items: [
+        {
+          modelKey: priceModelKey,
+          unit: 'input_tokens_per_million',
+          priceMicros: 2_000_000,
+          costMicros: 1_200_000,
+          band: null,
+        },
+      ],
+    });
+    await activePriceTable(adminToken).expect(200);
+    await activePriceTable().expect(401);
+    await activePriceTable(userToken).expect(403);
+    await activePriceTable(apiKey).expect(403);
+    await request(url)
+      .get('/api/v1/admin/billing/accounts')
+      .set('Authorization', `Bearer ${priceKey}`)
+      .expect(403);
   });
 
   it('合法 key 调 complete 通过（200），申请变 completed，last_used_at 被更新', async () => {
