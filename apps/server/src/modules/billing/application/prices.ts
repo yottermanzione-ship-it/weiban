@@ -319,6 +319,8 @@ export class PriceService {
         unit: i.unit as PriceUnit,
         priceMicros: i.priceMicros,
         costMicros: i.costMicros,
+        points: microsToPoints(i.priceMicros),
+        costPoints: microsToPoints(i.costMicros),
         band: (i.band as PriceBand | null) ?? null,
       })),
       createdAt: v.createdAt.toISOString(),

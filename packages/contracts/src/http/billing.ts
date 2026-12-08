@@ -410,6 +410,8 @@ export const AdminAdjustmentRequest = z.object({
 export const AdminPriceItem = PublicPriceItem.extend({
   /** 成本价（上游收平台的钱），对账用。 */
   costMicros: z.number().int().nonnegative(),
+  /** v3.3：costMicros 的积分值（每单位多少积分）。 */
+  costPoints: NonNegativePoints.optional(),
 });
 
 export const PriceVersionStatus = z.enum(['draft', 'active', 'retired']);

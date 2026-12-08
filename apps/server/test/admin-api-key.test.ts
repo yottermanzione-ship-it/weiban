@@ -324,6 +324,8 @@ describeDb('管理员 API key：结案接口鉴权', () => {
           unit: 'input_tokens_per_million',
           priceMicros: 2_000_000,
           costMicros: 1_200_000,
+          points: 200,
+          costPoints: 120,
           band: null,
         },
       ],

@@ -878,6 +878,7 @@ data class AdminPriceItem(
     @SerialName("band") val `band`: PriceTimeBand?,
     @SerialName("points") val `points`: NonNegativePoints? = null,
     @SerialName("costMicros") val `costMicros`: Long,
+    @SerialName("costPoints") val `costPoints`: NonNegativePoints? = null,
 )
 
 @Serializable
@@ -888,6 +889,7 @@ data class AdminPriceItemInput(
     @SerialName("band") val `band`: PriceTimeBandInput?,
     @SerialName("points") val `points`: NonNegativePoints? = null,
     @SerialName("costMicros") val `costMicros`: Long,
+    @SerialName("costPoints") val `costPoints`: NonNegativePoints? = null,
 )
 
 @Serializable
