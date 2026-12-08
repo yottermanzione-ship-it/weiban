@@ -15,6 +15,7 @@ vi.mock('node:https', async (original) => ({
   request: network.request,
 }));
 import { LinkPreviewService } from './link-preview.js';
+import { TestClock } from '../../../platform/index.js';
 
 const imageUrl = 'https://wx1.sinaimg.cn/large/example.jpg';
 const secondImageUrl = 'https://wx2.sinaimg.cn/large/example.jpg';
@@ -56,7 +57,7 @@ beforeEach(() => {
     );
 });
 
-const service = () => new LinkPreviewService(null!, null!);
+const service = () => new LinkPreviewService(null!, new TestClock());
 
 it('a Weibo image request sends the fixed Referer across accepted image redirects with pinned public DNS', async () => {
   redirect = secondImageUrl;
@@ -101,6 +102,32 @@ it('retains private-address rejection for the permitted image domain', async () 
   network.lookup.mockResolvedValue([{ address: '127.0.0.1', family: 4 }]);
   expect(await service().safeFetch(imageUrl, 1024, 'weibo-image')).toBeNull();
   expect(network.request).not.toHaveBeenCalled();
+});
+
+it('reports a diagnostic reason instead of only null', async () => {
+  expect(
+    await service().safeFetchDetailed(
+      'http://wx1.sinaimg.cn/large/example.jpg',
+      1024,
+      'weibo-image',
+    ),
+  ).toMatchObject({ result: null, error: 'url_not_allowed' });
+  network.lookup.mockResolvedValue([{ address: '127.0.0.1', family: 4 }]);
+  expect(await service().safeFetchDetailed(imageUrl, 1024, 'weibo-image')).toMatchObject({
+    result: null,
+    error: 'address_unavailable',
+  });
+});
+
+it('prefers a public IPv4 address when DNS returns IPv6 first', async () => {
+  network.lookup.mockResolvedValue([
+    { address: '2606:4700:4700::1111', family: 6 },
+    { address: '1.1.1.1', family: 4 },
+  ]);
+  await service().safeFetch(imageUrl, 1024, 'weibo-image');
+  const pinned = vi.fn();
+  network.request.mock.calls[0]![1].lookup('ignored.example', {}, pinned);
+  expect(pinned).toHaveBeenCalledWith(null, '1.1.1.1', 4);
 });
 
 it('retains ordinary preview redirects without a Weibo header', async () => {

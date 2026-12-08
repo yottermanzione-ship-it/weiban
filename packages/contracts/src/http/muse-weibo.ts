@@ -63,6 +63,36 @@ export const MuseWeiboBindingPage = z
   .strict();
 export type MuseWeiboBindingPage = z.infer<typeof MuseWeiboBindingPage>;
 
+/** 后台诊断：不回图片正文，只回图片地址、状态码、失败类别和耗时。 */
+export const MuseWeiboImageDiagnostic = z
+  .object({
+    position: z.number().int().min(1).max(9),
+    url: z.url().max(2000),
+    key: z.string().nullable(),
+    ok: z.boolean(),
+    status: z.number().int().nullable(),
+    error: z.string().nullable(),
+    elapsedMs: z.number().int().nonnegative(),
+    finalUrl: z.string().nullable(),
+    contentType: z.string().nullable(),
+    bytes: z.number().int().nonnegative().nullable(),
+  })
+  .strict();
+
+export const MuseWeiboImageDiagnostics = z
+  .object({
+    receiptId: Id,
+    state: z.enum(['queued', 'publishing', 'published', 'blocked', 'withdrawn', 'failed']),
+    acceptedAt: Timestamp,
+    imageCount: z.number().int().min(0).max(9),
+    storedImageCount: z.number().int().min(0).max(9),
+    lastError: z.string().nullable(),
+    imageAttempts: z.number().int().min(0).max(6),
+    images: z.array(MuseWeiboImageDiagnostic).max(9),
+  })
+  .strict();
+export type MuseWeiboImageDiagnostics = z.infer<typeof MuseWeiboImageDiagnostics>;
+
 export const MuseWeiboAdminEndpoints = {
   bindings: defineEndpoint({
     method: 'GET',
@@ -87,5 +117,14 @@ export const MuseWeiboAdminEndpoints = {
     params: z.object({ receiptId: Id }),
     response: MuseWeiboReceipt,
     summary: '查微博入库及发布进度，仅返回回执元数据。',
+  }),
+  imageDiagnostics: defineEndpoint({
+    method: 'GET',
+    path: `${API_PREFIX}/admin/ecology/muse-weibo/:receiptId/image-diagnostics`,
+    auth: 'admin',
+    params: z.object({ receiptId: Id }),
+    response: MuseWeiboImageDiagnostics,
+    summary:
+      '后台按回执号抓一次原图，返回每张图的地址、HTTP 状态、失败类别和耗时；不返回图片正文。',
   }),
 } as const;

@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.6. Regenerate: pnpm android:generate
+// Contract 9.7. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.6"
+const val CONTRACT_VERSION: String = "9.7"
 
 @Serializable
 data class AccountAlias(
@@ -8510,6 +8510,11 @@ data class MuseWeiboAdminEndpointsGetParams(
 )
 
 @Serializable
+data class MuseWeiboAdminEndpointsImageDiagnosticsParams(
+    @SerialName("receiptId") val `receiptId`: Id,
+)
+
+@Serializable
 data class MuseWeiboBindingPage(
     @SerialName("items") val `items`: List<MuseWeiboBindingPageItemsItem>,
     @SerialName("nextCursor") val `nextCursor`: Id?,
@@ -8518,6 +8523,32 @@ data class MuseWeiboBindingPage(
 @Serializable
 data class MuseWeiboBindingQuery(
     @SerialName("cursor") val `cursor`: Id? = null,
+)
+
+@Serializable
+data class MuseWeiboImageDiagnostic(
+    @SerialName("position") val `position`: Long,
+    @SerialName("url") val `url`: String,
+    @SerialName("key") val `key`: String?,
+    @SerialName("ok") val `ok`: Boolean,
+    @SerialName("status") val `status`: Long?,
+    @SerialName("error") val `error`: String?,
+    @SerialName("elapsedMs") val `elapsedMs`: Long,
+    @SerialName("finalUrl") val `finalUrl`: String?,
+    @SerialName("contentType") val `contentType`: String?,
+    @SerialName("bytes") val `bytes`: Long?,
+)
+
+@Serializable
+data class MuseWeiboImageDiagnostics(
+    @SerialName("receiptId") val `receiptId`: Id,
+    @SerialName("state") val `state`: String,
+    @SerialName("acceptedAt") val `acceptedAt`: Timestamp,
+    @SerialName("imageCount") val `imageCount`: Long,
+    @SerialName("storedImageCount") val `storedImageCount`: Long,
+    @SerialName("lastError") val `lastError`: String?,
+    @SerialName("imageAttempts") val `imageAttempts`: Long,
+    @SerialName("images") val `images`: List<MuseWeiboImageDiagnostic>,
 )
 
 @Serializable

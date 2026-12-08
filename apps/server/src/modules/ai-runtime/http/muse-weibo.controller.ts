@@ -40,6 +40,14 @@ export class MuseWeiboController {
     return this.service.listBindings(query.cursor);
   }
 
+  @Get(':receiptId/image-diagnostics')
+  @Header('Cache-Control', 'no-store')
+  imageDiagnostics(
+    @Param(new ContractPipe(E.imageDiagnostics.params!)) params: { receiptId: string },
+  ) {
+    return this.service.imageDiagnostics(params.receiptId);
+  }
+
   @Get(':receiptId')
   get(@Param(new ContractPipe(E.get.params!)) params: { receiptId: string }) {
     return this.service.get(params.receiptId);
