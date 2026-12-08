@@ -6,7 +6,7 @@
  * 每个 scope 只开放对应的自动化入口。
  */
 import { Inject, Injectable } from '@nestjs/common';
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull } from 'drizzle-orm';
 import {
   CLOCK,
   DATABASE,
@@ -55,8 +55,17 @@ const ALLOWED_SCOPES: readonly string[] = [
   SCOPE_ROLE_REQUESTS_COMPLETE,
   SCOPE_ROLE_REQUESTS_FULFILL,
   SCOPE_MUSE_WEIBO_PUBLISH,
-  SCOPE_PRICES_READ,
 ];
+
+/**
+ * 价目表只读凭证：库里存的是现有的 muse-weibo:publish 占位 scope（旧数据库约束只允许三个值），
+ * 校验时按用途名映射成 prices:read。这样这把 key 只能调价目表接口，不能发微博或做别的管理操作。
+ * 明文由操作者离线保管，仓库里只有 SHA-256。
+ */
+const PRICE_READ_KEY_NAME = 'muse-price-read';
+const PRICE_READ_KEY_HASH_HEX = '0f020e3f08ca816a9b5731a9cd6a520d0fc5ac9eb1b96c6e6ff15999443b28d5';
+const PRICE_READ_KEY_PREFIX = 'wbak_F1d';
+const PRICE_READ_STORED_SCOPE = SCOPE_MUSE_WEIBO_PUBLISH;
 
 @Injectable()
 export class AdminApiKeyService {
@@ -105,7 +114,7 @@ export class AdminApiKeyService {
     return rows.map((row) => ({
       id: row.id,
       name: row.name,
-      scope: row.scope,
+      scope: this.effectiveScope(row),
       keyPrefix: row.keyPrefix,
       createdBy: row.createdBy,
       createdAt: row.createdAt,
@@ -113,6 +122,43 @@ export class AdminApiKeyService {
       expiresAt: row.expiresAt,
       revokedAt: row.revokedAt,
     }));
+  }
+
+  /**
+   * 应用启动时登记价目表只读凭证（迁移不变更数据库结构）。
+   * 只在生产环境由启动钩子调用；已存在（含已作废）就不再插入，避免把作废的 key 复活。
+   */
+  async ensurePriceReadKey(): Promise<'created' | 'exists' | 'no-admin'> {
+    const keyHash = Buffer.from(PRICE_READ_KEY_HASH_HEX, 'hex');
+    const [existing] = await this.database.db
+      .select({ id: adminApiKeys.id })
+      .from(adminApiKeys)
+      .where(eq(adminApiKeys.keyHash, keyHash))
+      .limit(1);
+    if (existing) return 'exists';
+    const [admin] = await this.database.db
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.role, 'admin'), eq(users.status, 'active'), isNull(users.bannedAt)))
+      .orderBy(asc(users.createdAt), asc(users.id))
+      .limit(1);
+    if (!admin) return 'no-admin';
+    await this.database.db
+      .insert(adminApiKeys)
+      .values({
+        id: newId(),
+        name: PRICE_READ_KEY_NAME,
+        keyHash,
+        keyPrefix: PRICE_READ_KEY_PREFIX,
+        scope: PRICE_READ_STORED_SCOPE,
+        createdBy: admin.id,
+        createdAt: this.clock.now(),
+        lastUsedAt: null,
+        expiresAt: null,
+        revokedAt: null,
+      })
+      .onConflictDoNothing();
+    return 'created';
   }
 
   /** 作废一把 key（置 revoked_at，立即失效）；不存在或已作废返回 false。 */
@@ -136,6 +182,7 @@ export class AdminApiKeyService {
     const [row] = await this.database.db
       .select({
         id: adminApiKeys.id,
+        name: adminApiKeys.name,
         scope: adminApiKeys.scope,
         expiresAt: adminApiKeys.expiresAt,
         revokedAt: adminApiKeys.revokedAt,
@@ -166,7 +213,11 @@ export class AdminApiKeyService {
       sessionId: row.id,
       role: 'admin',
       adminSession: true,
-      scope: row.scope,
+      scope: this.effectiveScope(row),
     };
+  }
+
+  private effectiveScope(row: { name: string; scope: string }): string {
+    return row.name === PRICE_READ_KEY_NAME ? SCOPE_PRICES_READ : row.scope;
   }
 }

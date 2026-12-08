@@ -121,7 +121,7 @@ export const adminApiKeys = identitySchema.table(
     index('admin_api_keys_created_by_idx').on(t.createdBy),
     check(
       'admin_api_keys_scope_check',
-      sql`${t.scope} in ('role-requests:complete', 'role-requests:fulfill', 'muse-weibo:publish', 'prices:read')`,
+      sql`${t.scope} in ('role-requests:complete', 'role-requests:fulfill', 'muse-weibo:publish')`,
     ),
   ],
 );
