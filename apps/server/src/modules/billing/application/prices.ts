@@ -6,9 +6,8 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { PRICE_PUBLISH_LOCK_SQL } from './price-publishing.js';
 import type { PriceTable, PriceUnit } from '@weiban/contracts';
-import { AdminPriceVersion, microsToPoints } from '@weiban/contracts';
+import { microsToPoints, type AdminPriceVersion } from '@weiban/contracts';
 import { and, asc, desc, eq } from 'drizzle-orm';
-import type { z } from 'zod';
 import {
   AppError,
   AUDIT_LOG,
@@ -29,7 +28,6 @@ import {
 } from '../domain/rules.js';
 import { modelDiscounts, priceItems, priceVersions } from '../infra/db/schema.js';
 
-export type AdminPriceVersion = z.infer<typeof AdminPriceVersion>;
 type VersionRow = typeof priceVersions.$inferSelect;
 type ItemRow = typeof priceItems.$inferSelect;
 
@@ -115,6 +113,16 @@ export class PriceService {
   }
 
   // ---------- 管理端 ----------
+
+  /** 当前生效的价目表（含成本），供 prices:read 自动化凭证只读。 */
+  async activeAdminTable(): Promise<AdminPriceVersion> {
+    const [version] = await this.database.db
+      .select()
+      .from(priceVersions)
+      .where(eq(priceVersions.status, 'active'));
+    if (!version) throw new AppError('not_found', '暂无生效的价目表');
+    return this.toAdmin(version, await this.itemsOf(version.id));
+  }
 
   async list(): Promise<AdminPriceVersion[]> {
     const versions = await this.database.db
@@ -311,6 +319,8 @@ export class PriceService {
         unit: i.unit as PriceUnit,
         priceMicros: i.priceMicros,
         costMicros: i.costMicros,
+        points: microsToPoints(i.priceMicros),
+        costPoints: microsToPoints(i.costMicros),
         band: (i.band as PriceBand | null) ?? null,
       })),
       createdAt: v.createdAt.toISOString(),

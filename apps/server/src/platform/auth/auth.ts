@@ -28,6 +28,8 @@ const SCOPE_KEY = 'weiban:required-scope';
 export const SCOPE_ROLE_REQUESTS_COMPLETE = 'role-requests:complete' as const;
 export const SCOPE_ROLE_REQUESTS_FULFILL = 'role-requests:fulfill' as const;
 export const SCOPE_MUSE_WEIBO_PUBLISH = 'muse-weibo:publish' as const;
+/** 只读当前生效价目表（含售价与成本），供 Muse 等自动化对齐价格。 */
+export const SCOPE_PRICES_READ = 'prices:read' as const;
 
 export interface AuthPrincipal {
   userId: string;

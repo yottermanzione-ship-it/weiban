@@ -6,6 +6,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   HttpCode,
   Inject,
   Param,
@@ -17,6 +18,7 @@ import {
 import {
   BillingAdminEndpoints,
   BillingEndpoints,
+  type AdminPriceVersion,
   type PriceTable,
   type Wallet,
 } from '@weiban/contracts';
@@ -25,6 +27,8 @@ import {
   ContractPipe,
   CurrentPrincipal,
   RequireAuth,
+  RequireScope,
+  SCOPE_PRICES_READ,
   type AuthPrincipal,
 } from '../../../platform/index.js';
 import { BillingAdminService } from '../application/admin.js';
@@ -222,6 +226,14 @@ export class BillingAdminController {
     query: Out<typeof A.listAccountLedger.query>,
   ) {
     return this.admin.listAccountLedger(params.userId, query);
+  }
+
+  @Get('prices')
+  @Header('Cache-Control', 'no-store')
+  @RequireAuth(A.getActivePriceTable.auth)
+  @RequireScope(SCOPE_PRICES_READ)
+  activePriceTable(): Promise<AdminPriceVersion> {
+    return this.prices.activeAdminTable();
   }
 
   @Get('price-versions')

@@ -410,6 +410,8 @@ export const AdminAdjustmentRequest = z.object({
 export const AdminPriceItem = PublicPriceItem.extend({
   /** 成本价（上游收平台的钱），对账用。 */
   costMicros: z.number().int().nonnegative(),
+  /** v3.3：costMicros 的积分值（每单位多少积分）。 */
+  costPoints: NonNegativePoints.optional(),
 });
 
 export const PriceVersionStatus = z.enum(['draft', 'active', 'retired']);
@@ -423,6 +425,7 @@ export const AdminPriceVersion = z.object({
   items: z.array(AdminPriceItem),
   createdAt: Timestamp,
 });
+export type AdminPriceVersion = z.infer<typeof AdminPriceVersion>;
 
 export const UpstreamBill = z.object({
   billId: Id,
@@ -634,6 +637,17 @@ export const BillingAdminEndpoints = {
     }),
     response: cursorPage(AdminLedgerEntry),
     summary: '某用户的完整流水（含成本价）',
+  }),
+  /**
+   * 自动化只读入口：当前生效价目表，含售价与成本（管理员会话或 prices:read 凭证）。
+   * 供 Muse 等外部协作者读取北京服的实时价目，与本地冻结表对齐。
+   */
+  getActivePriceTable: defineEndpoint({
+    method: 'GET',
+    path: `${API_PREFIX}/admin/billing/prices`,
+    auth: 'admin',
+    response: AdminPriceVersion,
+    summary: '当前生效的价目表版本、状态与每模型售价 / 成本（只读，prices:read）',
   }),
   listPriceVersions: defineEndpoint({
     method: 'GET',
