@@ -119,6 +119,17 @@ it('reports a diagnostic reason instead of only null', async () => {
   });
 });
 
+it('prefers a public IPv4 address when DNS returns IPv6 first', async () => {
+  network.lookup.mockResolvedValue([
+    { address: '2606:4700:4700::1111', family: 6 },
+    { address: '1.1.1.1', family: 4 },
+  ]);
+  await service().safeFetch(imageUrl, 1024, 'weibo-image');
+  const pinned = vi.fn();
+  network.request.mock.calls[0]![1].lookup('ignored.example', {}, pinned);
+  expect(pinned).toHaveBeenCalledWith(null, '1.1.1.1', 4);
+});
+
 it('retains ordinary preview redirects without a Weibo header', async () => {
   redirect = 'https://example.com/landing';
   const result = await service().safeFetch(imageUrl, 1024);

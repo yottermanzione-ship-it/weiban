@@ -192,8 +192,11 @@ export class LinkPreviewService implements LinkPreviewPort {
       return null;
     try {
       const addresses = await lookup(host, { all: true, verbatim: true });
-      if (!addresses.length || !addresses.every((a) => isPublicAddress(a.address))) return null;
-      return addresses[0]!.address;
+      const publicAddresses = addresses.filter((a) => isPublicAddress(a.address));
+      if (!publicAddresses.length) return null;
+      // 北京等云主机常无 IPv6 出口；DNS 若把 IPv6 排在前面，固定地址抓取会超时。
+      // 优先 IPv4，只有 IPv6 时才用它。
+      return (publicAddresses.find((a) => a.family === 4) ?? publicAddresses[0]!).address;
     } catch {
       return null;
     }
