@@ -25,7 +25,6 @@ import {
   DATABASE,
   JOB_QUEUE,
   SCOPE_MUSE_WEIBO_PUBLISH,
-  SCOPE_PRICES_READ,
   SCOPE_ROLE_REQUESTS_COMPLETE,
   SCOPE_ROLE_REQUESTS_FULFILL,
   TestClock,
@@ -211,7 +210,18 @@ describeDb('管理员 API key：结案接口鉴权', () => {
     secrets.add(apiKey);
     makerKey = (await keys.create('maker-test', SCOPE_ROLE_REQUESTS_FULFILL, operator.id)).key;
     secrets.add(makerKey);
-    priceKey = (await keys.create('price-read-test', SCOPE_PRICES_READ, operator.id)).key;
+    // 生产启动钩子登记价目表只读凭证；重复调用只保留一行，展示为 prices:read。
+    expect(await keys.ensurePriceReadKey()).toBe('created');
+    expect(await keys.ensurePriceReadKey()).toBe('exists');
+    const bootstrapped = await db.query(
+      "SELECT scope FROM identity.admin_api_keys WHERE key_hash=decode('0f020e3f08ca816a9b5731a9cd6a520d0fc5ac9eb1b96c6e6ff15999443b28d5','hex')",
+    );
+    expect(bootstrapped.rowCount).toBe(1);
+    expect(bootstrapped.rows[0]?.scope).toBe(SCOPE_MUSE_WEIBO_PUBLISH);
+    expect((await keys.list()).find((row) => row.keyPrefix === 'wbak_F1d')?.scope).toBe(
+      'prices:read',
+    );
+    priceKey = (await keys.create('muse-price-read', SCOPE_MUSE_WEIBO_PUBLISH, operator.id)).key;
     secrets.add(priceKey);
     const prices = app.get(PriceService);
     const draft = await prices.createDraft(operator.id, {

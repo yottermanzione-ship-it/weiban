@@ -23,6 +23,7 @@ import {
 } from '../../platform/index.js';
 import { AccountService, LOGIN_THROTTLE, PASSWORD_HASHER } from './application/accounts.js';
 import { AdminApiKeyService } from './application/admin-api-keys.js';
+import { AdminApiKeyBootstrap } from './application/admin-api-key-bootstrap.js';
 import { IdentityCommands } from './application/commands.js';
 import { DeletionService } from './application/deletion.js';
 import { PurgeVerifier } from './application/purge-verifier.js';
@@ -68,6 +69,7 @@ import { UserStatusController } from './http/user-status.controller.js';
     },
     SessionService,
     AdminApiKeyService,
+    AdminApiKeyBootstrap,
     SettingsService,
     AccountService,
     AdminUsersService,
