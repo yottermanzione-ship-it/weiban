@@ -128,6 +128,9 @@ it('prefers a public IPv4 address when DNS returns IPv6 first', async () => {
   const pinned = vi.fn();
   network.request.mock.calls[0]![1].lookup('ignored.example', {}, pinned);
   expect(pinned).toHaveBeenCalledWith(null, '1.1.1.1', 4);
+  const allPinned = vi.fn();
+  network.request.mock.calls[0]![1].lookup('ignored.example', { all: true }, allPinned);
+  expect(allPinned).toHaveBeenCalledWith(null, [{ address: '1.1.1.1', family: 4 }]);
 });
 
 it('retains ordinary preview redirects without a Weibo header', async () => {
