@@ -222,8 +222,18 @@ export class LinkPreviewService implements LinkPreviewPort {
           },
           timeout: TIMEOUT_MS,
           // 连接固定到已检查的地址；TLS 仍按域名校验证书。
-          lookup: (_host, _opts, cb) =>
-            (cb as (e: Error | null, a: string, f: number) => void)(null, address, isIP(address)),
+          // Node 24 的 autoSelectFamily 会用 all:true 调 lookup，此时必须回数组。
+          lookup: (_host, opts, cb) => {
+            const family = isIP(address);
+            if ((opts as { all?: boolean }).all) {
+              (cb as (e: Error | null, a: Array<{ address: string; family: number }>) => void)(
+                null,
+                [{ address, family }],
+              );
+            } else {
+              (cb as (e: Error | null, a: string, f: number) => void)(null, address, family);
+            }
+          },
         },
         (res) => {
           const chunks: Buffer[] = [];
