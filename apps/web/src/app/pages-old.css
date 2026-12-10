@@ -1880,10 +1880,23 @@ button.primary.wx-auth-submit {
   flex: none;
 }
 .recharge-custom-value {
+  position: relative;
   display: flex;
   flex: 1;
   align-items: center;
   min-width: 0;
+  overflow: hidden;
+}
+.recharge-currency {
+  position: absolute;
+  right: 0;
+  pointer-events: none;
+  white-space: pre;
+}
+.recharge-currency::after {
+  /* 跟随实际字宽，确保小数点前后的数字与人民币符号贴在一起。 */
+  content: attr(data-amount);
+  visibility: hidden;
 }
 .recharge-custom-value input {
   width: 100%;
@@ -1895,12 +1908,25 @@ button.primary.wx-auth-submit {
   color: inherit;
   font: inherit;
   font-variant-numeric: inherit;
+  text-align: right;
 }
 .recharge-custom-value input:focus-visible {
   outline: 0;
 }
-.recharge-custom-value:has(input:focus-visible) {
-  box-shadow: 0 1px var(--wb-color-border-focus);
+@media (prefers-reduced-motion: no-preference) {
+  .recharge-custom-value {
+    animation: recharge-amount-enter 140ms ease-out;
+  }
+}
+@keyframes recharge-amount-enter {
+  from {
+    opacity: 0;
+    transform: translateX(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
 }
 .recharge-custom-entry {
   position: relative;
