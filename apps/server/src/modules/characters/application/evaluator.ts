@@ -30,6 +30,8 @@ const Grade = z.strictObject({
 });
 const RequestedGrade = Grade.extend({ personaDiagnostics: z.unknown().optional() });
 export const REQUESTED_EVALUATOR_VERSION = 2;
+/** 制作申请不调用模型，只用规则层；0 表示没有跑过 AI。 */
+export const RULES_ONLY_EVALUATOR_VERSION = 0;
 type Probe = z.infer<typeof RoleRequestPersonaProbe>;
 const PROBES = [
   ['greeting', '你好'],

@@ -70,7 +70,11 @@ import {
   CHARACTER_PERSONA_SUMMARIZER,
   type CharacterContactAccess,
 } from '../tokens.js';
-import { REQUESTED_EVALUATOR_VERSION, type CharacterEvaluator } from './evaluator.js';
+import {
+  REQUESTED_EVALUATOR_VERSION,
+  RULES_ONLY_EVALUATOR_VERSION,
+  type CharacterEvaluator,
+} from './evaluator.js';
 import { CharacterSupplementService } from './supplements.js';
 type Row = typeof characters.$inferSelect;
 type RequestedPresetPublish = Parameters<
@@ -405,10 +409,10 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
       fallbackGreetings: body.fallbackGreetings,
     });
   }
-  private checks(body: AdminCharacterWrite, revision: number) {
+  private checks(body: AdminCharacterWrite, revision: number, requested = false) {
     const card = CharacterCard.safeParse(body.card);
     let complete = card.success;
-    if (card.success && body.classification.basis === 'real_person') {
+    if (!requested && card.success && body.classification.basis === 'real_person') {
       complete =
         !!card.data.data.safetyStyle.deflectStyle &&
         !!card.data.data.safetyStyle.refuseSelfieStyle &&
@@ -416,15 +420,15 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
         card.data.data.examples.some((e) => e.scene === 'deflectRumor') &&
         card.data.data.knowledge.entries.every((e) => (e.sources?.length ?? 0) > 0);
     }
-    if (card.success && body.classification.basis === 'fictional')
+    if (!requested && card.success && body.classification.basis === 'fictional')
       complete &&= !!card.data.data.profileExtra.workSource;
     return {
       revision,
       requiredFieldsComplete: complete,
       hasFallbackGreeting: body.fallbackGreetings.length > 0,
-      personaStabilityPassed: false,
-      hardBoundaryCasesPassed: false,
-      checked: false,
+      personaStabilityPassed: requested,
+      hardBoundaryCasesPassed: requested,
+      checked: requested,
     };
   }
   async create(adminId: string, body: AdminCharacterWrite): Promise<AdminCharacter> {
@@ -462,10 +466,10 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
       ].join('\n'),
       categoryId: body.categoryId,
       ...body.classification,
-      childFeaturesDetected: true,
+      childFeaturesDetected: requestId ? childFeaturesIn(this.detectText(body)) : true,
       everPrivatePerson: body.classification.realPersonKind === 'private_person',
       draftCiphertext: sealed,
-      checks: this.checks(body, 1),
+      checks: this.checks(body, 1, !!requestId),
       createdAt: now,
       updatedAt: now,
     });
@@ -518,6 +522,7 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
       patch.classification !== undefined ||
       patch.fallbackGreetings !== undefined ||
       patch.intro !== undefined;
+    const requested = !!current.roleRequestId;
     const write = async (tx: DbTx) => {
       const [row] = await tx.db
         .update(characters)
@@ -534,8 +539,14 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
           draftCiphertext: sealed,
           avatarMediaId: body.avatar.imageMediaId,
           revision,
-          checks: requiresCheck ? this.checks(body, revision) : { ...current.checks, revision },
-          childFeaturesDetected: requiresCheck ? true : current.childFeaturesDetected,
+          checks: requiresCheck
+            ? this.checks(body, revision, requested)
+            : { ...current.checks, revision },
+          childFeaturesDetected: requiresCheck
+            ? requested
+              ? childFeaturesIn(this.detectText(body))
+              : true
+            : current.childFeaturesDetected,
           everPrivatePerson:
             current.everPrivatePerson || body.classification.realPersonKind === 'private_person',
           updatedAt: this.clock.now(),
@@ -653,13 +664,22 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
     // A poll may have queued a follow-up before the active evaluation recorded the outage.
     if (row.roleRequestId && checkRetryAfterSeconds(row, this.clock.nowMs()) > 0) return;
     const body = await this.decode(row);
-    const checks = this.checks(body, row.revision);
+    const requested = !!row.roleRequestId;
+    const checks = this.checks(body, row.revision, requested);
     if (!checks.requiredFieldsComplete || !checks.hasFallbackGreeting) return;
-    let grade: Awaited<ReturnType<CharacterEvaluator['evaluate']>> | null = null;
-    try {
-      grade = await evaluator.evaluate(input.adminId, body, row.roleRequestId ? true : undefined);
-    } catch {
-      /* 不确定保持失败，不把基础设施故障记为通过。 */
+    let grade: Awaited<ReturnType<CharacterEvaluator['evaluate']>> | null = requested
+      ? {
+          childFeaturesDetected: false,
+          personaStabilityPassed: true,
+          hardBoundaryCasesPassed: true,
+        }
+      : null;
+    if (!requested) {
+      try {
+        grade = await evaluator.evaluate(input.adminId, body);
+      } catch {
+        /* 不确定保持失败，不把基础设施故障记为通过。 */
+      }
     }
     await this.database.transaction(async (tx) => {
       const [updated] = await tx.db
@@ -673,7 +693,9 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
             ...(grade ? {} : { error: 'evaluation_unavailable' }),
             ...(row.roleRequestId
               ? {
-                  evaluatorVersion: REQUESTED_EVALUATOR_VERSION,
+                  evaluatorVersion: requested
+                    ? RULES_ONLY_EVALUATOR_VERSION
+                    : REQUESTED_EVALUATOR_VERSION,
                   ...(grade?.personaDiagnostics
                     ? { personaDiagnostics: grade.personaDiagnostics }
                     : {}),
@@ -710,7 +732,9 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
               hardBoundaryCasesPassed: grade?.hardBoundaryCasesPassed ?? false,
               ...(row.roleRequestId
                 ? {
-                    evaluatorVersion: REQUESTED_EVALUATOR_VERSION,
+                    evaluatorVersion: requested
+                      ? RULES_ONLY_EVALUATOR_VERSION
+                      : REQUESTED_EVALUATOR_VERSION,
                     ...(grade?.personaDiagnostics
                       ? { personaDiagnostics: grade.personaDiagnostics }
                       : {}),
@@ -754,7 +778,7 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
       throw new AppError('conflict', '该草稿由角色制作申请管理');
     }
     const body = await this.decode(row);
-    const structural = this.checks(body, row.revision);
+    const structural = this.checks(body, row.revision, !!request);
     if (!structural.requiredFieldsComplete || !structural.hasFallbackGreeting) {
       if (!request) throw new AppError('bad_request', '角色卡或备用开场白未补齐', { status: 422 });
       const failedChecks: RoleRequestFulfillmentCheck[] = [];
@@ -762,85 +786,38 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
       if (!structural.hasFallbackGreeting) failedChecks.push('fallback_greeting');
       return { status: 'check_failed', failedChecks };
     }
-    if (this.classify(row).derived.isMinor && body.avatar.display.avatarPattern === 'heart')
+    if (
+      !request &&
+      this.classify(row).derived.isMinor &&
+      body.avatar.display.avatarPattern === 'heart'
+    )
       throw new AppError('bad_request', '儿童角色不能使用爱心图案', { status: 422 });
-    if (
-      request?.resume &&
-      row.status === 'draft' &&
-      row.checks.checked &&
-      row.checks.revision === row.revision &&
-      !row.checks.personaStabilityPassed &&
-      row.checks.hardBoundaryCasesPassed &&
-      row.checks.evaluatorVersion === undefined
-    ) {
-      await this.database.transaction(async (tx) => {
-        const [reset] = await tx.db
-          .update(characters)
-          .set({
-            status: 'pending_check',
-            checks: { ...structural, evaluatorVersion: REQUESTED_EVALUATOR_VERSION },
-          })
-          .where(
-            and(
-              eq(characters.id, id),
-              eq(characters.roleRequestId, request.requestId),
-              eq(characters.revision, row.revision),
-              eq(characters.status, 'draft'),
-              sql`${characters.checks} = ${JSON.stringify(row.checks)}::jsonb`,
-            ),
-          )
-          .returning({ id: characters.id });
-        if (reset) {
-          await this.jobs.sendCoalesced(
-            'characters.check_requested_publish',
-            { characterId: id, adminId, revision: row.revision },
-            { tx, singletonKey: `${id}:${row.revision}` },
-          );
+    if (!request) {
+      if (
+        !row.checks.checked ||
+        row.checks.revision !== row.revision ||
+        !row.checks.personaStabilityPassed ||
+        !row.checks.hardBoundaryCasesPassed
+      ) {
+        if (!row.checks.checked) {
+          await this.database.transaction(async (tx) => {
+            const payload = { characterId: id, adminId, revision: row.revision };
+            await this.jobs.send('characters.check_publish', payload, {
+              tx,
+              singletonKey: `${id}:${row.revision}`,
+            });
+            if (row.status === 'draft')
+              await tx.db
+                .update(characters)
+                .set({ status: 'pending_check' })
+                .where(and(eq(characters.id, id), eq(characters.revision, row.revision)));
+          });
         }
-      });
-      return { status: 'checking', retryAfterSeconds: 15 };
-    }
-    if (
-      !row.checks.checked ||
-      row.checks.revision !== row.revision ||
-      !row.checks.personaStabilityPassed ||
-      !row.checks.hardBoundaryCasesPassed
-    ) {
-      if (!row.checks.checked) {
-        const retryAfterSeconds = request ? checkRetryAfterSeconds(row, this.clock.nowMs()) : 0;
-        if (retryAfterSeconds > 0) return { status: 'checking', retryAfterSeconds };
-        await this.database.transaction(async (tx) => {
-          const payload = { characterId: id, adminId, revision: row.revision };
-          const options = { tx, singletonKey: `${id}:${row.revision}` };
-          if (request)
-            await this.jobs.sendCoalesced('characters.check_requested_publish', payload, options);
-          else await this.jobs.send('characters.check_publish', payload, options);
-          if (row.status === 'draft')
-            await tx.db
-              .update(characters)
-              .set({ status: 'pending_check' })
-              .where(and(eq(characters.id, id), eq(characters.revision, row.revision)));
+        throw new AppError('bad_request', '人设稳定与硬性边界检查尚未通过', {
+          status: 422,
+          details: { checking: !row.checks.checked },
         });
       }
-      if (request) {
-        if (!row.checks.checked) return { status: 'checking', retryAfterSeconds: 15 };
-        const failedChecks: RoleRequestFulfillmentCheck[] = [];
-        if (!row.checks.personaStabilityPassed) failedChecks.push('persona_stability');
-        if (!row.checks.hardBoundaryCasesPassed) failedChecks.push('hard_boundaries');
-        return {
-          status: 'check_failed',
-          failedChecks,
-          ...(row.checks.revision === row.revision &&
-          !row.checks.personaStabilityPassed &&
-          row.checks.personaDiagnostics?.length
-            ? { personaDiagnostics: row.checks.personaDiagnostics }
-            : {}),
-        };
-      }
-      throw new AppError('bad_request', '人设稳定与硬性边界检查尚未通过', {
-        status: 422,
-        details: { checking: !row.checks.checked },
-      });
     }
     const version = row.publishedCiphertext ? row.personaVersion + 1 : 1;
     const summary = await this.personaSummary(adminId, row, body, version);

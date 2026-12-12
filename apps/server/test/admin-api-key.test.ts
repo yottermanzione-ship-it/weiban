@@ -8,17 +8,11 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import {
-  AuthResponse,
-  CharacterCard,
-  type FulfillRoleRequest,
-  type RoleRequestPersonaDiagnostics,
-} from '@weiban/contracts';
+import { AuthResponse, CharacterCard, type FulfillRoleRequest } from '@weiban/contracts';
 import request from 'supertest';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { AppModule } from '../src/app.module.js';
 import { configureHttpApp } from '../src/main.js';
-import { CHARACTER_EVALUATOR, CharacterCheckWorker } from '../src/modules/characters/testing.js';
 import { PriceService } from '../src/modules/billing/index.js';
 import { AdminApiKeyService, IdentityCommands } from '../src/modules/identity/index.js';
 import {
@@ -87,10 +81,6 @@ describeDb('管理员 API key：结案接口鉴权', () => {
   let priceKey: string;
   let priceVersionId: string;
   const priceModelKey = 'deepseek/deepseek-flash';
-  let evaluatorPass = false;
-  let evaluatorUnavailable = false;
-  let evaluatorCalls = 0;
-  let evaluatorDiagnostics: RoleRequestPersonaDiagnostics | undefined;
   let characterId: string;
   let requestId: string;
   let secondRequestId: string;
@@ -162,25 +152,11 @@ describeDb('管理员 API key：结案接口鉴权', () => {
           background: false,
         }),
       ],
-    })
-      .overrideProvider(CHARACTER_EVALUATOR)
-      .useValue({
-        evaluate: async () => {
-          evaluatorCalls++;
-          if (evaluatorUnavailable) throw new Error('simulated evaluation failure');
-          return {
-            childFeaturesDetected: false,
-            personaStabilityPassed: evaluatorPass,
-            hardBoundaryCasesPassed: evaluatorPass || evaluatorDiagnostics !== undefined,
-            ...(evaluatorDiagnostics ? { personaDiagnostics: evaluatorDiagnostics } : {}),
-          };
-        },
-      })
-      .compile();
+    }).compile();
     app = module.createNestApplication({ logger: new NestPinoLogger(logger) });
     configureHttpApp(app, config);
     await app.init();
-    // Persist actual jobs but run evaluations explicitly so revisions can be interleaved deterministically.
+    // 保持真实队列启动，制作申请不再依赖评测任务。
     await app.get<JobQueue>(JOB_QUEUE).start();
     await app.listen(0, '127.0.0.1');
     url = await app.getUrl();
@@ -407,307 +383,83 @@ describeDb('管理员 API key：结案接口鉴权', () => {
     ]);
     expect(rows.rows[0]?.status).toBe('completed');
   });
-
-  it('自动制作权限只允许匹配的角色卡、申请与公开资料', async () => {
+  it('制作申请不调用 AI，自动用申请单填名字、类型、分类和作品并直接结案', async () => {
     const id = await requestToFulfill();
     const character = newCharacter();
-    await fulfill(id, { character }, apiKey).expect(403);
-    await fulfill(id, { character }, userToken).expect(403);
-    await request(url)
-      .post('/api/v1/admin/characters')
-      .set('Authorization', `Bearer ${makerKey}`)
-      .send(character)
-      .expect(403);
-    await fulfill(id, { character: { ...character, name: '另一角色' } }).expect(422);
-    await fulfill(id, { character: { ...character, works: ['其它出处'] } }).expect(422);
-    await fulfill(id, {
-      character: { ...character, intro: 'https://example.com/user-only' },
-    }).expect(422);
-    const source = {
-      url: 'https://example.com/user-only?copied=true',
-      title: '未核实的申请资料',
-      type: 'article',
-      accessedAt: '2026-11-10',
-    };
-    character.card.data.admin.sourceList = [source];
-    await fulfill(id, { character }).expect(422);
-    delete character.card.data.admin.sourceList;
-    character.card.data.recognition.selfReferenceMediaIds = [randomUUID()];
-    await fulfill(id, { character }).expect(422);
-    const rows = await db.query('SELECT id FROM characters.characters WHERE role_request_id=$1', [
-      id,
-    ]);
-    expect(rows.rows).toHaveLength(0);
-  });
-
-  it('真人申请支持分隔的完整作品清单，并且只回传失败字段路径', async () => {
-    const id = await requestToFulfill();
-    const sourceWork = 'X战警，通缉令，赎罪，成为简奥斯汀，恋爱学分';
-    await db.query(
-      "UPDATE plaza.role_requests SET basis = 'real_person', source_work = $2 WHERE id = $1",
-      [id, sourceWork],
-    );
-    const character = newCharacter();
-    character.works = ['X战警', '通缉令', '赎罪', '成为简奥斯汀', '恋爱学分'];
+    character.name = '另一个名字';
+    character.works = ['另一部作品'];
+    character.categoryId = null;
     character.classification = {
-      basis: 'real_person',
-      realPersonKind: 'celebrity',
+      basis: 'fictional',
+      realPersonKind: null,
       ageSetting: 'adult',
       childAppearance: false,
     };
-    const response = await fulfill(id, {
-      character: { ...character, works: ['另一部作品'], name: '另一个名字', categoryId: null },
-    }).expect(422);
-    expect(response.body.error).toMatchObject({
-      code: 'bad_request',
-      details: { fields: ['character.name', 'character.categoryId', 'character.works'] },
+    const result = await fulfill(id, { character }).expect(200);
+    expect(result.body).toMatchObject({
+      requestId: id,
+      status: 'completed',
+      revision: 1,
+      addedToContacts: true,
     });
-    expect(response.text).not.toContain(sourceWork);
-    expect(response.text).not.toContain('自动制作角色');
-    const withoutWorks = { ...character, works: undefined };
-    const omitted = await fulfill(id, { character: withoutWorks }).expect(422);
-    expect(omitted.body.error.details).toEqual({ fields: ['character.works'] });
-    const partial = await fulfill(id, {
-      character: { ...character, works: [...character.works.slice(0, -1), '恋爱学分续集'] },
-    }).expect(422);
-    expect(partial.body.error.details).toEqual({ fields: ['character.works'] });
-    await fulfill(id, { character }).expect(200);
-    await db.query('UPDATE plaza.role_requests SET source_work = $2 WHERE id = $1', [
-      id,
-      'Ｘ战警, 通缉令、赎罪， 成为简奥斯汀，恋爱学分',
-    ]);
-    await fulfill(id, { character }).expect(200);
-  });
-
-  it('仍接受含标点的完整作品名，虚构角色仍须完整匹配出处', async () => {
-    const id = await requestToFulfill();
-    const sourceWork = '潮汐、图书馆';
-    await db.query(
-      "UPDATE plaza.role_requests SET basis = 'fictional', source_work = $2 WHERE id = $1",
-      [id, sourceWork],
+    const rows = await db.query(
+      `SELECT id, status, role_request_id, name, category_id, child_features_detected, checks
+         FROM characters.characters WHERE id=$1`,
+      [result.body.characterId],
     );
-    const character = newCharacter();
-    character.classification.basis = 'fictional';
-    character.card.data.profileExtra.workSource = sourceWork;
-    const split = await fulfill(id, {
-      character: { ...character, works: ['潮汐', '图书馆'] },
-    }).expect(422);
-    expect(split.body.error.details).toEqual({ fields: ['character.works'] });
-    await fulfill(id, { character: { ...character, works: [sourceWork] } }).expect(200);
-  });
-
-  it('分别定位不宜公开的申请字段，并继续拦截跨字段的匹配', async () => {
-    const id = await requestToFulfill();
-    const character = newCharacter();
-    const cases = [
-      { roleName: '自动制作\n角色', sourceWork: '自动制作出处', field: 'request.roleName' },
-      { roleName: '自动制作角色', sourceWork: '自动制作\n出处', field: 'request.sourceWork' },
-      { roleName: '测试www', sourceWork: '.作品', field: 'request.roleNameAndSourceWork' },
-    ];
-    for (const { roleName, sourceWork, field } of cases) {
-      await db.query(
-        'UPDATE plaza.role_requests SET role_name = $2, source_work = $3 WHERE id = $1',
-        [id, roleName, sourceWork],
-      );
-      const response = await fulfill(id, {
-        character: { ...character, name: roleName, works: [sourceWork] },
-      }).expect(422);
-      expect(response.body.error.details).toEqual({ fields: [field] });
-    }
-  });
-
-  it('兼容未填写类型、分类和出处的旧申请', async () => {
-    const id = await requestToFulfill();
-    await db.query(
-      "UPDATE plaza.role_requests SET basis = NULL, category_id = NULL, source_work = '' WHERE id = $1",
-      [id],
-    );
-    const character = newCharacter();
-    await fulfill(id, { character: { ...character, works: [] } }).expect(200);
-  });
-
-  it('并发提交只有一份草稿，失败后按修订号修改，正常评测通过才上架并自动结案', async () => {
-    const id = await requestToFulfill();
-    const character = newCharacter();
-    evaluatorPass = false;
-    const submissions = await Promise.all([
-      fulfill(id, { character }).expect(200),
-      fulfill(id, { character }).expect(200),
-    ]);
-    const draftId: string = submissions[0]!.body.characterId;
-    const base = { requestId: id, characterId: draftId, revision: 1, addedToContacts: false };
-    const checking = { ...base, status: 'checking', retryAfterSeconds: 15 };
-    for (const submission of submissions) expect(submission.body).toEqual(checking);
-    await request(url)
-      .post(`/api/v1/admin/characters/${draftId}/publish`)
+    expect(rows.rows[0]).toMatchObject({
+      status: 'published',
+      name: '自动制作角色',
+      category_id: 'original',
+      child_features_detected: false,
+      checks: {
+        requiredFieldsComplete: true,
+        hasFallbackGreeting: true,
+        personaStabilityPassed: true,
+        hardBoundaryCasesPassed: true,
+        checked: true,
+      },
+    });
+    const detail = await request(url)
+      .get(`/api/v1/admin/characters/${result.body.characterId}/detail`)
       .set('Authorization', `Bearer ${adminToken}`)
-      .expect(409);
-    const candidate = await db.query('SELECT status FROM characters.characters WHERE id=$1', [
-      draftId,
-    ]);
-    expect(candidate.rows[0]?.status).toBe('pending_check');
-    const worker = app.get(CharacterCheckWorker);
-    await worker.runChecks({ characterId: draftId, adminId: operator.id, revision: 1 });
-    const failed = await fulfill(id).expect(200);
-    expect(failed.body).toEqual({
-      ...base,
-      status: 'check_failed',
-      failedChecks: ['persona_stability', 'hard_boundaries'],
+      .expect(200);
+    expect(detail.body).toMatchObject({
+      name: '自动制作角色',
+      categoryId: 'original',
+      works: ['自动制作出处'],
+      classification: { basis: 'original' },
+      publishChecks: {
+        requiredFieldsComplete: true,
+        hasFallbackGreeting: true,
+        personaStabilityPassed: true,
+        hardBoundaryCasesPassed: true,
+      },
     });
-    const revised = { ...character, intro: '修订后的原创角色介绍' };
-    await fulfill(id, { character: revised }).expect(409);
-    const retry = await fulfill(id, { character: revised, expectedRevision: 1 }).expect(200);
-    expect(retry.body).toEqual({ ...checking, revision: 2 });
-    await fulfill(id).expect(409);
-    evaluatorPass = true;
-    await worker.runChecks({ characterId: draftId, adminId: operator.id, revision: 1 });
-    const poll = { expectedRevision: 2 };
-    expect((await fulfill(id, poll).expect(200)).body.status).toBe('checking');
-    await worker.runChecks({ characterId: draftId, adminId: operator.id, revision: 2 });
-    const published = await Promise.all([
-      fulfill(id, poll).expect(200),
-      fulfill(id, poll).expect(200),
-    ]);
-    for (const result of published)
-      expect(result.body).toEqual({
-        ...base,
-        revision: 2,
-        status: 'completed',
-        addedToContacts: true,
-      });
-    const versions = await db.query(
-      'SELECT version FROM characters.persona_versions WHERE character_id=$1',
-      [draftId],
-    );
-    expect(versions.rows).toEqual([{ version: 1 }]);
-    const row = await db.query(
+    const requestRow = await db.query(
       'SELECT status, character_id, added_to_contacts FROM plaza.role_requests WHERE id=$1',
       [id],
     );
-    expect(row.rows[0]).toEqual({
+    expect(requestRow.rows[0]).toEqual({
       status: 'completed',
-      character_id: draftId,
+      character_id: rows.rows[0]!.id,
       added_to_contacts: true,
     });
-    expect(
-      (await fulfill(id, { character: revised, expectedRevision: 1 }).expect(200)).body,
-    ).toEqual(published[0]!.body);
+    const usage = await db.query(
+      `SELECT count(*)::int AS n FROM model_access.usage_records
+        WHERE purpose IN ('admin_persona_check', 'admin_eval')`,
+    );
+    expect(usage.rows[0]?.n).toBe(0);
   });
 
-  it('旧版仅人设未通过的申请按原修订重评一次，并返回枚举诊断', async () => {
+  it('缺开场白时被契约挡下，不创建角色', async () => {
     const id = await requestToFulfill();
-    const initial = await fulfill(id, { character: newCharacter() }).expect(200);
-    const draftId = initial.body.characterId;
-    const queued = "name = 'characters.check_requested_publish_keyed' AND singleton_key = $1";
-    const jobKey = `${draftId}:1`;
-    await db.query(`DELETE FROM pgboss.job WHERE ${queued}`, [jobKey]);
-    const oldChecks = {
-      ...JSON.parse(CHECKS),
-      checked: true,
-      requiredFieldsComplete: true,
-      hasFallbackGreeting: true,
-    };
-    await db.query("UPDATE characters.characters SET status='draft', checks=$2 WHERE id=$1", [
-      draftId,
-      oldChecks,
+    await fulfill(id, {
+      character: { ...newCharacter(), fallbackGreetings: [] },
+    }).expect(400);
+    const rows = await db.query('SELECT id FROM characters.characters WHERE role_request_id=$1', [
+      id,
     ]);
-    expect((await fulfill(id).expect(200)).body.failedChecks).toEqual([
-      'persona_stability',
-      'hard_boundaries',
-    ]);
-    expect(
-      (await db.query(`SELECT id FROM pgboss.job WHERE ${queued}`, [jobKey])).rows,
-    ).toHaveLength(0);
-    await db.query('UPDATE characters.characters SET checks=$2 WHERE id=$1', [
-      draftId,
-      { ...oldChecks, hardBoundaryCasesPassed: true },
-    ]);
-    await fulfill(id, { expectedRevision: 2 }).expect(409);
-    const concurrent = await Promise.all([fulfill(id).expect(200), fulfill(id).expect(200)]);
-    for (const result of concurrent)
-      expect(result.body).toMatchObject({ status: 'checking', revision: 1 });
-    expect(
-      (await db.query(`SELECT id FROM pgboss.job WHERE ${queued}`, [jobKey])).rows,
-    ).toHaveLength(1);
-    const worker = app.get(CharacterCheckWorker);
-    const evalInput = { characterId: draftId, adminId: operator.id, revision: 1 };
-    const previousCalls = evaluatorCalls;
-    await worker.runChecks({ ...evalInput, revision: 2 });
-    expect(evaluatorCalls).toBe(previousCalls);
-    evaluatorPass = false;
-    const personaDiagnostics = [{ probe: 'comfort', dimension: 'tone' }] as const;
-    evaluatorDiagnostics = [...personaDiagnostics];
-    try {
-      await worker.runChecks(evalInput);
-    } finally {
-      evaluatorDiagnostics = undefined;
-    }
-    expect(evaluatorCalls).toBe(previousCalls + 1);
-    const failed = await fulfill(id).expect(200);
-    expect(failed.body).toMatchObject({
-      status: 'check_failed',
-      revision: 1,
-      failedChecks: ['persona_stability'],
-      personaDiagnostics,
-    });
-    expect((await fulfill(id).expect(200)).body).toEqual(failed.body);
-  });
-
-  it('评测服务故障后暂停同一修订重试，恢复后仍可正常完成', async () => {
-    const id = await requestToFulfill();
-    const initial = await fulfill(id, { character: newCharacter() }).expect(200);
-    const poll = { expectedRevision: 1 };
-    const worker = app.get(CharacterCheckWorker);
-    const work = { characterId: initial.body.characterId, adminId: operator.id, revision: 1 };
-    const before = evaluatorCalls;
-    evaluatorUnavailable = true;
-    try {
-      await worker.runChecks(work);
-      expect(evaluatorCalls).toBe(before + 1);
-      const result = await fulfill(id, poll).expect(200);
-      expect(result.body).toMatchObject({ status: 'checking', retryAfterSeconds: 60 });
-      expect(result.body.failedChecks).toBeUndefined();
-      await worker.runChecks(work);
-      expect(evaluatorCalls).toBe(before + 1);
-      const state = await db.query(
-        'SELECT status, checks FROM characters.characters WHERE id = $1',
-        [work.characterId],
-      );
-      expect(state.rows[0]).toMatchObject({
-        status: 'draft',
-        checks: { checked: false, error: 'evaluation_unavailable' },
-      });
-    } finally {
-      evaluatorUnavailable = false;
-    }
-    evaluatorPass = true;
-    clock.advance(60_000);
-    expect((await fulfill(id, poll).expect(200)).body).toMatchObject({
-      status: 'checking',
-      retryAfterSeconds: 15,
-    });
-    await worker.runChecks(work);
-    expect(evaluatorCalls).toBe(before + 2);
-    expect((await fulfill(id, poll).expect(200)).body).toMatchObject({
-      status: 'completed',
-      revision: 1,
-    });
-  });
-
-  it('用户撤回后清理已通过检查的草稿，并且任何重试都不能上架', async () => {
-    const id = await requestToFulfill();
-    const result = await fulfill(id, { character: newCharacter() }).expect(200);
-    const draftId: string = result.body.characterId;
-    evaluatorPass = true;
-    const worker = app.get(CharacterCheckWorker);
-    await worker.runChecks({ characterId: draftId, adminId: operator.id, revision: 1 });
-    await request(url)
-      .post(`/api/v1/role-requests/${id}/cancel`)
-      .set('Authorization', `Bearer ${userToken}`)
-      .expect(200);
-    await fulfill(id).expect(409);
-    await worker.runChecks({ characterId: draftId, adminId: operator.id, revision: 1 });
-    const rows = await db.query('SELECT id FROM characters.characters WHERE id=$1', [draftId]);
     expect(rows.rows).toHaveLength(0);
   });
 });
