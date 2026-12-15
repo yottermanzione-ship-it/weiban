@@ -118,7 +118,9 @@ export class RoleRequestService {
     @Inject(AUDIT_LOG) private readonly audit: AuditLog,
     @Inject(MEDIA_SYSTEM_PORT) private readonly media: MediaSystemPort,
     @Inject(MEDIA_READ_PORT) private readonly mediaRead: MediaReadPort,
-    @Optional() @Inject(LinkPreviewService) private readonly fetcher: LinkPreviewService | undefined,
+    @Optional()
+    @Inject(LinkPreviewService)
+    private readonly fetcher: LinkPreviewService | undefined,
     @Inject(CONTACTS_WRITE_PORT) private readonly contactsWrite: ContactsWritePort,
     @Inject(IDENTITY_MEMBERSHIP_READ_PORT) private readonly membership: IdentityMembershipReadPort,
     @Optional() @Inject(PUSH_PORT) private readonly push?: PushPort,
