@@ -19,12 +19,15 @@ import {
   type AdminCharacterUpdate,
   type AdminLegacyCharacterPatch,
   type AdminLegacyRestoreRequest,
+  type CharacterProfileCorrection,
   type UpdateCharacterEligibilityRequest,
 } from '@weiban/contracts';
 import {
   ContractPipe,
   CurrentPrincipal,
   RequireAuth,
+  RequireScope,
+  SCOPE_CHARACTERS_CORRECT,
   type AuthPrincipal,
 } from '../../../platform/index.js';
 import { CharacterService } from '../application/characters.js';
@@ -169,6 +172,17 @@ export class CharacterAdminController {
     @Body(new ContractPipe(A.legacyRestore.body!)) body: AdminLegacyRestoreRequest,
   ) {
     return this.legacy.restore(me.userId, p.characterId, body);
+  }
+  /** 存量修正：干净卡名/微博绑定/头像，立即生效不重检（scope characters:correct）。 */
+  @Patch(':characterId/profile')
+  @RequireAuth(A.correctProfile.auth)
+  @RequireScope(SCOPE_CHARACTERS_CORRECT)
+  correctProfile(
+    @CurrentPrincipal() me: AuthPrincipal,
+    @Param(new ContractPipe(A.correctProfile.params!)) p: { characterId: string },
+    @Body(new ContractPipe(A.correctProfile.body!)) body: CharacterProfileCorrection,
+  ) {
+    return this.service.correctProfile(me.userId, p.characterId, body);
   }
   @Post(':characterId/publish')
   @HttpCode(200)

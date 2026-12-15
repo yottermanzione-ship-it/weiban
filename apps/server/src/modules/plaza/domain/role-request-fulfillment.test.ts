@@ -44,12 +44,23 @@ function request(overrides: Partial<RoleRequestRow> = {}): RoleRequestRow {
 }
 
 describe('requestedCharacter', () => {
-  it('用申请单填名字、类型、分类和作品，不再因包内字段不同而报错', () => {
+  it('名字用包里干净名，类型、分类和作品用申请单，不再因包内字段不同而报错', () => {
     const result = requestedCharacter(request(), submission());
-    expect(result.name).toBe('申请名字');
+    expect(result.name).toBe('包里的名字');
     expect(result.categoryId).toBe('original');
     expect(result.works).toEqual(['甲', '乙']);
     expect(result.classification).toMatchObject({ basis: 'original', realPersonKind: null });
+  });
+
+  it('头像 mediaId 传入时落进 avatar，不传为空（publish 报 avatar 检查）', () => {
+    expect(requestedCharacter(request(), submission()).avatar.imageMediaId).toBeNull();
+    expect(
+      requestedCharacter(
+        request(),
+        { ...submission(), avatarUrl: 'https://example.com/a.jpg' },
+        'media-1',
+      ).avatar.imageMediaId,
+    ).toBe('media-1');
   });
 
   it('虚构角色把申请出处写进卡片出处', () => {

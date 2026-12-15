@@ -50,7 +50,12 @@ import {
 import { BILLING_SERVICE_FEE_PORT } from '../../billing/index.js';
 import { CONTACTS_WRITE_PORT } from '../../contacts/index.js';
 import { IDENTITY_DIRECTORY_PORT, IDENTITY_MEMBERSHIP_READ_PORT } from '../../identity/index.js';
-import { MEDIA_READ_PORT, MEDIA_SYSTEM_PORT } from '../../media/index.js';
+import {
+  LinkPreviewService,
+  fetchAvatarMedia,
+  MEDIA_READ_PORT,
+  MEDIA_SYSTEM_PORT,
+} from '../../media/index.js';
 import { PUSH_PORT } from '../../push/index.js';
 import { SYNC_PORT } from '../../realtime/index.js';
 import { decodeOffset, encodeOffset } from '../domain/rules.js';
@@ -113,6 +118,7 @@ export class RoleRequestService {
     @Inject(AUDIT_LOG) private readonly audit: AuditLog,
     @Inject(MEDIA_SYSTEM_PORT) private readonly media: MediaSystemPort,
     @Inject(MEDIA_READ_PORT) private readonly mediaRead: MediaReadPort,
+    @Optional() @Inject(LinkPreviewService) private readonly fetcher?: LinkPreviewService,
     @Inject(CONTACTS_WRITE_PORT) private readonly contactsWrite: ContactsWritePort,
     @Inject(IDENTITY_MEMBERSHIP_READ_PORT) private readonly membership: IdentityMembershipReadPort,
     @Optional() @Inject(PUSH_PORT) private readonly push?: PushPort,
@@ -526,6 +532,17 @@ export class RoleRequestService {
     const stage = this.characters?.stageRequestedPreset?.bind(this.characters);
     const publish = this.characters?.publishRequestedPreset?.bind(this.characters);
     if (!stage || !publish) throw new AppError('service_unavailable', '角色制作服务暂不可用');
+    // 头像：独立 avatarUrl 优先，没有则用微博头像；抓不到先空着进草稿，
+    // publish 结构检查报 failedChecks: ['avatar']，不静默上架空头像（2026-12-15）。
+    let avatarMediaId: string | null = null;
+    if (body.character) {
+      const avatarUrl =
+        body.character.avatarUrl ?? body.character.card.data.profileExtra.weibo?.avatarUrl;
+      if (avatarUrl && this.fetcher)
+        avatarMediaId = await fetchAvatarMedia(this.fetcher, this.media, avatarUrl).catch(
+          () => null,
+        );
+    }
     const draft = await this.db.transaction(async (tx) => {
       const current = await this.lock(tx, requestId);
       if (current.status === 'completed' && current.fulfillmentRevision && current.characterId) {
@@ -545,7 +562,9 @@ export class RoleRequestService {
         ...(await stage(tx, {
           adminId,
           requestId,
-          ...(body.character ? { body: requestedCharacter(current, body.character) } : {}),
+          ...(body.character
+            ? { body: requestedCharacter(current, body.character, avatarMediaId) }
+            : {}),
           ...(body.expectedRevision === undefined
             ? {}
             : { expectedRevision: body.expectedRevision }),
