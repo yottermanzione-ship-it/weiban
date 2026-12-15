@@ -233,6 +233,17 @@ const FulfillmentCharacter = AdminCharacterWrite.omit({ avatar: true })
   .extend({
     card: CharacterCard,
     fallbackGreetings: z.array(z.string().trim().min(1).max(200)).min(1).max(5),
+    /**
+     * 头像公开来源 URL（https），服务器安全抓取后存为角色头像。
+     * 省略时取 card.data.profileExtra.weibo.avatarUrl（微博头像）；
+     * 两者都没有则检查报 failedChecks: ['avatar']，不静默上架空头像（2026-12-15）。
+     */
+    avatarUrl: z
+      .string()
+      .url()
+      .max(2000)
+      .refine((value) => /^https:\/\//u.test(value), '头像须为 HTTPS 公开来源')
+      .optional(),
   })
   .strict();
 
@@ -251,6 +262,7 @@ const RoleRequestFulfillmentCheck = z.enum([
   'fallback_greeting',
   'persona_stability',
   'hard_boundaries',
+  'avatar',
 ]);
 export type RoleRequestFulfillmentCheck = z.infer<typeof RoleRequestFulfillmentCheck>;
 

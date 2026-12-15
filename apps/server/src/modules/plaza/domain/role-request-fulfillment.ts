@@ -9,12 +9,14 @@ function splitWorks(sourceWork: string): string[] {
 }
 
 /**
- * 制作申请以申请单为准填名字、类型、分类和作品；角色包提供人设与开场白。
- * 这里不再因包里的字段与申请不同而拒绝，避免 Muse 反复改包。
+ * 制作申请的类型、分类和作品以申请单为准；名字以角色包为准。
+ * 申请内容只用于认人（申请人常把备注写进名字栏），卡名是认准后的干净人名/角色名，
+ * 不再用申请原文覆盖（2026-12-15）。头像由 service 抓取后以 mediaId 传入。
  */
 export function requestedCharacter(
   request: RoleRequestRow,
   submission: NonNullable<FulfillRoleRequest['character']>,
+  avatarMediaId: string | null = null,
 ): AdminCharacterWrite {
   const sourceWork = request.sourceWork.trim();
   const requestedBasis = request.basis;
@@ -32,9 +34,9 @@ export function requestedCharacter(
     classification.basis === 'fictional' && sourceWork
       ? sourceWork
       : submission.card.data.profileExtra.workSource;
+  const { avatarUrl: _avatarUrl, ...rest } = submission;
   return {
-    ...submission,
-    name: request.roleName,
+    ...rest,
     categoryId: request.categoryId ?? submission.categoryId,
     works: sourceWork ? splitWorks(sourceWork) : submission.works,
     classification,
@@ -49,7 +51,7 @@ export function requestedCharacter(
       },
     },
     avatar: {
-      imageMediaId: null,
+      imageMediaId: avatarMediaId,
       display: { supportColors: [], avatarText: null, avatarPattern: 'none', themeColor: null },
     },
   };

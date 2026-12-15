@@ -19,6 +19,8 @@ import {
   type CharacterClassification,
   type CharacterDisplay,
   type CharacterProfile,
+  type CharacterProfileCorrection,
+  type MediaSystemPort,
   type MediaAvatarReadPort,
   type PersonaUpdateSummarizerPort,
   type PersonaVersionSummary,
@@ -45,7 +47,12 @@ import {
   type UserDataRegistry,
   type DbTx,
 } from '../../../platform/index.js';
-import { MEDIA_READ_PORT } from '../../media/index.js';
+import {
+  LinkPreviewService,
+  fetchAvatarMedia,
+  MEDIA_READ_PORT,
+  MEDIA_SYSTEM_PORT,
+} from '../../media/index.js';
 import { deriveClassification, classificationCanChange } from '../../policy/index.js';
 import { childFeaturesIn } from '../domain/child-features.js';
 import { customToAdminWrite, type CustomCharacterPayload } from '../domain/custom-card.js';
@@ -100,6 +107,17 @@ export function legacyAvatarDisplay(): CharacterDisplay {
   return { supportColors: [], avatarText: null, avatarPattern: 'none', themeColor: null };
 }
 /** 旧卡 identity_* 里的生日；不是 YYYY-MM-DD 就当没有。 */
+function searchTextOf(body: AdminCharacterWrite): string {
+  return [
+    body.name,
+    ...body.aliases,
+    ...body.works,
+    ...(body.card.data.profileExtra?.searchKeywords ?? []),
+    ...(body.card.data.profileExtra?.weibo?.nickname
+      ? [body.card.data.profileExtra.weibo.nickname]
+      : []),
+  ].join('\n');
+}
 function legacyBirthday(legacy: LegacyCharacterCard): string | null {
   const text = legacy.identityBirthday.slice(0, 10);
   return /^\d{4}-\d{2}-\d{2}$/u.test(text) ? text : null;
@@ -125,6 +143,12 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
     @Optional()
     @Inject(CHARACTER_CONTACT_ACCESS)
     private readonly contacts: CharacterContactAccess | null,
+    @Optional()
+    @Inject(LinkPreviewService)
+    private readonly fetcher: LinkPreviewService | null,
+    @Optional()
+    @Inject(MEDIA_SYSTEM_PORT)
+    private readonly mediaSystem: MediaSystemPort | null,
     @Optional()
     @Inject(CharacterSupplementService)
     private readonly supplements: CharacterSupplementService | null,
@@ -286,7 +310,11 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
     return {
       characterId: row.id,
       kind: 'preset' as const,
-      name: legacyName(legacy),
+      // 好友显示名优先微博昵称，没有微博用卡名（2026-12-15）。
+      name:
+        legacy.weiboProfile.enabled && legacy.weiboProfile.nickname
+          ? legacy.weiboProfile.nickname
+          : legacyName(legacy),
       aliases: legacy.aliases,
       works: [],
       avatar: await this.legacyAvatar(userId, row),
@@ -422,6 +450,11 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
     }
     if (!requested && card.success && body.classification.basis === 'fictional')
       complete &&= !!card.data.data.profileExtra.workSource;
+    // 制作申请带微博标记就必须有 UID，从源头堵 authorWeiboId=null（2026-12-15）。
+    if (requested && card.success) {
+      const weibo = card.data.data.profileExtra.weibo;
+      if (weibo && !weibo.userId) complete = false;
+    }
     return {
       revision,
       requiredFieldsComplete: complete,
@@ -458,12 +491,7 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
       status: 'draft',
       name: body.name,
       avatarMediaId: body.avatar.imageMediaId,
-      searchText: [
-        body.name,
-        ...body.aliases,
-        ...body.works,
-        ...(body.card.data.profileExtra?.searchKeywords ?? []),
-      ].join('\n'),
+      searchText: searchTextOf(body),
       categoryId: body.categoryId,
       ...body.classification,
       childFeaturesDetected: requestId ? childFeaturesIn(this.detectText(body)) : true,
@@ -490,6 +518,178 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
     const current = await this.presetRow(id);
     if (current.roleRequestId) throw new AppError('conflict', '该草稿由角色制作申请管理');
     await this.updatePresetDraft(adminId, current, patch);
+    return this.admin(adminId, await this.row(id));
+  }
+  /**
+   * 存量修正（2026-12-15）：只改展示字段——干净卡名、微博绑定（昵称/头像/UID）、头像。
+   * 新卡同时重封 draft 与 published 密文并同步列，旧卡写 legacy_card；立即生效、
+   * 不触发人设重检，写审计。UID 回填、改名更新昵称、脏名/补头像都走这里。
+   */
+  async correctProfile(
+    adminId: string,
+    id: string,
+    patch: CharacterProfileCorrection,
+  ): Promise<AdminCharacter> {
+    const row = await this.presetRow(id);
+    const avatarUrl = patch.avatarUrl ?? patch.weibo?.avatarUrl;
+    let avatarMediaId: string | null = null;
+    if (avatarUrl) {
+      if (!this.fetcher || !this.mediaSystem)
+        throw new AppError('service_unavailable', '头像抓取暂不可用');
+      avatarMediaId = await fetchAvatarMedia(this.fetcher, this.mediaSystem, avatarUrl).catch(
+        () => null,
+      );
+      if (!avatarMediaId)
+        throw new AppError('bad_request', '头像抓取失败，请换公开来源 URL', { status: 422 });
+    }
+    const legacy = this.legacyOf(row);
+    if (legacy) {
+      const raw = { ...(row.legacyCard as Record<string, unknown>) };
+      if (patch.name) raw.display_name = patch.name;
+      if (patch.weibo) {
+        const before = legacy.weiboProfile;
+        const merged = {
+          enabled: patch.weibo.enabled,
+          nickname: patch.weibo.nickname || before.nickname,
+          ...((patch.weibo.avatarUrl ?? before.avatarUrl)
+            ? { avatarUrl: patch.weibo.avatarUrl ?? before.avatarUrl }
+            : {}),
+          ...((patch.weibo.userId ?? before.userId)
+            ? { userId: patch.weibo.userId ?? before.userId }
+            : {}),
+        };
+        raw.weibo_profile_json = JSON.stringify(merged);
+        raw.weibo_nickname = merged.nickname;
+        if (merged.avatarUrl) raw.weibo_avatar_url = merged.avatarUrl;
+        if (merged.userId) raw.weibo_user_id = merged.userId;
+      }
+      await this.database.transaction(async (tx) => {
+        const [updated] = await tx.db
+          .update(characters)
+          .set({
+            legacyCard: raw,
+            ...(patch.name ? { name: patch.name } : {}),
+            ...(avatarMediaId ? { avatarMediaId } : {}),
+            searchText: [
+              patch.name ?? row.name,
+              patch.weibo?.nickname ?? legacy.weiboProfile.nickname,
+              row.searchText,
+            ]
+              .filter(Boolean)
+              .join('\n'),
+            revision: row.revision + 1,
+            updatedAt: this.clock.now(),
+          })
+          .where(and(eq(characters.id, id), eq(characters.revision, row.revision)))
+          .returning();
+        if (!updated) throw new AppError('conflict', '角色已被修改，请刷新后重试');
+        await this.audit.record(
+          {
+            module: 'characters',
+            action: 'preset.profile_corrected',
+            actorType: 'admin',
+            actorId: adminId,
+            targetType: 'character',
+            targetId: id,
+            details: {
+              format: 'legacy',
+              fields: Object.keys(patch),
+              ...(patch.note ? { note: patch.note } : {}),
+            },
+          },
+          tx,
+        );
+      });
+      return this.admin(adminId, await this.row(id));
+    }
+    const draft = await this.decode(row);
+    if (patch.weibo && !patch.weibo.avatarUrl && !draft.card.data.profileExtra?.weibo?.avatarUrl)
+      throw new AppError('bad_request', '新卡微博绑定须同时给头像 URL', { status: 422 });
+    const apply = (body: AdminCharacterWrite): AdminCharacterWrite => {
+      const weibo = patch.weibo
+        ? {
+            nickname: patch.weibo.nickname || body.card.data.profileExtra?.weibo?.nickname || '',
+            avatarUrl: patch.weibo.avatarUrl ?? body.card.data.profileExtra?.weibo?.avatarUrl ?? '',
+            ...((patch.weibo.userId ?? body.card.data.profileExtra?.weibo?.userId)
+              ? { userId: patch.weibo.userId ?? body.card.data.profileExtra?.weibo?.userId }
+              : {}),
+          }
+        : body.card.data.profileExtra?.weibo;
+      return {
+        ...body,
+        ...(patch.name ? { name: patch.name } : {}),
+        ...(avatarMediaId ? { avatar: { ...body.avatar, imageMediaId: avatarMediaId } } : {}),
+        card: {
+          ...body.card,
+          data: {
+            ...body.card.data,
+            profileExtra: {
+              ...body.card.data.profileExtra,
+              ...(weibo && weibo.nickname && weibo.avatarUrl ? { weibo } : {}),
+            },
+          },
+        },
+      };
+    };
+    const nextDraft = apply(draft);
+    const revision = row.revision + 1;
+    const sealedDraft = await this.crypto.seal(
+      row.ownerId ?? PLATFORM_KEY_OWNER,
+      `character:${id}:draft:${revision}`,
+      JSON.stringify(nextDraft),
+    );
+    const version = row.publishedCiphertext ? row.personaVersion + 1 : row.personaVersion;
+    const sealedPublished = row.publishedCiphertext
+      ? await this.crypto.seal(
+          row.ownerId ?? PLATFORM_KEY_OWNER,
+          `character:${id}:published:${version}`,
+          JSON.stringify(apply(await this.decode(row, true))),
+        )
+      : null;
+    await this.database.transaction(async (tx) => {
+      const [updated] = await tx.db
+        .update(characters)
+        .set({
+          name: nextDraft.name,
+          searchText: searchTextOf(nextDraft),
+          ...(avatarMediaId ? { avatarMediaId } : {}),
+          draftCiphertext: sealedDraft,
+          revision,
+          ...(sealedPublished
+            ? { publishedCiphertext: sealedPublished, personaVersion: version }
+            : {}),
+          updatedAt: this.clock.now(),
+        })
+        .where(and(eq(characters.id, id), eq(characters.revision, row.revision)))
+        .returning();
+      if (!updated) throw new AppError('conflict', '角色已被修改，请刷新后重试');
+      if (sealedPublished)
+        await tx.db.insert(personaVersions).values({
+          characterId: id,
+          version,
+          ciphertext: sealedPublished,
+          publishedAt: this.clock.now(),
+          modifiedBy: adminId,
+          stabilityPassed: row.checks.personaStabilityPassed,
+          summary: '资料已更新',
+        });
+      await this.audit.record(
+        {
+          module: 'characters',
+          action: 'preset.profile_corrected',
+          actorType: 'admin',
+          actorId: adminId,
+          targetType: 'character',
+          targetId: id,
+          details: {
+            format: 'wbcard',
+            fields: Object.keys(patch),
+            ...(patch.note ? { note: patch.note } : {}),
+          },
+        },
+        tx,
+      );
+    });
     return this.admin(adminId, await this.row(id));
   }
   private async updatePresetDraft(
@@ -528,12 +728,7 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
         .update(characters)
         .set({
           name: body.name,
-          searchText: [
-            body.name,
-            ...body.aliases,
-            ...body.works,
-            ...(body.card.data.profileExtra?.searchKeywords ?? []),
-          ].join('\n'),
+          searchText: searchTextOf(body),
           categoryId: body.categoryId,
           ...body.classification,
           draftCiphertext: sealed,
@@ -779,11 +974,14 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
     }
     const body = await this.decode(row);
     const structural = this.checks(body, row.revision, !!request);
-    if (!structural.requiredFieldsComplete || !structural.hasFallbackGreeting) {
+    // 制作申请不许空头像上架（2026-12-15）：没头像报 avatar，补图后同稿重提。
+    const avatarMissing = !!request && !body.avatar.imageMediaId;
+    if (!structural.requiredFieldsComplete || !structural.hasFallbackGreeting || avatarMissing) {
       if (!request) throw new AppError('bad_request', '角色卡或备用开场白未补齐', { status: 422 });
       const failedChecks: RoleRequestFulfillmentCheck[] = [];
       if (!structural.requiredFieldsComplete) failedChecks.push('required_fields');
       if (!structural.hasFallbackGreeting) failedChecks.push('fallback_greeting');
+      if (avatarMissing) failedChecks.push('avatar');
       return { status: 'check_failed', failedChecks };
     }
     if (
@@ -1079,7 +1277,10 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
     return {
       characterId: row.id,
       kind: row.kind as 'preset' | 'custom',
-      name: body.name,
+      name:
+        row.kind === 'preset'
+          ? (body.card.data.profileExtra?.weibo?.nickname ?? body.name)
+          : body.name,
       aliases: body.aliases,
       works: body.works,
       avatar:
@@ -1248,8 +1449,17 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
     )
       return null;
     const legacy = this.legacyOf(row);
-    if (legacy) return legacy.displayName || legacy.nickname || null;
-    return (await this.decode(row, row.kind === 'preset', tx)).name;
+    if (legacy)
+      return (
+        (legacy.weiboProfile.enabled && legacy.weiboProfile.nickname) ||
+        legacy.displayName ||
+        legacy.nickname ||
+        null
+      );
+    const body = await this.decode(row, row.kind === 'preset', tx);
+    return row.kind === 'preset'
+      ? (body.card.data.profileExtra?.weibo?.nickname ?? body.name)
+      : body.name;
   }
   async purgeUser(userId: string): Promise<number> {
     const trials = await this.database.db
@@ -1364,12 +1574,7 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
           .update(characters)
           .set({
             name: body.name,
-            searchText: [
-              body.name,
-              ...body.aliases,
-              ...body.works,
-              ...(body.card.data.profileExtra?.searchKeywords ?? []),
-            ].join('\n'),
+            searchText: searchTextOf(body),
             categoryId: body.categoryId,
             ...body.classification,
             childFeaturesDetected: detected,

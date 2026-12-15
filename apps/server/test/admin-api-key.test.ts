@@ -9,12 +9,14 @@ import { readFileSync } from 'node:fs';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { AuthResponse, CharacterCard, type FulfillRoleRequest } from '@weiban/contracts';
+import sharp from 'sharp';
 import request from 'supertest';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { AppModule } from '../src/app.module.js';
 import { configureHttpApp } from '../src/main.js';
 import { PriceService } from '../src/modules/billing/index.js';
 import { AdminApiKeyService, IdentityCommands } from '../src/modules/identity/index.js';
+import { LinkPreviewService } from '../src/modules/media/index.js';
 import {
   DATABASE,
   JOB_QUEUE,
@@ -126,6 +128,23 @@ describeDb('管理员 API key：结案接口鉴权', () => {
       .post(`/api/v1/admin/role-requests/${id}/fulfill`)
       .set('Authorization', `Bearer ${bearer}`)
       .send(body);
+  }
+
+  /** 头像抓取走安全出站；测试里把抓取替换成本地生成的 PNG，不连外网。 */
+  async function stubAvatarFetch() {
+    const image = await sharp({
+      create: { width: 64, height: 64, channels: 3, background: '#235177' },
+    })
+      .png()
+      .toBuffer();
+    return vi
+      .spyOn(app.get(LinkPreviewService), 'safeFetch')
+      .mockImplementation(async (source) => ({
+        status: 200,
+        finalUrl: new URL(source),
+        contentType: 'image/png',
+        body: image,
+      }));
   }
 
   async function requestToFulfill() {
@@ -383,7 +402,7 @@ describeDb('管理员 API key：结案接口鉴权', () => {
     ]);
     expect(rows.rows[0]?.status).toBe('completed');
   });
-  it('制作申请不调用 AI，自动用申请单填名字、类型、分类和作品并直接结案', async () => {
+  it('制作申请不调用 AI，名字用角色包干净名、类型分类作品用申请单，带头像直接结案', async () => {
     const id = await requestToFulfill();
     const character = newCharacter();
     character.name = '另一个名字';
@@ -395,7 +414,10 @@ describeDb('管理员 API key：结案接口鉴权', () => {
       ageSetting: 'adult',
       childAppearance: false,
     };
+    character.avatarUrl = 'https://example.com/avatar.png';
+    const fetching = await stubAvatarFetch();
     const result = await fulfill(id, { character }).expect(200);
+    fetching.mockRestore();
     expect(result.body).toMatchObject({
       requestId: id,
       status: 'completed',
@@ -403,13 +425,16 @@ describeDb('管理员 API key：结案接口鉴权', () => {
       addedToContacts: true,
     });
     const rows = await db.query(
-      `SELECT id, status, role_request_id, name, category_id, child_features_detected, checks
+      `SELECT id, status, role_request_id, name, category_id, child_features_detected, checks,
+              avatar_media_id
          FROM characters.characters WHERE id=$1`,
       [result.body.characterId],
     );
     expect(rows.rows[0]).toMatchObject({
       status: 'published',
-      name: '自动制作角色',
+      // 名字以角色包的干净名为准，不再用申请原文覆盖（2026-12-15）。
+      name: '另一个名字',
+      avatar_media_id: expect.any(String),
       category_id: 'original',
       child_features_detected: false,
       checks: {
@@ -425,7 +450,7 @@ describeDb('管理员 API key：结案接口鉴权', () => {
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
     expect(detail.body).toMatchObject({
-      name: '自动制作角色',
+      name: '另一个名字',
       categoryId: 'original',
       works: ['自动制作出处'],
       classification: { basis: 'original' },
@@ -450,6 +475,44 @@ describeDb('管理员 API key：结案接口鉴权', () => {
         WHERE purpose IN ('admin_persona_check', 'admin_eval')`,
     );
     expect(usage.rows[0]?.n).toBe(0);
+  });
+
+  it('没头像不静默上架：报 failedChecks avatar，申请不结案', async () => {
+    const id = await requestToFulfill();
+    const result = await fulfill(id, { character: newCharacter() }).expect(200);
+    expect(result.body).toMatchObject({
+      requestId: id,
+      status: 'check_failed',
+      failedChecks: ['avatar'],
+      addedToContacts: false,
+    });
+    const rows = await db.query(
+      'SELECT status, avatar_media_id FROM characters.characters WHERE id=$1',
+      [result.body.characterId],
+    );
+    expect(rows.rows[0]).toEqual({ status: 'draft', avatar_media_id: null });
+    const requestRow = await db.query('SELECT status FROM plaza.role_requests WHERE id=$1', [id]);
+    expect(requestRow.rows[0]?.status).toBe('pending');
+  });
+
+  it('微博标记缺 UID 报 required_fields，不结案', async () => {
+    const id = await requestToFulfill();
+    const character = newCharacter();
+    character.card.data.profileExtra.weibo = {
+      nickname: '公开账号',
+      avatarUrl: 'https://example.com/avatar.png',
+    };
+    const fetching = await stubAvatarFetch();
+    const result = await fulfill(id, { character }).expect(200);
+    fetching.mockRestore();
+    expect(result.body).toMatchObject({
+      requestId: id,
+      status: 'check_failed',
+      failedChecks: ['required_fields'],
+      addedToContacts: false,
+    });
+    const requestRow = await db.query('SELECT status FROM plaza.role_requests WHERE id=$1', [id]);
+    expect(requestRow.rows[0]?.status).toBe('pending');
   });
 
   it('缺开场白时被契约挡下，不创建角色', async () => {

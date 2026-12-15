@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.7. Regenerate: pnpm android:generate
+// Contract 9.8. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.7"
+const val CONTRACT_VERSION: String = "9.8"
 
 @Serializable
 data class AccountAlias(
@@ -2485,6 +2485,11 @@ data class ChannelState(
 )
 
 @Serializable
+data class CharacterAdminEndpointsCorrectProfileParams(
+    @SerialName("characterId") val `characterId`: Id,
+)
+
+@Serializable
 data class CharacterAdminEndpointsDirectoryQuery(
     @SerialName("status") val `status`: CharacterPublishStatus? = null,
     @SerialName("q") val `q`: String? = null,
@@ -2753,6 +2758,22 @@ data class CharacterProfile(
     @SerialName("showPublicSourceNotice") val `showPublicSourceNotice`: Boolean,
     @SerialName("personaVersion") val `personaVersion`: Long,
     @SerialName("personaUpdatedUnseen") val `personaUpdatedUnseen`: Boolean,
+)
+
+@Serializable
+data class CharacterProfileCorrection(
+    @SerialName("name") val `name`: String? = null,
+    @SerialName("weibo") val `weibo`: CharacterWeiboProfile? = null,
+    @SerialName("avatarUrl") val `avatarUrl`: String? = null,
+    @SerialName("note") val `note`: String? = null,
+)
+
+@Serializable
+data class CharacterProfileCorrectionInput(
+    @SerialName("name") val `name`: String? = null,
+    @SerialName("weibo") val `weibo`: CharacterWeiboProfileInput? = null,
+    @SerialName("avatarUrl") val `avatarUrl`: String? = null,
+    @SerialName("note") val `note`: String? = null,
 )
 
 typealias CharacterPublishStatus = String
@@ -15466,6 +15487,7 @@ data class FulfillRoleRequestCharacter(
     @SerialName("classification") val `classification`: CharacterClassificationInput,
     @SerialName("fallbackGreetings") val `fallbackGreetings`: List<String>,
     @SerialName("card") val `card`: CharacterCard,
+    @SerialName("avatarUrl") val `avatarUrl`: String? = null,
 )
 
 @Serializable
@@ -15482,6 +15504,7 @@ data class FulfillRoleRequestInputCharacter(
     @SerialName("classification") val `classification`: CharacterClassificationInputInput,
     @SerialName("fallbackGreetings") val `fallbackGreetings`: List<String>,
     @SerialName("card") val `card`: CharacterCard,
+    @SerialName("avatarUrl") val `avatarUrl`: String? = null,
 )
 
 @Serializable

@@ -161,6 +161,11 @@ v2.0 将 WB-Card 1.0 完整卡、可保存未完成的草稿卡与媒体下载/�
 
 ## 变更记录
 
+### 9.8（2026-12-15，角色存量修正与头像交付）
+
+- 新增 `PATCH /api/v1/admin/characters/:characterId/profile`（scope `characters:correct`）：存量修正干净卡名、微博绑定（昵称/头像/UID）与头像，立即生效、不触发人设重检，写审计。
+- `POST /api/v1/admin/role-requests/:requestId/fulfill` 请求体新增可选 `avatarUrl`（HTTPS 公开来源，服务器抓取存为角色头像；省略时取卡内微博头像）；两者都没有时检查报 `failedChecks: ['avatar']`，不静默上架空头像。
+
 ### 9.7（2026-12-09，Muse 图片诊断）
 
 - `GET /api/v1/admin/ecology/muse-weibo/:receiptId/image-diagnostics` 使用管理会话，按回执号重新抓取该稿件的原图，返回每张图的地址、HTTP 状态、失败类别（超时 / DNS / TLS / 网络 / 地址不允许）和耗时。只读诊断，不保存图片、不改变回执状态、不返回图片正文。

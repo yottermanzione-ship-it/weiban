@@ -764,6 +764,30 @@ export const AdminCharacterLabel = AdminCharacterIndexItem.pick({
 });
 export type AdminCharacterLabel = z.infer<typeof AdminCharacterLabel>;
 
+/** 存量修正（2026-12-15）：只改展示字段——干净卡名、微博绑定、头像；不触发 人设重检，写审计。 */
+export const CharacterProfileCorrection = z
+  .object({
+    /** 干净人名/角色名（修申请原文污染的脏名）。 */
+    name: z.string().trim().min(1).max(32).optional(),
+    /** 微博绑定增量：昵称/头像/UID。回填 authorWeiboId、改名后更新昵称都走这里。 */
+    weibo: CharacterWeiboProfile.optional(),
+    /** 头像公开来源 URL，服务器抓取存入；省略且给了 weibo.avatarUrl 时用微博头像。 */
+    avatarUrl: z
+      .string()
+      .url()
+      .max(2000)
+      .refine((value) => /^https:\/\//u.test(value), '头像须为 HTTPS 公开来源')
+      .optional(),
+    note: z.string().trim().max(200).optional(),
+  })
+  .strict()
+  .refine(
+    (value) =>
+      value.name !== undefined || value.weibo !== undefined || value.avatarUrl !== undefined,
+    '至少提交一项修正',
+  );
+export type CharacterProfileCorrection = z.infer<typeof CharacterProfileCorrection>;
+
 export const CharacterAdminEndpoints = {
   lookup: defineEndpoint({
     method: 'GET',
@@ -870,6 +894,16 @@ export const CharacterAdminEndpoints = {
     response: AdminLegacyCharacterDetail,
     summary:
       '恢复到某个旧卡快照版本：需 expectedRevision 与 confirm=true；写新 revision 并在恢复前再存快照；不还原上架状态与资格，不动角色 ID/联系人/消息',
+  }),
+  correctProfile: defineEndpoint({
+    method: 'PATCH',
+    path: `${API_PREFIX}/admin/characters/:characterId/profile`,
+    auth: 'admin',
+    params: z.object({ characterId: Id }),
+    body: CharacterProfileCorrection,
+    response: AdminCharacter,
+    summary:
+      '存量修正：改干净卡名/微博绑定（昵称、头像、UID 回填）/头像，新旧卡统一、立即生效、不触发人设重检，写审计（scope characters:correct）',
   }),
   publish: defineEndpoint({
     method: 'POST',
