@@ -11,7 +11,7 @@ export async function fetchAvatarMedia(
   media: Pick<MediaSystemPort, 'putObject'>,
   url: string,
 ): Promise<string | null> {
-  let host = '';
+  let host: string;
   try {
     host = new URL(url).hostname.toLowerCase();
   } catch {
