@@ -118,13 +118,27 @@ async function activatePreparedWorker(registration: ServiceWorkerRegistration | 
 /** Called only after the user's refresh confirmation. Never unregister workers or erase app data. */
 export async function refreshToLatestWeb(): Promise<void> {
   assertCanRefresh();
-  let savingStarted = false;
-  try {
-    const latest = await readDeployedWebBuild();
-    const registration = await prepareWorker();
+  const latest = await readDeployedWebBuild();
+  const registration = await prepareWorker();
+  await reloadAfterSaving(async () => {
+    await activatePreparedWorker(registration);
     assertCanRefresh();
+    sessionStorage.setItem(RECEIPT, JSON.stringify(latest));
+  });
+}
+
+/** 分块丢失时只在用户点击后刷新当前页，保存期间已离开就恢复聊天。 */
+export function reloadMissingPage(stillHere: () => boolean) {
+  if (navigator.onLine === false) return Promise.reject(new Error('请联网后再重新加载'));
+  return reloadAfterSaving(() => {
+    if (!stillHere()) throw new Error('已离开此页');
+  });
+}
+
+async function reloadAfterSaving(prepare: () => void | Promise<void>) {
+  assertCanRefresh();
+  try {
     const pending: Promise<void>[] = [];
-    savingStarted = true;
     window.dispatchEvent(
       new CustomEvent('weiban:before-update', {
         detail: { waitUntil: (work: Promise<void>) => pending.push(work) },
@@ -141,12 +155,11 @@ export async function refreshToLatestWeb(): Promise<void> {
     if (results.some((result) => result.status === 'rejected'))
       throw new Error('本机消息尚未保存完成，请稍后再刷新');
     assertCanRefresh();
-    await activatePreparedWorker(registration);
+    await prepare();
     assertCanRefresh();
-    sessionStorage.setItem(RECEIPT, JSON.stringify(latest));
     window.location.reload();
   } catch (error) {
-    if (savingStarted) window.dispatchEvent(new Event('weiban:update-failed'));
+    window.dispatchEvent(new Event('weiban:update-failed'));
     throw error;
   }
 }

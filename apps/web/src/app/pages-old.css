@@ -315,7 +315,14 @@ label.field-row {
   /* 行尾箭头位：chevron 18 + 文字与箭头的 6 间隙（与 shell.css .menu-caret 一致） */
   --profile-caret-slot: 24px;
 }
-/* 表单与顶栏之间留一条 8 灰缝，与「顶栏 + 分组」的间距一致（表单里套了分组，.nav-bar + .menu-group 不再命中） */
+/* 两侧留白一致，让原有等宽列将标题居中，保留右侧保存按钮的位置。 */
+.profile-edit .nav-bar {
+  padding: 0 var(--wb-space-2);
+}
+.profile-edit .nav-bar-title h1 {
+  max-width: min(60vw, calc(100vw - 176px));
+}
+/* 表单与顶栏之间留一条 8 灰缝，与「顶栏 + 分组」的间距一致。 */
 .profile-edit .profile-form {
   padding-top: var(--wb-size-group-gap);
 }
@@ -416,6 +423,7 @@ label.profile-field.multiline {
   display: grid;
   flex: 1;
   min-width: 0;
+  padding-right: var(--profile-caret-slot);
 }
 .profile-field-body > textarea {
   width: 100%;
@@ -431,15 +439,40 @@ label.profile-field.multiline {
   font: inherit;
   font-size: var(--wb-font-size-body);
   line-height: 1.45;
-  text-align: left;
+  text-align: right;
   resize: none;
   caret-color: var(--wb-color-brand-primary);
+}
+.profile-field-body > textarea::placeholder {
+  color: var(--wb-color-text-placeholder);
+  opacity: 1;
 }
 .profile-field-count {
   justify-self: end;
   color: var(--wb-color-text-placeholder);
   font-size: var(--wb-font-size-body);
   line-height: 1.2;
+}
+/* 角色申请制作页：统一取消 textarea 拖拽斜纹与原生 details 黑三角 */
+.role-request-form textarea {
+  resize: none;
+}
+.role-request-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--wb-space-2);
+  list-style: none;
+  cursor: pointer;
+}
+.role-request-summary::-webkit-details-marker {
+  display: none;
+}
+.role-request-summary-caret {
+  color: var(--wb-color-text-tertiary);
+  transition: transform var(--wb-motion-duration-fast) var(--wb-motion-easing-standard);
+}
+.role-request-details[open] .role-request-summary-caret {
+  transform: rotate(90deg);
 }
 /* 说明文字：字号颜色照编辑页的 edit-hint，左边和行内文字对齐（16） */
 .profile-note {

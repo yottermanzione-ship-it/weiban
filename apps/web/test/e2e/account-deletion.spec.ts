@@ -1,17 +1,51 @@
 import { expect, test, type Page, type WebSocketRoute } from './fixtures.js';
-import { WS_PATH, WsCloseCode } from '@weiban/contracts';
+import { AuthResponse, WS_PATH, WsCloseCode } from '@weiban/contracts';
+
+declare global {
+  interface Window {
+    recordDisabledOwner(owner: string): Promise<void>;
+  }
+}
+
+async function simulateNativePush(page: Page) {
+  const owners: string[] = [];
+  await page.exposeFunction('recordDisabledOwner', (owner: string) => {
+    owners.push(owner);
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', {
+      value: navigator.userAgent + ' WeibanShell/9.9.9',
+    });
+    window.weibanNotifications = {
+      onmessage: null,
+      postMessage(value) {
+        const request = JSON.parse(value) as { id: string; type: string; owner: string };
+        if (request.type === 'disable') {
+          void window.recordDisabledOwner(request.owner);
+          // A bridge that stops replying must not hold the browser on the confirmation page.
+          return;
+        }
+        this.onmessage?.({ data: JSON.stringify({ id: request.id, ok: true, enabled: false }) });
+      },
+    };
+  });
+  return owners;
+}
 
 async function signIn(page: Page, name: string, password: string) {
   await page.goto('/');
   await page.getByRole('button', { name: '登录', exact: true }).click();
   await page.getByLabel('账号', { exact: true }).fill(name);
   await page.getByLabel('密码', { exact: true }).fill(password);
+  const response = page.waitForResponse((res) => res.url().endsWith('/api/v1/auth/login'));
   await page.getByRole('button', { name: '同意并登录', exact: true }).click();
   await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible();
+  const { user, session } = AuthResponse.parse(await (await response).json());
+  return `${user.userId}:${session.sessionId}`;
 }
 
 async function openDeletion(page: Page, name: string, password: string) {
-  await signIn(page, name, password);
+  const owner = await signIn(page, name, password);
   await page.evaluate(() => {
     localStorage.setItem('account-deletion-canary', 'synthetic');
     sessionStorage.setItem('account-deletion-canary', 'synthetic');
@@ -20,7 +54,7 @@ async function openDeletion(page: Page, name: string, password: string) {
   await page.getByRole('button', { name: '注销账号', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '输入密码确认注销' });
   await expect(dialog).toBeVisible();
-  return dialog;
+  return { dialog, owner };
 }
 
 for (const [layout, name, password, width, height] of [
@@ -29,12 +63,13 @@ for (const [layout, name, password, width, height] of [
 ] as const) {
   test(`真实 API 注销迁移账号 ${layout}，${width}×${height}`, async ({ page }, info) => {
     await page.setViewportSize({ width, height });
+    const disabled = await simulateNativePush(page);
     let socket: WebSocketRoute | undefined;
     let calls = 0;
     await page.routeWebSocket(`**${WS_PATH}`, (route) => {
       socket = route;
     });
-    const dialog = await openDeletion(page, name, password);
+    const { dialog, owner } = await openDeletion(page, name, password);
     await expect.poll(() => !!socket).toBe(true);
     let release!: () => void;
     const waiting = new Promise<void>((resolve) => {
@@ -81,6 +116,7 @@ for (const [layout, name, password, width, height] of [
     }
     release();
     await expect(page.getByRole('heading', { name: '账号已注销' })).toBeVisible();
+    await expect.poll(() => disabled).toEqual([owner]);
     expect(calls).toBe(2);
     await page.screenshot({ path: info.outputPath(`${layout}-complete.png`) });
     expect(
@@ -92,6 +128,7 @@ for (const [layout, name, password, width, height] of [
     if (layout === 'desktop') await page.reload();
     else await page.getByRole('button', { name: '好的' }).click();
     await expect(page.getByRole('button', { name: '登录', exact: true })).toBeVisible();
+    expect(disabled).toEqual([owner]);
   });
 }
 
@@ -101,7 +138,7 @@ test('429 保持登录，超时后显示结果未知且不重发', async ({ page
     window.setTimeout = ((callback: TimerHandler, delay?: number, ...args: unknown[]) =>
       set(callback, delay === 20_000 ? 1500 : delay, ...args)) as typeof window.setTimeout;
   });
-  const dialog = await openDeletion(page, 'browser_layout', 'correct horse battery');
+  const { dialog } = await openDeletion(page, 'browser_layout', 'correct horse battery');
   let calls = 0;
   let status = 429;
   await page.route('**/api/v1/me', async (route) => {
@@ -136,6 +173,134 @@ test('429 保持登录，超时后显示结果未知且不重发', async ({ page
   await dialog.getByRole('button', { name: '关闭' }).click();
   await expect(page.getByRole('button', { name: '注销账号', exact: true })).toBeDisabled();
   expect(calls).toBe(2);
+  await page.reload();
+  await expect(page.getByText('暂时无法确认注销结果。请先检查登录状态。')).toBeVisible();
+  const checked = page.waitForResponse(
+    (response) => response.request().method() === 'GET' && response.url().endsWith('/api/v1/me'),
+  );
+  await page.getByRole('button', { name: '检查登录状态' }).click();
+  expect((await checked).status()).toBe(200);
+  await expect(page.getByRole('button', { name: '注销账号', exact: true })).toBeEnabled();
+  await page.goto('/me');
+  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('account-deletion-canary'))).toBe(
+    'synthetic',
+  );
+  expect(calls).toBe(2);
+});
+
+for (const newLogin of ['browser_layout', 'browser_avatar']) {
+  test(`另一标签先登录 ${newLogin}，旧注销回执保留新会话`, async ({ page, context }) => {
+    const disabled = await simulateNativePush(page);
+    const other = await context.newPage();
+    await other.goto('/');
+    await expect(other.getByRole('button', { name: '登录', exact: true })).toBeVisible();
+    const { dialog } = await openDeletion(page, 'browser_layout', 'correct horse battery');
+    let started = false;
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route('**/api/v1/me', async (route) => {
+      if (route.request().method() !== 'DELETE') return route.continue();
+      started = true;
+      await wait;
+      await route.fulfill({ status: 202, json: { status: 'deleting' } });
+    });
+    await dialog.getByLabel('密码').fill('correct horse battery');
+    await dialog.getByRole('button', { name: '注销账号' }).click();
+    try {
+      await expect.poll(() => started).toBe(true);
+      await other.getByRole('button', { name: '登录', exact: true }).click();
+      await other.getByLabel('账号', { exact: true }).fill(newLogin);
+      await other.getByLabel('密码', { exact: true }).fill('correct horse battery');
+      await other.getByRole('button', { name: '同意并登录', exact: true }).click();
+      await expect(other.getByRole('navigation', { name: '主导航' })).toBeVisible();
+      await other.evaluate(async () => {
+        localStorage.setItem('new-owner-canary', 'new');
+        sessionStorage.setItem('new-owner-canary', 'new');
+        await caches.open('new-owner-cache');
+      });
+      const receipt = page.waitForResponse((res) => res.request().method() === 'DELETE');
+      release();
+      expect((await receipt).status()).toBe(202);
+      await expect(page.getByRole('button', { name: '登录', exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { name: '账号已注销' })).toHaveCount(0);
+      expect(disabled).toEqual([]);
+      await other.reload();
+      await expect(other.getByRole('navigation', { name: '主导航' })).toBeVisible();
+      expect(
+        await other.evaluate(async () => [
+          localStorage.getItem('new-owner-canary'),
+          sessionStorage.getItem('new-owner-canary'),
+          (await caches.keys()).includes('new-owner-cache'),
+        ]),
+      ).toEqual(['new', 'new', true]);
+    } finally {
+      release();
+    }
+  });
+}
+
+test('丢失真实注销回执，重载后只凭旧会话失效清理且不显示成功', async ({ page }) => {
+  const disabled = await simulateNativePush(page);
+  // Force the IndexedDB transition lock used by older shells.
+  await page.addInitScript(() => Object.defineProperty(navigator, 'locks', { value: undefined }));
+  await page.routeWebSocket(`**${WS_PATH}`, () => {});
+  const { dialog, owner } = await openDeletion(page, 'browser_delete_lost', 'test08');
+  await page.evaluate(() => caches.open('lost-receipt-canary').then(() => {}));
+  let calls = 0;
+  await page.route('**/api/v1/me', async (route) => {
+    if (route.request().method() !== 'DELETE') return route.continue();
+    calls++;
+    expect((await route.fetch()).status()).toBe(202);
+    await route.abort();
+  });
+  await dialog.getByLabel('密码').fill('test08');
+  await dialog.getByRole('button', { name: '注销账号' }).click();
+  await expect.poll(() => calls).toBe(1);
+  await expect(
+    dialog
+      .getByText('未收到服务器响应，暂时无法确认注销结果。', { exact: false })
+      .or(page.getByRole('button', { name: '登录', exact: true })),
+  ).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('button', { name: '登录', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '账号已注销' })).toHaveCount(0);
+  await expect.poll(() => disabled).toEqual([owner]);
+  expect(
+    await page.evaluate(async () => [
+      localStorage.getItem('account-deletion-canary'),
+      sessionStorage.getItem('account-deletion-canary'),
+      (await caches.keys()).includes('lost-receipt-canary'),
+    ]),
+  ).toEqual([null, null, false]);
+  expect(calls).toBe(1);
+});
+
+test('本机无法保存注销意图时保留登录和数据，不发送 DELETE', async ({ page }) => {
+  const { dialog } = await openDeletion(page, 'browser_layout', 'correct horse battery');
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (key === 'account-deletion-intent')
+        throw new DOMException('fixture', 'QuotaExceededError');
+      return put.call(this, value, key);
+    };
+  });
+  let calls = 0;
+  await page.route('**/api/v1/me', (route) => {
+    if (route.request().method() !== 'DELETE') return route.continue();
+    calls++;
+    return route.abort();
+  });
+  await dialog.getByLabel('密码').fill('correct horse battery');
+  await dialog.getByRole('button', { name: '注销账号' }).click();
+  await expect(dialog.getByRole('alert')).toHaveText('本机暂时无法保存注销状态，请稍后再试');
+  expect(calls).toBe(0);
+  expect(await page.evaluate(() => localStorage.getItem('account-deletion-canary'))).toBe(
+    'synthetic',
+  );
 });
 
 test('扫码订单没有回执后只查询记录，不重发下单请求', async ({ page }) => {

@@ -153,6 +153,7 @@ function OnboardingProfilePage() {
             <SelectField
               title="性别"
               value={form.gender}
+              emptyValue="unspecified"
               disabled={!loaded}
               options={Object.entries(GENDER_LABELS).map(([value, label]) => ({ value, label }))}
               onChange={(gender) => setForm({ ...form, gender })}

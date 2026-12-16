@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { z } from 'zod';
 import type { EndpointDef } from '@weiban/contracts';
 import { ApiFailure, type RequestOptions } from '@weiban/client-core';
@@ -35,20 +35,21 @@ export function useRemote<E extends EndpointDef>(
   const key = `${owner}|${requestKey}`;
   const [state, setState] = useState<Result<z.output<E['response']>>>(() => seed());
   const [revision, setRevision] = useState(0);
+  const refresh = useCallback(() => setRevision((value) => value + 1), []);
   function seed(): Result<z.output<E['response']>> {
     if (!enabled) return { key, error: '', errorCode: '', loading: false };
     const hit = api.peek(endpoint, options, STALE_OK);
     return { key, data: hit?.value, error: '', errorCode: '', loading: !hit };
   }
   useEffect(() => {
-    const refresh = () => setRevision((value) => value + 1);
+    if (!enabled) return;
     window.addEventListener('weiban:settings-updated', refresh);
     if (refreshEvent) window.addEventListener(refreshEvent, refresh);
     return () => {
       window.removeEventListener('weiban:settings-updated', refresh);
       if (refreshEvent) window.removeEventListener(refreshEvent, refresh);
     };
-  }, [refreshEvent]);
+  }, [enabled, refresh, refreshEvent]);
   useEffect(() => {
     if (!enabled) return;
     let active = true;
@@ -96,6 +97,6 @@ export function useRemote<E extends EndpointDef>(
     error: current.error,
     errorCode: current.errorCode,
     loading: current.loading,
-    refresh: () => setRevision((value) => value + 1),
+    refresh,
   };
 }

@@ -168,6 +168,10 @@ function syncThemeColor(scheme: Scheme, notifyDevice = true) {
     scheme === 'dark' ||
     (scheme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
   if (!notifyDevice) return;
+  if (booting) {
+    void callDevice('theme', { dark: false, surface: 'boot' });
+    return;
+  }
   if (!callSurface && backdrop?.kind === 'moments') {
     const coverVisible = !!backdrop.coverVisible;
     void callDevice('theme', {

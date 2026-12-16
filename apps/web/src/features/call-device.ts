@@ -23,7 +23,7 @@ export function callDevice(
     callId?: string;
     enabled?: boolean;
     dark?: boolean;
-    surface?: 'page' | 'white' | 'call' | 'moments';
+    surface?: 'page' | 'white' | 'call' | 'moments' | 'boot';
     coverVisible?: boolean;
     coverDarkIcons?: boolean;
   } = {},

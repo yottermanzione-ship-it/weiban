@@ -60,13 +60,28 @@ test('长通讯录字母跳转、三个主页滑动、缩小视口和返回时�
     await pinnedNavigation(page);
   }
   await navigation.getByRole('link', { name: '通讯录', exact: true }).click();
+  const activeContacts = scroller.locator('.contacts-page');
+  await expect(activeContacts).toBeVisible();
   await expect
     .poll(() => scroller.evaluate((element) => element.scrollTop))
     .toBeCloseTo(contactPosition, 0);
-  await page.locator('#letter-Z a').first().click();
+  await activeContacts.locator('#letter-Z a').first().click();
   await expect(page).toHaveURL(/\/characters\//);
   await page.goBack();
-  await expect(page.locator('.contacts-page')).toBeVisible();
+  // 快速返回可能与退场动画重叠。只有当前内容区可操作，任何副本都必须是隔离的装饰快照。
+  await expect(activeContacts).toBeVisible();
+  expect(
+    await page.locator('.contacts-page').evaluateAll((nodes) =>
+      nodes
+        .map((node) => {
+          if (node.closest('.route-picture[inert][aria-hidden="true"]')) return 'snapshot';
+          return node.closest('.route-content') && !node.closest('[inert]')
+            ? 'active'
+            : 'unexpected';
+        })
+        .filter((kind) => kind !== 'snapshot'),
+    ),
+  ).toEqual(['active']);
   await expect
     .poll(() => scroller.evaluate((element) => element.scrollTop))
     .toBeCloseTo(contactPosition, 0);

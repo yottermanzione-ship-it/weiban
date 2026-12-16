@@ -7,17 +7,18 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { IdentityEndpoints, type AuthResponse } from '@weiban/contracts';
+import { IdentityEndpoints, AuthResponse } from '@weiban/contracts';
+import { ApiFailure, sameOwner, sessionOwner, type StoreOwner } from '@weiban/client-core';
 import { pausePush } from '../notifications/client.js';
 import { api, localStore } from '../data/client.js';
 import { currentDevice } from '../data/device-info.js';
-import { clearDeletedAccountData } from '../data/deletion-cleanup.js';
+import { finishLocalDeletion, withSessionTransition } from '../data/deletion-cleanup.js';
 interface AuthState {
   session: AuthResponse | null;
   loading: boolean;
   onboarding: boolean;
   accountDeleted: boolean;
-  completeDeletion(owner: { userId: string; sessionId: string }): void;
+  completeDeletion(owner: StoreOwner): void;
   dismissDeletion(): Promise<void>;
   finishOnboarding(): Promise<boolean>;
   accept(auth: AuthResponse): Promise<void>;
@@ -44,7 +45,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (auth) {
           const cached = auth;
           const owner = { userId: cached.user.userId, sessionId: cached.session.sessionId };
-          const fresh = api.call(IdentityEndpoints.me).then((user) => api.updateUser(user));
+          const intent = await localStore.deletionIntent().catch(() => undefined);
+          if (!active) return;
+          const fresh = api
+            .call(IdentityEndpoints.me, { networkOnly: sameOwner(intent, owner) })
+            .then((user) => api.updateUser(user));
           // U8：本机已有会话时最多等 ME_WAIT_MS。弱网先用本机会话进入（启动页不再等满 20 秒超时），
           // 资料晚到再更新；会话失效（401）时 api-client 照常清库并发 weiban:unauthenticated 退出。
           const settled = await Promise.race([
@@ -72,6 +77,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
         }
         if (!active) return;
+        if (!auth) await withSessionTransition(() => finishLocalDeletion()).catch(() => {});
+        if (!active) return;
         const pending =
           auth && (!auth.user.profileCompleted || (await localStore.get('ui:onboarding')) === true);
         if (!active) return;
@@ -89,13 +96,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .finally(() => {
         if (active) setLoading(false);
       });
-    const expired = () => {
-      const auth = latest.current;
+    const expired = (event: Event) => {
+      const owner = (event as CustomEvent<StoreOwner>).detail;
+      if (!owner || (latest.current && !sameOwner(sessionOwner(latest.current), owner))) return;
       latest.current = null;
-      if (auth)
-        void pausePush({ userId: auth.user.userId, sessionId: auth.session.sessionId }).catch(
-          () => {},
-        );
+      deletionCleanup.current = withSessionTransition(async () => {
+        if (await finishLocalDeletion(owner)) return;
+        if ((await localStore.get('session')) === undefined) void pausePush(owner).catch(() => {});
+      }).catch(() => {});
       setSession(null);
     };
     window.addEventListener('weiban:unauthenticated', expired);
@@ -119,6 +127,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
+  }, [userId, sessionId]);
+  useEffect(() => {
+    if (!userId || !sessionId) return;
+    const owner = { userId, sessionId };
+    const check = async () => {
+      const intent = await localStore.deletionIntent();
+      if (sameOwner(intent, owner) && api.owns(owner))
+        await api.call(IdentityEndpoints.me, { networkOnly: true });
+    };
+    const online = () => void check().catch(() => {});
+    window.addEventListener('online', online);
+    return () => window.removeEventListener('online', online);
   }, [userId, sessionId]);
   const finishOnboarding = useCallback(async () => {
     if (!userId || !sessionId) return false;
@@ -147,53 +167,64 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (!cleared) return;
           latest.current = null;
           setSession(null);
-          setAccountDeleted(true);
-          deletionCleanup.current = Promise.allSettled([cleared, clearDeletedAccountData()]);
+          void cleared.catch(() => {});
+          deletionCleanup.current = withSessionTransition(async () => {
+            await cleared;
+            const stored = AuthResponse.safeParse(await localStore.get('session')).data;
+            if (stored && !sameOwner(sessionOwner(stored), owner)) return;
+            try {
+              await finishLocalDeletion(owner);
+            } finally {
+              setAccountDeleted(true);
+            }
+          }).catch(() => {});
         },
         dismissDeletion: async () => {
           await deletionCleanup.current;
           setAccountDeleted(false);
         },
         finishOnboarding,
-        accept: async (auth) => {
-          await deletionCleanup.current;
-          setAccountDeleted(false);
-          const previous = latest.current;
-          if (previous)
-            await pausePush({
-              userId: previous.user.userId,
-              sessionId: previous.session.sessionId,
-            }).catch(() => {});
-          await api.authenticate(auth);
-          await localStore.setOwned(
-            { userId: auth.user.userId, sessionId: auth.session.sessionId },
-            'ui:onboarding',
-            !auth.user.profileCompleted,
-          );
-          setOnboarding(!auth.user.profileCompleted);
-          latest.current = auth;
-          setSession(auth);
-        },
+        accept: (auth) =>
+          withSessionTransition(async () => {
+            await finishLocalDeletion().catch(() => {});
+            setAccountDeleted(false);
+            const previous = latest.current;
+            if (previous) void pausePush(sessionOwner(previous)).catch(() => {});
+            await api.authenticate(auth);
+            await localStore.setOwned(
+              { userId: auth.user.userId, sessionId: auth.session.sessionId },
+              'ui:onboarding',
+              !auth.user.profileCompleted,
+            );
+            setOnboarding(!auth.user.profileCompleted);
+            latest.current = auth;
+            setSession(auth);
+          }),
         refreshUser: async () => {
           const auth = await api.updateUser(await api.call(IdentityEndpoints.me));
           latest.current = auth;
           setSession(auth);
         },
         logout: async () => {
-          const captured = latest.current;
-          const paused = captured
-            ? pausePush({
-                userId: captured.user.userId,
-                sessionId: captured.session.sessionId,
-              }).catch(() => {})
-            : Promise.resolve();
-          // 在清令牌之前发起服务器撤销；迟到响应不能再修改本机或后来登录的会话。
-          const revoked = api.call(IdentityEndpoints.logout).catch(() => {});
-          await api.forget();
-          latest.current = null;
-          setSession(null);
-          await paused;
-          await revoked;
+          const pending = await withSessionTransition(async () => {
+            const captured = latest.current;
+            const stored = AuthResponse.safeParse(await localStore.get('session')).data;
+            if (stored && (!captured || !sameOwner(sessionOwner(stored), sessionOwner(captured))))
+              throw new ApiFailure('session_changed', '登录状态已改变', 0);
+            const paused = captured
+              ? pausePush({
+                  userId: captured.user.userId,
+                  sessionId: captured.session.sessionId,
+                }).catch(() => {})
+              : Promise.resolve();
+            // 在清令牌之前发起服务器撤销；迟到响应不能再修改本机或后来登录的会话。
+            const revoked = api.call(IdentityEndpoints.logout).catch(() => {});
+            await api.forget();
+            latest.current = null;
+            setSession(null);
+            return [paused, revoked];
+          });
+          await Promise.all(pending);
         },
       }}
     >

@@ -87,7 +87,7 @@ declare global {
 export function downloadAndroidUpdate(
   bridge: UpdateBridge,
   update: AndroidPackageUpdate,
-  onProgress: (message: string) => void,
+  onProgress: (message: string, progress?: number | null) => void,
 ): Promise<void> {
   const id = crypto.randomUUID();
   return new Promise((resolve, reject) => {
@@ -105,22 +105,34 @@ export function downloadAndroidUpdate(
       timer = setTimeout(() => finish(fail), ms);
     }
     function receive(event: { data: string }) {
-      let reply: { id?: string; status?: string };
+      let reply: { id?: string; status?: string; progress?: unknown };
       try {
-        reply = JSON.parse(event.data) as { id?: string; status?: string };
+        reply = JSON.parse(event.data) as { id?: string; status?: string; progress?: unknown };
       } catch {
         return;
       }
       if (reply?.id !== id) return previous?.(event);
       switch (reply.status) {
         case 'permission':
-          onProgress('请在系统设置允许微伴安装应用，然后返回微伴');
+          onProgress('请在系统设置允许微伴安装应用，然后返回微伴', null);
           wait(5 * 60_000);
           break;
-        case 'downloading':
-          onProgress('正在下载并验证安卓安装包…');
+        case 'downloading': {
+          const percent =
+            typeof reply.progress === 'number' && Number.isFinite(reply.progress)
+              ? Math.min(100, Math.max(0, Math.round(reply.progress)))
+              : null;
+          onProgress(
+            percent === null
+              ? '正在下载并验证安卓安装包…'
+              : percent >= 100
+                ? '正在下载并验证安卓安装包… 100%'
+                : `正在下载安卓安装包… ${percent}%`,
+            percent,
+          );
           wait(140_000);
           break;
+        }
         case 'installer_opened':
           finish();
           break;

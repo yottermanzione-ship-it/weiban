@@ -21,7 +21,7 @@ import { VirtualList } from './virtual-list.js';
 import { draftPreviewText, useConversationDrafts } from './chat-drafts.js';
 import { Name } from './chat.js';
 import { CharacterAvatar } from './character-avatar.js';
-import { GroupAvatar } from './groups.js';
+import { GroupAvatar } from './group-avatar.js';
 import { OldIcon } from './old-icons.js';
 import { LongPressMenu, PopMenu, showComingSoon, type ActionItem } from './shell-kit.js';
 import { AlertDialog, showSnackbar, showToast } from './toast.js';

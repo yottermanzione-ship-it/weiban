@@ -6,7 +6,14 @@ export {
   transportFailure,
 } from './request-failure.js';
 export { linkedAbort } from './abort-signals.js';
-export { IndexedLocalStore, type LocalStore, type StoreOwner } from './local-store.js';
+export {
+  IndexedLocalStore,
+  sameOwner,
+  sessionOwner,
+  type DeletionIntent,
+  type LocalStore,
+  type StoreOwner,
+} from './local-store.js';
 export { formatMoney, yuanToMicros } from './money.js';
 
 export { SyncEngine } from './sync-engine.js';

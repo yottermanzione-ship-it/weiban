@@ -2,7 +2,9 @@ package app.weiban.shell
 
 import android.content.pm.PackageInfo
 import android.content.pm.Signature
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -49,5 +51,19 @@ class ShellAppUpdatesTest {
         )) {
             assertFalse(url, ShellPolicy.appUpdate(url))
         }
+    }
+
+    @Test
+    fun throttlesDownloadProgressByIntervalOrStepAndAlwaysReportsCompletion() {
+        val reporter = DownloadProgressReporter(minIntervalMs = 250L, minPercentStep = 2)
+        assertNull(reporter.onBytes(1024, -1L, 0L))
+        assertEquals(0, reporter.onBytes(0, 1000L, 0L))
+        assertNull(reporter.onBytes(10, 1000L, 100L))
+        assertEquals(1, reporter.onBytes(10, 1000L, 260L))
+        assertEquals(3, reporter.onBytes(30, 1000L, 270L))
+        assertNull(reporter.onBytes(40, 1000L, 300L))
+        assertEquals(99, reporter.onBytes(990, 1000L, 350L))
+        assertEquals(100, reporter.onBytes(1000, 1000L, 360L))
+        assertNull(reporter.onBytes(1000, 1000L, 700L))
     }
 }

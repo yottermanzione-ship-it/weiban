@@ -56,16 +56,17 @@ internal class ShellDeviceBridge(
         val dark = data.opt("dark")
         val surface = data.optString("surface", if (dark == true) "call" else "page")
         val validSurface =
-            surface in setOf("page", "white", "call") || (surface == "moments" && data.opt("coverVisible") is Boolean)
+            surface in setOf("page", "white", "call", "boot") ||
+                (surface == "moments" && data.opt("coverVisible") is Boolean)
         if (dark !is Boolean || !validSurface) return false
         val darkCoverIcons = if (surface == "moments" && data.optBoolean("coverVisible")) data.optBoolean("coverDarkIcons") else null
         theme(dark, surface, darkCoverIcons)
         return true
     }
 
-    fun reset() {
+    fun reset(surface: String = "page") {
         audio.end()
-        theme(false, "page", null)
+        theme(false, surface, null)
     }
 
     private fun validCall(id: String): Boolean = id.matches(Regex("[a-zA-Z0-9-]{1,64}"))

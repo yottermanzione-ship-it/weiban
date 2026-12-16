@@ -116,6 +116,8 @@ class ShellCallAudioTest {
         assertEquals("call", surface)
         assertTrue(bridge.receive("{\"id\":\"r\",\"type\":\"theme\",\"dark\":false,\"surface\":\"white\"}")!!.getBoolean("accepted"))
         assertEquals("white", surface)
+        assertTrue(bridge.receive("{\"id\":\"r\",\"type\":\"theme\",\"dark\":false,\"surface\":\"boot\"}")!!.getBoolean("accepted"))
+        assertEquals("boot", surface)
         assertFalse(bridge.receive("""{"id":"r","type":"theme","dark":false,"surface":"moments"}""")!!.getBoolean("accepted"))
         assertTrue(
             bridge.receive("""{"id":"r","type":"theme","dark":false,"surface":"moments","coverVisible":true}""")!!.getBoolean("accepted"),

@@ -38,8 +38,37 @@ vi.mock('react-dom', async (importOriginal) => {
   };
 });
 
-import { VoicePlayer, isIPhone, saveImage } from '../src/features/media.js';
+import {
+  VoicePlayer,
+  isIPhone,
+  saveImage,
+  isHoldToTalkCancelled,
+  formatRecordElapsed,
+  MediaImg,
+} from '../src/features/media.js';
 import { Lightbox, shouldTreatAsLightboxTap } from '../src/features/lightbox.js';
+
+it('按住说话只在相对按下点上滑超过 72px 时取消，秒表按整秒显示', () => {
+  for (const start of [230, 780]) {
+    expect(isHoldToTalkCancelled(start, start + 80)).toBe(false);
+    expect(isHoldToTalkCancelled(start, start - 72)).toBe(false);
+    expect(isHoldToTalkCancelled(start, start - 73)).toBe(true);
+  }
+  expect([0, 998, 1000, 59_999, 60_000].map(formatRecordElapsed)).toEqual([
+    '00:00',
+    '00:00',
+    '00:01',
+    '00:59',
+    '01:00',
+  ]);
+});
+
+it('尚无链接时原图先展示加载提示，列表缩略图不显示大图提示', () => {
+  const draw = (thumbnail: boolean) =>
+    renderToStaticMarkup(createElement(MediaImg, { mediaId: 'waiting', thumbnail }));
+  expect(draw(false)).toContain('正在加载原图');
+  expect(draw(true)).not.toContain('正在加载原图');
+});
 
 function makeVoiceMessage(messageId: string, mediaId: string): Message {
   return {

@@ -152,13 +152,15 @@ test('重启后继续发送中断的原消息，服务端只有同 ID 的一条�
     await openChat(page, proxy.origin);
     await expect.poll(() => authenticated).toBe(true);
     const input = page.getByLabel('消息', { exact: true });
-    proxy.mode('stalled');
+    proxy.mode('http');
+    // Only the target POST waits. Stalling all HTTP/1.1 requests can queue the POST in Chromium.
+    proxy.holdTargetMessage(true);
     await input.fill(text);
     await page.getByRole('button', { name: '发送', exact: true }).click();
     await input.fill(draft);
     await expect.poll(() => proxy.sentIds.length, { timeout: 15_000 }).toBe(1);
+    proxy.holdTargetMessage(false);
     await page.reload({ waitUntil: 'domcontentloaded' });
-    proxy.mode('http');
 
     await expect(input).toHaveValue(draft);
     await expect(

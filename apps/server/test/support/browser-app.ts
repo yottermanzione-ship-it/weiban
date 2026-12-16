@@ -122,6 +122,7 @@ const admin = await commands.createAdmin('browser_admin', 'correct horse battery
 for (const [name, password] of [
   ['browser_delete_mobile', 'test06'],
   ['browser_delete_desktop', 'test007'],
+  ['browser_delete_lost', 'test08'],
 ] as const) {
   const userId = await commands.createAdmin(name, 'correct horse battery');
   await commands.setRole(name, 'user');

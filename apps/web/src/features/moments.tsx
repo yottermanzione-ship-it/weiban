@@ -14,7 +14,6 @@ import {
   MomentsEndpoints,
   type MomentsActor,
   type MomentsNotification,
-  type MomentsBadge,
   type MomentsComment,
   type MomentsPost,
 } from '@weiban/contracts';
@@ -47,24 +46,15 @@ import {
   NavIcon,
   CheckCircle,
 } from './shell-kit.js';
-
-/*
- * 朋友圈（SOC-07～SOC-09；视觉按 docs/refactor/06-old-ui-spec.md 4.11）。
- * 新动态不推送：发现页入口用 getBadge 显示红点，收到 moments.badge_updated 时更新。
- */
-
-/** 发现页 / 我页使用的红点数据。 */
-export function useMomentsBadge() {
-  const remote = useRemote(MomentsEndpoints.getBadge, { networkOnly: true });
-  const [badge, setBadge] = useState<MomentsBadge>();
-  useUpdates((update) => {
-    if (update.type === 'moments.badge_updated') {
-      const next = (update.data as { badge?: MomentsBadge } | undefined)?.badge;
-      if (next) setBadge(next);
-    }
-  });
-  return badge ?? remote.data;
-}
+import {
+  FEED_CACHE,
+  feedRequest,
+  firstPages,
+  preloadMomentsFeed,
+  type PostPage,
+} from './moments-cache.js';
+import { markMomentsSeen, useMomentsBadge } from './tab-badges.js';
+export { preloadMomentsFeed, useMomentsBadge };
 
 function timeText(iso: string): string {
   const diff = (Date.now() - new Date(iso).getTime()) / 60000;
@@ -132,21 +122,6 @@ function MomentImage({
   );
 }
 /** 列表加载器：游标原样回传；收到 moments.post_changed 时重拉单条。 */
-type PostPage = { items: MomentsPost[]; nextCursor: string | null };
-/**
- * U8：朋友圈首页第一页的内存快照（按账号）。切回朋友圈先画上次那页、后台静默刷新，
- * 不再每次先出骨架屏；启动页预加载也写这里。
- */
-const firstPages = new Map<string, PostPage>();
-const FEED_CACHE = 'feed';
-const feedRequest = (cursor: string | undefined) =>
-  api.call(MomentsEndpoints.listFeed, { query: { cursor, limit: 10 }, networkOnly: true });
-/** 启动页预加载：取朋友圈第一页放进内存快照。 */
-export async function preloadMomentsFeed(): Promise<void> {
-  const owner = api.ownerKey();
-  const page = await feedRequest(undefined);
-  if (api.ownerKey() === owner) firstPages.set(`${owner}|${FEED_CACHE}`, page);
-}
 function usePostList(
   fetchPage: (cursor: string | undefined) => Promise<PostPage>,
   cacheKey?: string,
@@ -755,7 +730,7 @@ export function MomentsFeedPage() {
   const cameraPress = useLongPress(() => navigate('/moments/new'));
   const list = usePostList(feedRequest, FEED_CACHE);
   useEffect(() => {
-    void api.call(MomentsEndpoints.markSeen, { body: { scope: 'posts' } }).catch(() => {});
+    void markMomentsSeen('posts').catch(() => {});
   }, []);
   type Row =
     | MomentsPost
@@ -1381,7 +1356,7 @@ export function MomentsNotificationsPage() {
   }, [cursor, loading, register]);
   useEffect(() => {
     load();
-    void api.call(MomentsEndpoints.markSeen, { body: { scope: 'interactions' } }).catch(() => {});
+    void markMomentsSeen('interactions').catch(() => {});
     // 只在进入时加载第一页。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
