@@ -247,9 +247,19 @@ describeDb('S03 事务内媒体与表情校验零二次借连接（真实 PG 小
       buffer: pngBuf,
       mimetype: 'image/png',
     });
-    const voice = await mediaService.upload(userId, 'chat_voice', {
-      buffer: makeSilentWav(),
-      mimetype: 'audio/wav',
+    const voice = await mediaService.upload(
+      userId,
+      'chat_voice',
+      {
+        buffer: makeSilentWav(),
+        mimetype: 'audio/wav',
+      },
+      { durationMs: 1000 },
+    );
+    await mediaService.setTranscript({
+      mediaId: voice.mediaId,
+      status: 'ready',
+      text: '小池语音转写正文',
     });
     const bg = await mediaService.upload(userId, 'chat_background', {
       buffer: pngBuf,
@@ -384,6 +394,11 @@ describeDb('S03 事务内媒体与表情校验零二次借连接（真实 PG 小
       expect(forwardRes.body.results).toEqual([
         expect.objectContaining({ ok: true, conversationId: conv2Id }),
       ]);
+      const conv2Msgs = await request(app.getHttpServer())
+        .get(`/api/v1/conversations/${conv2Id}/messages`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .expect(200);
+      expect(JSON.stringify(conv2Msgs.body.items)).toContain('小池语音转写正文');
 
       // 7. 设置会话背景图（updateState 内 canUse 传 tx）
       await request(app.getHttpServer())

@@ -272,13 +272,17 @@ export class ChannelsWorker implements OnModuleInit, UserDataOwner {
           await this.retryOrFail(row, 'QQ官方回复接口暂不可用');
         return;
       }
+      if (result === 'sent') {
+        // 已确认外部送达后严禁在无保护 DB 读中抛错穿透到外层 retryOrFail；
+        // 旧代次或被接管行由 markSentSafely -> finishOutbound(expectedAttempts) 原子拦截。
+        await this.markSentSafely(row, binding);
+        return;
+      }
       if (
         !(await this.store.isOutboundCurrent(row.id, binding.id, binding.generation, row.attempts))
       )
         return;
-      if (result === 'sent') {
-        await this.markSentSafely(row, binding);
-      } else if (result === 'no_window')
+      if (result === 'no_window')
         await this.store.finishOutbound(row.id, {
           status: 'skipped',
           lastError: 'QQ只支持近期会话内的被动回复，请先在QQ向机器人发一句日常文字',
