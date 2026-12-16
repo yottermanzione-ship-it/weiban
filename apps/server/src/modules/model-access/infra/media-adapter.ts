@@ -166,6 +166,23 @@ function url(base: string, path: string): string {
   return `${base.replace(/\/+$/, '')}${path}`;
 }
 
+// 只匹配官方端点和已核对的模型名。中转站可使用相同模型名、不同的流式协议。
+function officialOpenAi(t: MediaTarget, models: ReadonlySet<string>): boolean {
+  return (
+    t.kind === 'openai_compatible' &&
+    models.has(t.model) &&
+    new URL(t.baseUrl).href.replace(/\/+$/, '') === 'https://api.openai.com/v1'
+  );
+}
+
+const OPENAI_SPEECH_MODELS = new Set([
+  'tts-1',
+  'tts-1-hd',
+  'gpt-4o-mini-tts',
+  'gpt-4o-mini-tts-2025-03-20',
+  'gpt-4o-mini-tts-2025-12-15',
+]);
+
 /** 中文约每秒 4 字；用于估算没有时长信息的合成音频时长。 */
 export function estimateSpeechMs(text: string): number {
   return Math.max(800, Math.min(300_000, Math.round([...text].length * 250)));
@@ -247,17 +264,19 @@ export class OpenAiCompatibleMediaAdapter implements MediaAdapter {
     signal: AbortSignal,
   ): Promise<MediaAdapterResult<AsyncIterable<Uint8Array>>> {
     try {
+      const official = officialOpenAi(t, OPENAI_SPEECH_MODELS);
+      const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS * 4)]);
       const response = await fetch(url(t.baseUrl, '/audio/speech'), {
         method: 'POST',
         redirect: 'manual',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS * 4)]),
+        signal: requestSignal,
         headers: { Authorization: `Bearer ${t.apiKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model: t.model,
           input: input.text,
           voice: input.voice,
           response_format: 'pcm',
-          stream: true,
+          ...(official ? { stream_format: 'audio' } : { stream: true }),
         }),
       });
       if (!response.ok) return { ok: false, category: await errorOf(response) };
@@ -266,9 +285,10 @@ export class OpenAiCompatibleMediaAdapter implements MediaAdapter {
       async function* chunks(): AsyncIterable<Uint8Array> {
         const reader = body!.getReader();
         try {
-          for (;;) {
+          // fetch 负责中断网络读取，已进入本地缓冲区的 PCM 也不能再交付。
+          while (!official || !requestSignal.aborted) {
             const part = await reader.read();
-            if (part.done) return;
+            if (part.done || (official && requestSignal.aborted)) return;
             yield part.value;
           }
         } catch {
