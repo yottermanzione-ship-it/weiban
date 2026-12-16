@@ -155,7 +155,7 @@ enum class WbThemeId(val id: String, val displayName: String) {
 
 object WbColorSets {
     val GreenLight = WbThemeColors(
-        bgUserAvatar = Color(0xFFEDEDED),
+        bgUserAvatar = Color(0xFFDCDCDC),
         bgPage = Color(0xFFEDEDED),
         bgChat = Color(0xFFEDEDED),
         bgSurface = Color(0xFFFFFFFF),
@@ -168,7 +168,7 @@ object WbColorSets {
         bgScrim = Color(0x80000000),
         bgPressed = Color(0x0D000000),
         bgSkeleton = Color(0xFFE5E5E5),
-        textUserAvatar = Color(0xFFBBBBBB),
+        textUserAvatar = Color(0xFF595959),
         textPrimary = Color(0xE6000000),
         textSecondary = Color(0x8C000000),
         textTertiary = Color(0x4D000000),
@@ -408,7 +408,7 @@ object WbColorSets {
         uiRecordBubbleCancel = Color(0xFFEDEDED),
         uiRecordCancelText = Color(0xFFFF7A7A),
         uiRecordWave = Color(0x99333333),
-        uiVoicePlaying = Color(0xFF1F7A32),
+        uiVoicePlaying = Color(0xFF57D188),
         uiVoiceError = Color(0xFFE84040),
         uiPullPanelBg = Color(0xFF2C2C2E),
         uiPending = Color(0xFFCC9C00),

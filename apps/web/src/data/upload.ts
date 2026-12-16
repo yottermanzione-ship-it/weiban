@@ -57,6 +57,7 @@ export async function uploadMedia(
         } else reject(new ApiFailure('unsupported', '上传结果无法识别', xhr.status));
         return;
       }
+      if (xhr.status === 401) window.dispatchEvent(new Event('weiban:unauthenticated'));
       const error = ApiError.safeParse(raw);
       reject(
         new ApiFailure(

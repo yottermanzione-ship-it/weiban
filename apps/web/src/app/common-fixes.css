@@ -59,6 +59,24 @@
 *::-webkit-scrollbar {
   display: none;
 }
+@media (pointer: fine) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--wb-color-border-strong) transparent;
+  }
+  *::-webkit-scrollbar {
+    display: block;
+    width: 6px;
+    height: 6px;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: var(--wb-color-border-strong);
+  }
+}
 input:not([type='checkbox']):not([type='radio']),
 textarea,
 select {
@@ -73,6 +91,9 @@ select {
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
+}
+.lightbox.ios-callout .viewer-stage img {
+  -webkit-touch-callout: default;
 }
 .virtual-list {
   touch-action: pan-y pinch-zoom;

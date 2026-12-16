@@ -1,5 +1,5 @@
 import { showToast } from './toast.js';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { IdentityEndpoints } from '@weiban/contracts';
 import { useRemote, friendlyError } from '../data/use-remote.js';
@@ -32,13 +32,15 @@ function OnboardingProfilePage() {
     about: '',
   });
   const [loaded, setLoaded] = useState(false);
+  const initializedRef = useRef(false);
   const [message, setMessage] = useState('');
   const [pending, setPending] = useState(false);
   // 头像和「我 › 个人信息」一样走同一套弹层（10-25：首次填写页对齐资料页，不再在页面上单开一块头像区）。
   const [editingAvatar, setEditingAvatar] = useState(false);
   const [regionOpen, setRegionOpen] = useState(false);
   useEffect(() => {
-    if (remote.data) {
+    if (remote.data && !initializedRef.current) {
+      initializedRef.current = true;
       setForm({
         nickname: remote.data.nickname ?? '',
         birthday: remote.data.birthday ?? '',
@@ -104,7 +106,7 @@ function OnboardingProfilePage() {
               type="submit"
               form="profile-form"
               className="text-button text-action"
-              disabled={!loaded || pending || remote.loading}
+              disabled={!loaded || pending}
             >
               保存
             </button>
@@ -185,14 +187,32 @@ function OnboardingProfilePage() {
         <p className="profile-note">这些信息所有角色都会知道。</p>
         {firstUse && (
           <div className="profile-submit-bar">
-            <button className="primary full" disabled={!loaded || pending || remote.loading}>
+            <button className="primary full" disabled={!loaded || pending}>
               下一步
             </button>
           </div>
         )}
-        {(message || remote.error) && (
+        {!loaded && remote.error && (
+          <div role="alert" className="profile-note center">
+            <p>{remote.error}</p>
+            <button
+              type="button"
+              className="text-button text-action"
+              disabled={remote.loading}
+              onClick={() => remote.refresh()}
+            >
+              {remote.loading ? '正在重新加载…' : '重新加载'}
+            </button>
+          </div>
+        )}
+        {message && (
           <p role="status" className="profile-note center">
-            {message || remote.error}
+            {message}
+          </p>
+        )}
+        {loaded && remote.error && !message && (
+          <p role="alert" className="profile-note center">
+            {remote.error}
           </p>
         )}
       </form>
@@ -259,9 +279,19 @@ function ProfileDetails() {
         <MenuRow label="个性签名" value={profile?.about || '未填写'} to="/profile/about" />
       </MenuGroup>
       {remote.error && (
-        <p role="alert" className="notice-bar">
-          {remote.error}
-        </p>
+        <div role="alert" className="notice-bar">
+          <span>{remote.error}</span>
+          {!profile && (
+            <button
+              type="button"
+              className="notice-bar-action"
+              disabled={remote.loading}
+              onClick={() => remote.refresh()}
+            >
+              {remote.loading ? '正在重新加载…' : '重新加载'}
+            </button>
+          )}
+        </div>
       )}
       {/* U2：点头像直接弹出 拍照 / 从相册选择 / 取消（微信），选完进全屏裁剪 */}
       {editingAvatar && (

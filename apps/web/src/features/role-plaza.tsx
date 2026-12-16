@@ -778,8 +778,10 @@ export function RoleRequestListPage() {
   const [items, setItems] = useState<RoleRequest[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [loadError, setLoadError] = useState('');
   const load = useCallback(async (after?: string) => {
     setState('loading');
+    setLoadError('');
     try {
       const page = await api.call(RoleRequestEndpoints.listMine, {
         query: { cursor: after, limit: 20 },
@@ -793,7 +795,8 @@ export function RoleRequestListPage() {
           .call(RoleRequestEndpoints.markAllSeen)
           .then(announceSeen)
           .catch(() => {});
-    } catch {
+    } catch (e) {
+      setLoadError(friendlyError(e));
       setState('error');
     }
   }, []);
@@ -868,6 +871,18 @@ export function RoleRequestListPage() {
           ))}
         </MenuGroup>
       )}
+      {state === 'error' && items.length > 0 && (
+        <div role="alert" className="notice-bar">
+          <span>{loadError || '加载更多失败，请稍后重试'}</span>
+          <button
+            type="button"
+            className="notice-bar-action"
+            onClick={() => void load(cursor ?? undefined)}
+          >
+            重试
+          </button>
+        </div>
+      )}
       {cursor && (
         <div className="pager-row">
           <button type="button" disabled={state === 'loading'} onClick={() => void load(cursor)}>
@@ -898,6 +913,8 @@ export function RoleRequestFormPage() {
   const [blockedKey, setBlockedKey] = useState(false);
   const requestId = useRef(crypto.randomUUID());
   const file = useRef<HTMLInputElement>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [prefilledRef, setPrefilledRef] = useState(false);
   // 5.6（T-20261104e）：从联网候选进来时只带候选 ID，预填资料由服务器重读；用户已经填过的不覆盖。
   const [params] = useSearchParams();
   const prefill = useCandidatePrefill(params.get('candidate'));
@@ -905,7 +922,12 @@ export function RoleRequestFormPage() {
   useEffect(() => {
     if (!filled) return;
     setRoleName((value) => value || filled.name);
-    setReferenceText((value) => value || webPrefillDescription(filled).slice(0, 3000));
+    const description = webPrefillDescription(filled).slice(0, 3000);
+    if (description) {
+      setReferenceText((value) => value || description);
+      setDetailsOpen(true);
+      setPrefilledRef(true);
+    }
   }, [filled]);
   const previews = useRef<string[]>([]);
   useEffect(() => {
@@ -985,6 +1007,19 @@ export function RoleRequestFormPage() {
   return (
     <main className="role-request-form">
       <NavBar title="提交申请" fallback="/role-requests" />
+      {config.error && (
+        <div role="alert" className="notice-bar">
+          <span>申请配置加载失败：{config.error}</span>
+          <button
+            type="button"
+            className="notice-bar-action"
+            disabled={config.loading}
+            onClick={() => config.refresh()}
+          >
+            {config.loading ? '正在重试…' : '重试'}
+          </button>
+        </div>
+      )}
       {params.get('candidate') && <CandidatePrefillNote prefill={prefill} />}
       <form
         className="panel stack"
@@ -1003,8 +1038,8 @@ export function RoleRequestFormPage() {
             onChange={(e) => setRoleName(e.target.value)}
           />
         </label>
-        <details>
-          <summary>补充资料（选填）</summary>
+        <details open={detailsOpen} onToggle={(event) => setDetailsOpen(event.currentTarget.open)}>
+          <summary>{prefilledRef ? '补充资料（已预填）' : '补充资料（选填）'}</summary>
           <label>
             类型
             <SelectField<'' | CharacterBasis>
@@ -1205,7 +1240,19 @@ export function RoleRequestDetailPage() {
   return (
     <main className="role-request-detail">
       <NavBar title="申请详情" fallback="/role-requests" />
-      {remote.error && !data && <EmptyState icon="wechat/info" title="找不到这条申请" />}
+      {remote.error &&
+        !data &&
+        (remote.errorCode === 'not_found' ? (
+          <EmptyState icon="wechat/info" title="找不到这条申请" />
+        ) : (
+          <div className="empty" role="alert">
+            <p>加载失败</p>
+            <small>{remote.error}</small>
+            <button type="button" disabled={remote.loading} onClick={() => remote.refresh()}>
+              {remote.loading ? '正在重试…' : '重试'}
+            </button>
+          </div>
+        ))}
       {!data && !remote.error && (
         <p role="status" className="empty">
           正在读取…

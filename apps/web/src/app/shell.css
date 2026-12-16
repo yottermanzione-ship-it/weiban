@@ -1132,6 +1132,11 @@ main > button.danger-row {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.conv-draft-tag {
+  flex: none;
+  margin-right: 4px;
+  color: var(--wb-color-text-danger);
+}
 .conv-meta {
   display: flex;
   flex: none;

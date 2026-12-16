@@ -1,34 +1,69 @@
 .scan-checkout {
-  max-height: 65dvh;
+  max-height: 70dvh;
   overflow-y: auto;
   overflow-wrap: anywhere;
 }
-.scan-checkout p {
-  margin: 12px 0;
+.scan-checkout p,
+.dialog.titled .dialog-body .scan-checkout p {
+  margin: 6px 0;
 }
 .scan-checkout .scan-qr {
-  width: 210px;
-  height: 210px;
+  display: block;
+  width: 168px;
+  height: 168px;
   max-width: 100%;
+  margin: 6px auto;
   object-fit: contain;
   background: white;
 }
-.scan-checkout .scan-amount {
+.scan-checkout .scan-amount-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 4px 0;
+}
+.scan-checkout .scan-amount,
+.dialog-body .scan-checkout .scan-amount,
+.dialog.titled .dialog-body .scan-checkout .scan-amount {
+  margin: 0;
   font-size: 28px;
-  font-weight: 600;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--wb-color-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.scan-checkout .scan-copy-btn {
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--wb-color-border-strong);
+  border-radius: var(--wb-radius-sm);
+  background: var(--wb-color-bg-page);
+  color: var(--wb-color-text-primary);
+  font-size: var(--wb-font-size-footnote);
+  line-height: 1.2;
+}
+.scan-checkout .scan-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin: 6px 0;
+}
+.scan-checkout .scan-actions-row > button {
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: var(--wb-font-size-subhead);
+}
+.scan-checkout .scan-countdown {
+  font-variant-numeric: tabular-nums;
 }
 .scan-checkout .full {
-  margin: 10px 0;
+  margin: 8px 0;
 }
 .scan-record {
   display: block;
   width: 100%;
   padding: 12px 0;
   text-align: left;
-}
-
-.dialog-body .scan-checkout .scan-amount {
-  font-size: 28px;
-  font-weight: 600;
-  color: var(--text-primary, #191919);
 }

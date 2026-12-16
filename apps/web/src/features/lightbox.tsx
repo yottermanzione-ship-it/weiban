@@ -4,10 +4,16 @@
  *
  * 动效性格（U5）：手指拖动时图片跟手、不加过渡；松手后吸附 / 回弹统一用 --ui-motion-snap。
  */
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { useLayerHistory } from './layer-history.js';
-import { MediaImg } from './media.js';
+import { isIPhone, MediaImg } from './media.js';
 import { CaretLeft, CaretRight, OldIcon, X } from './old-icons.js';
 import { ActionSheet, type ActionItem } from './shell-kit.js';
 
@@ -22,6 +28,20 @@ const CLOSE_DRAG = 110;
 const SWIPE = 60;
 const MAX_SCALE = 4;
 const DOUBLE_TAP_MS = 260;
+/** 按住超过此时长松手视为长按而非单击，避免 iOS 长按保存松手时误关看图器。 */
+export const LIGHTBOX_TAP_MAX_MS = 350;
+
+export function shouldTreatAsLightboxTap({
+  moved,
+  cancelled,
+  heldMs,
+}: {
+  moved: boolean;
+  cancelled: boolean;
+  heldMs: number;
+}): boolean {
+  return !moved && !cancelled && heldMs < LIGHTBOX_TAP_MAX_MS;
+}
 
 interface View {
   scale: number;
@@ -46,6 +66,7 @@ export function Lightbox({
   hint?: string;
   label?: string;
 }) {
+  const appleTouch = isIPhone();
   const [current, setCurrent] = useState(() => Math.min(Math.max(0, index), items.length - 1));
   const [view, setView] = useState<View>(REST);
   /** 下滑关闭 / 左右切换时的整体位移（缩放为 1 时）。 */
@@ -56,6 +77,7 @@ export function Lightbox({
   const gesture = useRef<{
     startX: number;
     startY: number;
+    startedAt: number;
     axis: 'none' | 'x' | 'y' | 'pan' | 'pinch';
     base: View;
     distance: number;
@@ -63,6 +85,14 @@ export function Lightbox({
   } | null>(null);
   const lastTap = useRef(0);
   const tapTimer = useRef(0);
+  const go = useCallback(
+    (step: number) => {
+      setCurrent((value) => Math.min(items.length - 1, Math.max(0, value + step)));
+      setView(REST);
+      setDrag({ x: 0, y: 0 });
+    },
+    [items.length],
+  );
   useLayerHistory(onClose);
   useEffect(() => () => window.clearTimeout(tapTimer.current), []);
   useEffect(() => {
@@ -73,26 +103,22 @@ export function Lightbox({
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  });
+  }, [go, onClose]);
   const item = items[current];
   if (!item) return null;
-  function go(step: number) {
-    setCurrent((value) => Math.min(items.length - 1, Math.max(0, value + step)));
-    setView(REST);
-    setDrag({ x: 0, y: 0 });
-  }
   function distance() {
     const [a, b] = [...pointers.current.values()];
     return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
   }
   function down(event: ReactPointerEvent<HTMLDivElement>) {
     if (event.button !== 0 && event.pointerType === 'mouse') return;
-    event.currentTarget.setPointerCapture?.(event.pointerId);
+    if (!appleTouch) event.currentTarget.setPointerCapture?.(event.pointerId);
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (pointers.current.size === 2) {
       gesture.current = {
         startX: event.clientX,
         startY: event.clientY,
+        startedAt: Date.now(),
         axis: 'pinch',
         base: view,
         distance: distance(),
@@ -102,6 +128,7 @@ export function Lightbox({
       gesture.current = {
         startX: event.clientX,
         startY: event.clientY,
+        startedAt: Date.now(),
         axis: view.scale > 1 ? 'pan' : 'none',
         base: view,
         distance: 0,
@@ -144,6 +171,7 @@ export function Lightbox({
         gesture.current = {
           startX: rest.x,
           startY: rest.y,
+          startedAt: Date.now(),
           axis: view.scale > 1 ? 'pan' : 'none',
           base: view,
           distance: 0,
@@ -153,6 +181,11 @@ export function Lightbox({
     }
     gesture.current = null;
     setMoving(false);
+    const cancelled = event.type === 'pointercancel';
+    if (cancelled) {
+      if (g.axis === 'x' || g.axis === 'y') setDrag({ x: 0, y: 0 });
+      return;
+    }
     if (g.axis === 'pinch' || g.axis === 'pan') {
       if (view.scale <= 1.02) setView(REST);
       return;
@@ -168,9 +201,9 @@ export function Lightbox({
       else setDrag({ x: 0, y: 0 });
       return;
     }
-    if (g.moved) return;
-    // 点按：双击放大 / 还原；单击（等一下确认不是双击）关闭。
     const now = Date.now();
+    if (!shouldTreatAsLightboxTap({ moved: g.moved, cancelled, heldMs: now - g.startedAt })) return;
+    // 点按：双击放大 / 还原；单击（等一下确认不是双击）关闭。
     if (now - lastTap.current < DOUBLE_TAP_MS) {
       lastTap.current = 0;
       window.clearTimeout(tapTimer.current);
@@ -189,7 +222,7 @@ export function Lightbox({
   // 挂到 body：从消息气泡 / 列表行里打开时不被列表的层叠上下文压住。
   return createPortal(
     <div
-      className={`image-viewer lightbox ${moving ? 'moving' : ''}`}
+      className={`image-viewer lightbox ${moving ? 'moving' : ''} ${appleTouch ? 'ios-callout' : ''}`}
       role="dialog"
       aria-modal="true"
       aria-label={label}
@@ -222,6 +255,8 @@ export function Lightbox({
         onPointerUp={up}
         onPointerCancel={up}
         onContextMenu={(event) => {
+          // iPhone 放行原生长按保存菜单；安卓 Chrome 与桌面端保持长按/右键呼出 ActionSheet。
+          if (appleTouch) return;
           event.preventDefault();
           if (actions.length > 0) setSheet(true);
         }}

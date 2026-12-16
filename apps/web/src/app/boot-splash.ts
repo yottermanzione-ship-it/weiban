@@ -17,23 +17,66 @@ const MIN_MS = 1300;
 const FULL_HOLD_MS = 180;
 /** 与 boot.css 的 transition 一致。 */
 const FADE_MS = 350;
+/** JS 接管后进度条与百分比数字同步平滑追赶目标值的时长。 */
+const SYNC_ANIM_MS = 220;
 /** JS 接管后最晚这时显示已渲染的页面，或提供重试。 */
 const SAFETY_MS = 12_000;
 
-let shown = 0;
+let target = 0;
+let displayed = 0;
 let finishing = false;
+let rafId = 0;
+let animFrom = 0;
+let animStart = 0;
 
 function splash(): HTMLElement | null {
   return document.getElementById('boot-splash');
 }
 
-function render() {
+function reducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
+function cancelAnim(): void {
+  if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+  rafId = 0;
+}
+
+function render(value: number): void {
+  displayed = Math.min(1, Math.max(displayed, value));
   const root = splash();
   const fill = root?.querySelector<HTMLElement>('.boot-bar-fill');
   const text = root?.querySelector<HTMLElement>('.boot-bar-text');
-  const percent = Math.round(shown * 100);
-  if (fill) fill.style.width = `${(shown * 100).toFixed(1)}%`;
+  const percent = Math.round(displayed * 100);
+  if (fill) fill.style.width = `${(displayed * 100).toFixed(1)}%`;
   if (text) text.textContent = `${percent}%`;
+}
+
+function animateTo(nextTarget: number, snap = false): void {
+  target = Math.min(1, Math.max(target, nextTarget));
+  if (snap || reducedMotion() || typeof requestAnimationFrame !== 'function') {
+    cancelAnim();
+    render(target);
+    return;
+  }
+  animFrom = displayed;
+  animStart = performance.now();
+  if (rafId) return;
+  const step = (now: number) => {
+    rafId = 0;
+    const elapsed = Math.max(0, now - animStart);
+    const t = Math.min(1, elapsed / SYNC_ANIM_MS);
+    const eased = 1 - (1 - t) * (1 - t);
+    const value = animFrom + (target - animFrom) * eased;
+    render(value);
+    if (t < 1 && displayed < target - 0.0005) rafId = requestAnimationFrame(step);
+    else render(target);
+  };
+  rafId = requestAnimationFrame(step);
 }
 
 /** main.tsx 一开始调用：从 CSS 自己走到的位置接管进度条。 */
@@ -49,10 +92,12 @@ export function takeOverSplash(): void {
   if (fill && bar) {
     const total = bar.getBoundingClientRect().width;
     const current = total > 0 ? fill.getBoundingClientRect().width / total : 0;
-    shown = Math.min(0.3, Math.max(0, current));
+    const initial = Math.min(0.3, Math.max(0, current));
+    target = initial;
+    displayed = initial;
   }
   root.classList.add('boot-js');
-  render();
+  render(displayed);
   window.setTimeout(() => {
     if (document.getElementById('root')?.firstElementChild) finishBoot(true);
     else root.classList.add('boot-stalled');
@@ -62,20 +107,21 @@ export function takeOverSplash(): void {
 /** 真实进度（0~1）；只进不退，结束前最多到 99%。 */
 export function setBootProgress(fraction: number): void {
   if (finishing) return;
-  const next = Math.min(0.99, Math.max(shown, fraction));
-  if (next - shown < 0.005) return;
-  shown = next;
-  render();
+  const next = Math.min(0.99, Math.max(target, fraction));
+  if (next - target < 0.005) return;
+  animateTo(next);
 }
 
 /** 准备好了（或到了上限）：补满、等够最短停留、淡出并移除启动层。 */
 export function finishBoot(immediate = false): void {
   if (finishing) return;
   finishing = true;
-  shown = 1;
-  render();
-  const wait = immediate ? 0 : Math.max(FULL_HOLD_MS, MIN_MS - performance.now());
+  animateTo(1, immediate);
+  const hold = immediate ? 0 : (reducedMotion() ? 0 : SYNC_ANIM_MS) + FULL_HOLD_MS;
+  const wait = immediate ? 0 : Math.max(hold, MIN_MS - performance.now());
   window.setTimeout(() => {
+    cancelAnim();
+    render(1);
     const root = splash();
     document.documentElement.removeAttribute('data-boot');
     document.body.removeAttribute('bgcolor');

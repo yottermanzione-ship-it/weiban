@@ -2,6 +2,31 @@ import { useLayoutEffect, useRef, type RefObject } from 'react';
 import { useLocation, useNavigationType } from 'react-router-dom';
 
 const ROOT_TABS = new Set(['/chat', '/contacts', '/discover', '/me']);
+const MAX_LIST_SCROLLS = 48;
+const listScrollPositions = new Map<string, number>();
+
+/** 保存虚拟列表（如会话列表）按路由键记录的滚动偏移，返回时恢复。 */
+export function saveListScroll(key: string, top: number): void {
+  if (!key) return;
+  const safeTop = Number.isFinite(top) ? Math.max(0, top) : 0;
+  listScrollPositions.delete(key);
+  listScrollPositions.set(key, safeTop);
+  if (listScrollPositions.size > MAX_LIST_SCROLLS) {
+    const oldest = listScrollPositions.keys().next().value;
+    if (oldest !== undefined) listScrollPositions.delete(oldest);
+  }
+}
+
+export function readListScroll(key: string): number {
+  if (!key) return 0;
+  return listScrollPositions.get(key) ?? 0;
+}
+
+export function clearListScroll(key?: string): void {
+  if (key) listScrollPositions.delete(key);
+  else listScrollPositions.clear();
+}
+
 type Point = { left: number; top: number };
 const origin = (): Point => ({ left: 0, top: 0 });
 const tabScroller = (content: RefObject<HTMLDivElement | null>) =>

@@ -795,11 +795,16 @@ export function CharacterPage({
       profile.refresh();
     } catch (e) {
       if (e instanceof ApiFailure && e.code === 'restore_choice_required') setRestore(true);
-      else if (e instanceof ApiFailure && e.code === 'contact_limit_reached')
-        setError('通讯录已满 50 个角色，先删除一些再添加吧');
-      else if (e instanceof ApiFailure && e.code === 'character_not_available')
-        setError('TA 暂时不能添加');
-      else setError(friendlyError(e));
+      else {
+        const msg =
+          e instanceof ApiFailure && e.code === 'contact_limit_reached'
+            ? '通讯录已满 50 个角色，先删除一些再添加吧'
+            : e instanceof ApiFailure && e.code === 'character_not_available'
+              ? 'TA 暂时不能添加'
+              : friendlyError(e);
+        setError(msg);
+        showToast(msg, 3000, 'error');
+      }
     } finally {
       setPending(false);
     }
@@ -944,6 +949,7 @@ export function CharacterPage({
             className="profile-action"
             disabled={pending || !data}
             onClick={() => {
+              setError('');
               setSheet('greet');
               window.setTimeout(() => greetInput.current?.focus(), 50);
             }}
@@ -986,7 +992,10 @@ export function CharacterPage({
           canSave
           pending={pending}
           onSave={() => void add()}
-          onCancel={() => setSheet(null)}
+          onCancel={() => {
+            setError('');
+            setSheet(null);
+          }}
         >
           <h2 className="edit-section">发送添加朋友申请</h2>
           <div className="edit-input-row">
@@ -997,12 +1006,20 @@ export function CharacterPage({
               maxLength={50}
               placeholder="打个招呼吧"
               disabled={pending}
-              onChange={(event) => setGreeting(event.target.value)}
+              onChange={(event) => {
+                setGreeting(event.target.value);
+                if (error) setError('');
+              }}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && !isImeEnter(event) && !pending) void add();
               }}
             />
           </div>
+          {error && (
+            <p role="alert" className="error edit-hint">
+              {error}
+            </p>
+          )}
         </SubPageLayer>
       )}
       {/* U2：点头像直接弹出 拍照 / 从相册选择 / 恢复默认头像 的 Action Sheet */}

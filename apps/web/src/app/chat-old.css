@@ -411,6 +411,12 @@ html[data-apple-mobile] .wx-chat-head {
 .wx-voice.playing {
   color: var(--wb-color-ui-voice-playing);
 }
+.wx-voice.mine.playing {
+  color: var(--wb-color-bubble-self-text);
+}
+.wx-voice.loading .wx-voice-wave {
+  animation: wx-voice-loading 900ms ease-in-out infinite;
+}
 .wx-voice.failed {
   color: var(--wb-color-ui-voice-error);
 }
@@ -440,6 +446,15 @@ html[data-apple-mobile] .wx-chat-head {
 }
 .wx-voice.playing .wx-voice-arc-3 {
   animation: wx-voice-arc-3 var(--wb-motion-duration-voice-wave) linear infinite;
+}
+@keyframes wx-voice-loading {
+  0%,
+  100% {
+    opacity: 0.4;
+  }
+  50% {
+    opacity: 1;
+  }
 }
 /* 旧版进度 0→1 循环（900ms）：三段依次从 0.35 亮到 1，未播放时保持全亮。 */
 @keyframes wx-voice-arc-1 {
@@ -1259,6 +1274,7 @@ html[data-apple-mobile] .wx-chat-head {
 
 @media (prefers-reduced-motion: reduce) {
   .wx-record-wave i,
+  .wx-voice.loading .wx-voice-wave,
   .wx-voice.playing .wx-voice-arc,
   .bubble-menu {
     animation: none;

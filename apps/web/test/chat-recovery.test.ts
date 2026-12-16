@@ -44,12 +44,24 @@ class Socket extends EventTarget {
   onclose: ((event: { code: number }) => void) | null = null;
   onerror: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
+  closeCalls: Array<{ code?: number; reason?: string }> = [];
+  throwOnCloseCode = false;
   constructor(_url: URL) {
     super();
     Socket.instances.push(this);
   }
   send(_data: string) {}
-  close() {
+  close(code?: number, reason?: string) {
+    if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) {
+      throw new DOMException(
+        `Failed to execute 'close' on 'WebSocket': The close code must be either 1000, or between 3000 and 4999. ${code} is neither.`,
+        'InvalidAccessError',
+      );
+    }
+    if (code !== undefined && this.throwOnCloseCode) {
+      throw new Error('forced close(code) failure');
+    }
+    this.closeCalls.push({ code, reason });
     this.readyState = Socket.CLOSING;
   }
   authenticated() {
@@ -277,4 +289,19 @@ it('从页面缓存唤醒时丢弃过期连接；退出归属后不重建旧账�
   await vi.advanceTimersByTimeAsync(1001);
   expect(Socket.instances.length).toBe(2);
   expect(call).toHaveBeenCalledTimes(calls);
+});
+
+it('W-P0-5: 收到非法 WS 帧时使用合规关闭码 4002 而不抛 InvalidAccessError，并在 close(4002) 失败时降级无参 close()', async () => {
+  await start();
+  const socket = Socket.instances.at(-1)!;
+  expect(() => socket.onmessage?.({ data: '{not valid json' })).not.toThrow();
+  expect(socket.closeCalls).toEqual([{ code: 4002, reason: 'invalid frame' }]);
+  expect(socket.readyState).toBe(Socket.CLOSING);
+
+  socket.closeCalls = [];
+  socket.readyState = Socket.OPEN;
+  socket.throwOnCloseCode = true;
+  expect(() => socket.onmessage?.({ data: '{broken-again' })).not.toThrow();
+  expect(socket.closeCalls).toEqual([{ code: undefined, reason: undefined }]);
+  expect(socket.readyState).toBe(Socket.CLOSING);
 });
