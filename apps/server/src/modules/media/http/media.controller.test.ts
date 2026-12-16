@@ -9,7 +9,11 @@ import { MediaController } from './media.controller.js';
 beforeEach(() => vi.resetAllMocks());
 
 it('先验证签名及归属，再转码；响应格式、长度和缓存头使用实际输出', async () => {
-  const original = { body: Buffer.from('original'), mimeType: 'audio/ogg' };
+  const original = {
+    body: Buffer.from('original'),
+    mimeType: 'audio/ogg',
+    cacheKey: 'synthetic-media-id:version',
+  };
   const converted = { body: Buffer.from('converted-audio'), mimeType: 'audio/mpeg' };
   const download = vi.fn().mockResolvedValue(original);
   audio.compatibleBrowserAudio.mockResolvedValue(converted);
@@ -24,7 +28,9 @@ it('先验证签名及归属，再转码；响应格式、长度和缓存头使�
     res as unknown as Response,
   );
   expect(download).toHaveBeenCalledWith('synthetic-media-id', 'synthetic-link-token', '*/*');
-  expect(audio.compatibleBrowserAudio).toHaveBeenCalledWith(original, 'iPhone');
+  expect(audio.compatibleBrowserAudio).toHaveBeenCalledWith(original, 'iPhone', {
+    cacheKey: 'synthetic-media-id:version',
+  });
   expect(res.setHeader).toHaveBeenCalledWith('Content-Type', 'audio/mpeg');
   expect(res.setHeader).toHaveBeenCalledWith('Content-Length', converted.body.length);
   expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'private, no-store');
@@ -71,4 +77,37 @@ it('Apple分段读取基于转换后的字节与长度，不使用原Ogg长度',
   expect(res.setHeader).toHaveBeenCalledWith('Content-Range', `bytes 0-1/${body.length}`);
   expect(res.setHeader).toHaveBeenCalledWith('Content-Length', 2);
   expect(res.end).toHaveBeenCalledWith(Buffer.from('ID'));
+});
+
+it('传递媒体版本 cacheKey 与平台时钟，并保持 416 超界分段语义与 no-store', async () => {
+  const original = {
+    body: Buffer.alloc(500),
+    mimeType: 'audio/ogg',
+    cacheKey: 'media-1:hash-abc',
+  };
+  const body = Buffer.from('ID3-converted-audio');
+  const download = vi.fn().mockResolvedValue(original);
+  audio.compatibleBrowserAudio.mockResolvedValue({ body, mimeType: 'audio/mpeg' });
+  const range = vi.fn().mockReturnValue(-1);
+  const request = { headers: { range: 'bytes=999-1000' }, range } as unknown as Request;
+  const res = { status: vi.fn(), setHeader: vi.fn(), end: vi.fn() };
+  const clock = { nowMs: () => 1_700_000_000_000, now: () => new Date(1_700_000_000_000) };
+  const controller = new MediaController({ download } as unknown as MediaService, clock);
+  await controller.content(
+    { mediaId: 'media-1' },
+    { token: 'synthetic' },
+    '*/*',
+    'iPhone',
+    request,
+    res as unknown as Response,
+  );
+  expect(audio.compatibleBrowserAudio).toHaveBeenCalledWith(original, 'iPhone', {
+    cacheKey: 'media-1:hash-abc',
+    nowMs: 1_700_000_000_000,
+  });
+  expect(res.status).toHaveBeenCalledWith(416);
+  expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'private, no-store');
+  expect(res.setHeader).toHaveBeenCalledWith('Content-Range', `bytes */${body.length}`);
+  expect(res.setHeader).toHaveBeenCalledWith('Content-Length', 0);
+  expect(res.end).toHaveBeenCalledWith();
 });

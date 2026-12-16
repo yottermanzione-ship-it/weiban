@@ -19,6 +19,7 @@ import {
   type EnvelopeCrypto,
 } from '../../../platform/index.js';
 import { IDENTITY_ACCOUNT_STATUS_PORT } from '../../identity/index.js';
+import { verifyUpdateBatchOwner } from '../../realtime/index.js';
 import {
   conversations,
   hiddenMessages,
@@ -28,6 +29,7 @@ import {
 } from '../infra/db/schema.js';
 export type ConversationRow = typeof conversations.$inferSelect;
 export type MessageRow = typeof messages.$inferSelect;
+export type ParticipantRow = typeof participants.$inferSelect;
 export interface MessageView {
   userId: string | null;
   state: UserConversationState;
@@ -61,7 +63,12 @@ export class ChatStore {
     if ((await this.accounts.getAccountStatus(userId, tx)) !== 'active')
       throw new AppError('unauthenticated', '账号已失效');
   }
-  async load(tx: DbTx, conversationId: string, userId?: string): Promise<ConversationRow> {
+  async load(
+    tx: DbTx,
+    conversationId: string,
+    userId?: string,
+    mode?: 'user_batch',
+  ): Promise<ConversationRow> {
     parseContract(Id, conversationId);
     const [row] = await tx.db
       .select()
@@ -71,7 +78,8 @@ export class ChatStore {
     if (!row) throw new AppError('not_found', '会话不存在');
     if (userId && row.ownerUserId !== userId)
       throw new AppError('not_conversation_member', '不能访问此会话');
-    await this.requireActive(tx, row.ownerUserId);
+    if (mode === 'user_batch') await verifyUpdateBatchOwner(tx, row.ownerUserId, this.accounts);
+    else await this.requireActive(tx, row.ownerUserId);
     return row;
   }
   async view(
@@ -211,6 +219,49 @@ export class ChatStore {
     return conversation!;
   }
 
+  /** 合批发送前读取一次会话未读数（用户自己发消息不改变未读数，批内各气泡可直接复用）。 */
+  async unreadCount(
+    tx: DbTx,
+    row: ConversationRow,
+    userId: string,
+    ownerParticipantId: string,
+    view: MessageView,
+  ): Promise<number> {
+    const floorSeq = Math.max(view.state.clearedThroughSeq, view.state.readSeq);
+    const result = await tx.query<{ unread: number }>(
+      `SELECT count(*)::int AS unread
+         FROM chat.messages m
+        WHERE m.conversation_id = $1
+          AND m.seq > $2
+          AND m.sender_participant_id <> $3
+          AND NOT EXISTS (
+            SELECT 1 FROM chat.hidden_messages h
+             WHERE h.message_id = m.id AND h.user_id = $4
+          )`,
+      [row.id, floorSeq, ownerParticipantId, userId],
+    );
+    return Number(result.rows[0]?.unread ?? 0);
+  }
+
+  /** 用刚写入的最新消息和批内已缓存的参与者/状态直接组装 Conversation，免去重查数据库与重复解密。 */
+  buildConversation(
+    row: ConversationRow,
+    state: UserConversationState,
+    members: ParticipantRow[],
+    lastStored: LatestMessage,
+    lastContent: MessageContent,
+    unreadCount: number,
+  ): Conversation {
+    const nextState = row.trialExpiresAt ? { ...state, hidden: true } : state;
+    return conversationValue(
+      row,
+      nextState,
+      members,
+      messagePreview(lastStored, lastContent),
+      unreadCount,
+    );
+  }
+
   /** 调用方已锁定会话行，列表与单会话同步共用可见性、预览和未读规则。 */
   async conversationBatch(
     tx: DbTx,
@@ -301,7 +352,6 @@ export class ChatStore {
   }
 }
 
-type ParticipantRow = typeof participants.$inferSelect;
 type LatestMessage = Pick<
   MessageRow,
   'id' | 'seq' | 'senderParticipantId' | 'senderKind' | 'scope' | 'status' | 'createdAt'

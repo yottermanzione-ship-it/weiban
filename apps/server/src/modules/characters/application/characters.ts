@@ -54,6 +54,7 @@ import {
   fetchAvatarMedia,
   MEDIA_READ_PORT,
   MEDIA_SYSTEM_PORT,
+  type MediaService,
 } from '../../media/index.js';
 import { deriveClassification, classificationCanChange } from '../../policy/index.js';
 import { childFeaturesIn } from '../domain/child-features.js';
@@ -89,6 +90,7 @@ import {
 } from './evaluator.js';
 import { CharacterSupplementService } from './supplements.js';
 type Row = typeof characters.$inferSelect;
+type AvatarBatch = Awaited<ReturnType<MediaService['profileAvatarLinks']>>;
 type RequestedPresetPublish = Parameters<
   NonNullable<CharacterPlazaPort['publishRequestedPreset']>
 >[0];
@@ -175,7 +177,8 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
     @Inject(OUTBOX) private readonly outbox: Outbox,
     @Inject(JOB_QUEUE) private readonly jobs: JobQueue,
     @Inject(USER_DATA_REGISTRY) private readonly registry: UserDataRegistry,
-    @Inject(MEDIA_READ_PORT) private readonly media: MediaAvatarReadPort,
+    @Inject(MEDIA_READ_PORT)
+    private readonly media: MediaAvatarReadPort & Pick<MediaService, 'profileAvatarLinks'>,
     @Optional()
     @Inject(CHARACTER_CONTACT_ACCESS)
     private readonly contacts: CharacterContactAccess | null,
@@ -332,12 +335,16 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
   private legacyOf(row: Row): LegacyCharacterCard | null {
     return row.legacyCard ? parseLegacyCard(row.legacyCard) : null;
   }
-  /** 旧卡头像：只有导入 CLI 写过 avatar_media_id 才有图；读取失败按无图处理。 */
-  private async legacyAvatar(userId: string, row: Row): Promise<CharacterProfile['avatar']> {
+  /** 旧卡头像：只有导入 CLI 写过 avatar_media_id 才有图；读取失败按无图处理。列表路径优先复用批量签发结果。 */
+  private async legacyAvatar(
+    userId: string,
+    row: Row,
+    avatars?: AvatarBatch,
+  ): Promise<CharacterProfile['avatar']> {
     const display = legacyAvatarDisplay();
     if (!row.avatarMediaId) return { image: null, display };
     try {
-      const media = await this.media.getMedia(userId, row.avatarMediaId);
+      const media = await this.avatarMedia(userId, row.avatarMediaId, avatars);
       return { image: { mediaId: media.mediaId, url: media.url }, display };
     } catch {
       return { image: null, display };
@@ -348,7 +355,11 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
     userId: string,
     row: Row,
     legacy: LegacyCharacterCard,
-    opts?: { runtime?: boolean; classification?: CharacterClassification },
+    opts?: {
+      runtime?: boolean;
+      classification?: CharacterClassification;
+      avatars?: AvatarBatch;
+    },
   ) {
     const c = opts?.classification ?? this.classify(row);
     const cleanName = legacyName(legacy, row.name);
@@ -364,7 +375,7 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
           ),
       aliases: legacy.aliases,
       works: [],
-      avatar: await this.legacyAvatar(userId, row),
+      avatar: await this.legacyAvatar(userId, row, opts?.avatars),
       tagline: legacy.signature.slice(0, 60),
       tags: [],
       categoryId: row.categoryId,
@@ -387,6 +398,7 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
     userId: string,
     row: Row,
     legacy: LegacyCharacterCard,
+    avatars?: AvatarBatch,
   ): Promise<AdminCharacter> {
     const c = this.classify(row);
     const greetings = legacy.openingMessages
@@ -403,7 +415,7 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
       intro: (legacy.corePersona || legacy.signature).slice(0, 1000),
       tags: [],
       categoryId: row.categoryId,
-      avatar: await this.legacyAvatar(userId, row),
+      avatar: await this.legacyAvatar(userId, row, avatars),
       birthday: legacyBirthday(legacy),
       fanName: null,
       classification: c,
@@ -434,17 +446,31 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
     if (row.kind !== 'preset') throw new AppError('not_found', '找不到角色');
     return row;
   }
-  private async avatar(userId: string, body: AdminCharacterWrite) {
+  async profileAvatarLinks(
+    userId: string,
+    ids: readonly (string | null | undefined)[],
+  ): Promise<AvatarBatch> {
+    const unique = [...new Set(ids.filter((id): id is string => Boolean(id)))];
+    if (!unique.length) return {};
+    return this.media.profileAvatarLinks(userId, unique);
+  }
+  private async avatarMedia(userId: string, id: string, avatars?: AvatarBatch) {
+    if (!avatars) return this.media.getMedia(userId, id);
+    const media = avatars[id];
+    if (!media) throw new AppError('not_found', '找不到媒体');
+    return media;
+  }
+  private async avatar(userId: string, body: AdminCharacterWrite, avatars?: AvatarBatch) {
     const id = body.avatar.imageMediaId;
     if (!id) return { image: null, display: body.avatar.display };
-    const media = await this.media.getMedia(userId, id);
+    const media = await this.avatarMedia(userId, id, avatars);
     if (media.purpose !== 'character_avatar')
       throw new AppError('bad_request', '预设角色必须使用管理员预设头像');
     return { image: { mediaId: id, url: media.url }, display: body.avatar.display };
   }
-  async customAvatar(userId: string, mediaId: string | null) {
+  async customAvatar(userId: string, mediaId: string | null, avatars?: AvatarBatch) {
     if (!mediaId) return null;
-    const media = await this.media.getMedia(userId, mediaId);
+    const media = await this.avatarMedia(userId, mediaId, avatars);
     if (!['custom_character_avatar', 'plaza_avatar', 'character_avatar'].includes(media.purpose))
       throw new AppError('bad_request', '请选择自定义角色头像', { status: 422 });
     return { mediaId, url: media.url };
@@ -1543,7 +1569,15 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
       .where(and(...filters))
       .orderBy(characters.id)
       .limit(2000);
-    return Promise.all(rows.map((r) => this.admin(adminId, r)));
+    if (!rows.length) return [];
+    const { prepared, avatars } = await this.prepareCards(adminId, rows, true);
+    return Promise.all(
+      prepared.map((item) =>
+        item.legacy
+          ? this.legacyAdmin(adminId, item.row, item.legacy, avatars)
+          : this.adminFromBody(adminId, item.row, item.body, avatars),
+      ),
+    );
   }
   async adminDirectory(
     adminId: string,
@@ -1630,11 +1664,19 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
     const legacy = this.legacyOf(row);
     if (legacy) return this.legacyAdmin(userId, row, legacy);
     const body = await this.decode(row);
+    return this.adminFromBody(userId, row, body);
+  }
+  private async adminFromBody(
+    userId: string,
+    row: Row,
+    body: AdminCharacterWrite,
+    avatars?: AvatarBatch,
+  ): Promise<AdminCharacter> {
     return {
       ...body,
       characterId: row.id,
       status: row.status as AdminCharacter['status'],
-      avatar: await this.avatar(userId, body),
+      avatar: await this.avatar(userId, body, avatars),
       classification: this.classify(row),
       personaVersion: row.personaVersion,
       format: 'wbcard' as const,
@@ -1675,10 +1717,9 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
       .orderBy(characters.id)
       .limit(query.limit + 1);
     const page = rows.slice(0, query.limit);
+    const profiles = await this.profilesBatch(userId, page);
     return {
-      items: await Promise.all(
-        page.map(async (r) => CharacterSummary.parse(await this.profile(userId, r))),
-      ),
+      items: profiles.map((profile) => CharacterSummary.parse(profile)),
       nextCursor:
         rows.length > query.limit && page.at(-1)
           ? Buffer.from(JSON.stringify({ id: page.at(-1)!.id })).toString('base64url')
@@ -1696,7 +1737,11 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
     userId: string,
     row: Row,
     body: AdminCharacterWrite,
-    opts?: { runtime?: boolean; classification?: CharacterClassification },
+    opts?: {
+      runtime?: boolean;
+      classification?: CharacterClassification;
+      avatars?: AvatarBatch;
+    },
   ): Promise<CharacterProfile> {
     const c = opts?.classification ?? this.classify(row);
     const cleanName = safePublicName(body.name);
@@ -1713,22 +1758,26 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
       avatar:
         row.kind === 'custom'
           ? {
-              image: await this.customAvatar(userId, body.avatar.imageMediaId),
+              image: await this.customAvatar(userId, body.avatar.imageMediaId, opts?.avatars),
               display: body.avatar.display,
             }
-          : await this.avatar(userId, {
-              ...body,
-              avatar: {
-                ...body.avatar,
-                display: {
-                  ...body.avatar.display,
-                  avatarPattern:
-                    c.derived.isMinor && body.avatar.display.avatarPattern === 'heart'
-                      ? 'star'
-                      : body.avatar.display.avatarPattern,
+          : await this.avatar(
+              userId,
+              {
+                ...body,
+                avatar: {
+                  ...body.avatar,
+                  display: {
+                    ...body.avatar.display,
+                    avatarPattern:
+                      c.derived.isMinor && body.avatar.display.avatarPattern === 'heart'
+                        ? 'star'
+                        : body.avatar.display.avatarPattern,
+                  },
                 },
               },
-            }),
+              opts?.avatars,
+            ),
       tagline: body.tagline,
       tags: body.tags,
       categoryId: body.categoryId,
@@ -1838,6 +1887,35 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
     const [row] = await (transaction ? query.for('share') : query);
     return row ? this.classify(row) : null;
   }
+  private async prepareCards(userId: string, rows: Row[], draft: boolean) {
+    const prepared = await Promise.all(
+      rows.map(async (row) => {
+        const legacy = this.legacyOf(row);
+        if (legacy) return { row, legacy, avatarId: row.avatarMediaId };
+        const body = await this.decode(row, !draft && row.kind === 'preset');
+        return { row, legacy: null, body, avatarId: body.avatar.imageMediaId };
+      }),
+    );
+    // 旧卡可在读取失败时无图显示。其余卡保留原始错误，避免批量异常触发整页重试。
+    const avatars = await this.profileAvatarLinks(
+      userId,
+      prepared.map((item) => item.avatarId),
+    ).catch((error: unknown) => {
+      if (prepared.some((item) => !item.legacy && item.avatarId)) throw error;
+      return {};
+    });
+    return { prepared, avatars };
+  }
+  private async profilesBatch(userId: string, rows: Row[]): Promise<CharacterProfile[]> {
+    const { prepared, avatars } = await this.prepareCards(userId, rows, false);
+    return Promise.all(
+      prepared.map((item) =>
+        item.legacy
+          ? this.legacyProfile(userId, item.row, item.legacy, { avatars })
+          : this.buildCardProfile(userId, item.row, item.body, { avatars }),
+      ),
+    );
+  }
   async getProfiles(userId: string, ids: string[]): Promise<CharacterProfile[]> {
     if (ids.length > 500) throw new AppError('bad_request', '最多查询500个角色');
     if (!ids.length) return [];
@@ -1845,13 +1923,12 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
       .select()
       .from(characters)
       .where(inArray(characters.id, ids));
-    const profiles = [];
-    for (const row of rows)
-      if (await this.visible(userId, row)) profiles.push(await this.profile(userId, row));
-    return profiles;
+    const visibleRows: Row[] = [];
+    for (const row of rows) if (await this.visible(userId, row)) visibleRows.push(row);
+    return this.profilesBatch(userId, visibleRows);
   }
   /**
-   * 5.5 站内搜索结果卡片（T-20261104b）：与 getProfiles 相同的可见性与资料，但各角色并行组装
+   * 5.5 站内搜索结果卡片（T-20261104b）：与 getProfiles 相同的可见性与资料，批量签发头像并并行组装
    * （一页最多 20 个，搜索要控制延迟）；调用方已按搜索资格筛过。最多 100 个。
    */
   async searchProfiles(userId: string, ids: string[]): Promise<CharacterProfile[]> {
@@ -1861,14 +1938,11 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
       .select()
       .from(characters)
       .where(inArray(characters.id, ids));
-    const profiles = await Promise.all(
-      rows.map(async (row) =>
-        (await this.visible(userId, row)) ? this.profile(userId, row) : null,
-      ),
-    );
-    return profiles.filter((profile): profile is CharacterProfile => profile !== null);
+    const checks = await Promise.all(rows.map((row) => this.visible(userId, row)));
+    const visibleRows = rows.filter((_, i) => checks[i]);
+    return this.profilesBatch(userId, visibleRows);
   }
-  async getDisplayName(userId: string, id: string, input?: Tx): Promise<string | null> {
+  private async characterNames(userId: string, id: string, input?: Tx) {
     Id.parse(userId);
     Id.parse(id);
     const tx = input ? asDbTx(input) : undefined;
@@ -1888,12 +1962,23 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
       const cleanName = legacy.displayName || legacy.nickname || row.name.trim();
       const weibo = legacy.weiboProfile.enabled ? legacy.weiboProfile.nickname : '';
       if (!cleanName && !weibo) return null;
-      return safePublicName(cleanName || '未命名角色', weibo);
+      return { cleanName, weibo };
     }
     const body = await this.decode(row, row.kind === 'preset', tx);
-    return row.kind === 'preset'
-      ? safePublicName(body.name, body.card.data.profileExtra?.weibo?.nickname)
-      : safePublicName(body.name);
+    return {
+      cleanName: body.name,
+      weibo: row.kind === 'preset' ? body.card.data.profileExtra?.weibo?.nickname : undefined,
+    };
+  }
+  async getDisplayName(userId: string, id: string, input?: Tx): Promise<string | null> {
+    const names = await this.characterNames(userId, id, input);
+    return names ? safePublicName(names.cleanName, names.weibo) : null;
+  }
+  /** 聊天全局搜索用：返回角色本名与生效微博昵称（去重），避免设了备注或开了微博后按原名搜不到（M7）。 */
+  async getSearchNames(userId: string, id: string, input?: Tx): Promise<string[]> {
+    const names = await this.characterNames(userId, id, input);
+    if (!names) return [];
+    return [...new Set([names.cleanName.trim(), names.weibo?.trim() ?? ''].filter(Boolean))];
   }
   async purgeUser(userId: string): Promise<number> {
     const trials = await this.database.db

@@ -223,11 +223,15 @@ export class ChatSearchService {
       const groupIds: string[] = [];
       const groups: z.infer<typeof ConversationSearchGroup>[] = [];
       for (const row of rows) {
-        if (row.type === 'direct' && row.characterId && characterIds.length < GLOBAL_MAX) {
-          const name = this.directory
-            ? await this.directory.displayName(userId, row.characterId, tx).catch(() => null)
-            : null;
-          if (name && name.toLowerCase().includes(needle)) characterIds.push(row.characterId);
+        if (
+          row.type === 'direct' &&
+          row.characterId &&
+          characterIds.length < GLOBAL_MAX &&
+          !characterIds.includes(row.characterId)
+        ) {
+          const names = await this.characterSearchNames(userId, row.characterId, tx);
+          if (names.some((name) => name.toLowerCase().includes(needle)))
+            characterIds.push(row.characterId);
         }
         if (
           row.type === 'group' &&
@@ -236,9 +240,13 @@ export class ChatSearchService {
           groupIds.length < GLOBAL_MAX
         )
           groupIds.push(row.id);
-        const hits = await this.scan(tx, row, userId, q, Number.POSITIVE_INFINITY);
-        if (hits.length)
-          groups.push({ conversationId: row.id, matchCount: hits.length, latestHit: hits[0]! });
+        const summary = await this.scanSummary(tx, row, userId, q);
+        if (summary)
+          groups.push({
+            conversationId: row.id,
+            matchCount: summary.matchCount,
+            latestHit: summary.latestHit,
+          });
       }
       groups.sort((a, b) => b.latestHit.createdAt.localeCompare(a.latestHit.createdAt));
       return GlobalSearchResult.parse({
@@ -247,6 +255,19 @@ export class ChatSearchService {
         messages: groups.slice(0, GLOBAL_MAX),
       });
     });
+  }
+
+  private async characterSearchNames(
+    userId: string,
+    characterId: string,
+    tx: DbTx,
+  ): Promise<string[]> {
+    if (!this.directory) return [];
+    if (this.directory.searchableNames) {
+      return this.directory.searchableNames(userId, characterId, tx).catch(() => []);
+    }
+    const name = await this.directory.displayName(userId, characterId, tx).catch(() => null);
+    return name ? [name] : [];
   }
 
   /** 在一个会话里按 seq 倒序找命中，最多 max 条。 */
@@ -259,9 +280,67 @@ export class ChatSearchService {
     beforeSeq?: number,
     senderParticipantId?: string,
   ): Promise<MessageSearchHit[]> {
+    const hits: MessageSearchHit[] = [];
+    await this.scanMatches(
+      tx,
+      row,
+      userId,
+      keyword,
+      (message, text) => {
+        hits.push(this.toSearchHit(row.id, message, text, keyword));
+        return hits.length < max;
+      },
+      beforeSeq,
+      senderParticipantId,
+    );
+    return hits;
+  }
+
+  /** 流式统计单个会话的精确命中总数，只保留最新（seq 最大）一条命中预览，避免高频词在内存保留全量命中数组。 */
+  private async scanSummary(
+    tx: DbTx,
+    row: ConversationRow,
+    userId: string,
+    keyword: string,
+  ): Promise<{ matchCount: number; latestHit: MessageSearchHit } | null> {
+    let matchCount = 0;
+    let latestHit: MessageSearchHit | null = null;
+    await this.scanMatches(tx, row, userId, keyword, (message, text) => {
+      matchCount += 1;
+      if (!latestHit) latestHit = this.toSearchHit(row.id, message, text, keyword);
+      return true;
+    });
+    return latestHit ? { matchCount, latestHit } : null;
+  }
+
+  private toSearchHit(
+    conversationId: string,
+    message: MessageRow,
+    text: string,
+    keyword: string,
+  ): MessageSearchHit {
+    return MessageSearchHit.parse({
+      conversationId,
+      messageId: message.id,
+      seq: message.seq,
+      senderParticipantId: message.senderParticipantId,
+      senderKind: message.senderKind,
+      snippet: makeSnippet(text, keyword),
+      createdAt: message.createdAt.toISOString(),
+    });
+  }
+
+  private async scanMatches(
+    tx: DbTx,
+    row: ConversationRow,
+    userId: string,
+    keyword: string,
+    onMatch: (message: MessageRow, text: string) => boolean,
+    beforeSeq?: number,
+    senderParticipantId?: string,
+  ): Promise<void> {
     const view = await this.store.view(tx, row, userId);
     const needle = keyword.toLowerCase();
-    const hits: MessageSearchHit[] = [];
     let cursor = beforeSeq;
     for (;;) {
       const batch: MessageRow[] = await tx.db
@@ -293,20 +372,9 @@ export class ChatSearchService {
           : await this.store.content(tx, row, message).catch(() => null);
         const text = searchableText(content, message.senderKind);
         if (!text || !text.toLowerCase().includes(needle)) continue;
-        hits.push(
-          MessageSearchHit.parse({
-            conversationId: row.id,
-            messageId: message.id,
-            seq: message.seq,
-            senderParticipantId: message.senderParticipantId,
-            senderKind: message.senderKind,
-            snippet: makeSnippet(text, keyword),
-            createdAt: message.createdAt.toISOString(),
-          }),
-        );
-        if (hits.length >= max) return hits;
+        if (!onMatch(message, text)) return;
       }
-      if (batch.length < BATCH) return hits;
+      if (batch.length < BATCH) return;
       cursor = batch.at(-1)!.seq;
     }
   }

@@ -33,6 +33,7 @@ import {
   AppError,
   CLOCK,
   DATABASE,
+  LOGGER,
   OUTBOX,
   newId,
   parseContract,
@@ -40,6 +41,7 @@ import {
   type Clock,
   type Database,
   type DbTx,
+  type Logger,
   type Outbox,
 } from '../../../platform/index.js';
 import { MEDIA_READ_PORT, MEDIA_SYSTEM_PORT } from '../../media/index.js';
@@ -94,6 +96,8 @@ const UpdateBody = z.object({
 
 @Injectable()
 export class PetsService implements PetReadPort, PetNamingPort {
+  private readonly log: Logger;
+
   constructor(
     @Inject(DATABASE) private readonly db: Database,
     @Inject(CLOCK) private readonly clock: Clock,
@@ -103,7 +107,10 @@ export class PetsService implements PetReadPort, PetNamingPort {
     @Inject(MEDIA_SYSTEM_PORT) private readonly mediaSystem: MediaSystemPort,
     @Inject(CardsService) private readonly cards: CardsService,
     @Inject(GrowthContext) private readonly ctx: GrowthContext,
-  ) {}
+    @Inject(LOGGER) logger: Logger,
+  ) {
+    this.log = logger.child({ module: 'growth' });
+  }
 
   // ---------- 图鉴 ----------
 
@@ -925,18 +932,36 @@ export class PetsService implements PetReadPort, PetNamingPort {
     }
   }
 
-  /** 每小时扫描所有在养宠物（GrowthEvents 调用）。 */
+  /** 每小时扫描所有在养宠物（GrowthEvents 调用）。单条失败记结构化日志并隔离，不中断后续宠物推进。 */
   async sweepStages(): Promise<void> {
     const rows = await this.db.db.select().from(pets).where(eq(pets.status, 'active'));
     const tz = new Map<string, string | null>();
+    let failed = 0;
     for (const row of rows) {
       if (row.stage === 'adult') continue;
-      if (!tz.has(row.userId)) tz.set(row.userId, await this.ctx.timeZone(row.userId));
-      const zone = tz.get(row.userId);
-      if (!zone) continue;
-      const today = this.ctx.todayIn(zone);
-      if (stageForDay(Math.max(1, daysKnownOn(row.adoptedOn, today))) === row.stage) continue;
-      await this.db.transaction((tx) => this.advanceStage(tx, row, today)).catch(() => undefined);
+      try {
+        if (!tz.has(row.userId)) tz.set(row.userId, await this.ctx.timeZone(row.userId));
+        const zone = tz.get(row.userId);
+        if (!zone) continue;
+        const today = this.ctx.todayIn(zone);
+        if (stageForDay(Math.max(1, daysKnownOn(row.adoptedOn, today))) === row.stage) continue;
+        await this.db.transaction((tx) => this.advanceStage(tx, row, today));
+      } catch (error) {
+        failed += 1;
+        this.log.error(
+          {
+            errorType: error instanceof Error ? error.name : 'unknown',
+            petId: row.id,
+            userId: row.userId,
+            characterId: row.characterId,
+            stage: row.stage,
+          },
+          'growth 宠物阶段推进失败，下个小时重试',
+        );
+      }
+    }
+    if (failed > 0) {
+      this.log.warn({ scanned: rows.length, failed }, 'growth 宠物阶段扫描本轮存在失败项');
     }
   }
 

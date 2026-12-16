@@ -46,7 +46,34 @@ type Summary = z.output<typeof AdminAccountSummary>;
 type AdminEntry = z.output<typeof AdminLedgerEntry>;
 type Bill = z.output<typeof UpstreamBill>;
 
+interface AccountQueryRow {
+  user_id: string;
+  balance: string;
+  held: string;
+  bonus: string;
+  spent: string | null;
+  updated_at: Date;
+}
+
 const DAY_MS = 86_400_000;
+
+function toAccountSummary(r: AccountQueryRow, username: string): Summary {
+  const spent = Math.max(0, Number(r.spent ?? 0));
+  const balance = Number(r.balance);
+  const bonus = Math.max(0, Number(r.bonus ?? 0));
+  return {
+    userId: r.user_id,
+    username,
+    balanceMicros: balance,
+    heldMicros: Number(r.held),
+    spentLast30DaysMicros: spent,
+    balancePoints: microsToPoints(balance),
+    spentLast30DaysPoints: microsToPoints(spent),
+    bonusBalanceMicros: bonus,
+    bonusBalancePoints: microsToPoints(bonus),
+    updatedAt: new Date(r.updated_at).toISOString(),
+  };
+}
 
 export function toAdminLedgerEntry(row: LedgerRow): AdminEntry {
   return {
@@ -81,14 +108,7 @@ export class BillingAdminService {
   async listAccounts(ids?: string[], knownNames?: Record<string, string>): Promise<Summary[]> {
     if (ids && !ids.length) return [];
     const since = new Date(this.clock.nowMs() - 30 * DAY_MS);
-    const { rows } = await this.database.query<{
-      user_id: string;
-      balance: string;
-      held: string;
-      bonus: string;
-      spent: string | null;
-      updated_at: Date;
-    }>(
+    const { rows } = await this.database.query<AccountQueryRow>(
       `SELECT a.user_id, a.balance_micros AS balance, a.held_micros AS held,
               a.bonus_balance_micros AS bonus, a.updated_at,
               (SELECT -sum(l.amount_micros) FROM billing.ledger_entries l
@@ -106,21 +126,7 @@ export class BillingAdminService {
         await this.directory.getUsernames(rows.slice(offset, offset + 500).map((r) => r.user_id)),
       );
     }
-    return rows.map((r) => {
-      const spent = Math.max(0, Number(r.spent ?? 0));
-      return {
-        userId: r.user_id,
-        username: usernames[r.user_id] ?? '',
-        balanceMicros: Number(r.balance),
-        heldMicros: Number(r.held),
-        spentLast30DaysMicros: spent,
-        balancePoints: microsToPoints(Number(r.balance)),
-        spentLast30DaysPoints: microsToPoints(spent),
-        bonusBalanceMicros: Math.max(0, Number(r.bonus ?? 0)),
-        bonusBalancePoints: microsToPoints(Math.max(0, Number(r.bonus ?? 0))),
-        updatedAt: new Date(r.updated_at).toISOString(),
-      };
-    });
+    return rows.map((r) => toAccountSummary(r, usernames[r.user_id] ?? ''));
   }
 
   async userPage(query: AdminUserFilter & { page: number; pageSize: number; sort: string }) {
@@ -137,30 +143,68 @@ export class BillingAdminService {
           },
     );
     let ids = match.ids;
+    let precomputedAccounts: AccountQueryRow[] | undefined;
     if (byMoney && ids.length) {
       const spent = query.sort.startsWith('spent_');
-      const { rows } = await this.database.query<{ id: string }>(
-        `SELECT candidate.id FROM unnest($1::uuid[]) candidate(id)
-         LEFT JOIN billing.accounts a ON a.user_id=candidate.id AND a.kind='user'
-         ${
-           spent
-             ? `LEFT JOIN billing.ledger_entries l ON l.account_id=a.id AND l.type='charge'
-                     AND NOT l.absorbed AND l.created_at >= $4 GROUP BY candidate.id`
-             : ''
-         }
-         ORDER BY ${spent ? 'greatest(0,coalesce(-sum(l.amount_micros),0))' : 'coalesce(a.balance_micros,0)'}
-         ${query.sort.endsWith('_asc') ? 'ASC' : 'DESC'}, candidate.id
-         LIMIT $2 OFFSET $3`,
-        [
-          ids,
-          query.pageSize,
-          (query.page - 1) * query.pageSize,
-          ...(spent ? [new Date(this.clock.nowMs() - 30 * DAY_MS)] : []),
-        ],
-      );
-      ids = rows.map((r) => r.id);
+      const dir = query.sort.endsWith('_asc') ? 'ASC' : 'DESC';
+      if (spent) {
+        const { rows } = await this.database.query<{
+          id: string;
+          user_id: string | null;
+          balance: string | null;
+          held: string | null;
+          bonus: string | null;
+          spent: string | null;
+          updated_at: Date | null;
+        }>(
+          `SELECT candidate.id,
+                  a.user_id,
+                  a.balance_micros AS balance,
+                  a.held_micros AS held,
+                  a.bonus_balance_micros AS bonus,
+                  a.updated_at,
+                  greatest(0, coalesce(-sum(l.amount_micros), 0)) AS spent
+             FROM unnest($1::uuid[]) candidate(id)
+             LEFT JOIN billing.accounts a ON a.user_id = candidate.id AND a.kind = 'user'
+             LEFT JOIN billing.ledger_entries l ON l.account_id = a.id AND l.type = 'charge'
+                   AND NOT l.absorbed AND l.created_at >= $4
+            GROUP BY candidate.id, a.id
+            ORDER BY spent ${dir}, candidate.id
+            LIMIT $2 OFFSET $3`,
+          [
+            ids,
+            query.pageSize,
+            (query.page - 1) * query.pageSize,
+            new Date(this.clock.nowMs() - 30 * DAY_MS),
+          ],
+        );
+        ids = rows.map((r) => r.id);
+        precomputedAccounts = rows.flatMap((r) =>
+          r.user_id && r.balance !== null && r.held !== null && r.updated_at !== null
+            ? [
+                {
+                  user_id: r.user_id,
+                  balance: r.balance,
+                  held: r.held,
+                  bonus: r.bonus ?? '0',
+                  spent: r.spent,
+                  updated_at: r.updated_at,
+                },
+              ]
+            : [],
+        );
+      } else {
+        const { rows } = await this.database.query<{ id: string }>(
+          `SELECT candidate.id FROM unnest($1::uuid[]) candidate(id)
+           LEFT JOIN billing.accounts a ON a.user_id=candidate.id AND a.kind='user'
+           ORDER BY coalesce(a.balance_micros,0) ${dir}, candidate.id
+           LIMIT $2 OFFSET $3`,
+          [ids, query.pageSize, (query.page - 1) * query.pageSize],
+        );
+        ids = rows.map((r) => r.id);
+      }
     }
-    return { total: match.total, items: await this.userRows(ids) };
+    return { total: match.total, items: await this.userRows(ids, precomputedAccounts) };
   }
 
   async userDetail(userId: string) {
@@ -169,12 +213,12 @@ export class BillingAdminService {
     return row;
   }
 
-  private async userRows(ids: string[]) {
+  private async userRows(ids: string[], precomputedAccounts?: AccountQueryRow[]) {
     const users = await this.adminDirectory.summariesFor(ids);
-    const accounts = await this.listAccounts(
-      ids,
-      Object.fromEntries(users.map((u) => [u.userId, u.username])),
-    );
+    const knownNames = Object.fromEntries(users.map((u) => [u.userId, u.username]));
+    const accounts = precomputedAccounts
+      ? precomputedAccounts.map((r) => toAccountSummary(r, knownNames[r.user_id] ?? ''))
+      : await this.listAccounts(ids, knownNames);
     const byId = new Map(users.map((u) => [u.userId, u]));
     const wallets = new Map(accounts.map((a) => [a.userId, a]));
     return ids.flatMap((userId) => {

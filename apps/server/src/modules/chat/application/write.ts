@@ -46,7 +46,13 @@ import {
   participants,
   userConversationStates,
 } from '../infra/db/schema.js';
-import { ChatStore, type ConversationRow, type MessageView } from './store.js';
+import {
+  ChatStore,
+  type ConversationRow,
+  type MessageRow,
+  type MessageView,
+  type ParticipantRow,
+} from './store.js';
 import { CHAT_PET_VISIT_READ, type ChatPetVisitRead } from '../tokens.js';
 
 import { allowStickerDelivery, writeStickerOptions } from './sticker-preferences.js';
@@ -71,6 +77,16 @@ export interface PrefetchedUserMedia {
   chatVoices: Record<string, MediaMetadata>;
 }
 
+/** 同一事务合批写路径共享的会话上下文，避免逐气泡重复查询同一发送者/状态/隐藏集/幂等键/成员。 */
+export interface ChatBatchWriteContext {
+  sender: ParticipantRow;
+  view: MessageView;
+  members: ParticipantRow[];
+  unreadCount: number;
+  existingByClientMsgId: Map<string, MessageRow>;
+  stateHiddenSynced: boolean;
+}
+
 @Injectable()
 export class ChatWriteService {
   constructor(
@@ -92,8 +108,9 @@ export class ChatWriteService {
     input: PostMessageInput,
     senderKind?: 'system',
     prefetched?: PrefetchedUserMedia,
+    batch?: ChatBatchWriteContext,
   ): Promise<PortResult<Message, PostMessageError>> {
-    return this.write(tx, row, input, senderKind, false, prefetched);
+    return this.write(tx, row, input, senderKind, false, prefetched, undefined, batch);
   }
   /** Only the server source-ID forwarding service calls this. Never exposed through sendMessage. */
   async postForward(tx: DbTx, row: ConversationRow, input: PostMessageInput) {
@@ -142,6 +159,7 @@ export class ChatWriteService {
     verifiedForward: boolean,
     prefetched?: PrefetchedUserMedia,
     forwardMeta?: ReadonlyMap<string, Pick<MediaMetadata, 'sizeBytes'>>,
+    batch?: ChatBatchWriteContext,
   ): Promise<PortResult<Message, PostMessageError>> {
     let content = parseContract(MessageContent, input.content);
     // labels 只接受服务器端发送方传入（participant 端口）；用户经 HTTP / WebSocket 发送时由 user.ts 构造输入，不会带上。
@@ -154,15 +172,26 @@ export class ChatWriteService {
       return { ok: false, error: 'not_conversation_member', message: '请先重新添加好友' };
     if (row.trialExpiresAt && row.trialExpiresAt <= this.clock.now())
       return { ok: false, error: 'not_conversation_member', message: '这次试聊已结束' };
-    const [sender] = await tx.db
-      .select()
-      .from(participants)
-      .where(
-        and(
-          eq(participants.id, input.senderParticipantId),
-          eq(participants.conversationId, row.id),
-        ),
-      );
+    if (
+      batch &&
+      (batch.sender.id !== input.senderParticipantId ||
+        batch.sender.conversationId !== row.id ||
+        batch.sender.refId !== row.ownerUserId)
+    )
+      throw new AppError('not_conversation_member', '批次发送者与会话不匹配');
+    const sender = batch
+      ? batch.sender
+      : (
+          await tx.db
+            .select()
+            .from(participants)
+            .where(
+              and(
+                eq(participants.id, input.senderParticipantId),
+                eq(participants.conversationId, row.id),
+              ),
+            )
+        )[0];
     if (sender?.kind === 'user') parseContract(ClientMsgId, idempotencyKey);
     // 已退出 / 被移出群的角色不能再发言（幂等重试也不行，避免迟到的 AI 回复进群）。
     if (sender?.leftAt)
@@ -189,17 +218,21 @@ export class ChatWriteService {
         petVisitCard.actions[0]?.actionId !== 'visit')
     )
       return { ok: false, error: 'invalid_content', message: '宠物邀请只能发送到对应的日常私聊' };
-    const view = await this.store.view(tx, row, row.ownerUserId);
-    const [existing] = await tx.db
-      .select()
-      .from(messages)
-      .where(
-        and(
-          eq(messages.conversationId, row.id),
-          eq(messages.senderParticipantId, input.senderParticipantId),
-          eq(messages.clientMsgId, idempotencyKey),
-        ),
-      );
+    const view = batch?.view ?? (await this.store.view(tx, row, row.ownerUserId));
+    const existing = batch
+      ? batch.existingByClientMsgId.get(idempotencyKey)
+      : (
+          await tx.db
+            .select()
+            .from(messages)
+            .where(
+              and(
+                eq(messages.conversationId, row.id),
+                eq(messages.senderParticipantId, input.senderParticipantId),
+                eq(messages.clientMsgId, idempotencyKey),
+              ),
+            )
+        )[0];
     if (existing) {
       // A completed forward returns its atomic receipt before entering writer. An occupied
       // derived key here therefore belongs to another send, never pretend it is this forward.
@@ -238,15 +271,20 @@ export class ChatWriteService {
     }
     let repliesToRoleSticker = false;
     if (content.type === 'nudge') {
-      const [target] = await tx.db
-        .select({ id: participants.id, kind: participants.kind, refId: participants.refId })
-        .from(participants)
-        .where(
-          and(
-            eq(participants.id, content.targetParticipantId),
-            eq(participants.conversationId, row.id),
-          ),
-        );
+      const targetId = content.targetParticipantId;
+      const target = batch
+        ? batch.members.find((p) => p.id === targetId)
+        : (
+            await tx.db
+              .select({ id: participants.id, kind: participants.kind, refId: participants.refId })
+              .from(participants)
+              .where(
+                and(
+                  eq(participants.id, content.targetParticipantId),
+                  eq(participants.conversationId, row.id),
+                ),
+              )
+          )[0];
       if (!target)
         return { ok: false, error: 'invalid_content', message: '拍一拍目标不在此会话中' };
       // 3.27（H1）：服务器盖上被拍一方的类型和拍一拍后缀快照（客户端传的忽略）；目前只有用户能设后缀。
@@ -302,16 +340,18 @@ export class ChatWriteService {
         source.scope === 'normal';
     }
     if (row.contentScope === 'adult') {
-      const members = await tx.db
-        .select()
-        .from(participants)
-        .where(
-          and(
-            eq(participants.conversationId, row.id),
-            eq(participants.kind, 'character'),
-            isNull(participants.leftAt),
-          ),
-        );
+      const members = batch
+        ? batch.members.filter((p) => p.kind === 'character' && !p.leftAt)
+        : await tx.db
+            .select()
+            .from(participants)
+            .where(
+              and(
+                eq(participants.conversationId, row.id),
+                eq(participants.kind, 'character'),
+                isNull(participants.leftAt),
+              ),
+            );
       if (!members.length)
         return { ok: false, error: 'invalid_content', message: '该会话不能发送成人范围消息' };
       for (const member of members) {
@@ -326,10 +366,12 @@ export class ChatWriteService {
     // 群聊 @：只保留仍在群里的参与者（SOC-04 第 1 条）；私聊忽略。
     let mentionedParticipantIds: string[] = [];
     if (row.type === 'group' && content.type === 'text' && content.mentions?.length) {
-      const active = await tx.db
-        .select({ id: participants.id })
-        .from(participants)
-        .where(and(eq(participants.conversationId, row.id), isNull(participants.leftAt)));
+      const active = batch
+        ? batch.members.filter((p) => !p.leftAt)
+        : await tx.db
+            .select({ id: participants.id })
+            .from(participants)
+            .where(and(eq(participants.conversationId, row.id), isNull(participants.leftAt)));
       const ids = new Set(active.map((p) => p.id));
       mentionedParticipantIds = [...new Set(content.mentions)].filter((m) => ids.has(m));
     }
@@ -390,18 +432,38 @@ export class ChatWriteService {
       })
       .returning();
     if (!stored) throw new AppError('internal_error', '消息未能保存');
-    await tx.db
-      .update(userConversationStates)
-      .set({ hidden: row.trialExpiresAt !== null })
-      .where(eq(userConversationStates.conversationId, row.id));
-    const value = await this.store.message(tx, current, stored, view);
+    const targetHidden = row.trialExpiresAt !== null;
+    if (!batch || !batch.stateHiddenSynced) {
+      if (!batch || view.state.hidden !== targetHidden || row.trialExpiresAt !== null) {
+        await tx.db
+          .update(userConversationStates)
+          .set({ hidden: targetHidden })
+          .where(eq(userConversationStates.conversationId, row.id));
+      }
+      if (batch) {
+        batch.stateHiddenSynced = true;
+        view.state = { ...view.state, hidden: targetHidden };
+      }
+    }
+    batch?.existingByClientMsgId.set(idempotencyKey, stored);
+    const value = await this.store.message(tx, current, stored, view, batch ? content : undefined);
     await this.sync.appendUpdate(tx, row.ownerUserId, {
       type: 'message.created',
       data: { message: value },
     });
+    const conversation = batch
+      ? this.store.buildConversation(
+          current,
+          view.state,
+          batch.members,
+          stored,
+          content,
+          batch.unreadCount,
+        )
+      : await this.store.conversation(tx, current);
     await this.sync.appendUpdate(tx, row.ownerUserId, {
       type: 'conversation.updated',
-      data: { conversation: await this.store.conversation(tx, current) },
+      data: { conversation },
     });
     await this.outbox.publish(tx, 'chat.message_created', 'chat', {
       conversationId: row.id,

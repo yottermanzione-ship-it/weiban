@@ -283,6 +283,108 @@ describeDb('事件发件箱与幂等收件箱（真实 PostgreSQL）', () => {
     expect((await dispatcher.dispatchOnce()).claimed).toBe(1);
   });
 
+  it.each(['完成', '重试', '放弃'])('租约过期且还未重领时也不允许迟到的%s回写', async (outcome) => {
+    const { outbox, bus, dispatcher } = setup();
+    const event = await database.transaction((tx) =>
+      outbox.publish(tx, 'identity.user_registered', 'identity', payload()),
+    );
+    if (outcome === '放弃')
+      await database.query('UPDATE platform.outbox SET attempts=$1 WHERE id=$2', [
+        MAX_ATTEMPTS - 1,
+        event.eventId,
+      ]);
+    bus.subscribe({
+      consumer: 'test.expired',
+      eventType: 'identity.user_registered',
+      handle: async () => {
+        clock.advance(60_000);
+        if (outcome !== '完成') throw new Error('模拟迟到');
+      },
+    });
+    expect(await dispatcher.dispatchOnce()).toEqual({
+      claimed: 1,
+      dispatched: 0,
+      failed: 0,
+      dead: 0,
+    });
+    const row = await database.query(
+      'SELECT dispatched_at,dead_at,locked_until,last_error FROM platform.outbox WHERE id=$1',
+      [event.eventId],
+    );
+    expect(row.rows[0]).toEqual({
+      dispatched_at: null,
+      dead_at: null,
+      locked_until: clock.now(),
+      last_error: null,
+    });
+    expect((await setup().dispatcher.dispatchOnce()).dispatched).toBe(1);
+  });
+
+  it('S14 租约回写保护：旧 worker 超时后迟到回写被租约条件拦截，不覆盖新 worker 状态', async () => {
+    const { outbox } = setup();
+    const event = await database.transaction((tx) =>
+      outbox.publish(tx, 'identity.user_registered', 'identity', payload()),
+    );
+    let releaseA!: () => void;
+    let startedA!: () => void;
+    const readyA = new Promise<void>((resolve) => (startedA = resolve));
+    const busA = new EventBus();
+    busA.subscribe({
+      consumer: 'test.s14_slow_a',
+      eventType: 'identity.user_registered',
+      handle: async () => {
+        startedA();
+        await new Promise<void>((resolve) => {
+          releaseA = resolve;
+        });
+        throw new Error('slow worker A failed after lease expiry');
+      },
+    });
+    const busB = new EventBus();
+    busB.subscribe({
+      consumer: 'test.s14_fast_b',
+      eventType: 'identity.user_registered',
+      handle: async () => undefined,
+    });
+    const inbox = new EventInbox(database, clock);
+    const logA = captureLogger();
+    const dispatcherA = new EventDispatcher(database, busA, inbox, clock, logA.logger, 1000);
+    const dispatcherB = new EventDispatcher(
+      database,
+      busB,
+      inbox,
+      clock,
+      captureLogger().logger,
+      1000,
+    );
+
+    const pA = dispatcherA.dispatchOnce();
+    await readyA;
+
+    // 超过 60 秒租约后，Worker B 重新领取并成功完成
+    clock.advance(61_000);
+    expect(await dispatcherB.dispatchOnce()).toEqual({
+      claimed: 1,
+      dispatched: 1,
+      failed: 0,
+      dead: 0,
+    });
+
+    // 迟到的 Worker A 失败回写不得覆盖 Worker B 已写好的 dispatched_at / last_error
+    releaseA();
+    expect(await pA).toEqual({ claimed: 1, dispatched: 0, failed: 0, dead: 0 });
+    const { rows } = await database.query<{
+      dispatched_at: Date | null;
+      last_error: string | null;
+      locked_until: Date | null;
+    }>('SELECT dispatched_at, last_error, locked_until FROM platform.outbox WHERE id = $1', [
+      event.eventId,
+    ]);
+    expect(rows[0]?.dispatched_at).not.toBeNull();
+    expect(rows[0]?.last_error).toBeNull();
+    expect(rows[0]?.locked_until).toBeNull();
+  });
+
   it('订阅者名必须唯一且符合格式', () => {
     const bus = new EventBus();
     const handle = async () => undefined;

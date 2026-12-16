@@ -2,7 +2,7 @@ import { Inject, Injectable, Optional, type OnModuleInit } from '@nestjs/common'
 import { createHash } from 'node:crypto';
 import { v5 as uuidV5 } from 'uuid';
 import sharp from 'sharp';
-import { and, count, eq, inArray, isNotNull, isNull, lt, or } from 'drizzle-orm';
+import { and, asc, count, eq, inArray, isNotNull, isNull, lt, or } from 'drizzle-orm';
 import {
   MEDIA_LIMITS,
   MEDIA_LINK_TTL_MS,
@@ -25,6 +25,7 @@ import {
   JOB_QUEUE,
   DATABASE,
   ENVELOPE_CRYPTO,
+  LOGGER,
   PLATFORM_KEY_OWNER,
   USER_DATA_REGISTRY,
   AppError,
@@ -38,6 +39,7 @@ import {
   type Database,
   type DbTx,
   type EnvelopeCrypto,
+  type Logger,
   type UserDataRegistry,
 } from '../../../platform/index.js';
 import { objects, userStickers, userStickerPacks } from '../infra/db/schema.js';
@@ -115,6 +117,7 @@ export class MediaService
   implements UserDataOwner, OnModuleInit, MediaAvatarReadPort, MediaSystemPort, MediaTranscriptPort
 {
   readonly module = 'media';
+  private readonly log: Logger | null;
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     @Inject(CLOCK) private readonly clock: Clock,
@@ -127,16 +130,23 @@ export class MediaService
     @Inject(JOB_QUEUE) private readonly jobs: JobQueue,
     @Inject(MEDIA_ACCOUNT_STATUS) private readonly accounts: MediaAccountStatus,
     @Optional() @Inject(MEDIA_SYNC) private readonly sync: MediaSync | null = null,
-  ) {}
+    @Optional() @Inject(LOGGER) logger: Logger | null = null,
+  ) {
+    this.log = logger?.child({ module: 'media' }) ?? null;
+  }
   async onModuleInit(): Promise<void> {
     this.registry.register(this);
     this.purgeRegistry.register({
       module: 'media',
       purge: (tx, characterId) => this.purgeCharacter(tx, characterId),
     });
-    await this.jobs.work('media.recover_uploads', () => this.recoverUploads());
+    await this.jobs.work('media.recover_uploads', async () => {
+      await this.recoverUploads();
+    });
     await this.jobs.schedule('media.recover_uploads', '*/10 * * * *');
-    await this.jobs.work('media.lifecycle', () => this.runLifecycle());
+    await this.jobs.work('media.lifecycle', async () => {
+      await this.runLifecycle();
+    });
     await this.jobs.schedule('media.lifecycle', '17 * * * *');
   }
 
@@ -152,8 +162,8 @@ export class MediaService
     );
   }
 
-  /** 回收超过 10 分钟仍是 pending 的上传（上传中途崩溃）。 */
-  async recoverUploads(): Promise<void> {
+  /** 回收超过 10 分钟仍是 pending 的上传（上传中途崩溃）。单行失败不阻断后续对象清扫。 */
+  async recoverUploads(): Promise<{ scanned: number; removed: number; failed: number }> {
     const pending = await this.database.db
       .select()
       .from(objects)
@@ -163,8 +173,9 @@ export class MediaService
           lt(objects.createdAt, new Date(this.clock.nowMs() - 600000)),
         ),
       )
+      .orderBy(asc(objects.createdAt), asc(objects.id))
       .limit(100);
-    for (const row of pending) await this.removeRow(row);
+    return this.removeBatch(pending, '媒体上传回收');
   }
 
   /**
@@ -172,7 +183,7 @@ export class MediaService
    * 1. 过期对象（expires_at 已到）物理删除；
    * 2. 删除中途失败的对象（state = deleting）重试删除，保证存储里不留孤儿文件。
    */
-  async runLifecycle(): Promise<void> {
+  async runLifecycle(): Promise<{ scanned: number; removed: number; failed: number }> {
     const now = this.clock.now();
     const rows = await this.database.db
       .select()
@@ -183,14 +194,36 @@ export class MediaService
           eq(objects.state, 'deleting'),
         ),
       )
+      .orderBy(asc(objects.createdAt), asc(objects.id))
       .limit(200);
+    return this.removeBatch(rows, '媒体生命周期清理');
+  }
+
+  private async removeBatch(rows: Row[], operation: string) {
+    let removed = 0;
+    let failed = 0;
     for (const row of rows) {
       try {
         await this.removeRow(row);
-      } catch {
-        // 存储暂时不可用：保留记录，下次重试。
+        removed += 1;
+      } catch (error) {
+        failed += 1;
+        // 存储暂时不可用：记录告警并保留记录，下次重试。
+        this.log?.warn(
+          {
+            errorType: error instanceof Error ? error.name : 'unknown',
+            mediaId: row.id,
+            state: row.state,
+            purpose: row.purpose,
+          },
+          `${operation}失败，保留待后续重试`,
+        );
       }
     }
+    if (failed > 0) {
+      this.log?.warn({ scanned: rows.length, removed, failed }, `${operation}本轮存在失败项`);
+    }
+    return { scanned: rows.length, removed, failed };
   }
 
   private async removeRow(row: Row): Promise<void> {
@@ -558,15 +591,29 @@ export class MediaService
     userId: string,
     ids: readonly string[],
   ): Promise<Record<string, string>> {
+    const links = await this.avatarLinks(userId, ids, true);
+    return Object.fromEntries(Object.entries(links).map(([id, link]) => [id, link.url]));
+  }
+
+  /** 资料卡沿用 getMedia 的原图和归属规则，调用方按角色类型校验用途。 */
+  async profileAvatarLinks(userId: string, ids: readonly string[]) {
+    return this.avatarLinks(userId, ids, false);
+  }
+
+  private async avatarLinks(
+    userId: string,
+    ids: readonly string[],
+    directory: boolean,
+  ): Promise<Record<string, { mediaId: string; purpose: string; url: string }>> {
     if (!ids.length) return {};
     const rows = await this.database.db
-      .select({ id: objects.id, thumb: objects.thumbStorageKey })
+      .select({ id: objects.id, purpose: objects.purpose, thumb: objects.thumbStorageKey })
       .from(objects)
       .where(
         and(
           inArray(objects.id, [...new Set(ids)]),
           eq(objects.state, 'ready'),
-          eq(objects.purpose, 'character_avatar'),
+          directory ? eq(objects.purpose, 'character_avatar') : undefined,
           or(isNull(objects.ownerId), eq(objects.ownerId, userId)),
         ),
       );
@@ -575,13 +622,17 @@ export class MediaService
       PLATFORM_KEY_OWNER,
       rows.map((row) => ({
         aad: 'media-link:' + row.id,
-        plaintext: JSON.stringify({ userId, expiresAt, v: row.thumb ? 't' : 'o' }),
+        plaintext: JSON.stringify({ userId, expiresAt, v: directory && row.thumb ? 't' : 'o' }),
       })),
     );
     return Object.fromEntries(
       rows.map((row, i) => [
         row.id,
-        this.signedContentUrl(row.id, sealed[i]!.toString('base64url'), expiresAt),
+        {
+          mediaId: row.id,
+          purpose: row.purpose,
+          url: this.signedContentUrl(row.id, sealed[i]!.toString('base64url'), expiresAt),
+        },
       ]),
     );
   }
@@ -628,7 +679,7 @@ export class MediaService
     mediaId: string,
     token: string,
     accept?: string,
-  ): Promise<{ body: Buffer; mimeType: string }> {
+  ): Promise<{ body: Buffer; mimeType: string; cacheKey?: string }> {
     if (!token || token.length > 1000 || !/^[A-Za-z0-9_-]+$/.test(token))
       throw new AppError('forbidden', '访问链接无效');
     let grant: { userId: string; expiresAt: number; v?: 'o' | 't' };
@@ -671,6 +722,9 @@ export class MediaService
           cipher,
         ),
         mimeType: thumb ? 'image/webp' : row.mimeType,
+        ...(!thumb && row.mimeType === 'audio/ogg'
+          ? { cacheKey: `${row.id}:${row.storageKey}:${row.contentHash ?? ''}` }
+          : {}),
       };
     } catch {
       throw new AppError('not_found', '找不到媒体');

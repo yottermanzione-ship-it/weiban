@@ -1,10 +1,14 @@
-import type { CharacterChildFeaturesWritePort } from '@weiban/contracts';
+import type { CharacterChildFeaturesWritePort, CharacterNameReadPort, Tx } from '@weiban/contracts';
 
 export const CHARACTER_READ_PORT = Symbol('weiban.characters.read');
 export const SCENARIO_MODE_READ_PORT = Symbol('weiban.characters.scenario-mode-read');
 export const CHARACTER_TRIAL_READ_PORT = Symbol('weiban.characters.trial-read');
 export const CHARACTER_TRIAL_CLEANUP_PORT = Symbol('weiban.characters.trial-cleanup');
 export const CHARACTER_NAME_READ_PORT = Symbol('weiban.characters.name-read');
+export interface CharacterNameLookup extends CharacterNameReadPort {
+  /** 聊天全局搜索用：返回角色本名与生效微博昵称（去重），供与本人备注组合匹配（M7）。 */
+  getSearchNames(userId: string, characterId: string, tx?: Tx): Promise<string[]>;
+}
 export const CHARACTER_EVALUATOR = Symbol('weiban.characters.evaluator');
 export const CHARACTER_CONTACT_ACCESS = Symbol('weiban.characters.contact-access');
 export interface CharacterContactAccess {

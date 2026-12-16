@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import {
   EDIT_PULSE_MS,
   REPLY_QUIET_MS,
@@ -34,8 +34,8 @@ import {
   participants,
   userConversationStates,
 } from '../infra/db/schema.js';
-import { ChatStore } from './store.js';
-import { ChatWriteService, type PrefetchedUserMedia } from './write.js';
+import { ChatStore, type MessageRow } from './store.js';
+import { ChatWriteService, type ChatBatchWriteContext, type PrefetchedUserMedia } from './write.js';
 import { assertGroupChatEligible } from './group-access.js';
 
 @Injectable()
@@ -79,21 +79,37 @@ export class ChatUserService implements ChatUserPort {
   ) {
     return this.db
       .transaction(async (tx) => {
-        const row = await this.store.load(tx, conversationId, userId);
+        const row = await this.store.load(tx, conversationId, userId, 'user_batch');
         // 10-25：群聊发言是 PRO+ 权益（403 membership_required）。历史消息仍可读，用户仍能打开这个群。
         if (row.type === 'group')
           await assertGroupChatEligible(this.membership, userId, 'send_group_message', tx);
-        const [sender] = await tx.db
+        const members = await tx.db
           .select()
           .from(participants)
-          .where(
-            and(
-              eq(participants.conversationId, row.id),
-              eq(participants.kind, 'user'),
-              eq(participants.refId, userId),
-            ),
-          );
+          .where(eq(participants.conversationId, row.id))
+          .orderBy(participants.joinedAt, participants.id);
+        const sender = members.find((p) => p.kind === 'user' && p.refId === userId);
         if (!sender) throw new AppError('not_conversation_member', '不能在此会话发送消息');
+        const view = await this.store.view(tx, row, userId);
+        const unreadCount = await this.store.unreadCount(tx, row, userId, sender.id, view);
+        const existingByClientMsgId = new Map<string, MessageRow>();
+        const uniqueClientMsgIds = [...new Set(items.map((item) => item.clientMsgId))];
+        if (uniqueClientMsgIds.length) {
+          const existingRows = await tx.db
+            .select()
+            .from(messages)
+            .where(
+              and(
+                eq(messages.conversationId, row.id),
+                eq(messages.senderParticipantId, sender.id),
+                inArray(messages.clientMsgId, uniqueClientMsgIds),
+              ),
+            );
+          for (const existingRow of existingRows) {
+            if (existingRow.clientMsgId)
+              existingByClientMsgId.set(existingRow.clientMsgId, existingRow);
+          }
+        }
         const confirmed = [];
         const initialSeq = row.lastSeq;
         // Only a batch whose first ID was witnessed before submission may reuse the already elapsed window.
@@ -120,6 +136,14 @@ export class ChatUserService implements ChatUserPort {
             };
           }
         }
+        const batchCtx: ChatBatchWriteContext = {
+          sender,
+          view,
+          members,
+          unreadCount,
+          existingByClientMsgId,
+          stateHiddenSynced: false,
+        };
         for (const body of items) {
           const result = await this.writer.post(
             tx,
@@ -133,6 +157,7 @@ export class ChatUserService implements ChatUserPort {
             },
             undefined,
             prefetchedMedia,
+            batchCtx,
           );
           if (!result.ok)
             throw new AppError(
