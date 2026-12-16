@@ -98,7 +98,7 @@ for (const [layout, name, password, width, height] of [
 test('429 保持登录，超时后显示结果未知且不重发', async ({ page }, info) => {
   await page.addInitScript(() => {
     const set = window.setTimeout.bind(window);
-    window.setTimeout = ((callback, delay, ...args: unknown[]) =>
+    window.setTimeout = ((callback: TimerHandler, delay?: number, ...args: unknown[]) =>
       set(callback, delay === 20_000 ? 1500 : delay, ...args)) as typeof window.setTimeout;
   });
   const dialog = await openDeletion(page, 'browser_layout', 'correct horse battery');
