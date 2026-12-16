@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { AuthResponse, ClientSyncState, emptyClientSyncState } from '@weiban/contracts';
 
 declare global {
@@ -9,7 +9,7 @@ declare global {
 
 test.use({ serviceWorkers: 'block' });
 
-test('已登录首页用两次只读事务预热 9 条常用缓存和 220 条角色缓存', async ({ page }) => {
+async function openCachedChat(page: Page) {
   const at = '2026-10-18T12:00:00Z';
   const auth = AuthResponse.parse({
     user: {
@@ -126,5 +126,37 @@ test('已登录首页用两次只读事务预热 9 条常用缓存和 220 条角
   await page.goto('/chat');
   await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible();
   await page.waitForFunction(() => performance.getEntriesByName('weiban:boot-ready').length > 0);
+}
+
+test('已登录首页用两次只读事务预热 9 条常用缓存和 220 条角色缓存', async ({ page }) => {
+  await openCachedChat(page);
   expect(await page.evaluate(() => window.bootCacheBatches?.())).toEqual([9, 220]);
+});
+
+test('换版丢失通讯录分块时保留底栏和会话，只有主动刷新才重新加载', async ({ page }) => {
+  await openCachedChat(page);
+  const start = await page.evaluate(() => performance.timeOrigin);
+  const nav = page.getByRole('navigation', { name: '主导航' });
+  const contacts = nav.locator('a[href="/contacts"]');
+  const retry = page.getByRole('button', { name: '重新加载', exact: true });
+  await page.route(/\/assets\/contacts-[^/]+\.js$/, (route) => route.fulfill({ status: 404 }), {
+    times: 1,
+  });
+  await contacts.click();
+  await expect(retry).toBeVisible();
+  await expect(nav).toBeVisible();
+  await page.getByRole('link', { name: '返回会话列表', exact: true }).click();
+  await expect(page.locator('.chat-list-page')).toBeVisible();
+  await contacts.click();
+  await expect(retry).toBeVisible();
+  await nav.locator('a[href="/chat"]').click();
+  await expect(page.locator('.chat-list-page')).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  await contacts.click();
+  await expect(retry).toBeVisible();
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(start);
+  await retry.click();
+  await expect(page.locator('.contacts-page')).toBeVisible({ timeout: 12_000 });
+  expect(await page.evaluate(() => performance.timeOrigin)).not.toBe(start);
+  await expect(nav).toBeVisible();
 });

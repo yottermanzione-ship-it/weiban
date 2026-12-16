@@ -1,8 +1,11 @@
 package app.weiban.shell
 
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -69,6 +72,38 @@ class ShellInsetsTest {
                 assertEquals(maxOf(24, keyboard), root.paddingBottom)
                 assertEquals(Insets.NONE, forwarded.getInsets(bars or WindowInsetsCompat.Type.ime()))
             }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun coldStartUsesBrandGreenBootSurfaceAndErrorPanelAdaptsToDarkMode() {
+        val controller = Robolectric.buildActivity(ShellActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val root = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
+            val barController = WindowCompat.getInsetsController(activity.window, root)
+            assertEquals(0xff07c160.toInt(), (root.background as ColorDrawable).color)
+            assertEquals(false, barController.isAppearanceLightStatusBars)
+            val errorPanel = (0 until root.childCount).map { root.getChildAt(it) }.filterIsInstance<LinearLayout>().single()
+            val explanation = (0 until errorPanel.childCount).map { errorPanel.getChildAt(it) }.filterIsInstance<TextView>().first()
+
+            val lightConfig =
+                Configuration(activity.resources.configuration).apply {
+                    uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_NO
+                }
+            activity.onConfigurationChanged(lightConfig)
+            assertEquals(0xffededed.toInt(), (errorPanel.background as ColorDrawable).color)
+            assertEquals(0xff191919.toInt(), explanation.currentTextColor)
+
+            val darkConfig =
+                Configuration(activity.resources.configuration).apply {
+                    uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES
+                }
+            activity.onConfigurationChanged(darkConfig)
+            assertEquals(0xff111111.toInt(), (errorPanel.background as ColorDrawable).color)
+            assertEquals(0xffe6e6e6.toInt(), explanation.currentTextColor)
         } finally {
             controller.pause().stop().destroy()
         }

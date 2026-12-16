@@ -1,5 +1,7 @@
 import { expect, test } from './fixtures.js';
 test('角色默认头像不随备注改变；实际私有头像裁剪、失败回退和恢复', async ({ page }) => {
+  // 需要等一轮已鉴权的 25 秒同步，再完成上传和恢复断言。
+  test.setTimeout(60_000);
   await page.goto('/');
   await page.getByRole('button', { name: '登录', exact: true }).click();
   await page.getByLabel('账号', { exact: true }).fill('browser_avatar');

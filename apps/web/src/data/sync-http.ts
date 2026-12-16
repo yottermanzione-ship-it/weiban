@@ -79,11 +79,15 @@ export async function syncHttp(
       }
     case 'updates':
       try {
+        const owner = api.ownerKey();
         const page = await api.call(SyncEndpoints.getUpdates, {
           ...options,
           query: { since: effect.since, limit: effect.limit },
         });
-        for (const item of page.items) announceUpdate(item);
+        for (const item of page.items) {
+          if (signal.aborted || owner !== api.ownerKey()) break;
+          announceUpdate(item);
+        }
         return [{ type: 'updates.page', page, now: Date.now() }];
       } catch (error) {
         if (error instanceof ApiFailure && error.code === 'sync_cursor_expired')

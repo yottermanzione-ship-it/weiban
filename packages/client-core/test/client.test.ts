@@ -4,6 +4,7 @@ import {
   emptyClientSyncState,
   type ClientPendingSend,
   AnnouncementEndpoints,
+  CharacterEndpoints,
   AuthResponse,
   IdentityEndpoints,
   MediaEndpoints,
@@ -35,6 +36,100 @@ function session(username = 'test_user') {
   });
 }
 const store = () => new IndexedLocalStore('weiban-test', new IDBFactory());
+it('角色预热保留经过的时间，过期、旧格式、未来时间均不会当成刚缓存', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const db = store();
+    const profile = {
+      characterId: id,
+      kind: 'preset',
+      name: '小满',
+      aliases: ['小满同学'],
+      works: [],
+      intro: '',
+      avatar: {
+        image: null,
+        display: { supportColors: [], avatarText: null, avatarPattern: 'star', themeColor: null },
+      },
+      tagline: '',
+      tags: [],
+      categoryId: null,
+      basis: 'fictional',
+      added: true,
+      birthday: null,
+      fanName: null,
+      classification: {
+        basis: 'fictional',
+        realPersonKind: null,
+        ageSetting: 'adult',
+        childAppearance: false,
+        childFeaturesDetected: false,
+        derived: {
+          isMinor: false,
+          adultModeEligible: true,
+          romanceAllowed: true,
+          portraitPolicy: 'allowed',
+          publicStatementGuard: false,
+        },
+      },
+      showPublicSourceNotice: false,
+      personaVersion: 1,
+      personaUpdatedUnseen: false,
+    };
+    const endpoint = CharacterEndpoints.getProfile;
+    const params = { params: { characterId: id } };
+    const fetcher = vi.fn(async () => Response.json(profile));
+    const first = new ApiClient(db, fetcher);
+    await first.authenticate(session());
+    const saved = await first.call(endpoint, params);
+    const key = `${id}:GET:/api/v1/characters/${id}`;
+    expect(await db.get(key)).toMatchObject({ avatar: profile.avatar });
+    async function reopen() {
+      const client = new ApiClient(db, fetcher);
+      await client.restore();
+      return client;
+    }
+    vi.setSystemTime(Date.now() + 12_345);
+    const warm = await reopen();
+    await warm.primeMany([[endpoint, params]]);
+    expect(warm.peek(endpoint, params)).toMatchObject({ value: saved, ageMs: 12_345 });
+    const single = await reopen();
+    await expect(single.cached(endpoint, params)).resolves.toEqual(saved);
+    expect(single.peek(endpoint, params)?.ageMs).toBe(12_345);
+    vi.setSystemTime(Date.now() + 60_000);
+    const expired = await reopen();
+    await expired.prime(endpoint, params);
+    expect(expired.peek(endpoint, params)?.ageMs).toBe(72_345);
+    for (const raw of [profile, { ...profile, __weibanFetchedAt: Date.now() + 1 }]) {
+      await db.set(key, raw);
+      const next = await reopen();
+      await next.prime(endpoint, params);
+      expect(next.peek(endpoint, params)).toBeUndefined();
+      expect(next.peek(endpoint, params, { allowStale: true })?.value).toEqual(saved);
+    }
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('仅已登录普通 GET 写盘，变更请求直接返回且不回读历史响应', async () => {
+  const db = store();
+  const auth = session();
+  const client = new ApiClient(db, async () => Response.json(auth.user));
+  await client.authenticate(auth);
+  const writes = vi.spyOn(db, 'setAndGet');
+  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
+    const operation = { ...IdentityEndpoints.me, method };
+    await expect(client.call(operation)).resolves.toEqual(auth.user);
+    await expect(client.cached(operation)).resolves.toBeUndefined();
+    expect(client.peek(operation)).toBeUndefined();
+  }
+  await client.call(IdentityEndpoints.me, { networkOnly: true });
+  expect(writes).not.toHaveBeenCalled();
+  await client.call(IdentityEndpoints.me);
+  expect(writes).toHaveBeenCalledTimes(1);
+});
 it('旧网页组件没有 URLSearchParams.size 时仍带上查询参数', async () => {
   const descriptor = Object.getOwnPropertyDescriptor(URLSearchParams.prototype, 'size');
   Object.defineProperty(URLSearchParams.prototype, 'size', {
@@ -309,6 +404,48 @@ it('同一 GET 的实时和离线读取并发时，只允许普通读取回退�
     { status: 'rejected', reason: { code: 'network_error' } },
   ]);
   expect(fetcher).toHaveBeenCalledTimes(2);
+});
+it('显式禁止离线回退的预热只和同策略合并，不能放宽 networkOnly 或跨账号落盘', async () => {
+  const db = store();
+  const auth = session();
+  const endpoint = IdentityEndpoints.me;
+  const fetcher = vi.fn(async () => Response.json(auth.user));
+  const client = new ApiClient(db, fetcher);
+  await client.authenticate(auth);
+  const refresh = { skipOfflineFallback: true };
+  await client.call(endpoint, refresh);
+  expect(await client.cached(endpoint)).toEqual(auth.user);
+  fetcher.mockClear().mockRejectedValue(new TypeError('offline'));
+  expect(
+    await Promise.allSettled([
+      client.call(endpoint),
+      client.call(endpoint, refresh),
+      client.call(endpoint, refresh),
+      client.call(endpoint, { networkOnly: true }),
+    ]),
+  ).toMatchObject([
+    { status: 'fulfilled', value: auth.user },
+    { status: 'rejected', reason: { code: 'network_error' } },
+    { status: 'rejected', reason: { code: 'network_error' } },
+    { status: 'rejected', reason: { code: 'network_error' } },
+  ]);
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  const changed = { ...auth.user, profileCompleted: true };
+  fetcher.mockResolvedValueOnce(Response.json(changed));
+  await client.call(endpoint, { ...refresh, networkOnly: true });
+  expect(await client.cached(endpoint)).toEqual(auth.user);
+  let release!: (response: Response) => void;
+  fetcher.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+  );
+  const pending = client.call(endpoint, refresh);
+  await client.authenticate(session('another_user'));
+  release(Response.json(changed));
+  await expect(pending).rejects.toMatchObject({ code: 'session_changed' });
+  expect(await client.cached(endpoint)).toBeUndefined();
 });
 it('停止同步驱动会取消请求，不回退缓存，也不保存迟到响应', async () => {
   const db = store();

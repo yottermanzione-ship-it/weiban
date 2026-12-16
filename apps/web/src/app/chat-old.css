@@ -821,9 +821,12 @@ html[data-apple-mobile] .wx-chat-head {
 .wx-record-bubble {
   position: relative;
   display: grid;
-  place-items: center;
+  justify-items: center;
+  align-content: center;
+  gap: 6px;
   width: 210px;
-  height: 86px;
+  min-height: 86px;
+  padding: 12px 0;
   border-radius: var(--wb-radius-lg);
   background: var(--wb-color-ui-record-bubble);
   box-shadow: var(--wb-shadow-record);
@@ -865,6 +868,14 @@ html[data-apple-mobile] .wx-chat-head {
   50% {
     transform: scaleY(1);
   }
+}
+.wx-record-time {
+  position: relative;
+  z-index: 1;
+  color: var(--wb-color-ui-record-wave);
+  font-size: var(--wb-font-size-caption1);
+  font-weight: var(--wb-font-weight-semibold);
+  line-height: 1.2;
 }
 .wx-record-hint {
   margin-top: 24px;

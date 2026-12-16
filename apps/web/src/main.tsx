@@ -1,8 +1,5 @@
 import './app/compat-polyfills.js';
 import './app/secure-context-polyfill.js';
-import { StrictMode } from 'react';
-import { createRoot } from 'react-dom/client';
-import { createBrowserRouter, RouterProvider } from 'react-router-dom';
 import '../../../docs/design/tokens.css';
 import './app/tokens.css';
 import './app/styles.css';
@@ -16,43 +13,13 @@ import './app/old-ui.css';
 import './app/chat-old.css';
 import './app/pages-old.css';
 import './app/ecology.css';
-import { App } from './app/app.js';
-import { RuntimeErrorBoundary } from './app/runtime-error-boundary.js';
-import { applyDisplayPrefs } from './data/display-prefs.js';
-import { installImeEnterGuard } from './features/ime.js';
-import { takeOverSplash } from './app/boot-splash.js';
 import { adoptWaitingWorker } from './app/sw-update.js';
-// U8：index.html 的绿色启动层从这里起由 JS 推进度条（app/boot-splash.ts）。
-takeOverSplash();
-performance.mark('weiban:boot-js');
-applyDisplayPrefs();
-installImeEnterGuard();
-// 刷新时若有已准备好的新版本，先在渲染前接续（app/sw-update.ts）；没有就立即渲染。
-void adoptWaitingWorker()
-  .catch(() => {})
-  .then(() => {
-    // Keep the existing route tree. The router owns pending navigations so editors can
-    // protect a draft during browser Back, Forward and ordinary in-app navigation.
-    const router = createBrowserRouter([
-      {
-        path: '*',
-        element: (
-          <RuntimeErrorBoundary>
-            <App />
-          </RuntimeErrorBoundary>
-        ),
-      },
-    ]);
-    createRoot(document.getElementById('root')!).render(
-      <StrictMode>
-        <RouterProvider router={router} />
-      </StrictMode>,
-    );
-  });
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
-  void navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {});
-}
 import './app/common-fixes.css';
 import './app/edit-pages.css';
 import './app/ui-components.css';
 import './app/persona-card.css';
+// 先执行兼容补丁，再求值依赖现代 API 的共享分块，避免旧 WebView 白屏。
+// 刷新时先让离线版本交接，避免下载分块的请求重新唤醒旧 worker。
+void adoptWaitingWorker()
+  .catch(() => {})
+  .then(() => import('./bootstrap.js'));

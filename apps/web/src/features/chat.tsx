@@ -16,10 +16,11 @@ import {
   type ReactNode,
 } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { DailyQuestionBubble, LetterBubble } from './play.js';
+import { DailyQuestionBubble, LetterBubble } from './play-bubbles.js';
 import {
   ChatActionEndpoints,
   ChatEndpoints,
+  FAMILIARITY_STAGE_NAMES,
   Id,
   IdentityEndpoints,
   MembershipEndpoints,
@@ -41,7 +42,7 @@ import { useRemote, friendlyError } from '../data/use-remote.js';
 import { useCharacterProfile } from '../data/character-profile.js';
 import { useUpdates } from '../data/updates.js';
 import { useReplyDelivery, ReplyDeliveryNotice } from './reply-delivery.js';
-import { StickerPreferenceNotice } from './ai-sticker-settings.js';
+import { StickerPreferenceNotice } from './ai-sticker-notice.js';
 import { useCharacterNames } from '../data/character-names.js';
 import { VirtualList } from './virtual-list.js';
 import { HistoryLoadRow, useHistoryPager } from './chat-history.js';
@@ -73,15 +74,14 @@ import { copyText } from './copy-text.js';
 import { showToast } from './toast.js';
 import { prepareImage, uploadMedia } from '../data/upload.js';
 import { ApiFailure } from '@weiban/client-core';
-import { SHARE_REJECT_TEXT, openShare } from './share.js';
-import { familiarityNames } from './growth.js';
+import { SHARE_REJECT_TEXT, openShare } from './share-entry.js';
 import { ScenarioSheet, presetNames, useCurrentPreset } from './scenario.js';
 import { ChatAvatarLink, SelfNudgeAvatar } from './chat-avatar-link.js';
 import { ForwardPicker, ForwardedRecordBubble } from './chat-forward.js';
 import { OldIcon } from './old-icons.js';
 import { petWithPath } from './miniapps.js';
 import { getReadReceiptVisible } from '../data/display-prefs.js';
-import { useModelSetupGate } from './models.js';
+import { useModelSetupGate } from './model-setup-gate.js';
 import { useAutoGuide } from './onboarding-auto.js';
 import { REPLY_UNAVAILABLE_TEXT } from './model-unavailable.js';
 import {
@@ -233,7 +233,7 @@ function systemText(code: string, params: Record<string, string | number | boole
     }
     case 'familiarity_level_up':
       // 3.25：六阶段说法（粉丝 → … → 伴侣），不再显示 L 几
-      return `你和 ${p('characterName')} 的好感度升到了「${p('levelName') || familiarityNames[Number(params.level) - 1] || ''}」`;
+      return `你和 ${p('characterName')} 的好感度升到了「${p('levelName') || FAMILIARITY_STAGE_NAMES[Number(params.level) - 1] || ''}」`;
     case 'pet_adopted':
       return `你和 ${p('characterName')} 一起领养了 ${p('petName')}`;
     case 'pet_renamed':

@@ -15,7 +15,7 @@ import { SiteSearchResults, SiteSuggestions } from './site-search.js';
  *   状态变化有红点（data.changed(role_requests)）；按真实会员免费次数计价，超额200积分冻结，完成扣除，拒绝/撤回退回。
  * 契约：PlazaOfficialEndpoints、RoleRequestEndpoints（3.15）。
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   CharacterEndpoints,
@@ -60,32 +60,17 @@ import {
 import { AlertDialog, showToast } from './toast.js';
 import { SelectField } from './wheel-picker.js';
 
+import {
+  announceRoleRequestsSeen,
+  markRoleRequestsSeen,
+  useRoleRequestBadge,
+} from './tab-badges.js';
+export { useRoleRequestBadge };
+
 const code = (error: unknown) => (error instanceof ApiFailure ? error.code : '');
 const chars = (text: string) => Array.from(text).length;
 
 // ---------- 申请制作红点 ----------
-
-/** 「角色创建」入口红点：状态变化后还没看过的申请数；收到 data.changed(role_requests) 重拉。 */
-export function useRoleRequestBadge() {
-  const remote = useRemote(RoleRequestEndpoints.listMine, {
-    query: { limit: 1 },
-    networkOnly: true,
-  });
-  const { refresh } = remote;
-  useUpdates((update) => {
-    if (
-      update.type === 'data.changed' &&
-      (update.data as { section?: string } | undefined)?.section === 'role_requests'
-    )
-      refresh();
-  });
-  useEffect(() => {
-    window.addEventListener('weiban:role-requests-seen', refresh);
-    return () => window.removeEventListener('weiban:role-requests-seen', refresh);
-  }, [refresh]);
-  return remote.data?.unseenCount ?? 0;
-}
-const announceSeen = () => window.dispatchEvent(new Event('weiban:role-requests-seen'));
 
 /** 「添加朋友」顶部两行：角色广场、角色创建（同风格列表行）。 */
 export function AddFriendEntries() {
@@ -121,8 +106,27 @@ export function RolePlazaHubPage() {
   const [params, setParams] = useSearchParams();
   const fromUrl = params.get('tab');
   const tab: PlazaTabKey = fromUrl === 'custom' || fromUrl === 'official' ? fromUrl : readTab();
+  const [visited, setVisited] = useState<{ custom: boolean; official: boolean }>(() => ({
+    custom: tab === 'custom',
+    official: tab === 'official',
+  }));
+  const customMounted = visited.custom || tab === 'custom';
+  const officialMounted = visited.official || tab === 'official';
+  const panelRefs = useRef<Record<PlazaTabKey, HTMLDivElement | null>>({
+    custom: null,
+    official: null,
+  });
+  const savedScroll = useRef<Record<PlazaTabKey, number>>({ custom: 0, official: 0 });
   const badge = usePlazaBadge();
+  useLayoutEffect(() => {
+    const activePanel = panelRefs.current[tab];
+    const scroller = activePanel?.querySelector<HTMLElement>('.virtual-list');
+    if (scroller && savedScroll.current[tab] > 0) scroller.scrollTop = savedScroll.current[tab];
+  }, [tab]);
   const choose = (next: PlazaTabKey) => {
+    const currentScroller = panelRefs.current[tab]?.querySelector<HTMLElement>('.virtual-list');
+    if (currentScroller) savedScroll.current[tab] = currentScroller.scrollTop;
+    setVisited((prev) => (prev[next] ? prev : { ...prev, [next]: true }));
     try {
       localStorage.setItem(TAB_KEY, next);
     } catch {
@@ -165,7 +169,32 @@ export function RolePlazaHubPage() {
           ) : undefined
         }
       />
-      {tab === 'custom' ? <PlazaTab embedded /> : <OfficialList />}
+      {customMounted && (
+        <div
+          ref={(node) => {
+            panelRefs.current.custom = node;
+          }}
+          className="plaza-tab-panel"
+          role="tabpanel"
+          aria-label="自定义角色"
+          hidden={tab !== 'custom'}
+        >
+          <PlazaTab embedded />
+        </div>
+      )}
+      {officialMounted && (
+        <div
+          ref={(node) => {
+            panelRefs.current.official = node;
+          }}
+          className="plaza-tab-panel"
+          role="tabpanel"
+          aria-label="微伴角色"
+          hidden={tab !== 'official'}
+        >
+          <OfficialList />
+        </div>
+      )}
     </main>
   );
 }
@@ -780,6 +809,7 @@ export function RoleRequestListPage() {
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [loadError, setLoadError] = useState('');
   const load = useCallback(async (after?: string) => {
+    const owner = api.ownerKey();
     setState('loading');
     setLoadError('');
     try {
@@ -787,14 +817,11 @@ export function RoleRequestListPage() {
         query: { cursor: after, limit: 20 },
         networkOnly: true,
       });
+      if (owner !== api.ownerKey()) return;
       setItems((prev) => (after ? [...prev, ...page.items] : page.items));
       setCursor(page.nextCursor);
       setState('ready');
-      if (!after && page.unseenCount > 0)
-        void api
-          .call(RoleRequestEndpoints.markAllSeen)
-          .then(announceSeen)
-          .catch(() => {});
+      if (!after && page.unseenCount > 0) void markRoleRequestsSeen().catch(() => {});
     } catch (e) {
       setLoadError(friendlyError(e));
       setState('error');
@@ -1038,8 +1065,15 @@ export function RoleRequestFormPage() {
             onChange={(e) => setRoleName(e.target.value)}
           />
         </label>
-        <details open={detailsOpen} onToggle={(event) => setDetailsOpen(event.currentTarget.open)}>
-          <summary>{prefilledRef ? '补充资料（已预填）' : '补充资料（选填）'}</summary>
+        <details
+          className="role-request-details"
+          open={detailsOpen}
+          onToggle={(event) => setDetailsOpen(event.currentTarget.open)}
+        >
+          <summary className="role-request-summary">
+            <OldIcon name="wechat/chevron_right" size={14} className="role-request-summary-caret" />
+            <span>{prefilledRef ? '补充资料（已预填）' : '补充资料（选填）'}</span>
+          </summary>
           <label>
             类型
             <SelectField<'' | CharacterBasis>
@@ -1211,7 +1245,7 @@ export function RoleRequestDetailPage() {
   const [confirm, setConfirm] = useState(false);
   const data = remote.data;
   useEffect(() => {
-    if (data) announceSeen();
+    if (data) announceRoleRequestsSeen();
   }, [data]);
   useUpdates((update) => {
     if (

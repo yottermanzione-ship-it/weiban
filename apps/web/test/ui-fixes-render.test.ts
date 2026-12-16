@@ -158,6 +158,9 @@ vi.mock('../src/data/display-prefs.js', () => ({
 }));
 
 import { ProfilePage } from '../src/features/profile.js';
+import { CharacterAvatar } from '../src/features/character-avatar.js';
+import { matchesContactQuery } from '../src/features/contacts.js';
+import { SelectField } from '../src/features/wheel-picker.js';
 import { RoleRequestDetailPage, RoleRequestFormPage } from '../src/features/role-plaza.js';
 import { formatScanCountdown } from '../src/features/scan-checkout.js';
 import { RechargePage } from '../src/features/wallet.js';
@@ -181,6 +184,59 @@ afterEach(() => {
   clearOwnerDrafts();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+
+it('通讯录保留备注显示，同时能搜到本名、别名和大小写不同的关键词', () => {
+  const fields = { remark: '小满同学', name: '微博昵称', aliases: ['原名', 'Mandy'] };
+  for (const term of [' 小满 ', '微博', '原名', 'MANdy', '']) {
+    expect(matchesContactQuery(term, fields)).toBe(true);
+  }
+  expect(matchesContactQuery('未命中', fields)).toBe(false);
+  expect(matchesContactQuery('原名', { remark: '小满' })).toBe(false);
+});
+
+it('黄色头像保留深色文字，星形标记避开右上未读区', () => {
+  const html = renderToStaticMarkup(
+    createElement(CharacterAvatar, {
+      id: 'role',
+      size: 50,
+      profile: {
+        characterId: 'role',
+        name: '晴',
+        avatar: {
+          image: null,
+          display: {
+            avatarText: null,
+            avatarPattern: 'star',
+            themeColor: null,
+            supportColors: ['#FFFF00'],
+          },
+        },
+      },
+    }),
+  );
+  expect(html).toContain('#1F1A1D');
+  expect(html).toContain('left:6px');
+  expect(html).toContain('bottom:6px');
+});
+
+it('性别不填写也采用未填样式，选定性别后恢复普通文字', () => {
+  const render = (value: string) =>
+    renderToStaticMarkup(
+      createElement(SelectField<string>, {
+        value,
+        emptyValue: 'unspecified',
+        title: '性别',
+        onChange: () => {},
+        options: [
+          { value: 'unspecified', label: '不填写' },
+          { value: 'female', label: '女' },
+        ],
+      }),
+    );
+  expect(render('unspecified')).toContain('不填写');
+  expect(render('unspecified')).toContain('picker-field empty');
+  expect(render('female')).not.toContain('picker-field empty');
 });
 
 it('W-P0-1: 首次资料页冷缓存 GET /me/profile 失败时展示错误提示与「重新加载」重试按钮', () => {

@@ -179,7 +179,20 @@ for (const method of ['reload', 'button', 'legacy'] as const) {
     await login(page, 'browser_guide');
     await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
     await page.reload();
-    await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+    // 受控只说明上一版 SW 已接手，不代表这次重载已完成首屏。旧客户端直接发消息时，
+    // 仍在启动的页面会用字体、图标和接口请求重新唤醒旧 SW，打断接管。
+    await page.waitForFunction(
+      () =>
+        navigator.serviceWorker.controller?.state === 'activated' &&
+        performance.getEntriesByName('weiban:boot-ready').length > 0,
+    );
+    await expect(page.locator('#boot-splash')).toHaveCount(0);
+    await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible();
+    const historyMessage = page
+      .getByRole('list', { name: '会话列表' })
+      .getByText('浏览器历史消息 0', { exact: true });
+    await expect(historyMessage).toBeVisible();
+    await page.evaluate(() => document.fonts.ready.then(() => true));
     if (manualButton) {
       await page.goto('/settings');
       await page.getByRole('button', { name: '检查更新', exact: true }).click();
@@ -222,10 +235,8 @@ for (const method of ['reload', 'button', 'legacy'] as const) {
         await (await navigator.serviceWorker.ready).update();
       });
       await expect
-        .poll(() =>
-          page.evaluate(async () => Boolean((await navigator.serviceWorker.ready).waiting)),
-        )
-        .toBe(true);
+        .poll(() => page.evaluate(async () => (await navigator.serviceWorker.ready).waiting?.state))
+        .toBe('installed');
       await expect(page.getByText('新版本已准备好')).toHaveCount(0);
       if (manualButton) {
         await page.getByRole('button', { name: '更新版本', exact: true }).click();
@@ -236,7 +247,9 @@ for (const method of ['reload', 'button', 'legacy'] as const) {
       } else if (method === 'legacy') {
         // 已安装旧网页只发消息，未等待真正激活后重新加载。新版SW补做仅该页面的导航。
         await page.evaluate(async () => {
-          (await navigator.serviceWorker.ready).waiting?.postMessage({ type: 'SKIP_WAITING' });
+          const worker = (await navigator.serviceWorker.ready).waiting;
+          if (worker?.state !== 'installed') throw new Error('待更新的 SW 没有完成安装');
+          worker.postMessage({ type: 'SKIP_WAITING' });
         });
       } else await page.reload();
       await expect
@@ -282,10 +295,9 @@ for (const method of ['reload', 'button', 'legacy'] as const) {
                     };
                     const timer = window.setTimeout(() => finish(null), 2000);
                     channel.port1.onmessage = (event) => finish(event.data);
-                    navigator.serviceWorker.controller?.postMessage(
-                      { type: 'WEIBAN_TEST_VERSION' },
-                      [channel.port2],
-                    );
+                    const controller = navigator.serviceWorker.controller;
+                    if (controller?.state !== 'activated') return finish(null);
+                    controller.postMessage({ type: 'WEIBAN_TEST_VERSION' }, [channel.port2]);
                   }),
               )
               .catch((error: unknown) => {
@@ -309,6 +321,7 @@ for (const method of ['reload', 'button', 'legacy'] as const) {
         'content',
         'next-html',
       );
+      await expect(historyMessage).toBeVisible();
     } finally {
       await writeFile(file, original);
       await writeFile(htmlFile, originalHtml);

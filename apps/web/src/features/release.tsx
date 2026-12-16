@@ -3,115 +3,23 @@
  * 网页不再显示版本提示；打开应用与回到前台只读取未读公告。
  * 网页版本号 = 构建号 __WEB_BUILD__（vite.config.ts 注入，每次打包递增）。
  */
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import { AnnouncementEndpoints, ReleaseEndpoints, type Announcement } from '@weiban/contracts';
-import { api } from '../data/client.js';
+import { useEffect, useState } from 'react';
+import { ReleaseEndpoints } from '@weiban/contracts';
 import { shellBuild, shellVersion } from '../data/device-info.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import { MenuGroup, MenuRow, NavBar } from './shell-kit.js';
-import { Dialog } from './toast.js';
+import {
+  WEB_BUILD,
+  WEB_VERSION,
+  loadAnnouncements,
+  markAnnouncementsRead,
+  releasePlatform as platform,
+  ReleaseCenter,
+  useAnnouncementList,
+  useAnnouncementUnread,
+} from './release-center.js';
 
-export const WEB_BUILD = __WEB_BUILD__;
-export const WEB_VERSION = __WEB_VERSION__;
-const platform = 'web' as const;
-
-// ---------- 公告状态（全局共享，给红点用） ----------
-
-let announcements: Announcement[] = [];
-let unread = 0;
-const listeners = new Set<() => void>();
-function emit() {
-  for (const listener of listeners) listener();
-}
-async function loadAnnouncements() {
-  const result = await api.call(AnnouncementEndpoints.listAnnouncements, {
-    query: { platform },
-    networkOnly: true,
-  });
-  announcements = result.items;
-  unread = result.unreadCount;
-  emit();
-  return result.items;
-}
-export async function markAnnouncementsRead(ids: string[]) {
-  const pending = ids.filter((id) =>
-    announcements.some((a) => a.announcementId === id && !a.readAt),
-  );
-  if (pending.length === 0) return;
-  const now = new Date().toISOString();
-  announcements = announcements.map((a) =>
-    pending.includes(a.announcementId) ? { ...a, readAt: now } : a,
-  );
-  unread = Math.max(0, unread - pending.length);
-  emit();
-  await api
-    .call(AnnouncementEndpoints.markAnnouncementsRead, { body: { announcementIds: pending } })
-    .catch(() => {});
-}
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-};
-export function useAnnouncementUnread() {
-  return useSyncExternalStore(subscribe, () => unread);
-}
-function useAnnouncementList() {
-  return useSyncExternalStore(subscribe, () => announcements);
-}
-
-// ---------- 启动检查与弹窗 ----------
-
-type Popup = { kind: 'announcement'; item: Announcement };
-
-/** 挂在已登录的 Shell 里。 */
-export function ReleaseCenter() {
-  const [queue, setQueue] = useState<Popup[]>([]);
-  const run = useCallback(async () => {
-    const next: Popup[] = [];
-    try {
-      const items = await loadAnnouncements();
-      for (const item of items
-        .filter((a) => a.popup && !a.readAt)
-        .sort((a, b) => a.publishedAt.localeCompare(b.publishedAt)))
-        next.push({ kind: 'announcement', item });
-    } catch {
-      // 同上
-    }
-    setQueue((current) => {
-      const key = (p: Popup) => p.item.announcementId;
-      const seen = new Set(current.map(key));
-      return [...current, ...next.filter((p) => !seen.has(key(p)))];
-    });
-  }, []);
-  useEffect(() => {
-    void run();
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') void run();
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => document.removeEventListener('visibilitychange', onVisible);
-  }, [run]);
-  const popup = queue[0];
-  if (!popup) return null;
-  const dismiss = () => setQueue((q) => q.slice(1));
-  return (
-    <Dialog
-      title={popup.item.title}
-      actions={[
-        {
-          label: '知道了',
-          tone: 'primary',
-          onClick: () => {
-            void markAnnouncementsRead([popup.item.announcementId]);
-            dismiss();
-          },
-        },
-      ]}
-    >
-      <p className="announcement-body">{popup.item.body}</p>
-    </Dialog>
-  );
-}
+export { WEB_BUILD, WEB_VERSION, markAnnouncementsRead, ReleaseCenter, useAnnouncementUnread };
 
 // ---------- 页面 ----------
 
@@ -124,7 +32,7 @@ export function AboutPage() {
     <main>
       <NavBar title="关于微伴" fallback="/settings" />
       <div className="coming-soon-body">
-        <img className="brand-logo" src="/assets/old-ui/brand/weiban_logo.png" alt="" />
+        <img className="brand-logo" src="/Icon-192.png" alt="" />
         <h2>微伴</h2>
         {androidVersion && (
           <p className="hint">

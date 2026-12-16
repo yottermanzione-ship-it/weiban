@@ -107,8 +107,8 @@ function Artwork({
         size={size * 0.22}
         style={{
           position: 'absolute',
-          right: size * 0.12,
-          top: size * 0.12,
+          left: size * 0.12,
+          bottom: size * 0.12,
           color: display?.supportColors[1] ?? color,
           opacity: display?.supportColors[1] ? 1 : 0.55,
         }}

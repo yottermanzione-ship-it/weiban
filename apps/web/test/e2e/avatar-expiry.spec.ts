@@ -12,7 +12,11 @@ test('角色资料的旧签名直接换新，被拒的有效期内签名只请�
   await loginUser(page, 'browser_avatar');
   await page.goto('/contacts');
   await page.getByRole('link', { name: /测试陪伴角色/ }).click();
-  const id = new URL(page.url()).pathname.split('/').at(-1)!;
+  await expect(page.locator('.route-content .profile-page .profile-head h2')).toContainText(
+    '测试陪伴角色',
+  );
+  const profilePage = page.url();
+  const id = new URL(profilePage).pathname.split('/').at(-1)!;
   const profilePath = '**/api/v1/characters/' + id;
   const mediaId = '20000000-0000-4000-8000-000000000084';
   const mediaPath = '/api/v1/media/' + mediaId;
@@ -22,9 +26,10 @@ test('角色资料的旧签名直接换新，被拒的有效期内签名只请�
   let signed = 0;
   const requested: string[] = [];
   await page.route(profilePath, async (route) => {
+    const url = hint;
     const response = await route.fetch();
     const profile = await response.json();
-    profile.avatar.image = { mediaId, url: hint };
+    profile.avatar.image = { mediaId, url };
     await route.fulfill({ response, json: profile });
   });
   await page.route('**' + mediaPath, (route) => {
@@ -54,10 +59,17 @@ test('角色资料的旧签名直接换新，被拒的有效期内签名只请�
   const avatar = page.getByRole('img', { name: '测试陪伴角色头像', exact: true }).locator('img');
   for (const scenario of ['valid', 'expired', 'legacy', 'revoked', 'rejected-twice'] as const) {
     await test.step(scenario, async () => {
+      // 先卸载上轮应用。头像已显示时，资料 GET 仍可能在途，晚写盘会把下轮的过期签名
+      // 换回上一轮的有效值。用同源空文档准备缓存，随后在原地址真正重载应用。
+      await page.route(
+        profilePage,
+        (route) => route.fulfill({ contentType: 'text/html', body: '<main></main>' }),
+        { times: 1 },
+      );
+      await page.goto(profilePage);
       const deadline = Date.now() + (scenario === 'expired' ? -60_000 : 250_000);
       hint = content + '?token=' + scenario + (scenario === 'legacy' ? '' : '#expires=' + deadline);
       renewal = scenario === 'rejected-twice' ? 'unusable-renewal' : 'renewed';
-      // Keep the stale profile on disk across the next launch. Its media ID stays usable.
       await page.evaluate(
         async ({ id, mediaId, hint }) => {
           const db = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -113,6 +125,8 @@ test('角色资料的旧签名直接换新，被拒的有效期内签名只请�
       );
     });
   }
+  // 最后一轮图片失败可能早于资料回源完成。等路由处理结束，避免关闭上下文时中断 route.fetch。
+  await page.unrouteAll({ behavior: 'wait' });
 });
 
 test('宠物列表换掉旧链接，同一张图只下载一次，真正缺失的图片保留占位', async ({ page }) => {

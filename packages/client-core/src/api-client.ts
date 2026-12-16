@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import { ApiError, AuthResponse, CurrentUser, type EndpointDef } from '@weiban/contracts';
+import {
+  ApiError,
+  AuthResponse,
+  CharacterEndpoints,
+  CurrentUser,
+  type EndpointDef,
+} from '@weiban/contracts';
 import type { LocalStore } from './local-store.js';
 import { linkedAbort } from './abort-signals.js';
 type Input<S> = S extends z.ZodType ? z.input<S> : never;
@@ -12,6 +18,8 @@ export interface RequestOptions<E extends EndpointDef> {
   file?: Blob;
   /** 同步游标/快照必须来自服务器，不能用缓存伪装成功。 */
   networkOnly?: boolean;
+  /** GET 成功后照常保存，但本次断网时不回退历史响应。networkOnly 仍禁止读写缓存。 */
+  skipOfflineFallback?: boolean;
   /** 驱动停止或账号切换时取消在途请求。 */
   signal?: AbortSignal;
   keepalive?: boolean;
@@ -40,6 +48,19 @@ const MEMORY_LIMIT = 300;
 const MEMORY_MAX_AGE_MS = 4 * 60 * 1000;
 /** 链接过期前留 30 秒余量，避免把马上失效的图交给页面。 */
 const LINK_MARGIN_MS = 30_000;
+/** 只给角色资料附带抓取时间。保留旧记录的顶层字段，去掉本地元数据再按契约校验。 */
+function unpackCached(endpoint: EndpointDef, raw: unknown): { value: unknown; at: number } {
+  if (
+    endpoint.path === CharacterEndpoints.getProfile.path &&
+    raw &&
+    typeof raw === 'object' &&
+    '__weibanFetchedAt' in raw
+  ) {
+    const { __weibanFetchedAt: at, ...value } = raw;
+    return { value, at: typeof at === 'number' && at > 0 && at <= Date.now() ? at : 0 };
+  }
+  return { value: raw, at: 0 };
+}
 /** 媒体链接快过期就别再用旧结果（MediaObject 自带 urlExpiresAt）。 */
 function expiredLink(value: unknown): boolean {
   const expiresAt = (value as { urlExpiresAt?: unknown } | null | undefined)?.urlExpiresAt;
@@ -177,13 +198,13 @@ export class ApiClient {
       return undefined;
     }
     const ageMs = Date.now() - hit.at;
-    const stale = ageMs > MEMORY_MAX_AGE_MS;
+    const stale = !hit.at || ageMs < 0 || ageMs > MEMORY_MAX_AGE_MS;
     // 过了 4 分钟的结果留在内存里（总数仍受 MEMORY_LIMIT 限制），只给明确接受旧结果的调用方。
     if (stale && !mode.allowStale) return undefined;
     return { value: hit.value as z.output<E['response']>, ageMs, stale };
   }
   /**
-   * U8 启动预加载：把本机库里上次的结果读进内存（记为旧结果），页面首帧用
+   * U8 启动预加载：把本机库里上次的结果读进内存（角色保留实际时间，其余记为旧结果），页面首帧用
    * peek(..., { allowStale: true }) 同步画出来、再照常回源刷新。内存里已有就不覆盖。
    * 返回内存里是否已有可先画的结果。读库期间换了账号不写入。
    */
@@ -228,9 +249,11 @@ export class ApiClient {
       }
       if (values[index] === undefined) continue;
       try {
-        const parsed = pending.get(key)!.response.safeParse(values[index]);
+        const endpoint = pending.get(key)!;
+        const unpacked = unpackCached(endpoint, values[index]);
+        const parsed = endpoint.response.safeParse(unpacked.value);
         if (parsed.success && parsed.data !== undefined && !expiredLink(parsed.data)) {
-          this.remember(key, parsed.data, 0);
+          this.remember(key, parsed.data, unpacked.at);
           found = true;
         }
       } catch {
@@ -282,10 +305,15 @@ export class ApiClient {
     endpoint: E,
     options: RequestOptions<E> = {},
   ): Promise<z.output<E['response']> | undefined> {
-    if (!this.cacheResponses || endpoint.auth === 'none') return undefined;
-    const parsed = endpoint.response.safeParse(
-      await this.store.get(this.key(endpoint, this.url(endpoint, options))),
-    );
+    if (!this.cacheResponses || endpoint.method !== 'GET' || endpoint.auth === 'none')
+      return undefined;
+    const auth = this.auth;
+    const key = this.key(endpoint, this.url(endpoint, options));
+    const { value, at } = unpackCached(endpoint, await this.store.get(key));
+    if (this.auth !== auth) return undefined;
+    const parsed = endpoint.response.safeParse(value);
+    // 会话页可能早于批量预热读取单条资料。两条路径共用原始时间，不覆盖期间到达的网络结果。
+    if (at && parsed.success && !this.memory.has(key)) this.remember(key, parsed.data, at);
     return parsed.success ? (parsed.data as z.output<E['response']>) : undefined;
   }
   async call<E extends EndpointDef>(
@@ -297,7 +325,12 @@ export class ApiClient {
     if (endpoint.auth !== 'none' && !this.auth)
       throw new ApiFailure('unauthenticated', '请先登录', 401);
     // A caller requiring fresh server data must never join an offline-fallback request.
-    const key = `${options.networkOnly ? 'live' : 'cached'}:${this.key(endpoint, this.url(endpoint, options))}`;
+    const policy = options.networkOnly
+      ? 'live'
+      : options.skipOfflineFallback
+        ? 'refresh'
+        : 'cached';
+    const key = `${policy}:${this.key(endpoint, this.url(endpoint, options))}`;
     const running = this.inflight.get(key);
     if (running) return running as Promise<z.output<E['response']>>;
     const started = this.request(endpoint, options);
@@ -359,7 +392,7 @@ export class ApiClient {
         undefined,
         error instanceof DOMException && error.name === 'TimeoutError',
       );
-      if (endpoint.method === 'GET' && !options.networkOnly) {
+      if (endpoint.method === 'GET' && !options.networkOnly && !options.skipOfflineFallback) {
         const local = await this.cached(endpoint, options);
         if (endpoint.auth !== 'none' && this.auth !== auth)
           throw new ApiFailure('session_changed', '登录状态已改变，请重新打开页面', 0);
@@ -396,26 +429,33 @@ export class ApiClient {
       throw new ApiFailure('session_changed', '登录状态已改变，请重新打开页面', 0);
     // 迟到的旧账号结果在上一行就被挡掉了，能记下来的都是当前账号的数据。
     // networkOnly 是调用方明确要求实时、不进缓存的数据（同步游标、消息列表等），也不占内存。
+    // 仅 GET 响应允许写入内存与本机缓存，非 GET 写操作不进全局写盘队列。
     if (
       this.cacheResponses &&
       endpoint.auth !== 'none' &&
       endpoint.method === 'GET' &&
       !options.networkOnly
-    )
-      this.remember(localKey, data);
-    if (this.cacheResponses && endpoint.auth !== 'none' && !options.networkOnly) {
+    ) {
+      const cachedAt = Date.now();
+      this.remember(localKey, data, cachedAt);
       return this.enqueue(async () => {
         if (this.auth !== auth)
           throw new ApiFailure('session_changed', '登录状态已改变，请重新打开页面', 0);
+        const record =
+          endpoint.path === CharacterEndpoints.getProfile.path && data && typeof data === 'object'
+            ? { ...data, __weibanFetchedAt: cachedAt }
+            : data;
         let saved: unknown;
-        if (this.store.setAndGet) saved = await this.store.setAndGet(localKey, data);
+        if (this.store.setAndGet) saved = await this.store.setAndGet(localKey, record);
         else {
-          await this.store.set(localKey, data);
+          await this.store.set(localKey, record);
           saved = await this.store.get(localKey);
         }
         if (this.auth !== auth)
           throw new ApiFailure('session_changed', '登录状态已改变，请重新打开页面', 0);
-        return endpoint.response.parse(saved) as z.output<E['response']>;
+        return endpoint.response.parse(unpackCached(endpoint, saved).value) as z.output<
+          E['response']
+        >;
       });
     }
     return data as z.output<E['response']>;
