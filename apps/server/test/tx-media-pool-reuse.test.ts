@@ -1,10 +1,11 @@
 /**
  * S03 真库小连接池并发与回归用例：
- * - DATABASE_POOL_MAX=2 且占住 1 条模拟长驻 LISTEN 连接，仅剩 1 条连接给业务事务；
- * - 任一事务内若未透传 tx 而再次向业务连接池借连接，会立即阻塞并超时失败；
+ * - APP_ROLE=web 且 DATABASE_POOL_MAX=3：应用启动后 SocketServer 自动长驻占用 1 条真实 LISTEN 连接；
+ * - 测试再手动占住 1 条连接（总占用 2/3），严格仅余 1 条空闲连接给业务事务，
+ *   任一事务内若未透传 tx 而再次向业务连接池借连接，会立即阻塞并触发 5 秒连接超时失败；
  * - 覆盖图片（无 sizeBytes 补全）、语音、自建与库内表情（canSendSticker）、合批多图、
- *   转发含图与语音（getTranscript + postForward）、会话背景设置、角色申请头像校验（stageRequestedPreset），
- *   以及双连接并发发送不同会话附件零死锁、零超时、保持原 ACK 与回滚语义。
+ *   转发含图与语音（getTranscript + postForward）、会话背景设置、角色申请头像校验（stageRequestedPreset）；
+ * - 释放测试占位连接后恢复 2 条业务空闲连接（3 - 1 SocketServer LISTEN = 2），验证双会话真并发零死锁、零超时。
  */
 import 'reflect-metadata';
 import { readFileSync } from 'node:fs';
@@ -97,10 +98,10 @@ describeDb('S03 事务内媒体与表情校验零二次借连接（真实 PG 小
     const moduleRef = await Test.createTestingModule({
       imports: [
         AppModule.forRoot({
-          // 小连接池上限 2：测试内再长驻占用 1 条，仅余 1 条连接给业务事务
+          // 小连接池上限 3：SocketServer 长驻占用 1 条真实 LISTEN 连接；测试再占 1 条时仅余 1 条业务连接，释放后余 2 条真并发
           config: testConfig({
             APP_ROLE: 'web',
-            DATABASE_POOL_MAX: '2',
+            DATABASE_POOL_MAX: '3',
             MEDIA_DISK_ROOT: mediaDir,
           }),
           clock,
@@ -237,7 +238,7 @@ describeDb('S03 事务内媒体与表情校验零二次借连接（真实 PG 小
     if (mediaDir) await rm(mediaDir, { recursive: true, force: true });
   });
 
-  it('poolMax=2 且长驻占用 1 条 LISTEN 连接时，单剩余连接可完成图片/语音/表情/转发/背景/角色头像校验且零超时', async () => {
+  it('poolMax=3（SocketServer 长驻 1 条 + 测试占位 1 条 = 仅余 1 条业务连接）完成全部写路径校验，释放后 2 条业务连接真并发零超时', async () => {
     // 准备测试媒体（在未锁满池前上传）
     const img1 = await mediaService.upload(userId, 'chat_image', {
       buffer: pngBuf,
@@ -297,10 +298,15 @@ describeDb('S03 事务内媒体与表情校验零二次借连接（真实 PG 小
       mimeType: 'image/png',
     });
 
-    // 占住 2 条池连接中的 1 条（模拟 SocketServer 长驻 LISTEN），此时任何事务内二次借连接都会立即超时
+    // APP_ROLE=web 启动时 SocketServer 已长驻占用 1 条真实 LISTEN 连接
+    const heldByApp = db.pool.totalCount - db.pool.idleCount;
+    expect(heldByApp).toBe(1);
+
+    // 再额外占住 1 条连接（总占用 2/3，严格仅剩 1 条空闲连接），此时任何事务内二次借连接都会立即触发 5 秒超时
     const listener = await db.pool.connect();
     try {
       await listener.query('LISTEN s03_pool_pressure_test');
+      expect(db.pool.totalCount - db.pool.idleCount).toBe(2);
 
       // 1. 发送图片（不带 sizeBytes，需在事务内自动补全字节数）
       const imgAck = await chatUsers.sendMessage(userId, conv1Id, {
@@ -446,7 +452,10 @@ describeDb('S03 事务内媒体与表情校验零二次借连接（真实 PG 小
       listener.release();
     }
 
-    // 9. poolMax=2 并发在不同会话同时发送附件与表情，互不死锁、零超时
+    // 释放测试占位后恢复为仅 SocketServer 占 1 条，池中余 2 条业务连接供双会话真正并发执行
+    expect(db.pool.totalCount - db.pool.idleCount).toBe(1);
+
+    // 9. poolMax=3（余 2 条业务空闲连接）并发在不同会话同时发送附件与表情，互不死锁、零超时
     const [r1, r2] = await Promise.all([
       chatUsers.sendMessage(userId, conv1Id, {
         clientMsgId: newId(),
