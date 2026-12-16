@@ -451,6 +451,24 @@ describeDb('自定义角色 CHR-07 真实PG：创建、检测、更新、分类�
       ).body,
     );
     expect(edited.avatar.image?.mediaId).toBe(avatar.mediaId);
+    const upperId = avatar.mediaId.toUpperCase();
+    await http()
+      .patch(`/api/v1/characters/custom/${created.characterId}`)
+      .set('Authorization', auth(ownerToken))
+      .send({ avatarMediaId: upperId })
+      .expect(200);
+    const refreshed = await http()
+      .get('/api/v1/characters/custom')
+      .set('Authorization', auth(ownerToken))
+      .expect(200);
+    expect(refreshed.body.items).toContainEqual(
+      expect.objectContaining({
+        characterId: created.characterId,
+        avatar: expect.objectContaining({
+          image: { mediaId: upperId, url: expect.stringContaining(`/media/${avatar.mediaId}/`) },
+        }),
+      }),
+    );
     await http()
       .patch(`/api/v1/characters/custom/${created.characterId}`)
       .set('Authorization', auth(ownerToken))

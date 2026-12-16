@@ -104,6 +104,27 @@ describeDb('数据库迁移（真实 PostgreSQL）', () => {
     expect(await platformTables()).toHaveLength(5);
   });
 
+  it('0189 去重后保留点赞时间索引，回滚恢复等价索引，再执行仍能去重', async () => {
+    const migrator = new Migrator(url, MIGRATIONS_DIR);
+    const tags = readMigrations(MIGRATIONS_DIR).map((f) => f.tag);
+    const tag = '0189_drop_duplicate_plaza_likes_idx';
+    const index = tags.indexOf(tag);
+    expect(index).toBeGreaterThan(tags.indexOf('0074_plaza_author_seen'));
+    const indexes = () =>
+      withClient(async (client) => {
+        const { rows } = await client.query<{ indexname: string; indexdef: string }>(
+          "SELECT indexname,indexdef FROM pg_indexes WHERE schemaname='plaza' AND tablename='likes' AND indexname IN ('likes_recent_idx','likes_work_created_idx') ORDER BY indexname",
+        );
+        return rows.map((r) => [r.indexname, r.indexdef.split(' USING ')[1]]);
+      });
+    const retained = ['likes_recent_idx', 'btree (work_id, created_at)'];
+    expect(await indexes()).toEqual([retained]);
+    expect(await migrator.down(tags.length - index)).toContain(tag);
+    expect(await indexes()).toEqual([retained, ['likes_work_created_idx', retained[1]]]);
+    expect(await migrator.up()).toContain(tag);
+    expect(await indexes()).toEqual([retained]);
+  });
+
   it('已执行的迁移被改动时拒绝继续（迁移只增不改）', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'weiban-mig-'));
     cpSync(MIGRATIONS_DIR, dir, { recursive: true });

@@ -35,6 +35,8 @@ interface ClaimedRow {
   event: unknown;
   attempts: number;
   created_at: Date;
+  locked_until: Date;
+  reconcile_only: boolean;
 }
 
 export function backoffMs(attempts: number): number {
@@ -63,7 +65,7 @@ export class EventDispatcher {
     summary.claimed = rows.length;
     for (const row of rows) {
       const outcome = await this.deliver(row);
-      summary[outcome] += 1;
+      if (outcome !== 'stale') summary[outcome] += 1;
     }
     return summary;
   }
@@ -124,27 +126,33 @@ export class EventDispatcher {
     const { rows } = await this.database.query<ClaimedRow>(
       `UPDATE platform.outbox o
           SET locked_until = $2, attempts = o.attempts + 1
-        WHERE o.id IN (
-          SELECT id FROM platform.outbox
+        FROM (
+          SELECT id, locked_until IS NOT NULL AND attempts >= $4 AS reconcile_only
+            FROM platform.outbox
            WHERE dispatched_at IS NULL AND dead_at IS NULL
              AND next_attempt_at <= $1
              AND (locked_until IS NULL OR locked_until <= $1)
            ORDER BY created_at, id
            LIMIT $3
-           FOR UPDATE SKIP LOCKED)
-        RETURNING o.id, o.event, o.attempts, o.created_at`,
-      [now, leaseUntil, limit],
+           FOR UPDATE SKIP LOCKED) pending
+        WHERE o.id = pending.id
+        RETURNING o.id, o.event, o.attempts, o.created_at, o.locked_until, pending.reconcile_only`,
+      [now, leaseUntil, limit, MAX_ATTEMPTS],
     );
     return rows.sort(
       (a, b) => a.created_at.getTime() - b.created_at.getTime() || a.id.localeCompare(b.id),
     );
   }
 
-  private async deliver(row: ClaimedRow): Promise<'dispatched' | 'failed' | 'dead'> {
+  private async deliver(row: ClaimedRow): Promise<'dispatched' | 'failed' | 'dead' | 'stale'> {
     return runWithLogContext({ eventId: row.id }, async () => {
       const parsed = Events.DomainEvent.safeParse(row.event);
       if (!parsed.success) {
-        await this.markDead(row.id, `事件结构不符合契约：${parsed.error.issues[0]?.message ?? ''}`);
+        const marked = await this.markDead(
+          row,
+          `事件结构不符合契约：${parsed.error.issues[0]?.message ?? ''}`,
+        );
+        if (!marked) return 'stale';
         this.logger.error({ eventId: row.id }, '发件箱里的事件不符合契约，已放弃投递');
         return 'dead';
       }
@@ -153,9 +161,13 @@ export class EventDispatcher {
       for (const subscription of this.bus.subscribersOf(event.type)) {
         try {
           if (subscription.accepts && !subscription.accepts(event)) continue;
-          await this.inbox.processOnce(subscription.consumer, event.eventId, (tx) =>
-            subscription.handle(event, tx),
-          );
+          await this.inbox.processOnce(subscription.consumer, event.eventId, async (tx) => {
+            // 最后一轮在到期边界退出或进程崩溃时，接手者只核对回执。唯一键会等待
+            // 在途事务，已成功则跳过，缺回执则回滚占位，不再执行第 11 次业务。
+            // 人工清除 dead_at 后原租约为空，仍可正常复投。
+            if (row.reconcile_only) throw new Error('已达投递上限，租约到期后未找到成功回执');
+            await subscription.handle(event, tx);
+          });
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           failures.push(`${subscription.consumer}: ${message}`);
@@ -166,38 +178,114 @@ export class EventDispatcher {
         }
       }
       if (failures.length === 0) {
-        await this.database.query(
+        const updated = await this.database.query(
           `UPDATE platform.outbox
               SET dispatched_at = $2, locked_until = NULL, last_error = NULL
-            WHERE id = $1`,
-          [row.id, this.clock.now()],
+            WHERE id = $1
+              AND attempts = $3
+              AND locked_until = $4
+              AND locked_until > $2
+              AND dispatched_at IS NULL
+              AND dead_at IS NULL`,
+          [row.id, this.clock.now(), row.attempts, row.locked_until],
         );
+        if (!updated.rowCount) {
+          this.logger.warn(
+            { eventId: row.id, eventType: event.type, attempts: row.attempts },
+            '发件箱事件租约已失效，跳过完成回写',
+          );
+          return 'stale';
+        }
         return 'dispatched';
       }
       const lastError = redactString(failures.join(' | ')).slice(0, 200);
-      if (row.attempts >= MAX_ATTEMPTS) {
-        await this.markDead(row.id, lastError);
+      // 领取条件为 locked_until <= now。可重试的失败在到点时也须重新获权，
+      // 否则下一轮会跳过退避。末次恰逢交接则由接手者核对回执，不再执行业务。
+      const finishedAt = this.clock.now();
+      const terminal = row.attempts >= MAX_ATTEMPTS;
+      const elapsed = finishedAt.getTime() - row.locked_until.getTime();
+      if (elapsed > 0 || (elapsed === 0 && !terminal)) {
+        const renewed = await this.database.query<{ locked_until: Date }>(
+          `UPDATE platform.outbox SET locked_until = $4
+            WHERE id = $1 AND attempts = $2 AND locked_until = $3
+              AND locked_until <= $5 AND dispatched_at IS NULL AND dead_at IS NULL
+            RETURNING locked_until`,
+          [
+            row.id,
+            row.attempts,
+            row.locked_until,
+            new Date(finishedAt.getTime() + LEASE_MS),
+            finishedAt,
+          ],
+        );
+        if (!renewed.rows[0]) {
+          this.logger.warn(
+            { eventId: row.id, eventType: event.type, attempts: row.attempts },
+            terminal ? '发件箱事件租约已失效，跳过放弃回写' : '发件箱事件租约已失效，跳过失败回写',
+          );
+          return 'stale';
+        }
+        row.locked_until = renewed.rows[0].locked_until;
+      }
+      if (terminal) {
+        const marked = await this.markDead(row, lastError);
+        if (!marked) return 'stale';
         this.logger.error(
           { eventId: row.id, eventType: event.type, attempts: row.attempts },
           '事件多次投递失败，已放弃，需要人工处理',
         );
         return 'dead';
       }
-      const next = new Date(this.clock.nowMs() + backoffMs(row.attempts));
-      await this.database.query(
+      // 未重领时用同一时点做有效性判断和回写，避免两次读取时钟恰好跨过边界。
+      const now = elapsed >= 0 ? this.clock.now() : finishedAt;
+      const next = new Date(now.getTime() + backoffMs(row.attempts));
+      const updated = await this.database.query(
         `UPDATE platform.outbox
             SET next_attempt_at = $2, locked_until = NULL, last_error = $3
-          WHERE id = $1`,
-        [row.id, next, lastError],
+          WHERE id = $1
+            AND attempts = $4
+            AND locked_until = $5
+            AND locked_until > $6
+            AND dispatched_at IS NULL
+            AND dead_at IS NULL`,
+        [row.id, next, lastError, row.attempts, row.locked_until, now],
       );
+      if (!updated.rowCount) {
+        this.logger.warn(
+          { eventId: row.id, eventType: event.type, attempts: row.attempts },
+          '发件箱事件租约已失效，跳过失败回写',
+        );
+        return 'stale';
+      }
       return 'failed';
     });
   }
 
-  private async markDead(id: string, lastError: string): Promise<void> {
-    await this.database.query(
-      `UPDATE platform.outbox SET dead_at = $2, locked_until = NULL, last_error = $3 WHERE id = $1`,
-      [id, this.clock.now(), redactString(lastError).slice(0, 200)],
+  private async markDead(row: ClaimedRow, lastError: string): Promise<boolean> {
+    const updated = await this.database.query(
+      `UPDATE platform.outbox
+          SET dead_at = $2, locked_until = NULL, last_error = $3
+        WHERE id = $1
+          AND attempts = $4
+          AND locked_until = $5
+          AND locked_until > $2
+          AND dispatched_at IS NULL
+          AND dead_at IS NULL`,
+      [
+        row.id,
+        this.clock.now(),
+        redactString(lastError).slice(0, 200),
+        row.attempts,
+        row.locked_until,
+      ],
     );
+    if (!updated.rowCount) {
+      this.logger.warn(
+        { eventId: row.id, attempts: row.attempts },
+        '发件箱事件租约已失效，跳过放弃回写',
+      );
+      return false;
+    }
+    return true;
   }
 }

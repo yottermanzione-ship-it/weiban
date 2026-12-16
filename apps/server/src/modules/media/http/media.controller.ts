@@ -10,6 +10,7 @@ import {
   Res,
   Req,
   Inject,
+  Optional,
   HttpCode,
   Headers,
 } from '@nestjs/common';
@@ -24,10 +25,12 @@ import {
 } from '@weiban/contracts';
 import {
   AppError,
+  CLOCK,
   RequireAuth,
   CurrentPrincipal,
   ContractPipe,
   type AuthPrincipal,
+  type Clock,
 } from '../../../platform/index.js';
 import { MediaService } from '../application/media.js';
 import { LinkPreviewService } from '../application/link-preview.js';
@@ -49,7 +52,10 @@ const uploadInterceptor = FileInterceptor('file', {
 
 @Controller('api/v1/media')
 export class MediaController {
-  constructor(@Inject(MediaService) private readonly media: MediaService) {}
+  constructor(
+    @Inject(MediaService) private readonly media: MediaService,
+    @Optional() @Inject(CLOCK) private readonly clock: Clock | null = null,
+  ) {}
   @Post()
   @HttpCode(201)
   @RequireAuth('user')
@@ -86,7 +92,10 @@ export class MediaController {
     @Res() res: Response,
   ) {
     const authorized = await this.media.download(p.mediaId, q.token, accept);
-    const media = await compatibleBrowserAudio(authorized, userAgent);
+    const media = await compatibleBrowserAudio(authorized, userAgent, {
+      cacheKey: authorized.cacheKey,
+      ...(this.clock ? { nowMs: this.clock.nowMs() } : {}),
+    });
     res.setHeader('Content-Type', media.mimeType);
     res.setHeader('Vary', 'Accept, User-Agent');
     res.setHeader('Cache-Control', 'private, no-store');

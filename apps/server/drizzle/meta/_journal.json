@@ -1234,6 +1234,13 @@
       "when": 1797289200000,
       "tag": "0188_characters_correct_scope",
       "breakpoints": true
+    },
+    {
+      "idx": 189,
+      "version": "7",
+      "when": 1797375600000,
+      "tag": "0189_drop_duplicate_plaza_likes_idx",
+      "breakpoints": true
     }
   ]
 }

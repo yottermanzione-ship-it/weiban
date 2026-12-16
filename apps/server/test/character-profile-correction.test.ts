@@ -32,6 +32,7 @@ import {
   CHARACTER_EVALUATOR,
 } from '../src/modules/characters/testing.js';
 import { AdminApiKeyService, IdentityCommands } from '../src/modules/identity/index.js';
+import { ContactsCommands, ContactsTestQueries } from '../src/modules/contacts/testing.js';
 import { LinkPreviewService } from '../src/modules/media/index.js';
 import {
   DATABASE,
@@ -244,6 +245,34 @@ describeDb('Muse #198 存量修正与展示加固（真实 PostgreSQL）', () =>
 
   afterAll(async () => {
     await app?.close();
+  });
+
+  it('全局聊天搜索按本人的备注、已发布卡名与生效微博昵称分别命中，别人搜不到此会话', async () => {
+    const viewer = await createAccount('user');
+    const role = await publishWbcard('夏日原名', {
+      nickname: '海边工作室',
+      userId: '1111234567',
+      avatarUrl: 'https://tvax1.sinaimg.cn/sample.jpg',
+    });
+    const characterId = role.characterId;
+    const contacts = app.get(ContactsCommands);
+    await contacts.add(viewer.id, { characterId });
+    const pending = await new ContactsTestQueries(db).row(viewer.id, characterId);
+    clock.advance(Math.max(0, pending!.accept_after.getTime() - clock.nowMs()));
+    await contacts.accept({ userId: viewer.id, characterId, requestId: pending!.request_id });
+    await contacts.update(viewer.id, characterId, { remark: '我的晴天' });
+    const search = async (token: string, q: string) =>
+      (
+        await request(url)
+          .get('/api/v1/search')
+          .query({ q })
+          .set('Authorization', `Bearer ${token}`)
+          .expect(200)
+      ).body.characterIds;
+    for (const name of ['我的晴天', '夏日原名', '海边工作室']) {
+      expect(await search(viewer.token, name)).toEqual([characterId]);
+      expect(await search(userToken, name)).toEqual([]);
+    }
   });
 
   it('PATCH /admin/characters/:id/profile 严格按鉴权与 characters:correct scope 放行', async () => {

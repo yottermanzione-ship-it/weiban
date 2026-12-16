@@ -404,7 +404,7 @@ export class CustomCharacterService {
   /** 3.0.1：我的全部自定义角色，按创建时间倒序。 */
   async list(userId: string): Promise<{ items: UserCustomCharacter[] }> {
     const rows = await this.database.db
-      .select({ id: characters.id })
+      .select()
       .from(characters)
       .where(
         and(
@@ -414,9 +414,31 @@ export class CustomCharacterService {
         ),
       )
       .orderBy(desc(characters.createdAt));
-    const items: UserCustomCharacter[] = [];
-    for (const row of rows) items.push(await this.get(userId, row.id));
-    return { items };
+    if (!rows.length) return { items: [] };
+    const plains = await this.crypto.openMany(
+      userId,
+      rows.map((row) => ({
+        aad: `character:${row.id}:draft:${row.revision}`,
+        sealed: row.draftCiphertext!,
+      })),
+    );
+    let payloads: CustomCharacterPayload[];
+    try {
+      payloads = plains.map(
+        (plain) => JSON.parse(plain.toString('utf8')) as CustomCharacterPayload,
+      );
+    } finally {
+      plains.forEach((plain) => plain.fill(0));
+    }
+    const avatars = await this.characterService.profileAvatarLinks(
+      userId,
+      payloads.map((p) => p.avatarMediaId),
+    );
+    return {
+      items: await Promise.all(
+        rows.map((row, i) => this.toCharacter(userId, row, payloads[i]!, avatars)),
+      ),
+    };
   }
   /** Load and return UserCustomCharacter for the given owner+characterId. */
   async get(userId: string, characterId: string): Promise<UserCustomCharacter> {
@@ -437,7 +459,14 @@ export class CustomCharacterService {
     } finally {
       rawPlain.fill(0);
     }
-
+    return this.toCharacter(userId, row, payload);
+  }
+  private async toCharacter(
+    userId: string,
+    row: typeof characters.$inferSelect,
+    payload: CustomCharacterPayload,
+    avatars?: Awaited<ReturnType<CharacterService['profileAvatarLinks']>>,
+  ): Promise<UserCustomCharacter> {
     // 3.25：按生效分类（含后台人工标注）。
     const classification = this.characterService.classify(row);
 
@@ -448,7 +477,11 @@ export class CustomCharacterService {
       aliases: [],
       works: [],
       avatar: {
-        image: await this.characterService.customAvatar(userId, payload.avatarMediaId ?? null),
+        image: await this.characterService.customAvatar(
+          userId,
+          payload.avatarMediaId ?? null,
+          avatars,
+        ),
         display: {
           supportColors: [],
           avatarText: null,

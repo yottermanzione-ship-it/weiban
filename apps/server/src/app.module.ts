@@ -55,6 +55,7 @@ import {
   CHARACTER_READ_PORT,
   CHARACTER_TRIAL_CLEANUP_PORT,
   CHARACTER_NAME_READ_PORT,
+  type CharacterNameLookup,
   CHARACTER_CONTACT_ACCESS,
   CHARACTER_REAL_PERSON_NAMES,
   CHARACTER_SUPPLEMENT_PORT,
@@ -244,7 +245,7 @@ class ContactsCompositionModule {}
       inject: [CONTACTS_READ_PORT, CHARACTER_NAME_READ_PORT],
       useFactory: (
         contacts: ContactsReadPort,
-        characters: CharacterNameReadPort,
+        characters: CharacterNameLookup,
       ): ChatGroupDirectory => ({
         isActiveContact: async (userId, characterId, tx) =>
           !!(await contacts.getActiveContact(userId, characterId, tx as Tx | undefined)),
@@ -256,6 +257,15 @@ class ContactsCompositionModule {}
           );
           if (contact?.remark) return contact.remark;
           return characters.getDisplayName(userId, characterId, tx as Tx | undefined);
+        },
+        searchableNames: async (userId, characterId, tx) => {
+          const transaction = tx as Tx | undefined;
+          const contact = await contacts.getActiveContact(userId, characterId, transaction);
+          // 历史角色卡损坏时，已设置的本人备注仍可检索。
+          const names = await characters
+            .getSearchNames(userId, characterId, transaction)
+            .catch(() => []);
+          return contact?.remark ? [...new Set([contact.remark, ...names])] : names;
         },
       }),
     },

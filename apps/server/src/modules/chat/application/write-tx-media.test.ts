@@ -208,6 +208,26 @@ describe('ChatWriteService 写路径事务透传与消除无用链接签发（S0
     expect(sealedContents[0]).toMatchObject({ type: 'image', mediaId: MEDIA_A, sizeBytes: 24680 });
   });
 
+  it('大写媒体 UUID 可以查到批量预读的图片，消息保留原始 ID', async () => {
+    const { writer, mediaRead, sealedContents } = makeWriter();
+    const { tx } = makeFakeTx();
+    const mediaId = MEDIA_A.toUpperCase();
+    const res = await writer.post(
+      tx,
+      makeConversationRow(),
+      {
+        conversationId: CONV_ID,
+        senderParticipantId: SENDER_PID,
+        idempotencyKey: '0199f0a0-0000-7000-8000-000000000035',
+        content: { type: 'image', mediaId, width: 800, height: 600 },
+      },
+      undefined,
+      { chatImages: await mediaRead.getMediaMetadataMany!(USER_ID, [mediaId], tx), chatVoices: {} },
+    );
+    expect(res.ok).toBe(true);
+    expect(sealedContents[0]).toMatchObject({ mediaId, sizeBytes: 24680 });
+  });
+
   it('用户发送语音与表情包时把 tx 透传给 canUse 与 canSendSticker', async () => {
     const { writer, media, stickers, mediaRead } = makeWriter();
     const voiceTx = makeFakeTx();
@@ -264,7 +284,7 @@ describe('ChatWriteService 写路径事务透传与消除无用链接签发（S0
             senderName: '用户',
             senderKind: 'user',
             createdAt: '2026-12-16T00:00:01.000Z',
-            content: { type: 'image', mediaId: MEDIA_A, width: 800, height: 600 },
+            content: { type: 'image', mediaId: MEDIA_A.toUpperCase(), width: 800, height: 600 },
           },
           {
             senderName: '用户',

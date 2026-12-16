@@ -36,6 +36,7 @@ import {
   BILLING_RESERVATION_PORT,
 } from '../src/modules/billing/index.js';
 import {
+  BillingAdminService,
   BillingLifecycle,
   BillingTestQueries,
   ModelRateService,
@@ -1066,6 +1067,37 @@ describeDb('billing 模块（真实 PostgreSQL）', () => {
   });
 
   // ---------- 用户流水与用量汇总 ----------
+
+  it('消费升降序及翻页与逐钱包汇总一致，金额相同时按用户 ID 排序', async () => {
+    const service = app.get(BillingAdminService);
+    const { userId } = await newUser();
+    await grant(userId, YUAN).expect(201);
+    const h = await reserveOk(reserveInput(userId));
+    await port.settle({
+      holdId: h.holdId,
+      usageRecordId: uuid(),
+      actual: SMALL,
+      startedAt: clock.now().toISOString(),
+    });
+    const all = await service.userPage({ page: 1, pageSize: 500, sort: 'newest' });
+    expect(all.items).toHaveLength(all.total);
+    expect(all.items.find((i) => i.userId === userId)?.account?.spentLast30DaysMicros).toBe(10_000);
+    for (const sort of ['spent_desc', 'spent_asc']) {
+      const sign = sort === 'spent_desc' ? -1 : 1;
+      const sorted = [...all.items].sort(
+        (a, b) =>
+          sign *
+            ((a.account?.spentLast30DaysMicros ?? 0) - (b.account?.spentLast30DaysMicros ?? 0)) ||
+          a.userId.localeCompare(b.userId),
+      );
+      const pageSize = Math.ceil(all.total / 2);
+      for (const page of [1, 2]) {
+        const result = await service.userPage({ page, pageSize, sort });
+        expect(result.total).toBe(all.total);
+        expect(result.items).toEqual(sorted.slice((page - 1) * pageSize, page * pageSize));
+      }
+    }
+  });
 
   it('用户流水分页与筛选；用量汇总按分组', async () => {
     const user = await newUser();

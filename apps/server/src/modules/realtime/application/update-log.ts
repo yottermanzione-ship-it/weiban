@@ -29,6 +29,20 @@ interface Cursor {
   trimmed: number;
 }
 
+// 只在主动登记的单用户合批事务内复用。账号行由 getAccountStatus FOR SHARE
+// 锁至提交，事务本身不修改账号；实时同步的咨询锁仍在第一次追加时按原顺序获取。
+const updateBatches = new WeakMap<DbTx, { userId: string; locked: boolean }>();
+export async function verifyUpdateBatchOwner(
+  tx: DbTx,
+  userId: string,
+  accounts: IdentityAccountStatusPort,
+): Promise<void> {
+  parseContract(Id, userId);
+  if ((await accounts.getAccountStatus(userId, tx)) !== 'active')
+    throw new AppError('unauthenticated', '账号已失效');
+  updateBatches.set(tx, { userId, locked: false });
+}
+
 /** 序号、密文、通知与调用方业务共享一个事务；回滚不消耗序号、不通知。 */
 @Injectable()
 export class UpdateLogService {
@@ -47,6 +61,14 @@ export class UpdateLogService {
   }
 
   async isActive(tx: DbTx, userId: string): Promise<boolean> {
+    const batch = updateBatches.get(tx);
+    if (batch?.userId === userId) {
+      if (!batch.locked) {
+        await this.lockUser(tx, userId);
+        batch.locked = true;
+      }
+      return true;
+    }
     await this.lockUser(tx, userId);
     return (await this.accounts.getAccountStatus(userId, tx)) === 'active';
   }

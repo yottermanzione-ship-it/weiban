@@ -30,4 +30,6 @@ export interface ChatGroupDirectory {
   isActiveContact(userId: string, characterId: string, tx?: unknown): Promise<boolean>;
   /** 用户看到的名字：备注优先，其次角色名；找不到为 null。 */
   displayName(userId: string, characterId: string, tx?: unknown): Promise<string | null>;
+  /** 全局搜索可匹配的全部名称（本人备注 + 角色本名 + 生效微博昵称，去重）。可选，未提供时退回 displayName。 */
+  searchableNames?(userId: string, characterId: string, tx?: unknown): Promise<string[]>;
 }
