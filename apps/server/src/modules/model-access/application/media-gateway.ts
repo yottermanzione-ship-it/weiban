@@ -360,12 +360,16 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
     return this.cached('image', input, async () => {
       const model = await this.resolve('image_generation', null, input);
       if (!model.ok) return model;
-      if (!model.value.billingBounds.image?.sizes.includes(input.size))
-        return { ok: false, error: 'model_unavailable' };
+      const image = model.value.billingBounds.image;
+      if (!image?.sizes.includes(input.size)) return { ok: false, error: 'model_unavailable' };
       return this.run(input, model.value, { images: 1 }, async (target, adapter) => {
         const styled =
           input.style === 'classical_illustration' ? `古风插画风格，非写实。${prompt}` : prompt;
-        const result = await adapter.generateImage(target, { prompt: styled, size: input.size });
+        const result = await adapter.generateImage(target, {
+          prompt: styled,
+          size: input.size,
+          quality: image.quality,
+        });
         if (!result.ok) return result;
         const saved = await this.media.putObject({
           ownerUserId: input.ownerUserId,

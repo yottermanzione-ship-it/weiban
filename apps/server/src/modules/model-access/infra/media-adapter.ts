@@ -58,6 +58,13 @@ export interface MediaTarget {
 
 export type SearchHit = WebSearchResultItem;
 
+interface ImageRequest {
+  prompt: string;
+  size: string;
+  /** 只传线路核准的固定档位，不允许模型自动选择。 */
+  quality?: 'standard' | 'low' | 'medium' | 'high';
+}
+
 export interface MediaAdapter {
   synthesize(
     t: MediaTarget,
@@ -75,7 +82,7 @@ export interface MediaAdapter {
   ): Promise<MediaAdapterResult<{ text: string; asrSeconds?: number }>>;
   generateImage(
     t: MediaTarget,
-    input: { prompt: string; size: string },
+    input: ImageRequest,
   ): Promise<MediaAdapterResult<{ bytes: Uint8Array; mimeType: string }>>;
   search(
     t: MediaTarget,
@@ -181,6 +188,18 @@ const OPENAI_SPEECH_MODELS = new Set([
   'gpt-4o-mini-tts',
   'gpt-4o-mini-tts-2025-03-20',
   'gpt-4o-mini-tts-2025-12-15',
+]);
+
+// 根据 Create image 和停用公告，排除已关闭的 1.x 和 chatgpt-image-latest。
+const OPENAI_IMAGE_MODELS = new Set([
+  'gpt-image-2',
+  'gpt-image-2-2026-04-21',
+  'gpt-image-2.5-sunburst',
+  'gpt-image-2.5-sunburst-2026-09-08',
+  'gpt-image-2.5-flare',
+  'gpt-image-2.5-flare-2026-09-08',
+  'gpt-image-2.6-sunburst',
+  'gpt-image-2.6-flare',
 ]);
 
 /** 中文约每秒 4 字；用于估算没有时长信息的合成音频时长。 */
@@ -345,9 +364,13 @@ export class OpenAiCompatibleMediaAdapter implements MediaAdapter {
 
   async generateImage(
     t: MediaTarget,
-    input: { prompt: string; size: string },
+    input: ImageRequest,
   ): Promise<MediaAdapterResult<{ bytes: Uint8Array; mimeType: string }>> {
     try {
+      const official = officialOpenAi(t, OPENAI_IMAGE_MODELS);
+      // 现有计费契约只核准 standard。GPT Image 没有等价档位，省略会变成按图浮动的 auto。
+      if (official && !['low', 'medium', 'high'].includes(input.quality ?? ''))
+        return { ok: false, category: 'bad_request', zeroCost: true };
       const response = await fetch(url(t.baseUrl, '/images/generations'), {
         method: 'POST',
         redirect: 'manual',
@@ -358,8 +381,9 @@ export class OpenAiCompatibleMediaAdapter implements MediaAdapter {
           prompt: input.prompt,
           size: input.size,
           n: 1,
-          quality: 'standard',
-          response_format: 'b64_json',
+          ...(official
+            ? { quality: input.quality }
+            : { quality: 'standard', response_format: 'b64_json' }),
         }),
       });
       if (!response.ok) return { ok: false, category: await errorOf(response) };
