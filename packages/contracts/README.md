@@ -163,8 +163,8 @@ v2.0 将 WB-Card 1.0 完整卡、可保存未完成的草稿卡与媒体下载/�
 
 ### 9.8（2026-12-15，角色存量修正与头像交付）
 
-- 新增 `PATCH /api/v1/admin/characters/:characterId/profile`（scope `characters:correct`）：存量修正干净卡名、微博绑定（昵称/头像/UID）与头像，立即生效、不触发人设重检，写审计。
-- `POST /api/v1/admin/role-requests/:requestId/fulfill` 请求体新增可选 `avatarUrl`（HTTPS 公开来源，服务器抓取存为角色头像；省略时取卡内微博头像）；两者都没有时检查报 `failedChecks: ['avatar']`，不静默上架空头像。
+- 新增 `PATCH /api/v1/admin/characters/:characterId/profile`（scope `characters:correct`）：存量修正干净卡名、微博绑定（昵称/头像/UID）与头像，立即生效、不触发人设重检，写审计；无实质变化时幂等跳过，旧卡修改前自动留存快照。`weibo.enabled: false` 会对新旧卡均停用公开绑定且不抓取 `weibo.avatarUrl`；新卡 `weibo.enabled: true` 须同时保证草稿与已发布版均有头像 URL 否则整单 422 拒绝。对外公开的 `CharacterSummary.name` / `CharacterProfile.name` 保持 32 字符向后兼容上限（超过 32 字符的生效微博昵称回退展示干净卡名，最长 80 字符的完整微博昵称仍保留于管理端、投稿绑定与搜索），AI 运行时始终使用干净卡名。
+- `POST /api/v1/admin/role-requests/:requestId/fulfill` 在 `character` 对象内新增可选 `character.avatarUrl`（HTTPS 公开来源，顶层严格对象拒绝根级 `avatarUrl`；省略时取 `character.card.data.profileExtra.weibo.avatarUrl`）；两者都没有或抓图失败时检查报 `failedChecks: ['avatar']`，不静默上架空头像。制作申请带微博标记时须填写 5–20 位数字 `userId`（否则报 `required_fields`），同稿带图重试幂等复用已有有效头像，真人与非真人分类冲突返回 422 拒绝。自 #197 起常规制作申请走规则检查与本地儿童特征检测，不再触发付费 AI 评测。
 
 ### 9.7（2026-12-09，Muse 图片诊断）
 

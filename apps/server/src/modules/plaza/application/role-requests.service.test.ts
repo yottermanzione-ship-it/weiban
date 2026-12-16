@@ -4,10 +4,11 @@
  * 所以 SQL 少写一个过滤条件（例如 PRO+ 周计数只算 weekly）时用例会失败。
  */
 import 'reflect-metadata';
-import { describe, expect, it } from 'vitest';
-import type { RoleRequestConfig } from '@weiban/contracts';
+import { readFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
+import { CharacterCard, type FulfillRoleRequest, type RoleRequestConfig } from '@weiban/contracts';
 import { TestClock } from '../../../platform/index.js';
-import { plazaSettings } from '../infra/db/schema.js';
+import { plazaSettings, type RoleRequestRow } from '../infra/db/schema.js';
 import { RoleRequestService } from './role-requests.service.js';
 
 /** 周日 2026-10-25 21:00（北京时间），北京自然周 = 10-19 00:00 ~ 10-26 00:00。 */
@@ -198,5 +199,276 @@ describe('RoleRequestService.quota（会员 v6）', () => {
       weeklyThisWeek: 4,
     }).quota('user');
     expect(quota).toMatchObject({ limit: 5, used: 4, remaining: 1, nextPointsCost: 0 });
+  });
+});
+
+describe('RoleRequestService.fulfill（M4 幂等与孤儿清理、M5 冲突前置拒绝）', () => {
+  const sampleCard = CharacterCard.parse(
+    (
+      JSON.parse(
+        readFileSync(
+          new URL('../../../../../../docs/ai/samples/S-01-cheng-che.md', import.meta.url),
+          'utf8',
+        ).match(/```json\s*([\s\S]*?)```/)![1]!,
+      ) as { card: unknown }
+    ).card,
+  );
+  const REQUEST_ID = '0190f3a1-0000-7000-8000-00000000aa01';
+  const CHAR_ID = '0190f3a1-0000-7000-8000-00000000bb01';
+  const ADMIN_ID = '0190f3a1-0000-7000-8000-00000000cc01';
+  const USER_ID = '0190f3a1-0000-7000-8000-00000000dd01';
+  const MEDIA_1 = '0190f3a1-0000-7000-8000-00000000ee01';
+  const MEDIA_2 = '0190f3a1-0000-7000-8000-00000000ee02';
+
+  function baseCharacter(
+    overrides: Partial<NonNullable<FulfillRoleRequest['character']>> = {},
+  ): NonNullable<FulfillRoleRequest['character']> {
+    return {
+      name: '程澈',
+      aliases: [],
+      works: ['灯塔'],
+      tagline: '原创角色',
+      intro: '测试简介',
+      tags: [],
+      categoryId: 'original',
+      birthday: null,
+      fanName: null,
+      classification: {
+        basis: 'original',
+        realPersonKind: null,
+        ageSetting: 'adult',
+        childAppearance: false,
+      },
+      fallbackGreetings: ['你好'],
+      card: structuredClone(sampleCard),
+      avatarUrl: 'https://example.com/avatar.png',
+      ...overrides,
+    };
+  }
+
+  function makeFulfillHarness(opts: {
+    requestRow: Partial<RoleRequestRow>;
+    existingDraft?: {
+      characterId: string;
+      revision: number;
+      status: string;
+      body: ReturnType<typeof baseCharacter> & {
+        avatar: {
+          imageMediaId: string | null;
+          display: {
+            supportColors: string[];
+            avatarText: null;
+            avatarPattern: 'none';
+            themeColor: null;
+          };
+        };
+      };
+      avatarMediaId: string | null;
+      avatarSourceHash: string | null;
+    } | null;
+    stageImpl?: (
+      tx: unknown,
+      input: unknown,
+    ) => Promise<{
+      characterId: string;
+      revision: number;
+      reusedAvatar?: boolean;
+    }>;
+  }) {
+    const row = {
+      id: REQUEST_ID,
+      userId: USER_ID,
+      roleName: '程澈申请',
+      basis: 'original',
+      categoryId: 'original',
+      sourceWork: '灯塔',
+      status: 'pending',
+      characterId: null,
+      fulfillmentRevision: null,
+      fulfillmentAttachPending: false,
+      addedToContacts: false,
+      history: [],
+      adminMessage: null,
+      ...opts.requestRow,
+    } as RoleRequestRow;
+
+    const safeFetch = vi.fn(async () => ({
+      status: 200,
+      contentType: 'image/png',
+      body: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    }));
+    const putObject = vi.fn(async () => ({ mediaId: MEDIA_2 }));
+    const deleteObject = vi.fn(async () => undefined);
+    const stageRequestedPreset = vi.fn(
+      opts.stageImpl ?? (async () => ({ characterId: CHAR_ID, revision: 1, reusedAvatar: false })),
+    );
+    const publishRequestedPreset = vi.fn(async () => ({
+      status: 'check_failed' as const,
+      failedChecks: ['required_fields' as const],
+    }));
+    const inspectRequestedPreset = vi.fn(async () => opts.existingDraft ?? null);
+
+    const dbObj = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            for: async () => [row],
+            then: (resolve: (v: unknown) => void) => resolve([row]),
+          }),
+        }),
+      }),
+    };
+    const tx = { db: dbObj };
+    const instance = Object.create(RoleRequestService.prototype) as RoleRequestService;
+    Object.assign(instance, {
+      store: {
+        db: {
+          db: dbObj,
+          transaction: async <T>(fn: (t: typeof tx) => Promise<T>) => fn(tx),
+        },
+        clock,
+      },
+      logger: { warn: vi.fn() },
+      fetcher: { safeFetch },
+      media: { putObject, deleteObject },
+      characters: {
+        inspectRequestedPreset,
+        stageRequestedPreset,
+        publishRequestedPreset,
+      },
+    });
+    return {
+      instance,
+      safeFetch,
+      putObject,
+      deleteObject,
+      stageRequestedPreset,
+      publishRequestedPreset,
+    };
+  }
+
+  it('已完成或已取消/已拒绝的申请在抓图前直接返回/拒绝，不产生孤儿媒体', async () => {
+    const done = makeFulfillHarness({
+      requestRow: {
+        status: 'completed',
+        characterId: CHAR_ID,
+        fulfillmentRevision: 1,
+        fulfillmentAttachPending: false,
+        addedToContacts: true,
+      },
+    });
+    const res = await done.instance.fulfill(ADMIN_ID, REQUEST_ID, { character: baseCharacter() });
+    expect(res).toMatchObject({ status: 'completed', characterId: CHAR_ID, revision: 1 });
+    expect(done.safeFetch).not.toHaveBeenCalled();
+    expect(done.putObject).not.toHaveBeenCalled();
+
+    for (const status of ['cancelled', 'rejected'] as const) {
+      const closed = makeFulfillHarness({ requestRow: { status } });
+      await expect(
+        closed.instance.fulfill(ADMIN_ID, REQUEST_ID, { character: baseCharacter() }),
+      ).rejects.toMatchObject({ status: 409 });
+      expect(closed.safeFetch).not.toHaveBeenCalled();
+      expect(closed.putObject).not.toHaveBeenCalled();
+    }
+  });
+
+  it('分类冲突在抓图前直接报 422，不触发网络抓取或写入媒体（M5 + M4）', async () => {
+    const h = makeFulfillHarness({ requestRow: { basis: 'real_person', categoryId: 'celebrity' } });
+    await expect(
+      h.instance.fulfill(ADMIN_ID, REQUEST_ID, { character: baseCharacter() }),
+    ).rejects.toMatchObject({ status: 422 });
+    expect(h.safeFetch).not.toHaveBeenCalled();
+    expect(h.putObject).not.toHaveBeenCalled();
+  });
+
+  it('同稿重试命中已有有效头像草稿时直接复用，不重复抓图不写新媒体（M4）', async () => {
+    const { avatarUrl: _u, ...rest } = baseCharacter();
+    const h = makeFulfillHarness({
+      requestRow: { status: 'pending' },
+      existingDraft: {
+        characterId: CHAR_ID,
+        revision: 1,
+        status: 'draft',
+        body: {
+          ...rest,
+          avatar: {
+            imageMediaId: MEDIA_1,
+            display: {
+              supportColors: [],
+              avatarText: null,
+              avatarPattern: 'none',
+              themeColor: null,
+            },
+          },
+        },
+        avatarMediaId: MEDIA_1,
+        avatarSourceHash: null,
+      },
+    });
+    await h.instance.fulfill(ADMIN_ID, REQUEST_ID, { character: baseCharacter() });
+    expect(h.safeFetch).not.toHaveBeenCalled();
+    expect(h.putObject).not.toHaveBeenCalled();
+    expect(h.deleteObject).not.toHaveBeenCalled();
+    expect(h.stageRequestedPreset).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        body: expect.objectContaining({
+          avatar: expect.objectContaining({ imageMediaId: MEDIA_1 }),
+        }),
+      }),
+    );
+  });
+
+  it('上次抓图失败导致草稿无头像时，同稿重试重新抓取头像并提交（M4）', async () => {
+    const { avatarUrl: _u, ...rest } = baseCharacter();
+    const h = makeFulfillHarness({
+      requestRow: { status: 'pending' },
+      existingDraft: {
+        characterId: CHAR_ID,
+        revision: 1,
+        status: 'draft',
+        body: {
+          ...rest,
+          avatar: {
+            imageMediaId: null,
+            display: {
+              supportColors: [],
+              avatarText: null,
+              avatarPattern: 'none',
+              themeColor: null,
+            },
+          },
+        },
+        avatarMediaId: null,
+        avatarSourceHash: null,
+      },
+    });
+    await h.instance.fulfill(ADMIN_ID, REQUEST_ID, { character: baseCharacter() });
+    expect(h.safeFetch).toHaveBeenCalledTimes(1);
+    expect(h.putObject).toHaveBeenCalledTimes(1);
+    expect(h.deleteObject).not.toHaveBeenCalled();
+  });
+
+  it('并发重放复用旧头像或 stage 抛错时立即删除本次新写入的孤儿媒体（M4）', async () => {
+    const raced = makeFulfillHarness({
+      requestRow: { status: 'pending' },
+      existingDraft: null,
+      stageImpl: async () => ({ characterId: CHAR_ID, revision: 1, reusedAvatar: true }),
+    });
+    await raced.instance.fulfill(ADMIN_ID, REQUEST_ID, { character: baseCharacter() });
+    expect(raced.putObject).toHaveBeenCalledTimes(1);
+    expect(raced.deleteObject).toHaveBeenCalledWith(MEDIA_2);
+
+    const failed = makeFulfillHarness({
+      requestRow: { status: 'pending' },
+      existingDraft: null,
+      stageImpl: async () => {
+        throw Object.assign(new Error('conflict'), { status: 409 });
+      },
+    });
+    await expect(
+      failed.instance.fulfill(ADMIN_ID, REQUEST_ID, { character: baseCharacter() }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(failed.deleteObject).toHaveBeenCalledWith(MEDIA_2);
   });
 });

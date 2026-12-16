@@ -94,19 +94,20 @@ export function legacyPreservedFields(raw: Record<string, unknown>): Record<stri
   return preserved;
 }
 
-/** 运行时搜索用文本（与导入时的算法一致：名字 / 昵称 / 本名 / 别名 / 签名）。 */
+/** 运行时搜索用文本（与导入时的算法一致：名字 / 昵称 / 本名 / 别名 / 生效微博昵称 / 签名）。 */
 export function legacySearchText(raw: Record<string, unknown>): string {
   const card = parseLegacyCard(raw);
-  return [
+  const parts = [
     card?.displayName,
     card?.nickname,
     card?.canonicalName,
     ...(card?.aliases ?? []),
+    ...(card?.weiboProfile.enabled && card.weiboProfile.nickname
+      ? [card.weiboProfile.nickname]
+      : []),
     card?.signature,
-  ]
-    .filter((part): part is string => Boolean(part))
-    .join('\n')
-    .slice(0, 8000);
+  ].filter((part): part is string => Boolean(part));
+  return [...new Set(parts)].join('\n').slice(0, 8000);
 }
 
 /** 旧卡名字（≤32，与导入一致）。 */

@@ -425,7 +425,7 @@ export type AdminCharacterIndexItem = z.infer<typeof AdminCharacterIndexItem>;
 
 /** 角色库的可写字段（不带默认值）。 */
 const adminCharacterFields = {
-  name: z.string().min(1).max(32),
+  name: z.string().trim().min(1).max(32),
   aliases: z.array(z.string()),
   works: z.array(z.string()),
   tagline: z.string().max(60),

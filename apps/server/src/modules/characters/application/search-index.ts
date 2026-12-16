@@ -207,6 +207,9 @@ export class CharacterSearchIndex implements CharacterSearchPort, OnModuleInit {
           ...legacy.aliases.map((text) => ({ text, kind: 'alias' as const })),
           { text: legacy.nickname, kind: 'alias' },
           { text: legacy.canonicalName, kind: 'alias' },
+          ...(legacy.weiboProfile.enabled && legacy.weiboProfile.nickname
+            ? [{ text: legacy.weiboProfile.nickname, kind: 'alias' as const }]
+            : []),
           { text: legacy.signature, kind: 'keyword' },
         ],
         identity: legacyIdentity(legacy.signature),
@@ -233,6 +236,7 @@ export class CharacterSearchIndex implements CharacterSearchPort, OnModuleInit {
       name: body.name,
       others: [
         ...body.aliases.map((text) => ({ text, kind: 'alias' as const })),
+        ...(extra?.weibo?.nickname ? [{ text: extra.weibo.nickname, kind: 'alias' as const }] : []),
         ...body.works.map((text) => ({ text, kind: 'keyword' as const })),
         ...(extra?.searchKeywords ?? []).map((text) => ({ text, kind: 'keyword' as const })),
       ],

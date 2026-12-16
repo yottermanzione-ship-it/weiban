@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { AdminLegacyCharacterPatch } from '@weiban/contracts';
 import {
   legacyPreservedFields,
+  legacySearchText,
   planLegacyAdminUpdate,
   prepareExamples,
   prepareLorebook,
@@ -99,12 +100,27 @@ describe('微博资料兼容', () => {
       fields: { weibo: { enabled: true, nickname: '云飞', userId: '1234567890' } },
     });
     expect(result.ok).toBe(true);
-    if (result.ok)
+    if (result.ok) {
       expect(readLegacyAdminFields(result.value.next).weibo).toEqual({
         enabled: true,
         nickname: '云飞',
         userId: '1234567890',
       });
+      expect(result.value.searchText.split('\n')).toContain('云飞');
+    }
+  });
+  it('旧卡搜索文本包含生效微博昵称，关闭微博后不再收录，且去重不膨胀（M7）', () => {
+    const enabled = legacySearchText({
+      ...RAW,
+      weibo_profile_json: JSON.stringify({ enabled: true, nickname: '吴云飞工作室' }),
+    });
+    expect(enabled.split('\n')).toContain('吴云飞工作室');
+    const disabled = legacySearchText({
+      ...RAW,
+      weibo_profile_json: JSON.stringify({ enabled: false, nickname: '吴云飞工作室' }),
+    });
+    expect(disabled.split('\n')).not.toContain('吴云飞工作室');
+    expect(new Set(enabled.split('\n')).size).toBe(enabled.split('\n').length);
   });
 });
 

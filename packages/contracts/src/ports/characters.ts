@@ -127,6 +127,15 @@ export type RequestedPresetPublishResult =
   | { status: 'completed' };
 
 export interface CharacterPlazaPort {
+  /** 读取申请已暂存的草稿（用于带头像重试去重与避免重复抓图）。 */
+  inspectRequestedPreset?(requestId: string): Promise<{
+    characterId: string;
+    revision: number;
+    status: string;
+    body: AdminCharacterWrite;
+    avatarMediaId: string | null;
+    avatarSourceHash: string | null;
+  } | null>;
   /** 持有申请锁时写入唯一草稿。 */
   stageRequestedPreset?(
     tx: Tx,
@@ -135,8 +144,9 @@ export interface CharacterPlazaPort {
       requestId: string;
       body?: AdminCharacterWrite;
       expectedRevision?: number;
+      avatarSourceHash?: string | null;
     },
-  ): Promise<{ characterId: string; revision: number }>;
+  ): Promise<{ characterId: string; revision: number; reusedAvatar?: boolean }>;
   /** 仅在同一发布事务中结案；回调负责锁住申请并核对状态。 */
   publishRequestedPreset?(
     input: {

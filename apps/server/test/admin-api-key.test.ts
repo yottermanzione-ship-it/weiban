@@ -20,6 +20,7 @@ import { LinkPreviewService } from '../src/modules/media/index.js';
 import {
   DATABASE,
   JOB_QUEUE,
+  SCOPE_CHARACTERS_CORRECT,
   SCOPE_MUSE_WEIBO_PUBLISH,
   SCOPE_ROLE_REQUESTS_COMPLETE,
   SCOPE_ROLE_REQUESTS_FULFILL,
@@ -524,5 +525,179 @@ describeDb('管理员 API key：结案接口鉴权', () => {
       id,
     ]);
     expect(rows.rows).toHaveLength(0);
+  });
+
+  it('带图同包无 expectedRevision 重试零 409 零孤儿媒体；失败补图重试成功；终态重放不抓图（M4）', async () => {
+    const countAvatars = async () =>
+      (
+        await db.query<{ n: number }>(
+          "SELECT count(*)::int AS n FROM media.objects WHERE purpose = 'character_avatar'",
+        )
+      ).rows[0]!.n;
+
+    // 1. 首次带图但缺 UID -> 暂存草稿 rev 1 + 报 required_fields
+    const reqUid = await requestToFulfill();
+    const charMissingUid = newCharacter();
+    charMissingUid.card.data.profileExtra.weibo = {
+      nickname: '重试微博号',
+      avatarUrl: 'https://example.com/retry-avatar.png',
+    };
+    const fetching = await stubAvatarFetch();
+    const beforeCount = await countAvatars();
+    const first = await fulfill(reqUid, { character: charMissingUid }).expect(200);
+    expect(first.body).toMatchObject({
+      status: 'check_failed',
+      failedChecks: ['required_fields'],
+      revision: 1,
+    });
+    expect(await countAvatars()).toBe(beforeCount + 1);
+    expect(fetching).toHaveBeenCalledTimes(1);
+
+    // 未发布的申请态草稿禁止被 correctProfile 修改（M2）
+    const correctKey = (await keys.create('correct-block', SCOPE_CHARACTERS_CORRECT, operator.id))
+      .key;
+    secrets.add(correctKey);
+    await request(url)
+      .patch(`/api/v1/admin/characters/${first.body.characterId}/profile`)
+      .set('Authorization', `Bearer ${correctKey}`)
+      .send({ name: '非法修正草稿' })
+      .expect(409);
+
+    // 同包无 expectedRevision 重试 -> 复用已有头像，0 409、0 新增媒体、0 重复抓图、revision 保持 1
+    const retrySame = await fulfill(reqUid, { character: charMissingUid }).expect(200);
+    expect(retrySame.body).toMatchObject({
+      characterId: first.body.characterId,
+      status: 'check_failed',
+      failedChecks: ['required_fields'],
+      revision: 1,
+    });
+    expect(await countAvatars()).toBe(beforeCount + 1);
+    expect(fetching).toHaveBeenCalledTimes(1);
+
+    // 补齐 UID + 带 expectedRevision=1 -> 复用同源头像并结案
+    const charWithUid = structuredClone(charMissingUid);
+    charWithUid.card.data.profileExtra.weibo!.userId = '8888812345';
+    const completed = await fulfill(reqUid, {
+      character: charWithUid,
+      expectedRevision: 1,
+    }).expect(200);
+    expect(completed.body).toMatchObject({
+      characterId: first.body.characterId,
+      status: 'completed',
+      revision: 2,
+    });
+    expect(await countAvatars()).toBe(beforeCount + 1);
+    expect(fetching).toHaveBeenCalledTimes(1);
+
+    // 已完成申请再次带图重放 -> 0 抓图、0 新媒体
+    await fulfill(reqUid, { character: charWithUid }).expect(200);
+    expect(await countAvatars()).toBe(beforeCount + 1);
+    expect(fetching).toHaveBeenCalledTimes(1);
+    fetching.mockRestore();
+
+    // 2. 首次抓图失败导致草稿无头像 -> 图床恢复后同包无 expectedRevision 重试自动补图并结案
+    const reqRefill = await requestToFulfill();
+    const charWithImg = newCharacter();
+    charWithImg.avatarUrl = 'https://example.com/recover-avatar.jpg';
+    const failFetch = vi.spyOn(app.get(LinkPreviewService), 'safeFetch').mockResolvedValue(null);
+    const failedImg = await fulfill(reqRefill, { character: charWithImg }).expect(200);
+    expect(failedImg.body).toMatchObject({
+      status: 'check_failed',
+      failedChecks: ['avatar'],
+      revision: 1,
+    });
+    failFetch.mockRestore();
+
+    const jpeg = await sharp({
+      create: { width: 32, height: 32, channels: 3, background: '#113355' },
+    })
+      .jpeg()
+      .toBuffer();
+    const recoverFetch = vi
+      .spyOn(app.get(LinkPreviewService), 'safeFetch')
+      .mockImplementation(async (source) => ({
+        status: 200,
+        finalUrl: new URL(source),
+        // 同步验证非标 image/jpg 归并并经真实 sharp 解码入库
+        contentType: 'image/jpg',
+        body: jpeg,
+      }));
+    const refilled = await fulfill(reqRefill, { character: charWithImg }).expect(200);
+    recoverFetch.mockRestore();
+    expect(refilled.body).toMatchObject({
+      characterId: failedImg.body.characterId,
+      status: 'completed',
+      revision: 2,
+    });
+
+    // 3. 兼容 CDN 返回 WebP 正文但标 image/jpeg 头（经真实 sharp 解码）
+    const reqWebp = await requestToFulfill();
+    const webp = await sharp({
+      create: { width: 32, height: 32, channels: 3, background: '#335511' },
+    })
+      .webp()
+      .toBuffer();
+    const webpFetch = vi
+      .spyOn(app.get(LinkPreviewService), 'safeFetch')
+      .mockImplementation(async (source) => ({
+        status: 200,
+        finalUrl: new URL(source),
+        contentType: 'image/jpeg',
+        body: webp,
+      }));
+    const charWebp = newCharacter();
+    charWebp.avatarUrl = 'https://tvax1.sinaimg.cn/cdn-webp.jpg';
+    const webpRes = await fulfill(reqWebp, { character: charWebp }).expect(200);
+    webpFetch.mockRestore();
+    expect(webpRes.body).toMatchObject({ status: 'completed', revision: 1 });
+  });
+
+  it('分类双向冲突报 422 且不抓图不建草稿；纯空格名被契约 400 拒绝（M5 + M9）', async () => {
+    const fetching = await stubAvatarFetch();
+    const countAvatars = async () =>
+      (
+        await db.query<{ n: number }>(
+          "SELECT count(*)::int AS n FROM media.objects WHERE purpose = 'character_avatar'",
+        )
+      ).rows[0]!.n;
+    const before = await countAvatars();
+
+    // 正向冲突：申请真人 + 包非真人 -> 422
+    const realReqId = randomUUID();
+    await db.query(
+      `INSERT INTO plaza.role_requests
+        (id, user_id, client_request_id, role_name, category_id, status, basis, source_work, reference_text, created_at, updated_at)
+       VALUES ($1, $2, $3, '真人申请', 'celebrity', 'pending', 'real_person', '', '', $4, $4)`,
+      [realReqId, applicant.id, randomUUID(), clock.now()],
+    );
+    const fictionalPkg = newCharacter();
+    fictionalPkg.avatarUrl = 'https://example.com/conflict1.png';
+    await fulfill(realReqId, { character: fictionalPkg }).expect(422);
+
+    // 反向冲突：申请非真人 + 包为真人 -> 422（绝不降级真人硬边界）
+    const origReqId = await requestToFulfill();
+    const realPkg = newCharacter();
+    realPkg.avatarUrl = 'https://example.com/conflict2.png';
+    realPkg.classification = {
+      basis: 'real_person',
+      realPersonKind: 'celebrity',
+      ageSetting: 'adult',
+      childAppearance: false,
+    };
+    await fulfill(origReqId, { character: realPkg }).expect(422);
+
+    // 纯空格名被契约 400 拒绝
+    const blankPkg = newCharacter();
+    blankPkg.name = '   ';
+    await fulfill(origReqId, { character: blankPkg }).expect(400);
+
+    expect(fetching).not.toHaveBeenCalled();
+    expect(await countAvatars()).toBe(before);
+    const drafts = await db.query(
+      'SELECT id FROM characters.characters WHERE role_request_id IN ($1, $2)',
+      [realReqId, origReqId],
+    );
+    expect(drafts.rows).toHaveLength(0);
+    fetching.mockRestore();
   });
 });

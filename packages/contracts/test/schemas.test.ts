@@ -14,7 +14,9 @@ import {
   AdminCharacterWrite,
   AdminUsageSummaryRequest,
   ApiError,
+  CharacterProfileCorrection,
   CreateInviteRequest,
+  FulfillRoleRequest,
   INVITE_BONUS_MAX_MICROS,
   IdentityAdminEndpoints,
   IdentityEndpoints,
@@ -259,6 +261,19 @@ describe('Q-001 修改请求不补默认值', () => {
 
   it('修改请求仍然校验字段本身', () => {
     expect(AdminCharacterUpdate.safeParse({ name: '' }).success).toBe(false);
+    expect(AdminCharacterUpdate.safeParse({ name: '   ' }).success).toBe(false);
+    expect(AdminCharacterWrite.safeParse({ ...adminCharacter, name: '   ' }).success).toBe(false);
+    expect(AdminCharacterWrite.parse({ ...adminCharacter, name: '  林夏予  ' }).name).toBe(
+      '林夏予',
+    );
+    expect(CharacterProfileCorrection.safeParse({ name: '   ' }).success).toBe(false);
+    expect(CharacterProfileCorrection.parse({ name: '  林夏予  ' }).name).toBe('林夏予');
+    expect(
+      FulfillRoleRequest.safeParse({
+        expectedRevision: 1,
+        avatarUrl: 'https://example.com/root-not-allowed.png',
+      }).success,
+    ).toBe(false);
     expect(UpdateProfileRequest.safeParse({ gender: 'unknown' }).success).toBe(false);
   });
 });

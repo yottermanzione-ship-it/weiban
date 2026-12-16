@@ -12,7 +12,7 @@ export { createStickerAssetImporter } from './application/sticker-import-runtime
 export { createImportMediaService } from './application/import-runtime.js';
 /** 安全出站抓取（SSRF/DNS/重定向/超时/字节上限）：ai-runtime 的微博素材采集复用。 */
 export { LinkPreviewService } from './application/link-preview.js';
-export { fetchAvatarMedia } from './application/avatar-fetch.js';
+export { fetchAvatarMedia, type AvatarFetchLogger } from './application/avatar-fetch.js';
 export type { FetchDiagnostic } from './application/link-preview.js';
 export { assertNoLinks, readCheckedFile } from './application/sticker-asset-importer.js';
 export type { MediaService } from './application/media.js';
