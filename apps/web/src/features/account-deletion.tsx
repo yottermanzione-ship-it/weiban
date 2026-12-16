@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { CaretLeft, CheckCircle } from './old-icons.js';
-import { BillingEndpoints, IdentityEndpoints } from '@weiban/contracts';
+import { BillingEndpoints, IdentityEndpoints, LoginPassword } from '@weiban/contracts';
 import { ApiFailure } from '@weiban/client-core';
 import { pointsText } from './points.js';
 import { useAuth } from '../app/auth.js';
 import { api } from '../data/client.js';
-import { useRemote } from '../data/use-remote.js';
+import { friendlyError, useRemote } from '../data/use-remote.js';
 import { Dialog } from './toast.js';
 
 /*
@@ -26,32 +26,25 @@ const deletedItems = [
   '你在人设广场发布的作品、评论和点赞',
 ];
 
-/** 清掉本机缓存：IndexedDB、Service Worker 缓存、Web Push 订阅（设计第 5 节）。 */
-async function clearLocalData() {
-  try {
-    const registration = await navigator.serviceWorker?.getRegistration();
-    const subscription = await registration?.pushManager.getSubscription();
-    await subscription?.unsubscribe();
-  } catch {
-    /* 没有推送订阅。 */
+export function AccountDeletedPage() {
+  const auth = useAuth();
+  const navigate = useNavigate();
+  const [finishing, setFinishing] = useState(false);
+  async function finish() {
+    setFinishing(true);
+    await auth.dismissDeletion();
+    navigate('/', { replace: true });
   }
-  try {
-    for (const key of (await caches?.keys?.()) ?? []) await caches.delete(key);
-  } catch {
-    /* 浏览器不支持 Cache Storage。 */
-  }
-  try {
-    const databases = (await indexedDB.databases?.()) ?? [];
-    for (const db of databases) if (db.name) indexedDB.deleteDatabase(db.name);
-  } catch {
-    /* 部分浏览器没有 databases()。 */
-  }
-  try {
-    localStorage.clear();
-    sessionStorage.clear();
-  } catch {
-    /* 隐私模式。 */
-  }
+  return (
+    <main className="empty deletion-done">
+      <CheckCircle size={64} aria-hidden />
+      <h1>账号已注销</h1>
+      <p className="hint">这个账号的数据正在删除，所有设备都已退出登录</p>
+      <button className="primary" disabled={finishing} onClick={() => void finish()}>
+        好的
+      </button>
+    </main>
+  );
 }
 
 export function AccountDeletionPage() {
@@ -63,7 +56,8 @@ export function AccountDeletionPage() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const [lockedUntil, setLockedUntil] = useState(0);
-  const [done, setDone] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
+  const submitting = useRef(false);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (dialog) input.current?.focus();
@@ -76,46 +70,39 @@ export function AccountDeletionPage() {
   const balance = wallet.data?.balancePoints ?? 0;
 
   async function submit() {
-    if (!password || pending) return;
+    const session = auth.session;
+    if (!session || !password || submitting.current || lockedUntil > Date.now() || uncertain)
+      return;
+    if (!LoginPassword.safeParse(password).success) {
+      setError('请输入 1–128 位的登录密码');
+      return;
+    }
+    submitting.current = true;
     setPending(true);
     setError('');
+    setPassword('');
     try {
       await api.call(IdentityEndpoints.deleteAccount, {
         body: { password, confirm: 'DELETE' },
         networkOnly: true,
       });
-      setDialog(false);
-      setDone(true);
+      auth.completeDeletion({ userId: session.user.userId, sessionId: session.session.sessionId });
     } catch (e) {
-      setPassword('');
-      if (e instanceof ApiFailure && e.code === 'invalid_credentials') setError('密码错误');
+      if (e instanceof ApiFailure && e.status === 403 && e.code === 'invalid_credentials')
+        setError('密码错误');
       else if (e instanceof ApiFailure && e.status === 429) {
         setError(e.message || '尝试次数过多，请稍后再试');
-        setLockedUntil(Date.now() + 10 * 60_000);
-      } else if (e instanceof ApiFailure && e.status === 0) setError('网络不可用，请重试');
-      else setError(e instanceof ApiFailure ? e.message : '网络不可用，请重试');
+        setLockedUntil(Date.now() + 15 * 60_000);
+      } else if (e instanceof ApiFailure && e.outcomeUnknown) {
+        setUncertain(true);
+        setError(`${e.message}，暂时无法确认注销结果。请先返回，恢复连接后检查登录状态。`);
+      } else setError(friendlyError(e));
     } finally {
+      submitting.current = false;
       setPending(false);
     }
   }
 
-  async function finish() {
-    await clearLocalData();
-    await auth.logout().catch(() => {});
-    navigate('/', { replace: true });
-  }
-
-  if (done)
-    return (
-      <main className="empty deletion-done">
-        <CheckCircle size={64} aria-hidden />
-        <h1>账号已注销</h1>
-        <p className="hint">这个账号的数据正在删除，所有设备都已退出登录</p>
-        <button className="primary" onClick={() => void finish()}>
-          好的
-        </button>
-      </main>
-    );
   return (
     <main>
       <header className="page-header">
@@ -142,27 +129,32 @@ export function AccountDeletionPage() {
           别人已经从人设广场添加的角色属于对方，会保留，作者显示为「已注销用户」。
         </p>
       </div>
-      <button className="danger danger-row" onClick={() => setDialog(true)}>
+      <button className="danger danger-row" disabled={uncertain} onClick={() => setDialog(true)}>
         注销账号
       </button>
+      {uncertain && !dialog && (
+        <p role="alert" className="error">
+          {error}
+        </p>
+      )}
       {/* U2（V01）：手写壳换成公共对话框——标题、正文、底部两个等宽按钮；点蒙层不关 */}
       {dialog && (
         <Dialog
           title="输入密码确认注销"
           actions={[
             {
-              label: '取消',
+              label: uncertain ? '关闭' : '取消',
               disabled: pending,
               onClick: () => {
                 setDialog(false);
-                setError('');
+                if (!uncertain) setError('');
                 setPassword('');
               },
             },
             {
               label: pending ? '正在注销…' : '注销账号',
               tone: 'danger',
-              disabled: !password || lockedUntil > 0,
+              disabled: !password || lockedUntil > 0 || uncertain,
               busy: pending,
               onClick: () => void submit(),
             },
@@ -172,7 +164,7 @@ export function AccountDeletionPage() {
             className="dialog-form"
             onSubmit={(e) => {
               e.preventDefault();
-              if (password && !pending && lockedUntil <= 0) void submit();
+              void submit();
             }}
           >
             <p className="hint">注销后无法恢复。</p>
@@ -182,6 +174,7 @@ export function AccountDeletionPage() {
               aria-label="密码"
               placeholder="登录密码"
               autoComplete="current-password"
+              disabled={pending || uncertain}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />

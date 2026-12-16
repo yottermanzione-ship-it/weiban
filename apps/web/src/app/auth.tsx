@@ -11,10 +11,14 @@ import { IdentityEndpoints, type AuthResponse } from '@weiban/contracts';
 import { pausePush } from '../notifications/client.js';
 import { api, localStore } from '../data/client.js';
 import { currentDevice } from '../data/device-info.js';
+import { clearDeletedAccountData } from '../data/deletion-cleanup.js';
 interface AuthState {
   session: AuthResponse | null;
   loading: boolean;
   onboarding: boolean;
+  accountDeleted: boolean;
+  completeDeletion(owner: { userId: string; sessionId: string }): void;
+  dismissDeletion(): Promise<void>;
   finishOnboarding(): Promise<boolean>;
   accept(auth: AuthResponse): Promise<void>;
   logout(): Promise<void>;
@@ -27,6 +31,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<AuthResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [onboarding, setOnboarding] = useState(false);
+  const [accountDeleted, setAccountDeleted] = useState(false);
+  const deletionCleanup = useRef<Promise<unknown>>(undefined);
   const latest = useRef<AuthResponse | null>(null);
   useEffect(() => {
     let active = true;
@@ -135,8 +141,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         session,
         loading,
         onboarding,
+        accountDeleted,
+        completeDeletion: (owner) => {
+          const cleared = api.clearAfterDeletion(owner);
+          if (!cleared) return;
+          latest.current = null;
+          setSession(null);
+          setAccountDeleted(true);
+          deletionCleanup.current = Promise.allSettled([cleared, clearDeletedAccountData()]);
+        },
+        dismissDeletion: async () => {
+          await deletionCleanup.current;
+          setAccountDeleted(false);
+        },
         finishOnboarding,
         accept: async (auth) => {
+          await deletionCleanup.current;
+          setAccountDeleted(false);
           const previous = latest.current;
           if (previous)
             await pausePush({

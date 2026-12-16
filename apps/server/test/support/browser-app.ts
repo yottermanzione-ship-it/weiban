@@ -3,6 +3,7 @@ import 'reflect-metadata';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import sharp from 'sharp';
+import { hash as bcryptHash } from '@node-rs/bcrypt';
 import { ChatGroupService } from '../../src/modules/chat/testing.js';
 import {
   MODEL_TASK_OUTCOME_PORT,
@@ -118,6 +119,18 @@ const isolatedChatAccounts = new Set([
 ]);
 const isolatedChatUsers: string[] = [];
 const admin = await commands.createAdmin('browser_admin', 'correct horse battery');
+for (const [name, password] of [
+  ['browser_delete_mobile', 'test06'],
+  ['browser_delete_desktop', 'test007'],
+] as const) {
+  const userId = await commands.createAdmin(name, 'correct horse battery');
+  await commands.setRole(name, 'user');
+  await app.get(SettingsService).updateProfile(userId, { nickname: '注销测试' });
+  const bcrypt = await bcryptHash(password, { cost: 4, version: '2a' });
+  await app
+    .get<Database>(DATABASE)
+    .query('UPDATE identity.users SET password_hash=$1 WHERE id=$2', [bcrypt, userId]);
+}
 // Synthetic channel metadata for the read-only admin directory; no credentials or transport.
 await app.get<Database>(DATABASE).query(
   `INSERT INTO channels.bindings (id,user_id,channel,status,character_name,bound_at,last_event_at,created_at,updated_at)

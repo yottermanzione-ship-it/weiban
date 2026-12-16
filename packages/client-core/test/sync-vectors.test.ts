@@ -50,3 +50,36 @@ test('较大批次分成有界 HTTP 请求，告诉服务器下一片的首个�
   if (batch?.type !== 'send-batch') throw Error('expected a physical message batch');
   expect(batch.items.map((item) => item.clientMsgId)).toEqual(ids.slice(0, 100));
 });
+
+test.each(['failure', 'offline', 'restart'])(
+  '网页发件箱 %s 后等待用户决定，读同步可继续',
+  (path) => {
+    let engine = new SyncEngine({ ...emptyClientSyncState(), initialized: true }, false);
+    const conversationId = crypto.randomUUID();
+    const clientMsgId = crypto.randomUUID();
+    engine.apply({ type: 'reconnect', latestUpdateSeq: 0, now: 0 });
+    engine.apply({
+      type: 'enqueue',
+      conversationId,
+      now: 0,
+      body: { clientMsgId, content: { type: 'text', text: '合成消息' } },
+    });
+    expect(engine.drainEffects()).toMatchObject([{ type: 'send' }]);
+    if (path === 'restart') engine = new SyncEngine(engine.state, false);
+    else if (path === 'offline') engine.apply({ type: 'offline' });
+    else
+      engine.apply({ type: 'send.failed', conversationId, clientMsgId, httpStatus: null, now: 1 });
+    engine.apply({ type: 'reconnect', latestUpdateSeq: 1, now: 60_000 });
+    expect(engine.drainEffects()).toMatchObject([{ type: 'updates' }]);
+    engine.apply({
+      type: 'updates.page',
+      page: { items: [], hasMore: false, latestUpdateSeq: 0 },
+      now: 60_000,
+    });
+    expect(engine.state.outbox[0]?.state).toBe('failed');
+    engine.apply({ type: 'tick', now: 120_000 });
+    expect(engine.drainEffects()).toEqual([]);
+    engine.apply({ type: 'retry', conversationId, clientMsgId, now: 120_000 });
+    expect(engine.drainEffects()).toMatchObject([{ type: 'send', body: { clientMsgId } }]);
+  },
+);

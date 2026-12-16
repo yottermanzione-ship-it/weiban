@@ -109,7 +109,7 @@ import { ShareEditorPage } from '../features/share.js';
 import { ImportListPage, ImportPage } from '../features/import.js';
 import { SupplementPage } from '../features/supplement.js';
 import { CharacterPersonaPage } from '../features/character-persona.js';
-import { AccountDeletionPage } from '../features/account-deletion.js';
+import { AccountDeletedPage, AccountDeletionPage } from '../features/account-deletion.js';
 import { AdoptPage, PetPage, PetWithPage, PetsPage } from '../features/pets.js';
 import {
   AuthorPage,
@@ -288,6 +288,7 @@ function Shell() {
   }, []);
   // 加载中由上层的启动页盖住
   if (auth.loading) return null;
+  if (auth.accountDeleted) return <AccountDeletedPage />;
   if (!auth.session)
     return (
       <>

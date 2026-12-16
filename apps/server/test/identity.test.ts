@@ -1071,6 +1071,60 @@ describeDb('identity 模块（真实 PostgreSQL）', () => {
       // 用户名注销后可以重新注册
       await register(web.user.username);
     }, 120_000);
+
+    it.each([6, 7])('迁移账号用 %i 位旧密码注销，两个设备立即失效', async (length) => {
+      const original = await register();
+      const password = 'g'.repeat(length);
+      const { username, userId } = original.user;
+      const legacy = await bcryptHash(password, { cost: 4, version: '2a' });
+      await database.query('UPDATE identity.users SET password_hash=$2 WHERE id=$1', [
+        userId,
+        legacy,
+      ]);
+      const web = AuthResponse.parse(
+        (await login(username, { password, device: DEVICE }).expect(200)).body,
+      );
+      const phone = AuthResponse.parse((await login(username, { password }).expect(200)).body);
+      const remove = (token: string) => http().delete('/api/v1/me', token);
+      for (const body of [
+        { password: '', confirm: 'DELETE' },
+        { password: 'x'.repeat(129), confirm: 'DELETE' },
+        { password, confirm: 'WRONG' },
+      ])
+        await remove(web.session.token).send(body).expect(400);
+      expect(
+        errorCode(
+          await remove(web.session.token)
+            .send({ password: 'wrong', confirm: 'DELETE' })
+            .expect(403),
+        ),
+      ).toBe('invalid_credentials');
+      await http().get('/api/v1/me', web.session.token).expect(200);
+      for (let tries = 0; tries < 4; tries++)
+        await remove(web.session.token).send({ password: 'wrong', confirm: 'DELETE' }).expect(403);
+      expect(
+        errorCode(
+          await remove(web.session.token).send({ password, confirm: 'DELETE' }).expect(429),
+        ),
+      ).toBe('account_locked');
+      await http().get('/api/v1/me', web.session.token).expect(200);
+      clock.advance(15 * MINUTE + 1);
+
+      const results = await Promise.all(
+        [web, phone].map(({ session }) =>
+          remove(session.token).send({ password, confirm: 'DELETE' }),
+        ),
+      );
+      expect(results.map(({ status }) => status).sort()).toEqual([202, 401]);
+      expect(results.find(({ status }) => status === 202)?.body).toEqual({ status: 'deleting' });
+      await Promise.all(
+        [web, phone, original].map(({ session }) =>
+          http().get('/api/v1/me', session.token).expect(401),
+        ),
+      );
+      await remove(web.session.token).send({ password, confirm: 'DELETE' }).expect(401);
+      expect(await outbox('identity.user_deletion_requested', userId)).toHaveLength(1);
+    });
   });
 
   // ---------- 日志 ----------

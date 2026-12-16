@@ -6895,7 +6895,7 @@ data class IdentityAdminEndpointsRetryDeletionParams(
 
 @Serializable
 data class IdentityEndpointsDeleteAccountBody(
-    @SerialName("password") val `password`: Password,
+    @SerialName("password") val `password`: LoginPassword,
     @EncodeDefault
     @SerialName("confirm") val `confirm`: String = "DELETE",
 )

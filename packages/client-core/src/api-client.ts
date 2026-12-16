@@ -1,7 +1,19 @@
 import { z } from 'zod';
-import { ApiError, AuthResponse, CurrentUser, type EndpointDef } from '@weiban/contracts';
+import {
+  ApiError,
+  AuthResponse,
+  CurrentUser,
+  IdentityEndpoints,
+  type EndpointDef,
+} from '@weiban/contracts';
 import type { LocalStore } from './local-store.js';
 import { linkedAbort } from './abort-signals.js';
+import {
+  ApiFailure,
+  cancelledFailure,
+  responseFailure,
+  transportFailure,
+} from './request-failure.js';
 type Input<S> = S extends z.ZodType ? z.input<S> : never;
 export interface RequestOptions<E extends EndpointDef> {
   params?: Input<E['params']>;
@@ -10,10 +22,13 @@ export interface RequestOptions<E extends EndpointDef> {
   idempotencyKey?: string;
   /** 媒体契约的 multipart 字段 file；浏览器自动生成边界。 */
   file?: Blob;
+  fileName?: string;
   /** 同步游标/快照必须来自服务器，不能用缓存伪装成功。 */
   networkOnly?: boolean;
   /** 驱动停止或账号切换时取消在途请求。 */
   signal?: AbortSignal;
+  /** null 表示沿用浏览器自身的超时策略，例如慢速文件导入。 */
+  timeoutMs?: number | null;
   keepalive?: boolean;
 }
 export interface ApiFailureRecord {
@@ -22,17 +37,8 @@ export interface ApiFailureRecord {
   status: number;
   durationMs: number;
   requestId?: string;
-  timeout?: boolean;
-}
-export class ApiFailure extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-    readonly status: number,
-    readonly details?: ApiError['error']['details'],
-  ) {
-    super(message);
-  }
+  code:
+    'server_error' | 'invalid_response' | 'timeout' | 'no_response' | 'network_error' | 'unknown';
 }
 /** 内存里最多留多少条上次的结果：页面切回来时先画出来，不用无上限增长。 */
 const MEMORY_LIMIT = 300;
@@ -67,24 +73,40 @@ export class ApiClient {
     endpoint: EndpointDef,
     startedAt: number,
     status: number,
+    failure: ApiFailure,
     requestId?: string,
-    timeout = false,
   ): void {
-    if (endpoint.path.includes('/client-logs') || (status > 0 && status < 500)) return;
+    if (
+      endpoint.path.includes('/client-logs') ||
+      failure.code === 'request_cancelled' ||
+      (status >= 400 && status < 500)
+    )
+      return;
+    const code =
+      status >= 500
+        ? 'server_error'
+        : failure.code === 'timeout' ||
+            failure.code === 'invalid_response' ||
+            failure.code === 'no_response' ||
+            failure.code === 'network_error'
+          ? failure.code
+          : 'unknown';
     try {
       this.failureObserver?.({
         route: endpoint.path,
         method: endpoint.method as ApiFailureRecord['method'],
         status,
+        code,
         durationMs: Math.min(120000, Math.max(0, Date.now() - startedAt)),
         ...(requestId ? { requestId } : {}),
-        ...(timeout ? { timeout: true } : {}),
       });
     } catch {
       /* telemetry must not break requests */
     }
   }
   private auth: AuthResponse | null = null;
+  /** 仅用于辨认与注销 202 同时到达的服务端失效，显式退出和登录切换会清掉它。 */
+  private invalidatedAuth: AuthResponse | null = null;
   private writes: Promise<void> = Promise.resolve();
   /** 内存里最近成功的结果：组件重新挂载时同步取出先画出来。按账号清空，容量和时间都有上限。 */
   private readonly memory = new Map<string, { value: unknown; at: number }>();
@@ -107,6 +129,7 @@ export class ApiClient {
   async restore(): Promise<AuthResponse | null> {
     const parsed = AuthResponse.safeParse(await this.store.get('session'));
     this.auth = parsed.success ? parsed.data : null;
+    this.invalidatedAuth = null;
     this.clearMemory();
     this.notifyOwner();
     return this.auth;
@@ -114,6 +137,7 @@ export class ApiClient {
   async authenticate(auth: AuthResponse): Promise<void> {
     const validated = AuthResponse.parse(auth);
     this.auth = null;
+    this.invalidatedAuth = null;
     this.clearMemory();
     this.notifyOwner();
     await this.enqueue(async () => {
@@ -124,6 +148,7 @@ export class ApiClient {
     });
   }
   async forget(): Promise<void> {
+    this.invalidatedAuth = null;
     this.auth = null;
     this.clearMemory();
     this.notifyOwner();
@@ -242,9 +267,27 @@ export class ApiClient {
   /** 旧WebSocket的失效通知不能退出刚切换的新会话。 */
   async forgetIf(owner: { userId: string; sessionId: string }): Promise<boolean> {
     if (!this.owns(owner)) return false;
-    await this.forget();
-    this.onUnauthenticated();
+    const auth = this.auth;
+    const cleared = this.forget();
+    this.invalidatedAuth = auth;
+    try {
+      await cleared;
+    } finally {
+      if (this.invalidatedAuth === auth) this.onUnauthenticated();
+    }
     return true;
+  }
+  /** 收到注销回执后清本机，也允许同一会话刚被服务器下线。 */
+  clearAfterDeletion(owner: { userId: string; sessionId: string }): Promise<void> | undefined {
+    const expired = this.invalidatedAuth;
+    if (
+      this.owns(owner) ||
+      (!this.auth &&
+        expired?.user.userId === owner.userId &&
+        expired.session.sessionId === owner.sessionId)
+    )
+      return this.forget();
+    return undefined;
   }
   async updateUser(user: CurrentUser): Promise<AuthResponse> {
     const parsed = CurrentUser.parse(user);
@@ -282,7 +325,13 @@ export class ApiClient {
     endpoint: E,
     options: RequestOptions<E> = {},
   ): Promise<z.output<E['response']> | undefined> {
-    if (!this.cacheResponses || endpoint.auth === 'none') return undefined;
+    if (
+      !this.cacheResponses ||
+      endpoint.auth === 'none' ||
+      endpoint.method !== 'GET' ||
+      options.networkOnly
+    )
+      return undefined;
     const parsed = endpoint.response.safeParse(
       await this.store.get(this.key(endpoint, this.url(endpoint, options))),
     );
@@ -297,7 +346,7 @@ export class ApiClient {
     if (endpoint.auth !== 'none' && !this.auth)
       throw new ApiFailure('unauthenticated', '请先登录', 401);
     // A caller requiring fresh server data must never join an offline-fallback request.
-    const key = `${options.networkOnly ? 'live' : 'cached'}:${this.key(endpoint, this.url(endpoint, options))}`;
+    const key = `${options.networkOnly ? 'live' : 'cached'}:${String(options.timeoutMs)}:${this.key(endpoint, this.url(endpoint, options))}`;
     const running = this.inflight.get(key);
     if (running) return running as Promise<z.output<E['response']>>;
     const started = this.request(endpoint, options);
@@ -313,14 +362,14 @@ export class ApiClient {
     endpoint: E,
     options: RequestOptions<E> = {},
   ): Promise<z.output<E['response']>> {
+    if (options.signal?.aborted) throw cancelledFailure(false);
     if (endpoint.auth !== 'none' && !this.auth)
       throw new ApiFailure('unauthenticated', '请先登录', 401);
     const url = this.url(endpoint, options);
     const auth = this.auth;
     const localKey = this.key(endpoint, url);
     const headers = new Headers({ Accept: 'application/json' });
-    if (endpoint.auth !== 'none')
-      headers.set('Authorization', `Bearer ${this.auth!.session.token}`);
+    if (endpoint.auth !== 'none') headers.set('Authorization', `Bearer ${auth!.session.token}`);
     if (options.idempotencyKey) headers.set('Idempotency-Key', options.idempotencyKey);
     const body: unknown = endpoint.body?.parse(options.body);
     if (endpoint.body) headers.set('Content-Type', 'application/json');
@@ -328,15 +377,27 @@ export class ApiClient {
     if (options.file) {
       if (endpoint.body || endpoint.method !== 'POST') throw new Error('此接口不支持文件上传');
       const form = new FormData();
-      form.set('file', options.file, 'avatar');
+      form.set('file', options.file, options.fileName ?? 'avatar');
       payload = form;
     }
     const startedAt = Date.now();
-    let response: Response;
+    let response: Response | undefined;
     let raw: unknown;
-    const cancellation = linkedAbort([options.signal], 20_000);
+    const cancellation = linkedAbort(
+      [options.signal],
+      options.timeoutMs === null ? undefined : (options.timeoutMs ?? 20_000),
+    );
+    const read = endpoint.method === 'GET';
+    const deletion =
+      endpoint.method === IdentityEndpoints.deleteAccount.method &&
+      endpoint.path === IdentityEndpoints.deleteAccount.path;
+    const ownerChanged = () => endpoint.auth !== 'none' && this.auth !== auth;
+    const deletionRevoked = () => deletion && !!auth && !this.auth && this.invalidatedAuth === auth;
+    const sessionChanged = () =>
+      new ApiFailure('session_changed', '登录状态已改变，请重新打开页面', 0);
+    let sent = false;
     try {
-      response = await this.fetcher.call(globalThis, url, {
+      const pending = this.fetcher.call(globalThis, url, {
         method: endpoint.method,
         headers,
         credentials: 'omit',
@@ -346,75 +407,97 @@ export class ApiClient {
         signal: cancellation.signal,
         ...(payload !== undefined ? { body: payload } : {}),
       });
-      if (options.signal?.aborted) throw new ApiFailure('request_cancelled', '请求已取消', 0);
-      raw = response.status === 204 ? null : await response.json().catch(() => null);
+      sent = true;
+      response = await pending;
+      if (cancellation.signal.aborted) throw cancellation.signal.reason;
+      raw = response.status === 204 ? null : await response.json();
+      if (cancellation.signal.aborted) throw cancellation.signal.reason;
     } catch (error) {
-      if (endpoint.auth !== 'none' && this.auth !== auth)
-        throw new ApiFailure('session_changed', '登录状态已改变，请重新打开页面', 0);
-      if (options.signal?.aborted) throw new ApiFailure('request_cancelled', '请求已取消', 0);
+      if (ownerChanged() && !deletionRevoked()) throw sessionChanged();
+      const status = response?.status ?? 0;
+      const uncertain = sent && !read && (status < 400 || status >= 500);
+      if (options.signal?.aborted && !cancellation.timedOut())
+        throw cancelledFailure(uncertain, status);
+      const failure = transportFailure(error, {
+        timedOut: cancellation.timedOut(),
+        sent,
+        outcomeUnknown: uncertain,
+        status,
+      });
       this.reportFailure(
         endpoint,
         startedAt,
-        0,
-        undefined,
-        error instanceof DOMException && error.name === 'TimeoutError',
+        status,
+        failure,
+        response?.headers.get('x-request-id') ?? undefined,
       );
-      if (endpoint.method === 'GET' && !options.networkOnly) {
-        const local = await this.cached(endpoint, options);
-        if (endpoint.auth !== 'none' && this.auth !== auth)
-          throw new ApiFailure('session_changed', '登录状态已改变，请重新打开页面', 0);
+      if (read && ['network_error', 'no_response', 'timeout'].includes(failure.code) && !response) {
+        const local = await this.cached(endpoint, options).catch(() => undefined);
+        if (ownerChanged()) throw sessionChanged();
+        if (options.signal?.aborted) throw cancelledFailure(false);
         if (local !== undefined) return local;
       }
-      throw new ApiFailure('network_error', '网络暂不可用，请稍后重试', 0);
+      throw failure;
     } finally {
       cancellation.dispose();
     }
-    if (options.signal?.aborted) throw new ApiFailure('request_cancelled', '请求已取消', 0);
+    if (ownerChanged() && !deletionRevoked()) throw sessionChanged();
     if (!response.ok) {
-      if (endpoint.auth === 'none' || this.auth === auth)
-        this.reportFailure(
-          endpoint,
-          startedAt,
-          response.status,
-          response.headers.get('x-request-id') ?? undefined,
-        );
       const error = ApiError.safeParse(raw);
       const code = error.success ? error.data.error.code : 'unsupported';
-      if (code === 'unauthenticated' && endpoint.auth !== 'none' && this.auth === auth) {
-        await this.forget();
-        this.onUnauthenticated();
-      }
-      throw new ApiFailure(
+      const failure = new ApiFailure(
         code,
         error.success ? error.data.error.message : '操作未完成，请稍后重试',
         response.status,
         error.success ? error.data.error.details : undefined,
+        !read && response.status >= 500,
       );
+      if (response.status >= 500)
+        this.reportFailure(
+          endpoint,
+          startedAt,
+          response.status,
+          failure,
+          response.headers.get('x-request-id') ?? undefined,
+        );
+      if (
+        response.status === 401 &&
+        code === 'unauthenticated' &&
+        endpoint.auth !== 'none' &&
+        auth
+      ) {
+        await this.forgetIf({ userId: auth.user.userId, sessionId: auth.session.sessionId }).catch(
+          () => {},
+        );
+      }
+      throw failure;
     }
-    const data = endpoint.response.parse(raw);
-    if (endpoint.auth !== 'none' && this.auth !== auth)
-      throw new ApiFailure('session_changed', '登录状态已改变，请重新打开页面', 0);
+    const result = endpoint.response.safeParse(raw);
+    if (!result.success || (deletion && response.status !== 202)) {
+      const failure = responseFailure(response.status, !read);
+      this.reportFailure(
+        endpoint,
+        startedAt,
+        response.status,
+        failure,
+        response.headers.get('x-request-id') ?? undefined,
+      );
+      throw failure;
+    }
+    const data = result.data;
     // 迟到的旧账号结果在上一行就被挡掉了，能记下来的都是当前账号的数据。
     // networkOnly 是调用方明确要求实时、不进缓存的数据（同步游标、消息列表等），也不占内存。
-    if (
-      this.cacheResponses &&
-      endpoint.auth !== 'none' &&
-      endpoint.method === 'GET' &&
-      !options.networkOnly
-    )
+    if (this.cacheResponses && endpoint.auth !== 'none' && read && !options.networkOnly) {
       this.remember(localKey, data);
-    if (this.cacheResponses && endpoint.auth !== 'none' && !options.networkOnly) {
       return this.enqueue(async () => {
-        if (this.auth !== auth)
-          throw new ApiFailure('session_changed', '登录状态已改变，请重新打开页面', 0);
+        if (ownerChanged()) throw sessionChanged();
         let saved: unknown;
         if (this.store.setAndGet) saved = await this.store.setAndGet(localKey, data);
         else {
           await this.store.set(localKey, data);
           saved = await this.store.get(localKey);
         }
-        if (this.auth !== auth)
-          throw new ApiFailure('session_changed', '登录状态已改变，请重新打开页面', 0);
+        if (ownerChanged()) throw sessionChanged();
         return endpoint.response.parse(saved) as z.output<E['response']>;
       });
     }

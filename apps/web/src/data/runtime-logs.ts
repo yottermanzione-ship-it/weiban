@@ -1,4 +1,4 @@
-import { IndexedLocalStore } from '@weiban/client-core';
+import { IndexedLocalStore, type ApiFailureRecord } from '@weiban/client-core';
 import {
   ClientLogBatch,
   ClientRuntimeEvent,
@@ -310,28 +310,17 @@ class RuntimeLogs {
     // 存储故障时仍使用内存中的匿名技术事件，不依赖本机队列写成功。
     void this.flush().catch(() => {});
   }
-  apiFailure(event: {
-    route: string;
-    method: NonNullable<ClientRuntimeEvent['api']>['method'];
-    status: number;
-    durationMs: number;
-    requestId?: string;
-    timeout?: boolean;
-  }) {
+  apiFailure(event: ApiFailureRecord) {
     const requestId = z.uuid().safeParse(event.requestId);
-    this.record(
-      'api_failure',
-      event.status >= 500 ? 'server_error' : event.timeout ? 'timeout' : 'network_error',
-      {
-        api: {
-          route: clientLogRoute(event.route),
-          method: event.method,
-          status: event.status,
-          durationMs: event.durationMs,
-          ...(requestId.success ? { requestId: requestId.data } : {}),
-        },
+    this.record('api_failure', event.code, {
+      api: {
+        route: clientLogRoute(event.route),
+        method: event.method,
+        status: event.status,
+        durationMs: event.durationMs,
+        ...(requestId.success ? { requestId: requestId.data } : {}),
       },
-    );
+    });
   }
   connection(connected: boolean, attempts = 0) {
     if (connected) {
