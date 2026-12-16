@@ -132,28 +132,18 @@ for (const [layout, name, password, width, height] of [
   });
 }
 
-test('429 保持登录，超时后显示结果未知且不重发', async ({ page }, info) => {
-  await page.addInitScript(() => {
-    const set = window.setTimeout.bind(window);
-    window.setTimeout = ((callback: TimerHandler, delay?: number, ...args: unknown[]) =>
-      set(callback, delay === 20_000 ? 1500 : delay, ...args)) as typeof window.setTimeout;
-  });
+test('429 保持登录且不能再次提交', async ({ page }) => {
   const { dialog } = await openDeletion(page, 'browser_layout', 'correct horse battery');
   let calls = 0;
-  let status = 429;
   await page.route('**/api/v1/me', async (route) => {
     if (route.request().method() !== 'DELETE') return route.continue();
     calls++;
-    if (status === 429)
-      return route.fulfill({
-        status,
-        json: {
-          error: { code: 'account_locked', message: '请 15 分钟后再试', requestId: 'fixture' },
-        },
-      });
-    // 模拟已发起但迟迟收不到回执。这个分支没有把 DELETE 发给测试服务器。
-    await new Promise((resolve) => setTimeout(resolve, 2500));
-    await route.abort().catch(() => {});
+    return route.fulfill({
+      status: 429,
+      json: {
+        error: { code: 'account_locked', message: '请 15 分钟后再试', requestId: 'fixture' },
+      },
+    });
   });
   const input = dialog.getByLabel('密码');
   await input.fill('test06');
@@ -163,16 +153,34 @@ test('429 保持登录，超时后显示结果未知且不重发', async ({ page
   await expect(dialog.getByRole('button', { name: '注销账号' })).toBeDisabled();
   await input.press('Enter');
   expect(calls).toBe(1);
-  status = 0;
-  await page.reload();
-  await page.getByRole('button', { name: '注销账号', exact: true }).click();
+  await expect(dialog).toBeVisible();
+  await page.goto('/me');
+  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible();
+});
+
+test('超时后显示结果未知且不重发', async ({ page }, info) => {
+  await page.addInitScript(() => {
+    const set = window.setTimeout.bind(window);
+    window.setTimeout = ((callback: TimerHandler, delay?: number, ...args: unknown[]) =>
+      set(callback, delay === 20_000 ? 1500 : delay, ...args)) as typeof window.setTimeout;
+  });
+  const { dialog } = await openDeletion(page, 'browser_layout', 'correct horse battery');
+  let calls = 0;
+  await page.route('**/api/v1/me', async (route) => {
+    if (route.request().method() !== 'DELETE') return route.continue();
+    calls++;
+    // 模拟已发起但迟迟收不到回执。这个分支没有把 DELETE 发给测试服务器。
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    await route.abort().catch(() => {});
+  });
+  const input = dialog.getByLabel('密码');
   await input.fill('test06');
   await input.press('Enter');
   await expect(dialog.getByRole('alert')).toContainText('请求超时，暂时无法确认注销结果');
   await page.screenshot({ path: info.outputPath('mobile-timeout.png') });
   await dialog.getByRole('button', { name: '关闭' }).click();
   await expect(page.getByRole('button', { name: '注销账号', exact: true })).toBeDisabled();
-  expect(calls).toBe(2);
+  expect(calls).toBe(1);
   await page.reload();
   await expect(page.getByText('暂时无法确认注销结果。请先检查登录状态。')).toBeVisible();
   const checked = page.waitForResponse(
@@ -186,7 +194,7 @@ test('429 保持登录，超时后显示结果未知且不重发', async ({ page
   expect(await page.evaluate(() => localStorage.getItem('account-deletion-canary'))).toBe(
     'synthetic',
   );
-  expect(calls).toBe(2);
+  expect(calls).toBe(1);
 });
 
 for (const newLogin of ['browser_layout', 'browser_avatar']) {
