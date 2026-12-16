@@ -159,6 +159,97 @@ async function settle() {
   await Promise.resolve();
 }
 
+function recoverWhilePending() {
+  testDocument.visibilityState = 'hidden';
+  document.dispatchEvent(new Event('visibilitychange'));
+  testDocument.visibilityState = 'visible';
+  document.dispatchEvent(new Event('visibilitychange'));
+  window.dispatchEvent(new Event('pageshow'));
+  window.dispatchEvent(new Event('online'));
+}
+
+function deferFirstGet() {
+  let fail!: (error: Error) => void;
+  const pending = new Promise<never>((_, reject) => {
+    fail = reject;
+  });
+  fixture.call.mockReturnValueOnce(pending);
+  tabs();
+  recoverWhilePending();
+  expect(counts()).toEqual([1, 1, 1]);
+  return async () => {
+    fail(new Error('offline'));
+    await settle();
+    await settle();
+  };
+}
+
+it('旧 GET 跨过整轮恢复才失败，仍只补读一次，无需第二轮联网事件', async () => {
+  const fail = deferFirstGet();
+  fixture.call.mockResolvedValueOnce(badge(7));
+  await fail();
+  expect(counts()).toEqual([2, 1, 1]);
+  expect(tabs()).toEqual([7, false]);
+});
+
+it('恢复时旧 GET 最终成功就使用其结果，不再重复读取', async () => {
+  const release = delayedReceipt();
+  tabs();
+  recoverWhilePending();
+  release(badge(8));
+  await settle();
+  expect(tabs()).toEqual([8, false]);
+  expect(counts()).toEqual([1, 1, 1]);
+});
+
+it('恢复补读再次失败不会自行发起第三次请求', async () => {
+  const fail = deferFirstGet();
+  fixture.call.mockRejectedValueOnce(new Error('still offline'));
+  await fail();
+  await settle();
+  expect(counts()).toEqual([2, 1, 1]);
+});
+
+it('补读已发出时同批 pageshow 和 online 不再安排第三次请求，下一轮仍可恢复', async () => {
+  const fail = deferFirstGet();
+  let rejectRetry!: (error: Error) => void;
+  fixture.call.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        rejectRetry = reject;
+      }),
+  );
+  await fail();
+  expect(counts()).toEqual([2, 1, 1]);
+  window.dispatchEvent(new Event('pageshow'));
+  window.dispatchEvent(new Event('online'));
+  rejectRetry(new Error('still offline'));
+  await settle();
+  expect(counts()).toEqual([2, 1, 1]);
+  recoverWhilePending();
+  await settle();
+  expect(counts()).toEqual([3, 1, 1]);
+  expect(tabs()).toEqual([1, false]);
+});
+
+it.each(['卸载', '离线', '隐藏', '换号', '新推送'] as const)(
+  '跨恢复的 GET 迟到失败时已%s，不补读旧请求',
+  async (mode) => {
+    const fail = deferFirstGet();
+    if (mode === '卸载') unmount();
+    if (mode === '离线') Object.assign(navigator, { onLine: false });
+    if (mode === '隐藏') testDocument.visibilityState = 'hidden';
+    if (mode === '换号') fixture.owner = 'other';
+    if (mode === '新推送') {
+      push(72, 7);
+      push(71, 0);
+    }
+    await fail();
+    expect(counts()).toEqual([1, 1, 1]);
+    if (mode === '新推送') expect(tabs()).toEqual([7, false]);
+  },
+);
+
 it('仅失败或失效的挂载角标在恢复时重试，隐藏时不发请求，连续唤醒复用请求', async () => {
   fixture.call.mockRejectedValueOnce(new Error('offline'));
   tabs();

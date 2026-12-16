@@ -17,7 +17,8 @@ class Badge<T> {
   private revision = 0;
   private value?: T;
   private expires = 0;
-  private pending?: AbortController;
+  private lastRecovery = -Infinity;
+  private pending?: { controller: AbortController; retryOnFailure: boolean };
   private readonly listeners = new Set<() => void>();
 
   constructor(private readonly load: (signal: AbortSignal) => Promise<T>) {}
@@ -34,10 +35,11 @@ class Badge<T> {
   private selectOwner() {
     const owner = api.ownerKey();
     if (this.owner !== owner) {
-      this.pending?.abort();
+      this.pending?.controller.abort();
       this.pending = undefined;
       this.owner = owner;
       this.lastSeq = -1;
+      this.lastRecovery = -Infinity;
       this.revision++;
       this.value = undefined;
       this.expires = 0;
@@ -69,7 +71,7 @@ class Badge<T> {
   private update(value?: T, revision = this.revision) {
     // 更早发出的 GET 可以先展示，但不能让之后发起的已读失效。
     if (revision === this.revision) this.revision++;
-    this.pending?.abort();
+    this.pending?.controller.abort();
     this.pending = undefined;
     this.value = value;
     this.expires = value === undefined ? 0 : Date.now() + TTL_MS;
@@ -77,26 +79,44 @@ class Badge<T> {
     if (value === undefined && this.listeners.size) this.refresh();
   }
 
-  refreshIfMounted() {
-    if (this.listeners.size) this.refresh();
+  recover(event: Event) {
+    if (event.type === 'offline' || document.visibilityState === 'hidden') {
+      this.lastRecovery = -Infinity;
+      return;
+    }
+    if (this.listeners.size) this.refresh(true);
   }
 
-  refresh() {
+  refresh(recovering = false) {
     const owner = this.selectOwner();
     if (owner === 'public' || document.visibilityState === 'hidden' || navigator.onLine === false)
       return;
-    if (this.pending || Date.now() < this.expires) return;
-    const request = new AbortController();
+    const now = Date.now();
+    if (now < this.expires) return;
+    if (recovering) {
+      // 恢复事件可能分散到补读开始之后。与聊天对账一样合并一秒内的同批事件。
+      if (now - this.lastRecovery < 1000) return;
+      this.lastRecovery = now;
+    }
+    if (this.pending) {
+      // 同一轮恢复事件合并到这一个请求。成功就复用结果，仅在它晚失败时补读。
+      if (recovering) this.pending.retryOnFailure = true;
+      return;
+    }
+    const request = { controller: new AbortController(), retryOnFailure: false };
     const revision = this.revision;
     this.pending = request;
-    void this.load(request.signal)
+    void this.load(request.controller.signal)
       .then((value) => {
         if (this.pending !== request || owner !== api.ownerKey()) return;
         this.pending = undefined;
         this.update(value, revision);
       })
       .catch(() => {
-        if (this.pending === request) this.pending = undefined;
+        if (this.pending !== request) return;
+        this.pending = undefined;
+        if (request.retryOnFailure && this.listeners.size && owner === api.ownerKey())
+          this.refresh();
       });
   }
 }
@@ -105,9 +125,9 @@ const moments = new Badge((signal) =>
   api.call(MomentsEndpoints.getBadge, { networkOnly: true, signal }),
 );
 const friends = new Badge(
-  // 角标不把断网时的旧列表回退当成重新验证成功，列表页面仍可离线读取。
+  // 一次联网同时预热离线详情。角标本身只接受本次网络结果。
   async (signal) =>
-    (await api.call(NewFriendsEndpoints.list, { signal, networkOnly: true })).unseenCount,
+    (await api.call(NewFriendsEndpoints.list, { signal, skipOfflineFallback: true })).unseenCount,
 );
 const requests = new Badge(
   async (signal) =>
@@ -125,11 +145,12 @@ let listening = false;
 function listen() {
   if (listening) return;
   listening = true;
-  const recover = () => {
-    moments.refreshIfMounted();
-    friends.refreshIfMounted();
-    requests.refreshIfMounted();
+  const recover = (event: Event) => {
+    moments.recover(event);
+    friends.recover(event);
+    requests.recover(event);
   };
+  window.addEventListener('offline', recover);
   window.addEventListener('online', recover);
   window.addEventListener('pageshow', recover);
   document.addEventListener('visibilitychange', recover);

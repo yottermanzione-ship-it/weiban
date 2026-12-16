@@ -405,6 +405,48 @@ it('同一 GET 的实时和离线读取并发时，只允许普通读取回退�
   ]);
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
+it('显式禁止离线回退的预热只和同策略合并，不能放宽 networkOnly 或跨账号落盘', async () => {
+  const db = store();
+  const auth = session();
+  const endpoint = IdentityEndpoints.me;
+  const fetcher = vi.fn(async () => Response.json(auth.user));
+  const client = new ApiClient(db, fetcher);
+  await client.authenticate(auth);
+  const refresh = { skipOfflineFallback: true };
+  await client.call(endpoint, refresh);
+  expect(await client.cached(endpoint)).toEqual(auth.user);
+  fetcher.mockClear().mockRejectedValue(new TypeError('offline'));
+  expect(
+    await Promise.allSettled([
+      client.call(endpoint),
+      client.call(endpoint, refresh),
+      client.call(endpoint, refresh),
+      client.call(endpoint, { networkOnly: true }),
+    ]),
+  ).toMatchObject([
+    { status: 'fulfilled', value: auth.user },
+    { status: 'rejected', reason: { code: 'network_error' } },
+    { status: 'rejected', reason: { code: 'network_error' } },
+    { status: 'rejected', reason: { code: 'network_error' } },
+  ]);
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  const changed = { ...auth.user, profileCompleted: true };
+  fetcher.mockResolvedValueOnce(Response.json(changed));
+  await client.call(endpoint, { ...refresh, networkOnly: true });
+  expect(await client.cached(endpoint)).toEqual(auth.user);
+  let release!: (response: Response) => void;
+  fetcher.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+  );
+  const pending = client.call(endpoint, refresh);
+  await client.authenticate(session('another_user'));
+  release(Response.json(changed));
+  await expect(pending).rejects.toMatchObject({ code: 'session_changed' });
+  expect(await client.cached(endpoint)).toBeUndefined();
+});
 it('停止同步驱动会取消请求，不回退缓存，也不保存迟到响应', async () => {
   const db = store();
   let late = false;

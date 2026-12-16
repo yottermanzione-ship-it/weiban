@@ -18,6 +18,8 @@ export interface RequestOptions<E extends EndpointDef> {
   file?: Blob;
   /** 同步游标/快照必须来自服务器，不能用缓存伪装成功。 */
   networkOnly?: boolean;
+  /** GET 成功后照常保存，但本次断网时不回退历史响应。networkOnly 仍禁止读写缓存。 */
+  skipOfflineFallback?: boolean;
   /** 驱动停止或账号切换时取消在途请求。 */
   signal?: AbortSignal;
   keepalive?: boolean;
@@ -323,7 +325,12 @@ export class ApiClient {
     if (endpoint.auth !== 'none' && !this.auth)
       throw new ApiFailure('unauthenticated', '请先登录', 401);
     // A caller requiring fresh server data must never join an offline-fallback request.
-    const key = `${options.networkOnly ? 'live' : 'cached'}:${this.key(endpoint, this.url(endpoint, options))}`;
+    const policy = options.networkOnly
+      ? 'live'
+      : options.skipOfflineFallback
+        ? 'refresh'
+        : 'cached';
+    const key = `${policy}:${this.key(endpoint, this.url(endpoint, options))}`;
     const running = this.inflight.get(key);
     if (running) return running as Promise<z.output<E['response']>>;
     const started = this.request(endpoint, options);
@@ -385,7 +392,7 @@ export class ApiClient {
         undefined,
         error instanceof DOMException && error.name === 'TimeoutError',
       );
-      if (endpoint.method === 'GET' && !options.networkOnly) {
+      if (endpoint.method === 'GET' && !options.networkOnly && !options.skipOfflineFallback) {
         const local = await this.cached(endpoint, options);
         if (endpoint.auth !== 'none' && this.auth !== auth)
           throw new ApiFailure('session_changed', '登录状态已改变，请重新打开页面', 0);
