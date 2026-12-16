@@ -874,9 +874,9 @@ export function CharacterPage({
           )}
         </div>
       </div>
-      {(error || profile.error) && (
+      {((sheet !== 'greet' && error) || profile.error) && (
         <p role="alert" className="notice-bar">
-          {error || profile.error}
+          {(sheet !== 'greet' ? error : '') || profile.error}
         </p>
       )}
       {contact && !onboarding && (

@@ -493,6 +493,7 @@ it('W-P0-1 / W-P0-2 / W-P0-3 / W-P1-8: 关键交互防回退静态结构核验�
     contactsSrc.indexOf("sheet === 'avatar'"),
   );
   expect(greetBlock).toContain('role="alert"');
+  expect(contactsSrc).toContain("sheet !== 'greet' && error");
   expect(contactsSrc).toContain("e.code === 'contact_limit_reached'");
 
   const scanSrc = readFileSync(resolve(WEB_SRC, 'features/scan-checkout.tsx'), 'utf8');
