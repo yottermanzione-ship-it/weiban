@@ -1,21 +1,19 @@
-import { isImeEnter } from './ime.js';
 import { ChatHeading } from './chat-heading.js';
-import { editEmoji } from './emoji-edit.js';
+import { ChatComposer, type ChatComposerHandle } from './chat-composer.js';
 /*
  * 私聊 / 群聊页（docs/refactor/06-old-ui-spec.md 4.4）：返回键 + 未读药丸、一句一个气泡（每条带头像和尖角）、
  * 时间条（间隔 > 5 分钟）、气泡长按深色菜单、输入栏（语音 / 输入框 / 表情 / ＋ 或发送）、按住说话、
  * 「+」面板 4×2 翻页、表情面板、多选工具栏。聊天里不出现积分数（6.1）。
  */
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ChangeEvent,
-  type FormEvent,
   type ReactNode,
-  type SetStateAction,
 } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { DailyQuestionBubble, LetterBubble } from './play.js';
@@ -39,7 +37,6 @@ import {
 import { useChat } from '../app/chat.js';
 import { api } from '../data/client.js';
 import { installedAndroidBuild } from '../data/android-update.js';
-import { runtimeLogs } from '../data/runtime-logs.js';
 import { useRemote, friendlyError } from '../data/use-remote.js';
 import { useCharacterProfile } from '../data/character-profile.js';
 import { useUpdates } from '../data/updates.js';
@@ -55,14 +52,12 @@ import { useMediaUrl } from './avatar-cache.js';
 import { WhileAwayCard, useWhileAway } from './while-away.js';
 import {
   CallRecordBubble,
-  HoldToTalk,
   ImageBubble,
   ImageViewer,
   LinkCardBubble,
   Linkified,
   LocalImageBubble,
   StickerBubble,
-  StickerPanel,
   VoiceBubble,
   addFavorite,
   addToStickers,
@@ -75,8 +70,7 @@ import {
 } from './media.js';
 import { PRIVATE_MODE_CALL_HINT, useCall, useCallEntry } from './call.js';
 import { copyText } from './copy-text.js';
-import { Dialog, showToast } from './toast.js';
-import { checkMicrophone, microphoneProblem, type MicrophoneProblem } from './microphone.js';
+import { showToast } from './toast.js';
 import { prepareImage, uploadMedia } from '../data/upload.js';
 import { ApiFailure } from '@weiban/client-core';
 import { SHARE_REJECT_TEXT, openShare } from './share.js';
@@ -94,9 +88,6 @@ import {
   ActionSheet,
   BackArrow,
   CheckCircle,
-  Sheet,
-  MenuGroup,
-  MenuRow,
   showComingSoon,
   useLongPress,
   useMenuScrim,
@@ -564,7 +555,7 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
   const backgroundUrl = useMediaUrl(conversation.state.backgroundMediaId);
   // F1-3：设置里可关掉「已读 / 已送达」（本机偏好；设置页是另一路由，回来时重新挂载即生效）。
   const [readReceipt] = useState(getReadReceiptVisible);
-  const members = groupMembers(conversation);
+  const members = useMemo(() => groupMembers(conversation), [conversation]);
   const role = members[0];
   const activeRole =
     !group &&
@@ -574,24 +565,29 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
     )
       ? role
       : undefined;
-  const everyone = [
-    ...conversation.participants,
-    ...(conversation.group?.formerParticipants ?? []),
-  ];
-  const me = conversation.participants.find((p) => p.kind === 'user');
-  const memberNames = useCharacterNames(
-    group ? everyone.filter((p) => p.kind === 'character').map((p) => p.refId) : [],
+  const everyone = useMemo(
+    () => [...conversation.participants, ...(conversation.group?.formerParticipants ?? [])],
+    [conversation.participants, conversation.group?.formerParticipants],
   );
+  const me = conversation.participants.find((p) => p.kind === 'user');
+  const memberIds = useMemo(
+    () => (group ? everyone.filter((p) => p.kind === 'character').map((p) => p.refId) : []),
+    [group, everyone],
+  );
+  const memberNames = useCharacterNames(memberIds);
   const roleProfile = useRemote(
     CharacterEndpoints.getProfile,
     { params: { characterId: role?.refId ?? '' } },
     !!role,
   );
-  const displayName = (characterId: string) =>
-    chat.state.contacts.find((c) => c.characterId === characterId)?.remark ||
-    memberNames[characterId] ||
-    (characterId === role?.refId ? roleProfile.data?.name : null) ||
-    '角色';
+  const displayName = useCallback(
+    (characterId: string) =>
+      chat.state.contacts.find((c) => c.characterId === characterId)?.remark ||
+      memberNames[characterId] ||
+      (characterId === role?.refId ? roleProfile.data?.name : null) ||
+      '角色',
+    [chat.state.contacts, memberNames, role?.refId, roleProfile.data?.name],
+  );
   const status = useRemote(ModelAccessEndpoints.getModelStatus, {
     query: { characterId: group ? undefined : role?.refId },
   });
@@ -605,17 +601,9 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
   useAutoGuide('scenario', !group);
   const location = useLocation();
   const prefill = (location.state as { prefill?: string } | null)?.prefill;
-  const [text, setText] = useState(prefill ?? '');
-  const textRevision = useRef(0);
-  function editText(value: SetStateAction<string>) {
-    if (value !== text) chat.edit(id);
-    textRevision.current++;
-    setText(value);
-  }
-  const [mentions, setMentions] = useState<Array<{ participantId: string; name: string }>>([]);
-  const [picking, setPicking] = useState(false);
+  const ownerKey = api.ownerKey();
+  const composerRef = useRef<ChatComposerHandle | null>(null);
   const [overrides, setOverrides] = useState<Record<string, Message>>({});
-  const input = useRef<HTMLTextAreaElement>(null);
   const whileAway = useWhileAway(id, group ? undefined : role?.refId);
   const [awayOpen, setAwayOpen] = useState<boolean | null>(null);
   const cardOpen = awayOpen ?? whileAway.autoOpen;
@@ -623,9 +611,6 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
   useEffect(() => {
     if (whileAway.data && cardOpen) markShown();
   }, [whileAway.data, cardOpen, markShown]);
-  useEffect(() => {
-    if (prefill) input.current?.focus();
-  }, [prefill]);
   useUpdates((update) => {
     if (update.type !== 'message.updated') return;
     const message = (update.data as { message?: Message } | undefined)?.message;
@@ -633,13 +618,6 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
       setOverrides((o) => ({ ...o, [message.messageId]: message }));
   });
   const [error, setError] = useState('');
-  const [sending, setSending] = useState(false);
-  const [quoteId, setQuoteId] = useState<string | null>(null);
-  const quoteRevision = useRef(0);
-  function editQuote(value: string | null) {
-    quoteRevision.current++;
-    setQuoteId(value);
-  }
   const [atBottom, setAtBottom] = useState(true);
   /** U5「↓ N 条新消息 / 回到最新」：离底部超过一屏半、回底 nonce、上翻那一刻的最后序号。 */
   const [farFromBottom, setFarFromBottom] = useState(false);
@@ -650,28 +628,21 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
   const [visible, setVisible] = useState(document.visibilityState === 'visible');
   const callEntry = useCallEntry(group ? undefined : role?.refId);
   const { start: startCall } = useCall();
-  const [mode, setMode] = useState<'text' | 'voice'>('text');
   const [panel, setPanel] = useState<'none' | 'sticker' | 'plus'>('none');
   const [uploads, setUploads] = useState<Upload[]>([]);
+  const uploadUrlsRef = useRef(new Set<string>());
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    const urls = uploadUrlsRef.current;
+    return () => {
+      mountedRef.current = false;
+      for (const url of urls) URL.revokeObjectURL(url);
+      urls.clear();
+    };
+  }, []);
   const [viewer, setViewer] = useState<number | null>(null);
   const [textShown, setTextShown] = useState<Record<string, boolean>>({});
-  const [micProblem, setMicProblem] = useState<MicrophoneProblem | null>(null);
-  const [micPending, setMicPending] = useState(false);
-  async function enterVoiceMode() {
-    if (micPending) return;
-    setMicPending(true);
-    try {
-      await checkMicrophone();
-      setMicProblem(null);
-      setMode('voice');
-      setPanel('none');
-    } catch (error) {
-      runtimeLogs.captureMicrophone(error, 'capture');
-      setMicProblem(microphoneProblem(error));
-    } finally {
-      setMicPending(false);
-    }
-  }
   const albumInput = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
   const [selecting, setSelecting] = useState(false);
@@ -708,15 +679,19 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
     { networkOnly: true },
     privateMode,
   );
-  useEffect(() => {
-    if (privateMode) setMode('text');
-  }, [privateMode]);
   useEffect(() => () => voicePlayer.stop(), []);
-  const messages = chat.state.messages
-    .filter((item) => item.conversationId === id)
-    .map((item) => overrides[item.messageId] ?? item)
-    .sort((a, b) => a.seq - b.seq);
-  const pending = chat.state.outbox.filter((item) => item.conversationId === id);
+  const messages = useMemo(
+    () =>
+      chat.state.messages
+        .filter((item) => item.conversationId === id)
+        .map((item) => overrides[item.messageId] ?? item)
+        .sort((a, b) => a.seq - b.seq),
+    [chat.state.messages, id, overrides],
+  );
+  const pending = useMemo(
+    () => chat.state.outbox.filter((item) => item.conversationId === id),
+    [chat.state.outbox, id],
+  );
   const [visibleReplyKeys, setVisibleReplyKeys] = useState<string[]>([]);
   const visibleSet = new Set(visibleReplyKeys);
   const delivery = useReplyDelivery(
@@ -733,11 +708,17 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
           .map((m) => m.messageId)
       : [],
   );
-  const images = messages.filter((m) => m.status === 'normal' && m.content?.type === 'image');
-  const next = (messageId: string) => {
-    const index = messages.findIndex((m) => m.messageId === messageId);
-    return index >= 0 ? messages[index + 1] : undefined;
-  };
+  const images = useMemo(
+    () => messages.filter((m) => m.status === 'normal' && m.content?.type === 'image'),
+    [messages],
+  );
+  const next = useCallback(
+    (messageId: string) => {
+      const index = messages.findIndex((m) => m.messageId === messageId);
+      return index >= 0 ? messages[index + 1] : undefined;
+    },
+    [messages],
+  );
   const myVoiceIds = useMemo(
     () =>
       new Set(
@@ -809,7 +790,10 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
     setUploads((list) => list.map((u) => (u.localId === localId ? { ...u, ...changes } : u)));
   }
   function dropUpload(upload: Upload) {
-    if (upload.url) URL.revokeObjectURL(upload.url);
+    if (upload.url) {
+      URL.revokeObjectURL(upload.url);
+      uploadUrlsRef.current.delete(upload.url);
+    }
     setUploads((list) => list.filter((u) => u.localId !== upload.localId));
   }
   async function runUpload(upload: Upload) {
@@ -860,22 +844,30 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
     for (const file of files) {
       try {
         const image = await prepareImage(file);
+        if (!mountedRef.current) return;
+        const url = URL.createObjectURL(image.blob);
+        uploadUrlsRef.current.add(url);
         prepared.push({
           localId: crypto.randomUUID(),
           kind: 'image',
           blob: image.blob,
-          url: URL.createObjectURL(image.blob),
+          url,
           width: image.width,
           height: image.height,
           progress: 0,
           failed: false,
         });
       } catch (e) {
-        showToast(e instanceof ApiFailure ? e.message : '无法读取这张照片，请从相册重新选择');
+        if (mountedRef.current)
+          showToast(e instanceof ApiFailure ? e.message : '无法读取这张照片，请从相册重新选择');
       }
     }
+    if (!mountedRef.current) return;
     setUploads((list) => [...list, ...prepared]);
-    for (const upload of prepared) await runUpload(upload);
+    for (const upload of prepared) {
+      if (!mountedRef.current) return;
+      await runUpload(upload);
+    }
   }
   function sendVoice(result: RecordResult) {
     if (modelGate.block()) return;
@@ -896,101 +888,122 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
     setUploads((list) => [...list, upload]);
     void runUpload(upload);
   }
-  const mentionedMe = (message: Message) =>
-    group &&
-    message.content?.type === 'text' &&
-    !!me &&
-    (message.content.mentions ?? []).includes(me.participantId);
-  /** 气泡（文字类带尖角；图片、表情不带气泡底；卡片类统一白卡）。 */
-  /** 引用在微信里是气泡内的一条浅色引文，不是气泡下面另起一块 */
-  function quoteLine(message: Message) {
-    const original = messages.find((item) => item.messageId === message.quote?.messageId);
-    const who = original
-      ? original.senderKind === 'user'
-        ? (userProfile.data?.nickname ?? '我')
-        : displayName(senderOf(original)?.refId ?? role?.refId ?? '')
-      : '引用消息';
-    return (
-      <span className="wx-quote-inline">
-        {who}：{message.quote?.preview ?? '原消息已不可见'}
-      </span>
-    );
-  }
-  function bubble(message: Message) {
-    const c = message.content;
-    const mine = message.senderKind === 'user';
-    const textBubble = (children: ReactNode, extra = '') => (
-      <div
-        className={`wx-bubble ${mine ? 'mine' : ''} ${mentionedMe(message) ? 'mention' : ''} ${extra}`}
-      >
-        {message.quote && quoteLine(message)}
-        <span className="wx-bubble-text">{children}</span>
-      </div>
-    );
-    if (message.status !== 'normal' || !c) return textBubble(content(message));
-    switch (c.type) {
-      case 'contact_card':
-        return <ContactCardBubble content={c} />;
-      case 'forwarded_record':
-        return <ForwardedRecordBubble content={c} message={message} />;
-      case 'letter':
-        return (
-          <div className="wx-card-wrap">
-            <LetterBubble content={c} characterId={role?.refId ?? ''} />
-          </div>
-        );
-      case 'daily_question':
-        return (
-          <div className="wx-card-wrap">
-            <DailyQuestionBubble content={c} />
-          </div>
-        );
-      case 'action_card':
-        return (
-          <ActionCardBubble
-            message={message}
-            onChosen={(chosen) => setOverrides((o) => ({ ...o, [chosen.messageId]: chosen }))}
-          />
-        );
-      case 'image':
-        return (
-          <ImageBubble
-            content={c}
-            onOpen={() => setViewer(images.findIndex((m) => m.messageId === message.messageId))}
-          />
-        );
-      case 'voice':
-        return (
-          <VoiceBubble message={message} next={next} showText={!!textShown[message.messageId]} />
-        );
-      case 'sticker':
-        return <StickerBubble content={c} />;
-      case 'link':
-        return <LinkCardBubble content={c} />;
-      case 'call_record':
-        return (
-          <CallRecordBubble
-            content={c}
-            mine={mine}
-            name={role ? displayName(role.refId) : undefined}
-            onRedial={
-              !group && role && callEntry
-                ? () =>
-                    privateMode
-                      ? showToast(PRIVATE_MODE_CALL_HINT, 3000, 'info')
-                      : startCall(role.refId)
-                : undefined
-            }
-          />
-        );
-      case 'text':
-        return textBubble(<Linkified text={c.text} />);
-      default:
-        return textBubble(content(message));
-    }
-  }
-  const quote =
-    messages.find((item) => item.messageId === quoteId && item.status === 'normal') ?? null;
+  const senderOf = useCallback(
+    (message: Message) =>
+      everyone.find((participant) => participant.participantId === message.senderParticipantId),
+    [everyone],
+  );
+  const resolveSenderName = useCallback(
+    (message: Message) => displayName(senderOf(message)?.refId ?? role?.refId ?? ''),
+    [displayName, senderOf, role?.refId],
+  );
+  const quoteLine = useCallback(
+    (message: Message) => {
+      const original = messages.find((item) => item.messageId === message.quote?.messageId);
+      const who = original
+        ? original.senderKind === 'user'
+          ? (userProfile.data?.nickname ?? '我')
+          : displayName(senderOf(original)?.refId ?? role?.refId ?? '')
+        : '引用消息';
+      return (
+        <span className="wx-quote-inline">
+          {who}：{message.quote?.preview ?? '原消息已不可见'}
+        </span>
+      );
+    },
+    [messages, userProfile.data?.nickname, displayName, senderOf, role?.refId],
+  );
+  const bubble = useCallback(
+    (message: Message) => {
+      const c = message.content;
+      const mine = message.senderKind === 'user';
+      const mentioned =
+        group &&
+        message.content?.type === 'text' &&
+        !!me &&
+        (message.content.mentions ?? []).includes(me.participantId);
+      const textBubble = (children: ReactNode, extra = '') => (
+        <div className={`wx-bubble ${mine ? 'mine' : ''} ${mentioned ? 'mention' : ''} ${extra}`}>
+          {message.quote && quoteLine(message)}
+          <span className="wx-bubble-text">{children}</span>
+        </div>
+      );
+      if (message.status !== 'normal' || !c) return textBubble(content(message));
+      switch (c.type) {
+        case 'contact_card':
+          return <ContactCardBubble content={c} />;
+        case 'forwarded_record':
+          return <ForwardedRecordBubble content={c} message={message} />;
+        case 'letter':
+          return (
+            <div className="wx-card-wrap">
+              <LetterBubble content={c} characterId={role?.refId ?? ''} />
+            </div>
+          );
+        case 'daily_question':
+          return (
+            <div className="wx-card-wrap">
+              <DailyQuestionBubble content={c} />
+            </div>
+          );
+        case 'action_card':
+          return (
+            <ActionCardBubble
+              message={message}
+              onChosen={(chosen) => setOverrides((o) => ({ ...o, [chosen.messageId]: chosen }))}
+            />
+          );
+        case 'image':
+          return (
+            <ImageBubble
+              content={c}
+              onOpen={() => setViewer(images.findIndex((m) => m.messageId === message.messageId))}
+            />
+          );
+        case 'voice':
+          return (
+            <VoiceBubble message={message} next={next} showText={!!textShown[message.messageId]} />
+          );
+        case 'sticker':
+          return <StickerBubble content={c} />;
+        case 'link':
+          return <LinkCardBubble content={c} />;
+        case 'call_record':
+          return (
+            <CallRecordBubble
+              content={c}
+              mine={mine}
+              name={role ? displayName(role.refId) : undefined}
+              onRedial={
+                !group && role && callEntry
+                  ? () =>
+                      privateMode
+                        ? showToast(PRIVATE_MODE_CALL_HINT, 3000, 'info')
+                        : startCall(role.refId)
+                  : undefined
+              }
+            />
+          );
+        case 'text':
+          return textBubble(<Linkified text={c.text} />);
+        default:
+          return textBubble(content(message));
+      }
+    },
+    [
+      group,
+      me,
+      quoteLine,
+      role,
+      images,
+      next,
+      textShown,
+      displayName,
+      callEntry,
+      privateMode,
+      startCall,
+    ],
+  );
   const lastVisibleSeq = messages.at(-1)?.seq ?? 0;
   // 上翻停止跟随时记下最后一条的序号；之后别人发来的条数显示在右下角「↓ N 条新消息」上。
   if (atBottom && unreadFrom !== null) setUnreadFrom(null);
@@ -1022,64 +1035,6 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
       })
       .catch(() => {});
   }, [id, lastVisibleSeq, conversation.state.readSeq, visible, atBottom]);
-  function insertMention(participant: Participant) {
-    const name = displayName(participant.refId);
-    editText((value) => `${value.endsWith('@') ? value.slice(0, -1) : value}@${name} `);
-    setMentions((list) =>
-      list.some((m) => m.participantId === participant.participantId)
-        ? list
-        : [...list, { participantId: participant.participantId, name }],
-    );
-    setPicking(false);
-    setMode('text');
-    input.current?.focus();
-  }
-  function changeEmoji(value?: string) {
-    if (sending) return;
-    const edited = editEmoji(
-      text,
-      input.current?.selectionStart ?? text.length,
-      input.current?.selectionEnd ?? text.length,
-      value,
-    );
-    if (edited.value.length > 4000) {
-      showToast('消息已达到字数上限');
-      return;
-    }
-    editText(edited.value);
-    requestAnimationFrame(() => input.current?.setSelectionRange(edited.cursor, edited.cursor));
-  }
-  async function submit(event?: FormEvent) {
-    event?.preventDefault();
-    if (!text.trim() || sending) return;
-    if (groupLocked) {
-      showToast('群聊是 PRO+ 会员权益，开通后才能发消息', 3000, 'info');
-      return;
-    }
-    if (modelGate.block()) return;
-    setSending(true);
-    setError('');
-    const submittedTextRevision = textRevision.current;
-    const submittedQuoteRevision = quoteRevision.current;
-    try {
-      const mentioned = group
-        ? mentions.filter((m) => text.includes(`@${m.name}`)).map((m) => m.participantId)
-        : [];
-      await chat.send(id, text, quote?.messageId, mentioned);
-      // 本机保存也可能较慢；只清掉本次提交的草稿，保留等待期间的新输入（含同文）。
-      if (textRevision.current === submittedTextRevision) {
-        setText('');
-        setMentions([]);
-      }
-      if (quoteRevision.current === submittedQuoteRevision) setQuoteId(null);
-    } catch (e) {
-      setError(friendlyError(e));
-    } finally {
-      setSending(false);
-      // 发送后保持键盘不收起，可以连续打字（4.4.8）。
-      input.current?.focus();
-    }
-  }
   async function action(message: Message, operation: 'recall' | 'hide') {
     setError('');
     try {
@@ -1137,8 +1092,6 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
       showToast(friendlyError(e));
     }
   }
-  const senderOf = (message: Message) =>
-    everyone.find((participant) => participant.participantId === message.senderParticipantId);
   function copy(value: string) {
     void copyText(value);
   }
@@ -1153,7 +1106,7 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
     const quoteItem = {
       label: '引用',
       icon: 'wechat/reply',
-      onClick: () => editQuote(message.messageId),
+      onClick: () => composerRef.current?.setQuote(message.messageId),
     };
     const del = {
       label: '删除',
@@ -1261,22 +1214,25 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
     setMenu({ message, anchor: bubbleEl.getBoundingClientRect(), x });
   }
 
-  const rows: Row[] = [];
-  // 顶部一直保留这一行：还有更早记录时是按钮，取到最早一条后改成「没有更多消息」。
-  if (messages.length > 0) rows.push({ kind: 'older', key: '__older__' });
-  let previousAt: string | undefined;
-  for (const message of messages) {
-    const divider = needsDivider(previousAt, message.createdAt)
-      ? dividerTime(message.createdAt)
-      : null;
-    previousAt = message.createdAt;
-    rows.push({ kind: 'message', key: message.messageId, message, divider });
-  }
-  pending.forEach((item, index) =>
-    rows.push({ kind: 'pending', key: `pending:${item.body.clientMsgId}`, index }),
-  );
-  for (const upload of uploads)
-    rows.push({ kind: 'upload', key: `upload:${upload.localId}`, upload });
+  const rows = useMemo<Row[]>(() => {
+    const list: Row[] = [];
+    // 顶部一直保留这一行：还有更早记录时是按钮，取到最早一条后改成「没有更多消息」。
+    if (messages.length > 0) list.push({ kind: 'older', key: '__older__' });
+    let previousAt: string | undefined;
+    for (const message of messages) {
+      const divider = needsDivider(previousAt, message.createdAt)
+        ? dividerTime(message.createdAt)
+        : null;
+      previousAt = message.createdAt;
+      list.push({ kind: 'message', key: message.messageId, message, divider });
+    }
+    pending.forEach((item, index) =>
+      list.push({ kind: 'pending', key: `pending:${item.body.clientMsgId}`, index }),
+    );
+    for (const upload of uploads)
+      list.push({ kind: 'upload', key: `upload:${upload.localId}`, upload });
+    return list;
+  }, [messages, pending, uploads]);
   /*
    * U5 气泡出现：只给「打开聊天之后才新来的」行加 120ms 淡入轻上移（.msg-in）。
    * 首屏已有的、往上加载的更早记录、滚动重新挂载的行都不动；
@@ -1324,286 +1280,342 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
       .sendContent(id, { type: 'nudge', targetParticipantId: target.participantId })
       .catch((e) => setError(friendlyError(e)));
   }
-  const myAvatar = (
-    <SelfNudgeAvatar onNudge={() => nudge(me)}>
-      <UserAvatar profile={userProfile.data} size={40} radius={4} />
-    </SelfNudgeAvatar>
-  );
+  const rowActionsRef = useRef({
+    nudge,
+    openMenu,
+    runUpload,
+    dropUpload,
+    toggle,
+    retryOutbox: (clientMsgId: string) =>
+      void chat.retry(id, clientMsgId).catch((e) => setError(friendlyError(e))),
+    retryDelivery: delivery.retry,
+    loadOlder: history.loadMore,
+  });
+  rowActionsRef.current = {
+    nudge,
+    openMenu,
+    runUpload,
+    dropUpload,
+    toggle,
+    retryOutbox: (clientMsgId: string) =>
+      void chat.retry(id, clientMsgId).catch((e) => setError(friendlyError(e))),
+    retryDelivery: delivery.retry,
+    loadOlder: history.loadMore,
+  };
 
-  function renderRow(row: Row) {
-    if (row.kind === 'older')
-      return <HistoryLoadRow state={history.state} onLoad={history.loadMore} />;
-    if (row.kind === 'pending') {
-      const item = pending[row.index];
-      if (!item) return null;
-      const c = item.body.content;
-      if (c.type === 'nudge') {
-        const target = conversation.participants.find(
-          (p) => p.participantId === c.targetParticipantId,
-        );
+  const renderRow = useCallback(
+    (row: Row) => {
+      if (row.kind === 'older')
         return (
-          <div className="wx-system">
-            你拍了拍
-            {target?.kind === 'character'
-              ? displayName(target.refId)
-              : `自己${userProfile.data?.nudgeSuffix ?? ''}`}
-            {item.state === 'failed' && (
-              <button
-                className="text-button"
-                onClick={() =>
-                  void chat
-                    .retry(id, item.body.clientMsgId)
-                    .catch((e) => setError(friendlyError(e)))
-                }
-              >
-                发送失败，重试
-              </button>
-            )}
+          <HistoryLoadRow state={history.state} onLoad={() => rowActionsRef.current.loadOlder()} />
+        );
+      if (row.kind === 'pending') {
+        const item = pending[row.index];
+        if (!item) return null;
+        const c = item.body.content;
+        if (c.type === 'nudge') {
+          const target = conversation.participants.find(
+            (p) => p.participantId === c.targetParticipantId,
+          );
+          return (
+            <div className="wx-system">
+              你拍了拍
+              {target?.kind === 'character'
+                ? displayName(target.refId)
+                : `自己${userProfile.data?.nudgeSuffix ?? ''}`}
+              {item.state === 'failed' && (
+                <button
+                  className="text-button"
+                  onClick={() => rowActionsRef.current.retryOutbox(item.body.clientMsgId)}
+                >
+                  发送失败，重试
+                </button>
+              )}
+            </div>
+          );
+        }
+        return (
+          <div className="wx-msg-row mine">
+            <SelfNudgeAvatar onNudge={() => rowActionsRef.current.nudge(me)}>
+              <UserAvatar profile={userProfile.data} size={40} radius={4} />
+            </SelfNudgeAvatar>
+            <div className="wx-msg-main">
+              <div className="wx-msg-line">
+                {item.state === 'failed' ? (
+                  <button
+                    type="button"
+                    className="wx-send-failed"
+                    aria-label="发送失败，点击重发"
+                    onClick={() => rowActionsRef.current.retryOutbox(item.body.clientMsgId)}
+                  >
+                    !
+                  </button>
+                ) : item.state === 'pending' && item.failures > 0 ? (
+                  <span className="wx-sending" role="status" aria-label="网络异常，等待重试" />
+                ) : null}
+                <div className="wx-msg-bubble">
+                  {c.type === 'image' ? (
+                    <ImageBubble content={c} />
+                  ) : c.type === 'sticker' ? (
+                    <StickerBubble content={c} />
+                  ) : (
+                    <div className="wx-bubble mine">
+                      <span className="wx-bubble-text">
+                        {c.type === 'text'
+                          ? c.text
+                          : c.type === 'voice'
+                            ? `[语音] ${Math.max(1, Math.round(c.durationMs / 1000))}''`
+                            : c.type === 'link'
+                              ? c.title
+                              : '拍了拍'}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
           </div>
         );
       }
+      if (row.kind === 'upload') {
+        const upload = row.upload;
+        return (
+          <div className="wx-msg-row mine">
+            <SelfNudgeAvatar onNudge={() => rowActionsRef.current.nudge(me)}>
+              <UserAvatar profile={userProfile.data} size={40} radius={4} />
+            </SelfNudgeAvatar>
+            <div className="wx-msg-main">
+              <div className="wx-msg-line">
+                {upload.failed ? (
+                  <UploadFailed
+                    onRetry={() => void rowActionsRef.current.runUpload(upload)}
+                    onDrop={() => rowActionsRef.current.dropUpload(upload)}
+                  />
+                ) : null}
+                <div className="wx-msg-bubble">
+                  {upload.kind === 'image' && upload.url ? (
+                    <LocalImageBubble
+                      url={upload.url}
+                      width={upload.width}
+                      height={upload.height}
+                      progress={upload.progress}
+                      failed={upload.failed}
+                    />
+                  ) : (
+                    <div className="wx-bubble mine">
+                      <span className="wx-bubble-text">
+                        [语音] {Math.max(1, Math.round((upload.durationMs ?? 0) / 1000))}
+                        &apos;&apos;
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      }
+      const message = row.message;
+      const divider = row.divider && <div className="wx-time">{row.divider}</div>;
+      if (message.status === 'normal' && message.content?.type === 'nudge') {
+        const targetId = message.content.targetParticipantId;
+        const target = conversation.participants.find((p) => p.participantId === targetId);
+        const sender = senderOf(message);
+        const senderName = message.senderKind === 'user' ? '你' : displayName(sender?.refId ?? '');
+        const targetName =
+          target?.kind === 'user'
+            ? message.senderKind === 'user'
+              ? '自己'
+              : '你'
+            : target
+              ? displayName(target.refId)
+              : '对方';
+        return (
+          <>
+            {divider}
+            <div className="wx-system">
+              {senderName}拍了拍{targetName}
+              {message.content.suffix ?? ''}
+            </div>
+          </>
+        );
+      }
+      const system = message.senderKind === 'system' || message.status === 'recalled';
+      if (system) {
+        const c = message.content;
+        const characterId =
+          c?.type === 'system' && c.code === 'card_obtained'
+            ? String(c.params.characterId ?? role?.refId ?? '')
+            : '';
+        return (
+          <>
+            {divider}
+            <div className="wx-system">
+              {characterId && c?.type === 'system' ? (
+                <Link
+                  className="text-link"
+                  to={`/characters/${characterId}/cards?card=${String(c.params.cardId ?? '')}`}
+                >
+                  {content(message)}
+                </Link>
+              ) : message.status === 'recalled' ? (
+                message.senderKind === 'user' ? (
+                  '你撤回了一条消息'
+                ) : (
+                  `${displayName(senderOf(message)?.refId ?? role?.refId ?? '')} 撤回了一条消息`
+                )
+              ) : (
+                content(message)
+              )}
+            </div>
+          </>
+        );
+      }
+      const mine = message.senderKind === 'user';
+      const sender = senderOf(message);
+      const senderId = sender?.refId ?? role?.refId ?? '';
+      const isSelected = selected.has(message.messageId);
+      const issue =
+        !selecting &&
+        mine &&
+        !privateMode &&
+        message.scope === 'normal' &&
+        message.status === 'normal'
+          ? delivery.items?.get(message.messageId)
+          : undefined;
       return (
-        <div className="wx-msg-row mine">
-          {myAvatar}
-          <div className="wx-msg-main">
-            <div className="wx-msg-line">
-              {item.state === 'failed' ? (
+        <>
+          {divider}
+          <div
+            className={`wx-msg-row ${mine ? 'mine' : ''} ${selecting ? 'selecting' : ''}`}
+            role={selecting ? 'checkbox' : undefined}
+            aria-checked={selecting ? isSelected : undefined}
+            aria-label={
+              selecting
+                ? `选择消息：${Array.from(content(message)).slice(0, 80).join('')}`
+                : undefined
+            }
+            aria-disabled={selecting && !selectable(message) ? true : undefined}
+            tabIndex={selecting && selectable(message) ? 0 : undefined}
+            onKeyDown={(event) => {
+              if (!selecting || event.target !== event.currentTarget) return;
+              if (event.key !== ' ' && event.key !== 'Enter') return;
+              event.preventDefault();
+              rowActionsRef.current.toggle(message);
+            }}
+            onClickCapture={(event) => {
+              if (!selecting) return;
+              event.preventDefault();
+              event.stopPropagation();
+              rowActionsRef.current.toggle(message);
+            }}
+          >
+            {selecting && (
+              <span className="wx-select">
+                <CheckCircle checked={isSelected} disabled={!selectable(message)} />
+              </span>
+            )}
+            {mine ? (
+              <SelfNudgeAvatar onNudge={() => rowActionsRef.current.nudge(me)}>
+                <UserAvatar profile={userProfile.data} size={40} radius={4} />
+              </SelfNudgeAvatar>
+            ) : (
+              <ChatAvatarLink
+                to={`/characters/${senderId}${group && conversation.title ? `?group=${encodeURIComponent(conversation.title)}` : ''}`}
+                onNudge={() => rowActionsRef.current.nudge(sender)}
+                onMenu={() => sender && setAvatarMenu(sender)}
+              >
+                <CharacterAvatar id={senderId} size={40} radius={4} />
+              </ChatAvatarLink>
+            )}
+            <div className="wx-msg-main">
+              {group && !mine && (
                 <button
                   type="button"
-                  className="wx-send-failed"
-                  aria-label="发送失败，点击重发"
-                  onClick={() =>
-                    void chat
-                      .retry(id, item.body.clientMsgId)
-                      .catch((e) => setError(friendlyError(e)))
-                  }
+                  className="wx-sender"
+                  onClick={() => sender && composerRef.current?.insertMention(sender)}
                 >
-                  !
+                  {displayName(senderId)}
                 </button>
-              ) : item.state === 'pending' && item.failures > 0 ? (
-                <span className="wx-sending" role="status" aria-label="网络异常，等待重试" />
-              ) : null}
-              <div className="wx-msg-bubble">
-                {c.type === 'image' ? (
-                  <ImageBubble content={c} />
-                ) : c.type === 'sticker' ? (
-                  <StickerBubble content={c} />
-                ) : (
-                  <div className="wx-bubble mine">
-                    <span className="wx-bubble-text">
-                      {c.type === 'text'
-                        ? c.text
-                        : c.type === 'voice'
-                          ? `[语音] ${Math.max(1, Math.round(c.durationMs / 1000))}''`
-                          : c.type === 'link'
-                            ? c.title
-                            : '拍了拍'}
-                    </span>
-                  </div>
-                )}
+              )}
+              <div className="wx-msg-line">
+                <BubblePress
+                  onPress={(target, x) => rowActionsRef.current.openMenu(message, target, x)}
+                >
+                  {bubble(message)}
+                </BubblePress>
               </div>
-            </div>
-          </div>
-        </div>
-      );
-    }
-    if (row.kind === 'upload') {
-      const upload = row.upload;
-      return (
-        <div className="wx-msg-row mine">
-          {myAvatar}
-          <div className="wx-msg-main">
-            <div className="wx-msg-line">
-              {upload.failed ? (
-                <UploadFailed
-                  onRetry={() => void runUpload(upload)}
-                  onDrop={() => dropUpload(upload)}
+              {message.quote && (message.content?.type ?? 'text') !== 'text' && (
+                <div className="wx-quote">
+                  <span>
+                    {(() => {
+                      const original = messages.find(
+                        (item) => item.messageId === message.quote?.messageId,
+                      );
+                      return original
+                        ? original.senderKind === 'user'
+                          ? (userProfile.data?.nickname ?? '我')
+                          : displayName(senderOf(original)?.refId ?? role?.refId ?? '')
+                        : '引用消息';
+                    })()}
+                    ：{message.quote.preview ?? '原消息已不可见'}
+                  </span>
+                </div>
+              )}
+              {readReceipt && !group && mine && message.messageId === lastMine?.messageId && (
+                <small className="wx-read">
+                  {conversation.peerReadSeq !== null && conversation.peerReadSeq >= message.seq
+                    ? '已读'
+                    : '已送达'}
+                </small>
+              )}
+              {issue && (
+                <ReplyDeliveryNotice
+                  issue={issue}
+                  busy={delivery.busy === message.messageId}
+                  onRetry={() => void rowActionsRef.current.retryDelivery(issue, setError)}
                 />
-              ) : null}
-              <div className="wx-msg-bubble">
-                {upload.kind === 'image' && upload.url ? (
-                  <LocalImageBubble
-                    url={upload.url}
-                    width={upload.width}
-                    height={upload.height}
-                    progress={upload.progress}
-                    failed={upload.failed}
-                  />
-                ) : (
-                  <div className="wx-bubble mine">
-                    <span className="wx-bubble-text">
-                      [语音] {Math.max(1, Math.round((upload.durationMs ?? 0) / 1000))}&apos;&apos;
-                    </span>
-                  </div>
-                )}
-              </div>
+              )}
             </div>
-          </div>
-        </div>
-      );
-    }
-    const message = row.message;
-    const divider = row.divider && <div className="wx-time">{row.divider}</div>;
-    if (message.status === 'normal' && message.content?.type === 'nudge') {
-      const targetId = message.content.targetParticipantId;
-      const target = conversation.participants.find((p) => p.participantId === targetId);
-      const sender = senderOf(message);
-      const senderName = message.senderKind === 'user' ? '你' : displayName(sender?.refId ?? '');
-      const targetName =
-        target?.kind === 'user'
-          ? message.senderKind === 'user'
-            ? '自己'
-            : '你'
-          : target
-            ? displayName(target.refId)
-            : '对方';
-      return (
-        <>
-          {divider}
-          <div className="wx-system">
-            {senderName}拍了拍{targetName}
-            {message.content.suffix ?? ''}
           </div>
         </>
       );
-    }
-    const system = message.senderKind === 'system' || message.status === 'recalled';
-    if (system) {
-      const c = message.content;
-      const characterId =
-        c?.type === 'system' && c.code === 'card_obtained'
-          ? String(c.params.characterId ?? role?.refId ?? '')
-          : '';
-      return (
-        <>
-          {divider}
-          <div className="wx-system">
-            {characterId && c?.type === 'system' ? (
-              <Link
-                className="text-link"
-                to={`/characters/${characterId}/cards?card=${String(c.params.cardId ?? '')}`}
-              >
-                {content(message)}
-              </Link>
-            ) : message.status === 'recalled' ? (
-              message.senderKind === 'user' ? (
-                '你撤回了一条消息'
-              ) : (
-                `${displayName(senderOf(message)?.refId ?? role?.refId ?? '')} 撤回了一条消息`
-              )
-            ) : (
-              content(message)
-            )}
-          </div>
-        </>
-      );
-    }
-    const mine = message.senderKind === 'user';
-    const sender = senderOf(message);
-    const senderId = sender?.refId ?? role?.refId ?? '';
-    const isSelected = selected.has(message.messageId);
-    const issue =
-      !selecting &&
-      mine &&
-      !privateMode &&
-      message.scope === 'normal' &&
-      message.status === 'normal'
-        ? delivery.items?.get(message.messageId)
-        : undefined;
-    return (
-      <>
-        {divider}
-        <div
-          className={`wx-msg-row ${mine ? 'mine' : ''} ${selecting ? 'selecting' : ''}`}
-          role={selecting ? 'checkbox' : undefined}
-          aria-checked={selecting ? isSelected : undefined}
-          aria-label={
-            selecting
-              ? `选择消息：${Array.from(content(message)).slice(0, 80).join('')}`
-              : undefined
-          }
-          aria-disabled={selecting && !selectable(message) ? true : undefined}
-          tabIndex={selecting && selectable(message) ? 0 : undefined}
-          onKeyDown={(event) => {
-            if (!selecting || event.target !== event.currentTarget) return;
-            if (event.key !== ' ' && event.key !== 'Enter') return;
-            event.preventDefault();
-            toggle(message);
-          }}
-          onClickCapture={(event) => {
-            if (!selecting) return;
-            event.preventDefault();
-            event.stopPropagation();
-            toggle(message);
-          }}
-        >
-          {selecting && (
-            <span className="wx-select">
-              <CheckCircle checked={isSelected} disabled={!selectable(message)} />
-            </span>
-          )}
-          {mine ? (
-            myAvatar
-          ) : (
-            <ChatAvatarLink
-              to={`/characters/${senderId}${group && conversation.title ? `?group=${encodeURIComponent(conversation.title)}` : ''}`}
-              onNudge={() => nudge(sender)}
-              onMenu={() => sender && setAvatarMenu(sender)}
-            >
-              <CharacterAvatar id={senderId} size={40} radius={4} />
-            </ChatAvatarLink>
-          )}
-          <div className="wx-msg-main">
-            {group && !mine && (
-              <button
-                type="button"
-                className="wx-sender"
-                onClick={() => sender && insertMention(sender)}
-              >
-                {displayName(senderId)}
-              </button>
-            )}
-            <div className="wx-msg-line">
-              <BubblePress onPress={(target, x) => openMenu(message, target, x)}>
-                {bubble(message)}
-              </BubblePress>
-            </div>
-            {message.quote && (message.content?.type ?? 'text') !== 'text' && (
-              <div className="wx-quote">
-                <span>
-                  {(() => {
-                    const original = messages.find(
-                      (item) => item.messageId === message.quote?.messageId,
-                    );
-                    return original
-                      ? original.senderKind === 'user'
-                        ? (userProfile.data?.nickname ?? '我')
-                        : displayName(senderOf(original)?.refId ?? role?.refId ?? '')
-                      : '引用消息';
-                  })()}
-                  ：{message.quote.preview ?? '原消息已不可见'}
-                </span>
-              </div>
-            )}
-            {readReceipt && !group && mine && message.messageId === lastMine?.messageId && (
-              <small className="wx-read">
-                {conversation.peerReadSeq !== null && conversation.peerReadSeq >= message.seq
-                  ? '已读'
-                  : '已送达'}
-              </small>
-            )}
-            {issue && (
-              <ReplyDeliveryNotice
-                issue={issue}
-                busy={delivery.busy === message.messageId}
-                onRetry={() => void delivery.retry(issue, setError)}
-              />
-            )}
-          </div>
-        </div>
-      </>
-    );
-  }
+    },
+    [
+      history.state,
+      pending,
+      conversation.participants,
+      conversation.title,
+      conversation.peerReadSeq,
+      displayName,
+      userProfile.data,
+      me,
+      senderOf,
+      role?.refId,
+      selected,
+      selecting,
+      privateMode,
+      delivery.items,
+      delivery.busy,
+      group,
+      messages,
+      readReceipt,
+      lastMine?.messageId,
+      bubble,
+    ],
+  );
+
+  const rowKey = useCallback((row: Row) => row.key, []);
+  const isMessageRow = useCallback((row: Row) => row.kind === 'message', []);
+  const rowClassName = useCallback(
+    (row: Row) =>
+      row.kind === 'message' && row.message.messageId === flash
+        ? 'flash-row'
+        : isFresh(row.key)
+          ? 'msg-in'
+          : undefined,
+    [flash],
+  );
 
   const typing = !group && typingNames.length > 0 && status.data?.available;
   const plusCells: PlusCell[] = group
@@ -1620,6 +1632,22 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
     : [
         { label: '相册', icon: 'wechat/album', onClick: () => albumInput.current?.click() },
         { label: '拍摄', icon: 'wechat/camera', onClick: () => cameraInput.current?.click() },
+        ...(callEntry
+          ? [
+              {
+                label: '语音通话',
+                icon: 'wechat/voice_call',
+                muted: privateMode,
+                onClick: () => {
+                  if (privateMode) showToast(PRIVATE_MODE_CALL_HINT, 3000, 'info');
+                  else if (role) {
+                    setPanel('none');
+                    startCall(role.refId);
+                  }
+                },
+              },
+            ]
+          : []),
         {
           label: '情景预设',
           guideId: 'scenario-entry',
@@ -1634,6 +1662,19 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
                 icon: 'drawn/letter',
                 onClick: () => navigate(`/play/letters/new?characterId=${role.refId}`),
               },
+            ]
+          : []),
+        ...(activeRole
+          ? [
+              {
+                label: '宠物',
+                icon: 'drawn/paw',
+                onClick: () => navigate(petWithPath(activeRole.refId)),
+              },
+            ]
+          : []),
+        ...(role
+          ? [
               {
                 label: '陪我专注',
                 icon: 'drawn/hourglass',
@@ -1651,31 +1692,6 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
               },
             ]
           : []),
-        ...(activeRole
-          ? [
-              {
-                label: '宠物',
-                icon: 'drawn/paw',
-                onClick: () => navigate(petWithPath(activeRole.refId)),
-              },
-            ]
-          : []),
-        ...(callEntry
-          ? [
-              {
-                label: '语音通话',
-                icon: 'wechat/voice_call',
-                muted: privateMode,
-                onClick: () => {
-                  if (privateMode) showToast(PRIVATE_MODE_CALL_HINT, 3000, 'info');
-                  else if (role) {
-                    setPanel('none');
-                    startCall(role.refId);
-                  }
-                },
-              },
-            ]
-          : []),
         { label: '位置', icon: 'wechat/location', onClick: showComingSoon },
         { label: '红包', icon: 'wechat/red_packet', onClick: showComingSoon },
         { label: '转账', icon: 'wechat/transfer', onClick: showComingSoon },
@@ -1683,12 +1699,60 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
         { label: '音乐', icon: 'wechat/discover_listen', onClick: showComingSoon },
       ];
 
-  // 打开表情/加号面板后列表变矮，重新贴到底，避免最后一条被输入栏挡住
-  const lastRowKey = rows.length ? rows[rows.length - 1]!.key : null;
+  // 打开表情/加号面板后列表变矮，走 jumpToBottom 保持 stick=true 贴底，不再调 setScrollTarget 滚到 1/3。
   useEffect(() => {
-    if (panel === 'none' || !lastRowKey) return;
-    setScrollTarget({ key: lastRowKey, nonce: Date.now() });
-  }, [panel, lastRowKey]);
+    if (panel === 'none') return;
+    setJumpNonce((n) => n + 1);
+  }, [panel]);
+
+  type StickerPick = Omit<Extract<UserSendableContent, { type: 'sticker' }>, 'type'>;
+  const composerActionsRef = useRef({
+    edit: () => chat.edit(id),
+    send: (value: string, quoteMessageId?: string, mentioned?: string[]) =>
+      chat.send(id, value, quoteMessageId, mentioned),
+    sendSticker: (sticker: StickerPick) =>
+      void chat
+        .sendContent(id, { type: 'sticker', ...sticker })
+        .catch((e) => setError(friendlyError(e))),
+    sendVoice,
+    modelGateBlock: () => modelGate.block(),
+    userType: () => {
+      if (cardOpen && whileAway.data) setAwayOpen(false);
+    },
+  });
+  composerActionsRef.current = {
+    edit: () => chat.edit(id),
+    send: (value: string, quoteMessageId?: string, mentioned?: string[]) =>
+      chat.send(id, value, quoteMessageId, mentioned),
+    sendSticker: (sticker: StickerPick) =>
+      void chat
+        .sendContent(id, { type: 'sticker', ...sticker })
+        .catch((e) => setError(friendlyError(e))),
+    sendVoice,
+    modelGateBlock: () => modelGate.block(),
+    userType: () => {
+      if (cardOpen && whileAway.data) setAwayOpen(false);
+    },
+  };
+  const onComposerEdit = useCallback(() => composerActionsRef.current.edit(), []);
+  const onComposerSend = useCallback(
+    (value: string, quoteMessageId?: string, mentioned?: string[]) =>
+      composerActionsRef.current.send(value, quoteMessageId, mentioned),
+    [],
+  );
+  const onComposerSendSticker = useCallback(
+    (sticker: StickerPick) => composerActionsRef.current.sendSticker(sticker),
+    [],
+  );
+  const onComposerSendVoice = useCallback(
+    (result: RecordResult) => composerActionsRef.current.sendVoice(result),
+    [],
+  );
+  const onComposerModelGateBlock = useCallback(
+    () => composerActionsRef.current.modelGateBlock(),
+    [],
+  );
+  const onComposerUserType = useCallback(() => composerActionsRef.current.userType(), []);
 
   return (
     <main className={`wx-chat ${panel !== 'none' ? 'with-panel' : ''}`}>
@@ -1777,8 +1841,7 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
           characterId={role.refId}
           onOpenChange={setAwayOpen}
           onAsk={(value) => {
-            editText(value);
-            input.current?.focus();
+            composerRef.current?.setText(value);
           }}
         />
       )}
@@ -1790,7 +1853,7 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
         )}
         <VirtualList
           items={rows}
-          itemKey={(row) => row.key}
+          itemKey={rowKey}
           label="聊天消息"
           onVisibleKeys={
             conversation.type === 'direct' && !privateMode ? setVisibleReplyKeys : undefined
@@ -1800,15 +1863,9 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
           onBottom={setAtBottom}
           onFar={setFarFromBottom}
           jumpToBottom={jumpNonce}
-          anchorItem={(row) => row.kind === 'message'}
+          anchorItem={isMessageRow}
           scrollTo={scrollTarget}
-          rowClassName={(row) =>
-            row.kind === 'message' && row.message.messageId === flash
-              ? 'flash-row'
-              : isFresh(row.key)
-                ? 'msg-in'
-                : undefined
-          }
+          rowClassName={rowClassName}
           render={renderRow}
         />
         {!atBottom && (newBelow > 0 || farFromBottom) && (
@@ -1835,47 +1892,7 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
           onDelete={(m) => void action(m, 'hide')}
         />
       )}
-      {micProblem && (
-        <Dialog
-          title={micProblem.title}
-          actions={[
-            { label: '知道了', onClick: () => setMicProblem(null) },
-            {
-              label: '重新尝试',
-              tone: 'primary',
-              busy: micPending,
-              onClick: () => void enterVoiceMode(),
-            },
-          ]}
-        >
-          <p className="hint">{micProblem.message}</p>
-        </Dialog>
-      )}
-      {picking && (
-        <Sheet
-          title="选择提醒的人"
-          onClose={() => setPicking(false)}
-          closeLabel="取消"
-          snaps={['half', 'full']}
-        >
-          <MenuGroup>
-            {members.map((member) => (
-              <MenuRow
-                key={member.participantId}
-                chevron={false}
-                onClick={() => insertMention(member)}
-                label={
-                  <>
-                    <CharacterAvatar id={member.refId} size={40} />
-                    {displayName(member.refId)}
-                  </>
-                }
-              />
-            ))}
-          </MenuGroup>
-        </Sheet>
-      )}
-      {selecting ? (
+      {selecting && (
         <div className="wx-select-bar">
           {shareBlocked && <small className="wx-select-hint">{shareBlocked}</small>}
           <button
@@ -1931,147 +1948,32 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
             删除
           </button>
         </div>
-      ) : groupLocked ? (
-        <div className="wx-input-bar wx-group-locked" role="status">
-          <span>群聊是 PRO+ 会员权益，开通后可以在群里发消息；历史消息仍可查看。</span>
-          <Link to="/membership">去开通 ›</Link>
-        </div>
-      ) : (
-        <form className="wx-input-bar" onSubmit={(event) => void submit(event)}>
-          <button
-            type="button"
-            className={privateMode ? 'wx-input-icon is-muted' : 'wx-input-icon'}
-            aria-label={mode === 'text' ? '切换到按住说话' : '切换到键盘'}
-            aria-disabled={privateMode || undefined}
-            disabled={micPending}
-            aria-busy={micPending}
-            onClick={() => {
-              if (privateMode) {
-                showToast('私密模式只支持文字和图片，暂时不能发语音', 3000, 'info');
-                return;
-              }
-              if (mode === 'text') void enterVoiceMode();
-              else {
-                setMode('text');
-                setPanel('none');
-              }
-            }}
-          >
-            {mode === 'text' ? (
-              <OldIcon name="color/chat_voice_mode" size={30} />
-            ) : (
-              <OldIcon name="wechat/keyboard" size={28} />
-            )}
-          </button>
-          {mode === 'voice' ? (
-            <HoldToTalk
-              onRecorded={sendVoice}
-              onError={(error) => setMicProblem(microphoneProblem(error))}
-            />
-          ) : (
-            <textarea
-              ref={input}
-              className="wx-input"
-              aria-label="消息"
-              rows={1}
-              value={text}
-              maxLength={4000}
-              placeholder={group ? '输入消息，@成员' : '输入消息'}
-              onFocus={() => setPanel('none')}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey && !isImeEnter(event)) {
-                  event.preventDefault();
-                  void submit();
-                }
-              }}
-              onChange={(event) => {
-                const value = event.target.value;
-                editText(value);
-                if (cardOpen && whileAway.data) setAwayOpen(false);
-                if (group && value.endsWith('@') && value.length > text.length) {
-                  if (members.length === 1) insertMention(members[0]!);
-                  else if (members.length > 1) setPicking(true);
-                }
-              }}
-              autoComplete="off"
-            />
-          )}
-          <button
-            type="button"
-            className="wx-input-icon"
-            aria-label={panel === 'sticker' ? '切换到键盘' : '表情'}
-            aria-pressed={panel === 'sticker'}
-            onClick={() => {
-              if (panel === 'sticker') {
-                setPanel('none');
-                input.current?.focus();
-              } else {
-                setMode('text');
-                setPanel('sticker');
-              }
-            }}
-          >
-            <OldIcon name={panel === 'sticker' ? 'wechat/keyboard' : 'wechat/smile'} size={28} />
-          </button>
-          {mode === 'text' && text.trim() ? (
-            <button className="wx-send" type="submit" disabled={sending}>
-              发送
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="wx-input-icon"
-              aria-label={panel === 'plus' ? '切换到键盘' : '更多功能'}
-              data-guide={!group ? 'chat-plus' : undefined}
-              aria-pressed={panel === 'plus'}
-              onClick={() => {
-                if (panel === 'plus') {
-                  setPanel('none');
-                  if (mode === 'text') input.current?.focus();
-                } else setPanel('plus');
-              }}
-            >
-              <OldIcon
-                name={panel === 'plus' ? 'wechat/keyboard' : 'wechat/add_circle'}
-                size={28}
-              />
-            </button>
-          )}
-        </form>
       )}
-      {quote && !selecting && (
-        <div className="wx-quote-bar">
-          <span>
-            <b>
-              {quote.senderKind === 'user'
-                ? (userProfile.data?.nickname ?? '我')
-                : displayName(senderOf(quote)?.refId ?? role?.refId ?? '')}
-            </b>
-            <span>
-              {Array.from(content(quote)).length > 30
-                ? `${Array.from(content(quote)).slice(0, 30).join('')}...`
-                : content(quote)}
-            </span>
-          </span>
-          <button type="button" aria-label="取消引用" onClick={() => editQuote(null)}>
-            <OldIcon name="wechat/close" size={18} />
-          </button>
-        </div>
-      )}
-      {panel === 'sticker' && !selecting && !groupLocked && (
-        <StickerPanel
-          onEmoji={changeEmoji}
-          onErase={() => changeEmoji()}
-          onSend={() => void submit()}
-          canSend={!sending && !!text.trim()}
-          characterIds={members.map((member) => member.refId)}
-          onPick={(sticker) =>
-            void chat
-              .sendContent(id, { type: 'sticker', ...sticker })
-              .catch((e) => setError(friendlyError(e)))
-          }
-        />
-      )}
+      <ChatComposer
+        composerRef={composerRef}
+        conversationId={id}
+        ownerKey={ownerKey}
+        group={group}
+        groupLocked={groupLocked}
+        selecting={selecting}
+        privateMode={privateMode}
+        prefill={prefill}
+        panel={panel}
+        setPanel={setPanel}
+        members={members}
+        messages={messages}
+        myNickname={userProfile.data?.nickname}
+        resolveSenderName={resolveSenderName}
+        displayName={displayName}
+        formatContent={content}
+        onEdit={onComposerEdit}
+        onSend={onComposerSend}
+        onSendSticker={onComposerSendSticker}
+        onSendVoice={onComposerSendVoice}
+        onModelGateBlock={onComposerModelGateBlock}
+        onError={setError}
+        onUserType={onComposerUserType}
+      />
       {panel === 'plus' && !selecting && !groupLocked && (
         <>
           <PlusPanel page={plusPage} onPage={setPlusPage} cells={plusCells} />
@@ -2093,7 +1995,7 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
               ? [
                   {
                     label: `@${displayName(avatarMenu.refId)}`,
-                    onClick: () => insertMention(avatarMenu),
+                    onClick: () => composerRef.current?.insertMention(avatarMenu),
                   },
                 ]
               : []),

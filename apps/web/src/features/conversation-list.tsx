@@ -18,6 +18,7 @@ import { useChat } from '../app/chat.js';
 import { api } from '../data/client.js';
 import { friendlyError } from '../data/use-remote.js';
 import { VirtualList } from './virtual-list.js';
+import { draftPreviewText, useConversationDrafts } from './chat-drafts.js';
 import { Name } from './chat.js';
 import { CharacterAvatar } from './character-avatar.js';
 import { GroupAvatar } from './groups.js';
@@ -178,7 +179,15 @@ function SwipeRow({
  * 滚动时不重渲染由 VirtualList 的行元素缓存保证（滚动只重算窗口，不重跑 render），
  * 头像 / 图片子树另有 memo（CharacterAvatar、MediaImg）。
  */
-function ConversationRow({ item, local }: { item: Conversation; local: Message | undefined }) {
+function ConversationRow({
+  item,
+  local,
+  draftText,
+}: {
+  item: Conversation;
+  local: Message | undefined;
+  draftText?: string;
+}) {
   const muted = item.state.muted;
   const unread = item.unreadCount;
   const marked = item.state.markedUnread && unread === 0;
@@ -215,10 +224,17 @@ function ConversationRow({ item, local }: { item: Conversation; local: Message |
           <Name conversation={item} />
         </span>
         <span className="conv-preview">
-          <span>
-            {muted && unread > 1 ? `[${unread}条] ` : ''}
-            {item.lastMessage ? listPreview(item.lastMessage, local) : '开始聊天吧'}
-          </span>
+          {draftText ? (
+            <>
+              <span className="conv-draft-tag">[草稿]</span>
+              <span>{draftText}</span>
+            </>
+          ) : (
+            <span>
+              {muted && unread > 1 ? `[${unread}条] ` : ''}
+              {item.lastMessage ? listPreview(item.lastMessage, local) : '开始聊天吧'}
+            </span>
+          )}
         </span>
       </span>
       <span className="conv-meta">
@@ -233,6 +249,8 @@ function ConversationRow({ item, local }: { item: Conversation; local: Message |
 
 export function ConversationListPage() {
   const { state, error, errorFatal, dismissError, synchronize, clearHistory } = useChat();
+  const ownerKey = api.ownerKey();
+  const drafts = useConversationDrafts(ownerKey);
   const navigate = useNavigate();
   useMinuteTick();
   const [menu, setMenu] = useState(false);
@@ -391,6 +409,7 @@ export function ConversationListPage() {
           itemKey={(item) => item.conversationId}
           label="会话列表"
           estimate={72}
+          scrollKey={ownerKey ? `${ownerKey}:/chat` : '/chat'}
           render={(item) => (
             <SwipeRow
               open={swiped === item.conversationId}
@@ -415,6 +434,7 @@ export function ConversationListPage() {
               <ConversationRow
                 item={item}
                 local={item.lastMessage ? byId.get(item.lastMessage.messageId) : undefined}
+                draftText={draftPreviewText(drafts.get(item.conversationId))}
               />
             </SwipeRow>
           )}

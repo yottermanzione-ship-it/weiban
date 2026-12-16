@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { readListScroll, saveListScroll } from './route-scroll.js';
 /**
  * 可视区上下各多挂这么多像素：快速滑动时刚滚过的行不会被立刻销毁，
  * 再滑回来时行还在、头像和图片元素还在，不用重新下载（媒体响应是 no-store，一重下就闪）。
@@ -21,6 +22,7 @@ export function VirtualList<T>({
   rowClassName,
   onVisibleKeys,
   feedHeader,
+  scrollKey,
 }: {
   items: T[];
   itemKey(item: T): string;
@@ -41,6 +43,8 @@ export function VirtualList<T>({
   onVisibleKeys?(keys: string[]): void;
   /** 向后追加的时间线：顶栏和封面共用原生滚动，首行始终在轨道开头。 */
   feedHeader?: ReactNode;
+  /** 按路由/账号键保存并恢复非贴底虚拟列表的 scrollTop（如会话列表返回不归零）。 */
+  scrollKey?: string;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const rowTrack = useRef<HTMLDivElement>(null);
@@ -101,6 +105,34 @@ export function VirtualList<T>({
   const handled = useRef(0);
   const far = useRef(false);
   const jumped = useRef(jumpToBottom ?? 0);
+  const restoredScrollKey = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!scrollKey || bottom || flow || items.length === 0) return;
+    if (restoredScrollKey.current === scrollKey) return;
+    const element = root.current;
+    if (!element) return;
+    restoredScrollKey.current = scrollKey;
+    const saved = readListScroll(scrollKey);
+    if (saved <= 0) return;
+    const maxScroll = Math.max(0, total - element.clientHeight);
+    const target = maxScroll > 0 ? Math.min(saved, maxScroll) : saved;
+    writeScroll(element, target);
+    lastTop.current = element.scrollTop;
+    const row = rows.find(
+      (r) => r.top + r.height > element.scrollTop && (!anchorItem || anchorItem(r.item)),
+    );
+    if (row) {
+      anchor.current = {
+        key: row.key,
+        top: row.top,
+        offset: element.scrollTop - row.top,
+        bottom: element.scrollTop - (row.top + row.height),
+      };
+    }
+    setViewport({ top: element.scrollTop, height: element.clientHeight });
+    // 仅在首次拿到列表项或切换 scrollKey 时恢复一次位置。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scrollKey, bottom, flow, items.length, total]);
   useLayoutEffect(() => {
     const element = root.current;
     if (!element || !jumpToBottom || jumped.current === jumpToBottom) return;
@@ -334,6 +366,7 @@ export function VirtualList<T>({
         const fromWrite = written.current !== null && Math.abs(top - written.current) < 1;
         if (!flow && !fromWrite) {
           written.current = null;
+          if (scrollKey && !bottom) saveListScroll(scrollKey, top);
           const row = rows.find(
             (row) => row.top + row.height > top && (!anchorItem || anchorItem(row.item)),
           );

@@ -77,6 +77,7 @@
 }
 #boot-splash.boot-js .boot-bar-fill {
   animation: none;
+  transition: none;
 }
 #boot-splash .boot-bar-text {
   min-height: 16px;

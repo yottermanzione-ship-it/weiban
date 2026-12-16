@@ -158,6 +158,7 @@ export function SettingsPage() {
   const [messageSound, setMessageSound] = useState(getMessageSoundEnabled);
   const [choice, setChoice] = useState<'scheme' | 'font' | 'sound' | null>(null);
   const [logout, setLogout] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   useEffect(() => {
     const refresh = () =>
       void webPushEnabled()
@@ -197,6 +198,19 @@ export function SettingsPage() {
       setPending(false);
     }
   }
+  async function confirmLogout() {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      await auth.logout();
+      setLogout(false);
+    } catch (e) {
+      setLogout(false);
+      showToast(friendlyError(e), 3000, 'error');
+    } finally {
+      setLoggingOut(false);
+    }
+  }
   return (
     <main>
       <NavBar title="设置" fallback="/me" />
@@ -222,6 +236,22 @@ export function SettingsPage() {
               )
             }
           />
+        )}
+        {notification.error && !notification.data && (
+          <div className="menu-row two-line" role="alert">
+            <span className="menu-text">
+              <span>通知设置读取失败</span>
+              <small className="menu-sub">{notification.error}</small>
+            </span>
+            <button
+              type="button"
+              className="text-button text-action"
+              disabled={notification.loading}
+              onClick={() => notification.refresh()}
+            >
+              {notification.loading ? '正在重试…' : '重试'}
+            </button>
+          </div>
         )}
         {notification.data && (
           <SwitchRow
@@ -287,7 +317,12 @@ export function SettingsPage() {
           onClick={() => setChoice('font')}
         />
         <HistoryRecoveryRow />
-        <MenuRow label="聊天背景" onClick={() => showToast('暂未开放', 2000, 'info')} />
+        <MenuRow
+          label="聊天背景"
+          onClick={() =>
+            showToast('全局聊天背景暂未开放，可在单个聊天右上角「…」中单独设置背景', 2500, 'info')
+          }
+        />
         <ComingSoonRow id="teen" withIcon={false} />
         <ComingSoonRow id="care" withIcon={false} />
         <MenuRow to="/models" label="模型配置" />
@@ -310,7 +345,14 @@ export function SettingsPage() {
         </Dialog>
       )}
       <MenuGroup>
-        <MenuRow label="退出登录" danger center chevron={false} onClick={() => setLogout(true)} />
+        <MenuRow
+          label="退出登录"
+          danger
+          center
+          chevron={false}
+          disabled={loggingOut}
+          onClick={() => setLogout(true)}
+        />
       </MenuGroup>
       {choice === 'scheme' && (
         <ChoiceSheet
@@ -354,11 +396,11 @@ export function SettingsPage() {
           title="退出登录？"
           message="退出后不会删除任何数据，下次登录仍可使用。"
           confirmLabel="退出登录"
-          onCancel={() => setLogout(false)}
-          onConfirm={() => {
-            setLogout(false);
-            void auth.logout().catch(() => {});
+          pending={loggingOut}
+          onCancel={() => {
+            if (!loggingOut) setLogout(false);
           }}
+          onConfirm={() => void confirmLogout()}
         />
       )}
     </main>

@@ -127,7 +127,7 @@ export function WalletPage() {
 // ---------- 充值（6.3） ----------
 
 export function RechargePage() {
-  const scan = useRemote(ScanPaymentEndpoints.options);
+  const scan = useRemote(ScanPaymentEndpoints.options, { networkOnly: true });
   const [checkout, setCheckout] = useState<number | null>(null);
   const options = useRemote(BillingEndpoints.getRechargeOptions);
   const [selected, setSelected] = useState<string | null>(null);
@@ -162,7 +162,7 @@ export function RechargePage() {
     setError('');
   }
   async function quote() {
-    if (pending || !data) return;
+    if (pending || !data || scan.loading) return;
     if (custom && amountError) {
       setValidateAmount(true);
       amountInput.current?.focus();
@@ -259,24 +259,45 @@ export function RechargePage() {
           <button
             type="submit"
             className="primary full"
-            disabled={!data || pending || (!custom && !tier)}
+            disabled={!data || pending || scan.loading || (!custom && !tier)}
           >
-            {pending ? '正在确认金额…' : scan.data?.enabled ? '扫码充值' : '联系管理员充值'}
+            {pending
+              ? '正在确认金额…'
+              : scan.loading
+                ? '正在确认支付方式…'
+                : scan.data?.enabled
+                  ? '扫码充值'
+                  : '联系管理员充值'}
           </button>
           <p className="recharge-note">
             积分仅用于本应用内的 AI 对话、通话等消耗，不可提现、不可转让。1 元 = 100 积分。
           </p>
         </div>
       </form>
-      {(error || options.error) && (
-        <p role="alert" className="notice-bar">
-          {error || options.error}
-        </p>
+      {(error || options.error || scan.error) && (
+        <div role="alert" className="notice-bar">
+          <span>{error || options.error || scan.error}</span>
+          {(options.error || scan.error) && (
+            <button
+              type="button"
+              className="notice-bar-action"
+              onClick={() => {
+                if (options.error) options.refresh();
+                if (scan.error) scan.refresh();
+              }}
+            >
+              重试
+            </button>
+          )}
+        </div>
       )}
       {checkout !== null && (
         <ScanCheckout
           purchase={{ kind: 'recharge', amountFen: checkout }}
-          onClose={() => setCheckout(null)}
+          onClose={() => {
+            setCheckout(null);
+            void api.call(BillingEndpoints.getWallet).catch(() => {});
+          }}
         />
       )}
       {contact && (

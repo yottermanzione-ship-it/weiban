@@ -181,9 +181,19 @@ export async function saveImage(mediaId: string) {
   try {
     const media = await api.call(MediaEndpoints.getMedia, { params: { mediaId } });
     const response = await fetch(media.url, { credentials: 'omit' });
+    if (!response.ok) throw new Error(`download_failed_${response.status}`);
+    const contentType = (response.headers.get('content-type') ?? '')
+      .split(';')[0]!
+      .trim()
+      .toLowerCase();
+    if (!contentType.startsWith('image/')) throw new Error('invalid_image_content_type');
     const blob = await response.blob();
+    if (blob.size === 0) throw new Error('empty_image');
+    const imageBlob = blob.type.startsWith('image/')
+      ? blob
+      : new Blob([blob], { type: contentType });
     const result = await saveImageFile(
-      blob,
+      imageBlob,
       `weiban-${mediaId.slice(0, 8)}.${media.mimeType.split('/')[1] ?? 'jpg'}`,
     );
     if (result !== 'cancelled') showToast(result === 'saved' ? '已保存' : '已发起保存');
@@ -435,7 +445,8 @@ function readPlayed(): Set<string> {
 }
 
 /** 全局语音播放器：同时只播一条；播完自动连播紧接着的角色未播放语音（MED-03 第 3 条）。 */
-class VoicePlayer {
+export class VoicePlayer {
+  loading: string | null = null;
   playing: string | null = null;
   failed = new Set<string>();
   played = readPlayed();
@@ -464,30 +475,30 @@ class VoicePlayer {
     this.playbackAttempt++;
     releaseAudioPlayback(this.audio);
     this.audio = null;
-    if (this.playing) {
+    if (this.playing || this.loading) {
       this.playing = null;
+      this.loading = null;
       this.emit();
     }
   }
   async play(message: Message, next: (messageId: string) => Message | undefined) {
     if (message.content?.type !== 'voice') return;
-    if (this.playing === message.messageId) {
+    if (this.playing === message.messageId || this.loading === message.messageId) {
       this.stop();
       return;
     }
     this.stop();
     const attempt = this.playbackAttempt;
     const id = message.messageId;
-    this.playing = id;
+    this.loading = id;
     this.failed.delete(id);
-    this.markPlayed(id);
     this.emit();
     try {
       const media = await api.call(MediaEndpoints.getMedia, {
         params: { mediaId: message.content.mediaId },
         networkOnly: true,
       });
-      if (this.playing !== id || this.playbackAttempt !== attempt) return;
+      if (this.loading !== id || this.playbackAttempt !== attempt) return;
       const audio = new Audio(media.url);
       this.audio = audio;
       audio.onended = () => {
@@ -507,13 +518,22 @@ class VoicePlayer {
       };
       audio.onerror = () => this.fail(id, attempt);
       await audio.play();
+      if (this.loading !== id || this.playbackAttempt !== attempt) {
+        releaseAudioPlayback(audio);
+        return;
+      }
+      this.loading = null;
+      this.playing = id;
+      this.markPlayed(id);
+      this.emit();
     } catch {
       this.fail(id, attempt);
     }
   }
   private fail(id: string, attempt: number) {
-    if (this.playing !== id || this.playbackAttempt !== attempt) return;
+    if ((this.loading !== id && this.playing !== id) || this.playbackAttempt !== attempt) return;
     releaseAudioPlayback(this.audio);
+    this.loading = null;
     this.playing = null;
     this.audio = null;
     this.failed.add(id);
@@ -596,6 +616,7 @@ export function VoiceBubble({
   const content = message.content as ContentOf<'voice'>;
   const mine = message.senderKind === 'user';
   const transcript = useTranscript(content.mediaId, showText && !content.transcript);
+  const loading = player.loading === message.messageId;
   const playing = player.playing === message.messageId;
   const failed = player.failed.has(message.messageId);
   const unplayed = !mine && !player.played.has(message.messageId);
@@ -613,9 +634,10 @@ export function VoiceBubble({
       <span className={`voice-line ${mine ? 'mine' : ''}`}>
         <button
           type="button"
-          className={`wx-bubble wx-voice ${mine ? 'mine' : ''} ${playing ? 'playing' : ''} ${failed ? 'failed' : ''}`}
+          className={`wx-bubble wx-voice ${mine ? 'mine' : ''} ${loading ? 'loading' : ''} ${playing ? 'playing' : ''} ${failed ? 'failed' : ''}`}
           style={{ width }}
-          aria-label={`语音 ${seconds} 秒，${failed ? '重试' : playing ? '暂停' : '播放'}`}
+          aria-busy={loading || undefined}
+          aria-label={`语音 ${seconds} 秒，${failed ? '重试' : loading ? '加载中' : playing ? '暂停' : '播放'}`}
           onClick={() => void player.play(message, next)}
         >
           {mine ? (

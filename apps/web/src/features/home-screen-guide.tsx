@@ -127,24 +127,41 @@ function SafariStep({ step }: { step: number }) {
         width="276"
         height="68"
         rx="12"
-        fill="var(--bg-page, #f2f2f7)"
-        stroke="var(--line, #bbb)"
+        fill="var(--wb-color-bg-page, #ededed)"
+        stroke="var(--wb-color-border-strong, rgba(0, 0, 0, 0.15))"
       />
       {step === 0 ? (
-        <text x="140" y="45" textAnchor="middle" fill="var(--ink, #222)" fontSize="32">
+        <text
+          x="140"
+          y="45"
+          textAnchor="middle"
+          fill="var(--wb-color-text-primary, #191919)"
+          fontSize="32"
+        >
           ···
         </text>
       ) : step === 1 ? (
         <path
           d="M128 32v21h24V32 M140 42V16 M131 25l9-9 9 9"
           fill="none"
-          stroke="#1677cc"
+          stroke="var(--wb-color-status-info, #2782d7)"
           strokeWidth="3"
         />
       ) : step === 2 ? (
-        <path d="M140 16v37 M128 41l12 12 12-12" stroke="#1677cc" fill="none" strokeWidth="3" />
+        <path
+          d="M140 16v37 M128 41l12 12 12-12"
+          stroke="var(--wb-color-status-info, #2782d7)"
+          fill="none"
+          strokeWidth="3"
+        />
       ) : (
-        <text x="140" y="42" textAnchor="middle" fill="#1677cc" fontSize="18">
+        <text
+          x="140"
+          y="42"
+          textAnchor="middle"
+          fill="var(--wb-color-status-info, #2782d7)"
+          fontSize="18"
+        >
           {titles[step]}
         </text>
       )}

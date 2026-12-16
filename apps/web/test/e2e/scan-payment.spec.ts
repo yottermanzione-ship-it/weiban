@@ -151,6 +151,10 @@ test('扫码收款：后台配置、手机签名到账、积分和会员页面�
       expect(other.amountFen).toBe(other.baseFen);
       await expect(page.getByAltText('支付宝收款码')).toBeVisible();
       await page.getByRole('button', { name: '尚未付款，取消订单' }).click();
+      await page
+        .getByRole('dialog', { name: '确认取消订单？', exact: true })
+        .getByRole('button', { name: '确认取消', exact: true })
+        .click();
       await expect(page.getByText('已取消', { exact: true })).toBeVisible();
       await page.getByRole('button', { name: '关闭', exact: true }).click();
       await page.goto('/wallet/recharge');

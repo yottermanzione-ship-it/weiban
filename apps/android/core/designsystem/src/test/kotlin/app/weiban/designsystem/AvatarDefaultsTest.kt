@@ -60,9 +60,14 @@ class AvatarDefaultsTest {
     }
 
     @Test fun generatedUserColorsUseTheApprovedNeutralForEachMode() {
-        for ((colors, background) in listOf(WbColorSets.GreenLight to 0xFFEDEDED, WbColorSets.GreenDark to 0xFF2E2E30)) {
+        val expected =
+            listOf(
+                Triple(WbColorSets.GreenLight, 0xFFDCDCDC, 0xFF595959),
+                Triple(WbColorSets.GreenDark, 0xFF2E2E30, 0xFFBBBBBB),
+            )
+        for ((colors, background, foreground) in expected) {
             assertEquals(background.toInt(), colors.bgUserAvatar.toArgb())
-            assertEquals(0xFFBBBBBB.toInt(), colors.textUserAvatar.toArgb())
+            assertEquals(foreground.toInt(), colors.textUserAvatar.toArgb())
         }
     }
 }

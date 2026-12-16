@@ -542,7 +542,11 @@ export class ChatDriver {
             break;
         }
       } catch {
-        socket.close(1002, 'invalid frame');
+        try {
+          socket.close(4002, 'invalid frame');
+        } catch {
+          socket.close();
+        }
       }
     };
     socket.onerror = () => {
