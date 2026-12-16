@@ -1,4 +1,4 @@
-import type { IdentityAccountStatusPort, SyncPort } from '@weiban/contracts';
+import type { IdentityAccountStatusPort, SyncPort, Tx } from '@weiban/contracts';
 
 /** 由装配入口绑定；私有媒体写入必须在同一事务中锁定账号状态。 */
 export const MEDIA_ACCOUNT_STATUS = Symbol('weiban.media.account-status');
@@ -18,10 +18,11 @@ export const LINK_PREVIEW_PORT = Symbol('weiban.media.link-preview');
 export const MEDIA_STICKER_CHECK = Symbol('weiban.media.sticker-check');
 
 export interface MediaStickerCheck {
-  /** 用户发送表情消息前校验：library = 启用且用户可见的库内表情；user = 本人的表情。mediaId 必须对应。 */
+  /** 用户发送表情消息前校验：library = 启用且用户可见的库内表情；user = 本人的表情。mediaId 必须对应。持有事务时必须传 tx。 */
   canSendSticker(
     userId: string,
     input: { stickerId: string; source: 'library' | 'user'; mediaId: string },
+    tx?: Tx,
   ): Promise<boolean>;
 }
 

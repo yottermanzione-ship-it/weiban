@@ -47,7 +47,9 @@ import {
 } from '../domain/ilink.js';
 
 const SWEEP_JOB = 'channels.sweep';
-const DELIVER_BATCH = 20;
+const DELIVER_BATCH = 5;
+const MAX_DELIVER_BATCHES = 4;
+const OUTBOUND_LEASE_MS = 2 * 60_000;
 const MAX_SEND_ATTEMPTS = 5;
 
 function retryDelayMs(attempts: number): number {
@@ -121,22 +123,86 @@ export class ChannelsWorker implements OnModuleInit, UserDataOwner {
     }
   }
 
-  /** 发送到期的出站消息。同一条消息只发一次；失败按 5s / 10s / 20s … 退避，最多 5 次。 */
+  /** 发送到期的出站消息。先安全处理超租约卡死行，再小批领取逐行隔离发送；同一条消息只发一次。 */
   private async deliverDue(): Promise<void> {
-    const now = this.clock.now();
-    const rows = await this.store.claimOutbound(DELIVER_BATCH, now).catch((error) => {
-      this.logger.warn({ err: error }, '领取渠道出站消息失败');
-      return [] as OutboundRow[];
-    });
-    for (const row of rows) {
-      try {
-        await this.deliverOne(row);
-      } catch (error) {
-        const problem = describeIlinkError(error);
-        this.logger.warn({ problem, outboundId: row.id }, '渠道出站消息发送异常');
-        await this.retryOrFail(row, `发送异常（${problem}）`);
+    await this.recoverStuck();
+    for (let batch = 0; batch < MAX_DELIVER_BATCHES; batch++) {
+      const now = this.clock.now();
+      const rows = await this.store.claimOutbound(DELIVER_BATCH, now).catch((error) => {
+        this.logger.warn({ err: error }, '领取渠道出站消息失败');
+        return [] as OutboundRow[];
+      });
+      if (!rows.length) break;
+      for (const row of rows) {
+        try {
+          await this.deliverOne(row);
+        } catch (error) {
+          const problem = describeIlinkError(error);
+          this.logger.warn({ problem, outboundId: row.id }, '渠道出站消息发送异常');
+          try {
+            await this.retryOrFail(row, `发送异常（${problem}）`);
+          } catch (writeBackError) {
+            this.logger.error(
+              { err: writeBackError, outboundId: row.id, attempts: row.attempts },
+              '渠道出站失败回写异常，已隔离同批其余记录',
+            );
+          }
+        }
       }
+      if (rows.length < DELIVER_BATCH) break;
     }
+  }
+
+  private async recoverStuck(): Promise<void> {
+    const now = this.clock.now();
+    const before = new Date(now.getTime() - OUTBOUND_LEASE_MS);
+    try {
+      const summary = await this.store.recoverStuckOutbound(before, now, MAX_SEND_ATTEMPTS);
+      if (summary.retried > 0 || summary.failed > 0 || summary.needsReview > 0) {
+        this.logger.warn(
+          {
+            retried: summary.retried,
+            failed: summary.failed,
+            needsReview: summary.needsReview,
+          },
+          '渠道出站超租约发送中记录已恢复处理',
+        );
+      }
+    } catch (error) {
+      this.logger.warn({ err: error }, '渠道出站超租约恢复失败');
+    }
+  }
+
+  /**
+   * 外部发送已经确认成功后的写回：严禁因数据库瞬时回写失败把已发出消息打回 retry 导致重复外发。
+   * 写回失败时保留 sending + __dispatched__ 标记，后续超租约恢复会将其转为待核而非重发。
+   */
+  private async markSentSafely(row: OutboundRow, binding: BindingRow): Promise<void> {
+    const now = this.clock.now();
+    let updated: boolean;
+    try {
+      updated = await this.store.finishOutbound(row.id, {
+        status: 'sent',
+        now,
+        expectedAttempts: row.attempts,
+      });
+    } catch (error) {
+      this.logger.error(
+        { err: error, outboundId: row.id, attempts: row.attempts },
+        '渠道消息已发出但回写 sent 失败，保留待核状态防止重复外发',
+      );
+      return;
+    }
+    if (!updated) {
+      this.logger.warn(
+        { outboundId: row.id, attempts: row.attempts },
+        '渠道出站迟到回写被租约版本拒绝',
+      );
+      return;
+    }
+    await this.store.touchEvent(binding, now).catch((error) => {
+      this.logger.warn({ err: error, bindingId: binding.id }, '更新渠道最近活动时间失败');
+    });
   }
 
   private async deliverOne(row: OutboundRow): Promise<void> {
@@ -147,6 +213,7 @@ export class ChannelsWorker implements OnModuleInit, UserDataOwner {
         status: 'skipped',
         lastError: '通道未开通',
         now: this.clock.now(),
+        expectedAttempts: row.attempts,
       });
       return;
     }
@@ -161,6 +228,7 @@ export class ChannelsWorker implements OnModuleInit, UserDataOwner {
         status: 'skipped',
         lastError: '绑定已解除',
         now: this.clock.now(),
+        expectedAttempts: row.attempts,
       });
       return;
     }
@@ -179,39 +247,67 @@ export class ChannelsWorker implements OnModuleInit, UserDataOwner {
         status: 'failed',
         lastError: '正文无法解密',
         now: this.clock.now(),
+        expectedAttempts: row.attempts,
       });
       return;
     }
     if (row.channel === 'qq') {
-      if (!(await this.store.isOutboundCurrent(row.id, binding.id, binding.generation))) return;
+      if (
+        !(await this.store.markOutboundDispatched(
+          row.id,
+          row.attempts,
+          binding.id,
+          binding.generation,
+          this.clock.now(),
+        ))
+      )
+        return;
       let result: 'sent' | 'no_window' | 'not_ready';
       try {
         result = await this.qq.send(binding, row.id, text);
       } catch {
-        if (await this.store.isOutboundCurrent(row.id, binding.id, binding.generation))
+        if (
+          await this.store.isOutboundCurrent(row.id, binding.id, binding.generation, row.attempts)
+        )
           await this.retryOrFail(row, 'QQ官方回复接口暂不可用');
         return;
       }
-      if (!(await this.store.isOutboundCurrent(row.id, binding.id, binding.generation))) return;
       if (result === 'sent') {
-        await this.store.finishOutbound(row.id, { status: 'sent', now: this.clock.now() });
-        await this.store.touchEvent(binding, this.clock.now());
-      } else if (result === 'no_window')
+        // 已确认外部送达后严禁在无保护 DB 读中抛错穿透到外层 retryOrFail；
+        // 旧代次或被接管行由 markSentSafely -> finishOutbound(expectedAttempts) 原子拦截。
+        await this.markSentSafely(row, binding);
+        return;
+      }
+      if (
+        !(await this.store.isOutboundCurrent(row.id, binding.id, binding.generation, row.attempts))
+      )
+        return;
+      if (result === 'no_window')
         await this.store.finishOutbound(row.id, {
           status: 'skipped',
           lastError: 'QQ只支持近期会话内的被动回复，请先在QQ向机器人发一句日常文字',
           now: this.clock.now(),
+          expectedAttempts: row.attempts,
         });
       else await this.retryOrFail(row, 'QQ事件连接未就绪');
       return;
     }
     if (row.channel === 'weibo') {
-      if (!(await this.store.isOutboundCurrent(row.id, binding.id, binding.generation))) return;
       const peer = await this.channels.weiboReplyPeer(binding);
       if (!peer) {
         await this.retryOrFail(row, '请先在微博给龙虾助手发一句话，建立回信目标');
         return;
       }
+      if (
+        !(await this.store.markOutboundDispatched(
+          row.id,
+          row.attempts,
+          binding.id,
+          binding.generation,
+          this.clock.now(),
+        ))
+      )
+        return;
       const ok = await this.weibo.send(
         row.binding_id,
         peer,
@@ -220,8 +316,7 @@ export class ChannelsWorker implements OnModuleInit, UserDataOwner {
         `out-${row.id}`,
       );
       if (ok) {
-        await this.store.finishOutbound(row.id, { status: 'sent', now: this.clock.now() });
-        await this.store.touchEvent(binding, this.clock.now());
+        await this.markSentSafely(row, binding);
       } else {
         await this.retryOrFail(row, '微博长连未就绪');
       }
@@ -241,6 +336,7 @@ export class ChannelsWorker implements OnModuleInit, UserDataOwner {
         status: 'failed',
         lastError: '缺少对面账号',
         now: this.clock.now(),
+        expectedAttempts: row.attempts,
       });
       return;
     }
@@ -250,9 +346,20 @@ export class ChannelsWorker implements OnModuleInit, UserDataOwner {
         status: 'failed',
         lastError: '凭据已失效',
         now: this.clock.now(),
+        expectedAttempts: row.attempts,
       });
       return;
     }
+    if (
+      !(await this.store.markOutboundDispatched(
+        row.id,
+        row.attempts,
+        binding.id,
+        binding.generation,
+        this.clock.now(),
+      ))
+    )
+      return;
     const client = createIlinkClient({ baseUrl: binding.base_url || fallbackBaseUrl });
     let result: Awaited<ReturnType<typeof client.sendText>>;
     try {
@@ -276,6 +383,7 @@ export class ChannelsWorker implements OnModuleInit, UserDataOwner {
           status: revoked ? 'failed' : 'skipped',
           lastError: revoked ? '会话已失效' : '绑定已变化',
           now: this.clock.now(),
+          expectedAttempts: row.attempts,
         });
         return;
       }
@@ -292,6 +400,7 @@ export class ChannelsWorker implements OnModuleInit, UserDataOwner {
         status: revoked ? 'failed' : 'skipped',
         lastError: revoked ? '会话已失效' : '绑定已变化',
         now: this.clock.now(),
+        expectedAttempts: row.attempts,
       });
       return;
     }
@@ -304,8 +413,7 @@ export class ChannelsWorker implements OnModuleInit, UserDataOwner {
       await this.retryOrFail(row, '微信未接受这条消息');
       return;
     }
-    await this.store.finishOutbound(row.id, { status: 'sent', now: this.clock.now() });
-    await this.store.touchEvent(binding, this.clock.now());
+    await this.markSentSafely(row, binding);
   }
 
   private async retryOrFail(row: OutboundRow, reason: string, delayMs?: number): Promise<void> {
@@ -315,6 +423,7 @@ export class ChannelsWorker implements OnModuleInit, UserDataOwner {
         status: 'failed',
         lastError: reason,
         now,
+        expectedAttempts: row.attempts,
       });
       return;
     }
@@ -323,11 +432,13 @@ export class ChannelsWorker implements OnModuleInit, UserDataOwner {
       lastError: reason,
       nextAttemptAt: new Date(now.getTime() + (delayMs ?? retryDelayMs(row.attempts))),
       now,
+      expectedAttempts: row.attempts,
     });
   }
 
-  /** 清理：过期的二维码会话、7 天前的队列流水。 */
+  /** 清理：超租约出站记录恢复、过期的二维码会话、7 天前的队列流水。 */
   private async sweep(): Promise<void> {
+    await this.recoverStuck();
     const now = this.clock.now();
     try {
       await this.store.expireStaleAttempts(now);

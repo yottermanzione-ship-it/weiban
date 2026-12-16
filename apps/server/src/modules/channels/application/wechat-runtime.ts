@@ -129,7 +129,7 @@ export class WechatRuntime implements OnApplicationShutdown {
     if (!(await this.acquireLock())) return;
     let rows: BindingRow[];
     try {
-      rows = await this.store.activeBindings('wechat', 200);
+      rows = await this.store.allActiveBindings('wechat');
     } catch (error) {
       this.logger.warn({ err: error }, '微信渠道读取绑定失败');
       return;

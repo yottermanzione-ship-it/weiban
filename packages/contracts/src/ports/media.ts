@@ -1,9 +1,28 @@
 import type { LinkPreview, MediaObject, MediaPurpose } from '../http/media.js';
 import type { Tx } from './common.js';
 
+/** 媒体元数据（不含短期下载链接；事务内校验与写路径按此读取，不签发无用链接）。 */
+export interface MediaMetadata {
+  mediaId: string;
+  purpose: MediaPurpose;
+  mimeType: string;
+  sizeBytes: number;
+  width: number | null;
+  height: number | null;
+  durationMs: number | null;
+}
+
 /** media 提供：验证头像归属及取得短期访问链接。不存在/无权访问时统一 not_found。 */
 export interface MediaReadPort {
-  getMedia(userId: string, mediaId: string): Promise<MediaObject>;
+  getMedia(userId: string, mediaId: string, tx?: Tx): Promise<MediaObject>;
+  /** 仅读取用户有权访问的 ready 媒体元数据，不签发下载链接；持有事务时必须传 tx。 */
+  getMediaMetadata?(userId: string, mediaId: string, tx?: Tx): Promise<MediaMetadata>;
+  /** 批量读取用户有权访问的 ready 媒体元数据（一次 SQL），不签发下载链接；持有事务时必须传 tx。 */
+  getMediaMetadataMany?(
+    userId: string,
+    mediaIds: readonly string[],
+    tx?: Tx,
+  ): Promise<Record<string, MediaMetadata>>;
 }
 
 /** 角色目录批量签发当前页头像，保留既有接收者和用途校验。 */
@@ -16,8 +35,27 @@ export interface MediaAvatarReadPort extends MediaReadPort {
  * chat（校验用户发送的 mediaId 归属与用途）、moments、growth、library、importer、plaza。
  */
 export interface MediaSystemPort {
-  /** 校验某用户能否把这个媒体用于某用途（发消息、发朋友圈）；不属于本人或用途不符返回 false。 */
-  canUse(userId: string, mediaId: string, allowedPurposes: MediaPurpose[]): Promise<boolean>;
+  /** 校验某用户能否把这个媒体用于某用途（发消息、发朋友圈）；不属于本人或用途不符返回 false。持有事务时必须传 tx。 */
+  canUse(
+    userId: string,
+    mediaId: string,
+    allowedPurposes: MediaPurpose[],
+    tx?: Tx,
+  ): Promise<boolean>;
+  /** 校验归属与用途并同时返回元数据（不含下载链接）；不可用时返回 null。持有事务时必须传 tx。 */
+  findUsable?(
+    userId: string,
+    mediaId: string,
+    allowedPurposes: MediaPurpose[],
+    tx?: Tx,
+  ): Promise<MediaMetadata | null>;
+  /** 批量校验归属与用途并返回可用媒体元数据（一次 SQL，不含下载链接）。持有事务时必须传 tx。 */
+  findUsableMany?(
+    userId: string,
+    mediaIds: readonly string[],
+    allowedPurposes: MediaPurpose[],
+    tx?: Tx,
+  ): Promise<Record<string, MediaMetadata>>;
   /** 读取原始字节（识图、语音识别、导入截图）。只在服务器内部使用。 */
   readBytes(mediaId: string): Promise<{ bytes: Uint8Array; mimeType: string }>;
   /** 保存系统生成的文件（角色发图、角色语音、宠物照片）。 */

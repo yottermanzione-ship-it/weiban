@@ -35,7 +35,7 @@ import {
   userConversationStates,
 } from '../infra/db/schema.js';
 import { ChatStore } from './store.js';
-import { ChatWriteService } from './write.js';
+import { ChatWriteService, type PrefetchedUserMedia } from './write.js';
 import { assertGroupChatEligible } from './group-access.js';
 
 @Injectable()
@@ -99,14 +99,41 @@ export class ChatUserService implements ChatUserPort {
         // Only a batch whose first ID was witnessed before submission may reuse the already elapsed window.
         const trusted = quietBatch && row.replyBatchKey === items[0]?.clientMsgId;
         const quietUntil = row.replyQuietUntil;
+        let prefetchedMedia: PrefetchedUserMedia | undefined;
+        if (items.length > 1 && this.media.findUsableMany) {
+          const imageIds: string[] = [];
+          const voiceIds: string[] = [];
+          for (const item of items) {
+            if (item.content.type === 'image') imageIds.push(item.content.mediaId);
+            else if (item.content.type === 'link' && item.content.coverMediaId)
+              imageIds.push(item.content.coverMediaId);
+            else if (item.content.type === 'voice') voiceIds.push(item.content.mediaId);
+          }
+          if (imageIds.length || voiceIds.length) {
+            prefetchedMedia = {
+              chatImages: imageIds.length
+                ? await this.media.findUsableMany(userId, imageIds, ['chat_image'], tx)
+                : {},
+              chatVoices: voiceIds.length
+                ? await this.media.findUsableMany(userId, voiceIds, ['chat_voice'], tx)
+                : {},
+            };
+          }
+        }
         for (const body of items) {
-          const result = await this.writer.post(tx, row, {
-            conversationId: row.id,
-            senderParticipantId: sender.id,
-            content: body.content,
-            idempotencyKey: body.clientMsgId,
-            ...(body.quoteMessageId ? { quoteMessageId: body.quoteMessageId } : {}),
-          });
+          const result = await this.writer.post(
+            tx,
+            row,
+            {
+              conversationId: row.id,
+              senderParticipantId: sender.id,
+              content: body.content,
+              idempotencyKey: body.clientMsgId,
+              ...(body.quoteMessageId ? { quoteMessageId: body.quoteMessageId } : {}),
+            },
+            undefined,
+            prefetchedMedia,
+          );
           if (!result.ok)
             throw new AppError(
               result.error === 'not_conversation_member'
@@ -251,7 +278,7 @@ export class ChatUserService implements ChatUserPort {
         patch.backgroundMediaId !== undefined &&
         patch.backgroundMediaId !== null &&
         patch.backgroundMediaId !== (view.state.backgroundMediaId ?? null) &&
-        !(await this.media.canUse(userId, patch.backgroundMediaId, ['chat_background']))
+        !(await this.media.canUse(userId, patch.backgroundMediaId, ['chat_background'], tx))
       )
         throw new AppError('bad_request', '请上传本人的聊天背景图片');
       if (

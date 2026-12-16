@@ -12,6 +12,15 @@ import type { ChannelId, ChannelBindingStatus } from '@weiban/contracts';
 import { DATABASE, AppError, newId, type Database, type DbTx } from '../../../platform/index.js';
 import type { InboundOutcomeValue, OutboundStatusValue } from '../infra/db/schema.js';
 
+export const OUTBOUND_DISPATCHING_MARKER = '__dispatched__';
+export const OUTBOUND_NEEDS_REVIEW_ERROR = '发送结果不明，已停止自动重发，请核对渠道记录';
+
+export interface OutboundRecoverySummary {
+  retried: number;
+  failed: number;
+  needsReview: number;
+}
+
 export interface BindingRow {
   id: string;
   user_id: string;
@@ -199,15 +208,30 @@ export class ChannelStore {
     return rows[0] ?? null;
   }
 
-  async activeBindings(channel: ChannelId, limit: number): Promise<BindingRow[]> {
+  async activeBindings(channel: ChannelId, limit: number, afterId?: string): Promise<BindingRow[]> {
     const { rows } = await this.db.query<BindingRow>(
       `SELECT ${BINDING_COLUMNS} FROM channels.bindings
         WHERE channel=$1 AND status='active'
-        ORDER BY last_poll_at NULLS FIRST
+          AND ($3::uuid IS NULL OR id>$3)
+        ORDER BY id ASC
         LIMIT $2`,
-      [channel, limit],
+      [channel, limit, afterId ?? null],
     );
     return rows;
+  }
+
+  /** 按主键 id 稳定游标分页拉全全部活跃绑定；任一页读取失败直接抛错，严禁返回截断子集。 */
+  async allActiveBindings(channel: ChannelId, pageSize = 200): Promise<BindingRow[]> {
+    const size = Math.max(1, Math.min(pageSize, 500));
+    const all: BindingRow[] = [];
+    let afterId: string | undefined;
+    for (;;) {
+      const page = await this.activeBindings(channel, size, afterId);
+      all.push(...page);
+      if (page.length < size) break;
+      afterId = page.at(-1)!.id;
+    }
+    return all;
   }
 
   /**
@@ -319,16 +343,18 @@ export class ChannelStore {
     return result.rows;
   }
 
-  /** 已领取的队列行在重绑时会被取消，发送前必须重查，不能借新凭据发送旧回复。 */
+  /** 已领取的队列行在重绑或超租约恢复时会失效，发送前必须核对绑定代次与本次领取版本。 */
   async isOutboundCurrent(
     outboundId: string,
     bindingId: string,
     generation: number,
+    expectedAttempts?: number,
   ): Promise<boolean> {
     const result = await this.db.query<{ current: boolean }>(
       `SELECT EXISTS (SELECT 1 FROM channels.outbound_messages o JOIN channels.bindings b ON b.id=o.binding_id
-       WHERE o.id=$1 AND b.id=$2 AND b.generation=$3 AND b.status='active' AND o.status='sending') AS current`,
-      [outboundId, bindingId, generation],
+       WHERE o.id=$1 AND b.id=$2 AND b.generation=$3 AND b.status='active' AND o.status='sending'
+         AND ($4::int IS NULL OR o.attempts=$4)) AS current`,
+      [outboundId, bindingId, generation, expectedAttempts ?? null],
     );
     return result.rows[0]?.current === true;
   }
@@ -526,15 +552,15 @@ export class ChannelStore {
     return rows[0]?.id ?? null;
   }
 
-  /** 领一批到期的出站消息（并发安全：SKIP LOCKED，并直接置 sending）。 */
+  /** 领一批到期的出站消息（并发安全：SKIP LOCKED，置 sending、递增租约版本 attempts、清空派发标记）。 */
   async claimOutbound(limit: number, now: Date): Promise<OutboundRow[]> {
     const { rows } = await this.db.query<OutboundRow>(
       `UPDATE channels.outbound_messages o
-          SET status='sending', attempts=o.attempts+1, updated_at=$1
+          SET status='sending', attempts=o.attempts+1, last_error=NULL, updated_at=$1
         WHERE o.id IN (
           SELECT id FROM channels.outbound_messages
            WHERE status IN ('pending','retry') AND next_attempt_at<=$1
-           ORDER BY next_attempt_at
+           ORDER BY next_attempt_at ASC, id ASC
            LIMIT $2
            FOR UPDATE SKIP LOCKED)
         RETURNING o.id,o.binding_id,o.user_id,o.channel,o.chat_message_id,o.text_sealed,
@@ -544,6 +570,32 @@ export class ChannelStore {
     return rows;
   }
 
+  /**
+   * 外部发送前原子校对租约版本与绑定代次，并写入派发前哨标记 + 续租 updated_at。
+   * 返回 false 表示记录已失效/被重绑/已被接管，调用方严禁继续向外发消息。
+   */
+  async markOutboundDispatched(
+    id: string,
+    expectedAttempts: number,
+    bindingId: string,
+    generation: number,
+    now: Date,
+  ): Promise<boolean> {
+    const result = await this.db.query(
+      `UPDATE channels.outbound_messages o
+          SET last_error=$5, updated_at=$4
+        WHERE o.id=$1
+          AND o.status='sending'
+          AND o.attempts=$2
+          AND EXISTS (
+            SELECT 1 FROM channels.bindings b
+             WHERE b.id=o.binding_id AND b.id=$3 AND b.status='active' AND b.generation=$6
+          )`,
+      [id, expectedAttempts, bindingId, now, OUTBOUND_DISPATCHING_MARKER, generation],
+    );
+    return (result.rowCount ?? 0) === 1;
+  }
+
   async finishOutbound(
     id: string,
     patch: {
@@ -551,24 +603,28 @@ export class ChannelStore {
       lastError?: string | null;
       nextAttemptAt?: Date;
       now: Date;
+      expectedAttempts?: number;
     },
-  ): Promise<void> {
-    await this.db.query(
+  ): Promise<boolean> {
+    const result = await this.db.query(
       `UPDATE channels.outbound_messages
           SET status=$2,
               last_error=$3,
               next_attempt_at=COALESCE($4,next_attempt_at),
               sent_at=CASE WHEN $2='sent' THEN $5 ELSE sent_at END,
               updated_at=$5
-        WHERE id=$1`,
+        WHERE id=$1
+          AND ($6::int IS NULL OR (status='sending' AND attempts=$6))`,
       [
         id,
         patch.status,
         patch.lastError?.slice(0, 200) ?? null,
         patch.nextAttemptAt ?? null,
         patch.now,
+        patch.expectedAttempts ?? null,
       ],
     );
+    return (result.rowCount ?? 0) === 1;
   }
 
   async countOutboundDue(now: Date): Promise<number> {
@@ -580,16 +636,54 @@ export class ChannelStore {
     return Number(rows[0]?.count ?? 0);
   }
 
-  /** 进程在发送途中崩溃时，sending 行会卡住：超过 2 分钟的统一打回 retry。 */
-  async recoverStuckOutbound(before: Date): Promise<number> {
-    const result = await this.db.query(
+  /**
+   * 恢复超租约卡死的 sending 行：
+   * - 未进入外部派发（last_error IS DISTINCT FROM '__dispatched__'）：明确未发出，未达上限时安全退回 retry，达上限标 failed；
+   * - 已进入外部派发（last_error = '__dispatched__'）：结果不明，严禁盲目重发，统一转 failed 并写明待人工核对原因。
+   */
+  async recoverStuckOutbound(
+    before: Date,
+    now: Date = before,
+    maxAttempts = 5,
+  ): Promise<OutboundRecoverySummary> {
+    const retried = await this.db.query(
       `UPDATE channels.outbound_messages
-          SET status='retry', last_error=COALESCE(last_error,'发送中断，稍后重试'),
-              next_attempt_at=$1, updated_at=$1
-        WHERE status='sending' AND updated_at<$1`,
-      [before],
+          SET status='retry',
+              last_error='发送前进程中断，自动重试',
+              next_attempt_at=$2,
+              updated_at=$2
+        WHERE status='sending'
+          AND updated_at<$1
+          AND (last_error IS NULL OR last_error<>$4)
+          AND attempts<$3`,
+      [before, now, maxAttempts, OUTBOUND_DISPATCHING_MARKER],
     );
-    return result.rowCount ?? 0;
+    const failedBeforeDispatch = await this.db.query(
+      `UPDATE channels.outbound_messages
+          SET status='failed',
+              last_error='发送前多次中断，已停止重试',
+              updated_at=$2
+        WHERE status='sending'
+          AND updated_at<$1
+          AND (last_error IS NULL OR last_error<>$4)
+          AND attempts>=$3`,
+      [before, now, maxAttempts, OUTBOUND_DISPATCHING_MARKER],
+    );
+    const needsReview = await this.db.query(
+      `UPDATE channels.outbound_messages
+          SET status='failed',
+              last_error=$3,
+              updated_at=$2
+        WHERE status='sending'
+          AND updated_at<$1
+          AND last_error=$4`,
+      [before, now, OUTBOUND_NEEDS_REVIEW_ERROR, OUTBOUND_DISPATCHING_MARKER],
+    );
+    return {
+      retried: retried.rowCount ?? 0,
+      failed: failedBeforeDispatch.rowCount ?? 0,
+      needsReview: needsReview.rowCount ?? 0,
+    };
   }
 
   /** 过期未用的二维码会话改成 expired（页面据此提示重新生成）。 */

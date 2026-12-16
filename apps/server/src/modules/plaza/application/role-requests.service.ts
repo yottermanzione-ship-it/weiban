@@ -126,9 +126,18 @@ function fulfillmentRoleLabel(roleName: string, deliveredName?: string | null): 
   return clean && clean !== roleName ? `「${roleName}」（角色：${clean}）` : `「${roleName}」`;
 }
 
+const FULFILLMENT_BACKOFF_BASE_MS = 15 * 60_000;
+const FULFILLMENT_BACKOFF_MAX_MS = 6 * 3_600_000;
+const FULFILLMENT_BACKOFF_MAX_ENTRIES = 5_000;
+const FULFILLMENT_SWEEP_MAX_BATCHES = 20;
+
 @Injectable()
 export class RoleRequestService {
   private readonly logger = new Logger('RoleRequestService');
+  private readonly fulfillmentBackoff = new Map<
+    string,
+    { failures: number; retryAfterMs: number }
+  >();
 
   constructor(
     @Inject(PlazaStore) private readonly store: PlazaStore,
@@ -747,8 +756,18 @@ export class RoleRequestService {
     row: RoleRequestRow,
     deliveredName?: string | null,
   ): Promise<boolean> {
+    const outcome = await this.deliverFulfilledRequestOutcome(row, deliveredName);
+    return outcome.added;
+  }
+
+  private async deliverFulfilledRequestOutcome(
+    row: RoleRequestRow,
+    deliveredName?: string | null,
+  ): Promise<{ added: boolean; transientFailure: boolean }> {
     const { characterId } = row;
-    if (!row.fulfillmentAttachPending || !characterId) return row.addedToContacts;
+    if (!row.fulfillmentAttachPending || !characterId) {
+      return { added: row.addedToContacts, transientFailure: false };
+    }
     let added: boolean;
     try {
       const result = await this.contactsWrite.addForUser({
@@ -760,7 +779,7 @@ export class RoleRequestService {
       added = result.ok;
     } catch (error) {
       this.logger.warn(`申请 ${row.id} 自动添加角色失败：${String(error)}`);
-      return false;
+      return { added: false, transientFailure: true };
     }
     const cleanName =
       deliveredName ??
@@ -795,17 +814,71 @@ export class RoleRequestService {
       await this.pushStatus(delivered);
       await this.syncFee(delivered);
     }
-    return delivered?.addedToContacts ?? added;
+    return { added: delivered?.addedToContacts ?? added, transientFailure: false };
   }
 
-  async sweepFulfillmentDelivery(limit = 50): Promise<void> {
-    const rows = await this.db.db
-      .select()
-      .from(roleRequests)
-      .where(eq(roleRequests.fulfillmentAttachPending, true))
-      .orderBy(asc(roleRequests.id))
-      .limit(limit);
-    for (const row of rows) await this.deliverFulfilledRequest(row);
+  private isFulfillmentBackedOff(id: string): boolean {
+    const state = this.fulfillmentBackoff.get(id);
+    return !!state && state.retryAfterMs > this.clock.nowMs();
+  }
+
+  private recordFulfillmentBackoff(id: string): void {
+    if (
+      this.fulfillmentBackoff.size >= FULFILLMENT_BACKOFF_MAX_ENTRIES &&
+      !this.fulfillmentBackoff.has(id)
+    ) {
+      const oldest = this.fulfillmentBackoff.keys().next().value;
+      if (oldest !== undefined) this.fulfillmentBackoff.delete(oldest);
+    }
+    const failures = (this.fulfillmentBackoff.get(id)?.failures ?? 0) + 1;
+    const delayMs = Math.min(
+      FULFILLMENT_BACKOFF_BASE_MS * 2 ** (failures - 1),
+      FULFILLMENT_BACKOFF_MAX_MS,
+    );
+    this.fulfillmentBackoff.set(id, {
+      failures,
+      retryAfterMs: this.clock.nowMs() + delayMs,
+    });
+  }
+
+  /**
+   * 按主键 id 稳定游标分批扫完待自动加好友的已完成申请，并对持续失败记录做进程内退避跳过，
+   * 防止前 50 条长期失败挡住第 51+ 条新申请。
+   */
+  async sweepFulfillmentDelivery(
+    limit = 50,
+    maxBatches = FULFILLMENT_SWEEP_MAX_BATCHES,
+  ): Promise<void> {
+    const batchSize = Math.max(1, Math.min(limit, 200));
+    const batches = Math.max(1, maxBatches);
+    let afterId: string | undefined;
+
+    for (let batch = 0; batch < batches; batch++) {
+      const conditions: SQL[] = [eq(roleRequests.fulfillmentAttachPending, true)];
+      if (afterId) conditions.push(gt(roleRequests.id, afterId));
+      const rows = await this.db.db
+        .select()
+        .from(roleRequests)
+        .where(and(...conditions))
+        .orderBy(asc(roleRequests.id))
+        .limit(batchSize);
+      if (!rows.length) break;
+
+      for (const row of rows) {
+        if (this.isFulfillmentBackedOff(row.id)) continue;
+        try {
+          const outcome = await this.deliverFulfilledRequestOutcome(row);
+          if (outcome.transientFailure) this.recordFulfillmentBackoff(row.id);
+          else this.fulfillmentBackoff.delete(row.id);
+        } catch (error) {
+          this.recordFulfillmentBackoff(row.id);
+          this.logger.warn(`申请 ${row.id} 自动加好友补送异常，已隔离并退避：${String(error)}`);
+        }
+      }
+
+      if (rows.length < batchSize) break;
+      afterId = rows.at(-1)!.id;
+    }
   }
 
   async reject(adminId: string, requestId: string, input: unknown): Promise<AdminRoleRequest> {
@@ -891,9 +964,16 @@ export class RoleRequestService {
           inArray(roleRequests.status, ['completed', 'rejected', 'cancelled']),
         ),
       )
+      .orderBy(asc(roleRequests.id))
       .limit(limit);
     let n = 0;
-    for (const r of rows) if ((await this.syncFee(r)).feeState !== 'held') n += 1;
+    for (const r of rows) {
+      try {
+        if ((await this.syncFee(r)).feeState !== 'held') n += 1;
+      } catch (error) {
+        this.logger.warn(`申请 ${r.id} 积分清扫异常，已隔离：${String(error)}`);
+      }
+    }
     return n;
   }
 

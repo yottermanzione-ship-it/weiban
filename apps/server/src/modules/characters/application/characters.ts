@@ -454,7 +454,13 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
     body: AdminCharacterWrite,
     tx?: DbTx,
   ): Promise<void> {
-    if (body.avatar.imageMediaId) await this.avatar(adminId, body);
+    if (body.avatar.imageMediaId) {
+      const media = this.media.getMediaMetadata
+        ? await this.media.getMediaMetadata(adminId, body.avatar.imageMediaId, tx)
+        : await this.media.getMedia(adminId, body.avatar.imageMediaId, tx);
+      if (media.purpose !== 'character_avatar')
+        throw new AppError('bad_request', '预设角色必须使用管理员预设头像');
+    }
     if (
       body.categoryId &&
       !(

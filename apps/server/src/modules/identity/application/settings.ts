@@ -266,7 +266,7 @@ export class SettingsService
       if (!row) throw new AppError('not_found', '账号不存在');
       if (
         patch.momentsCoverMediaId &&
-        !(await this.mediaSystem.canUse(userId, patch.momentsCoverMediaId, ['moments_cover']))
+        !(await this.mediaSystem.canUse(userId, patch.momentsCoverMediaId, ['moments_cover'], tx))
       )
         throw new AppError('bad_request', '请使用本人上传的朋友圈封面');
       const current = toProfile(row);

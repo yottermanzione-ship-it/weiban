@@ -44,6 +44,7 @@ export {
   JOB_QUEUE,
   JobQueue,
   type JobContext,
+  type JobQueueStatus,
   type JobSendOptions,
   type JobWorkerOptions,
 } from './jobs/job-queue.js';

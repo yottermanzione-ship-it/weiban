@@ -104,7 +104,7 @@ export class UsageReconciliationService {
     const byUsage = await this.chargesFor(records.map((r) => r.id));
     // ② 只从权威关闭快照修复；历史无快照时保守重建，绝不变成“已核成本”。
     const missing = records.filter((r) => r.snapshotAt === null);
-    let snapshotsRepaired = 0;
+    const repairedIds: string[] = [];
     if (missing.length > 0) {
       for (const r of missing) {
         const cs = byUsage.get(r.id) ?? [];
@@ -115,10 +115,10 @@ export class UsageReconciliationService {
         if (!total.valid) continue;
         if (r.status === 'succeeded' && state?.status === 'settled' && state.settlement) {
           await this.recorder.writeSettleSnapshot(r.id, state.settlement);
-          snapshotsRepaired += 1;
+          repairedIds.push(r.id);
         } else if (r.status === 'failed' && state?.status === 'released' && state.release) {
           await this.recorder.writeReleaseSnapshot(r.id, state.release);
-          snapshotsRepaired += 1;
+          repairedIds.push(r.id);
         } else if (state && (state.status === 'active' || state.status === 'expired')) {
           continue;
         } else if (r.status === 'succeeded' && charge) {
@@ -129,27 +129,22 @@ export class UsageReconciliationService {
             absorbedCostMicros: total.absorbedCost,
             costKnown: false,
           });
-          snapshotsRepaired += 1;
+          repairedIds.push(r.id);
         } else if (r.status === 'failed' && cs.length && !total.primary.length) {
           await this.recorder.writeReleaseSnapshot(r.id, {
             absorbedCostMicros: total.absorbedCost,
             costKnown: false,
           });
-          snapshotsRepaired += 1;
+          repairedIds.push(r.id);
         }
       }
-      if (snapshotsRepaired > 0) {
-        records = await this.database.db
-          .select()
-          .from(usageRecords)
-          .where(
-            inArray(
-              usageRecords.id,
-              records.map((r) => r.id),
-            ),
-          );
+      // 仅按已修补的 ID 分块（每块 ID_BATCH=1000）重读并合并回现有列表，避免整日记录超 65,535 时撞 PG 参数上限。
+      if (repairedIds.length > 0) {
+        const refreshed = await this.existing(repairedIds);
+        records = records.map((r) => refreshed.get(r.id) ?? r);
       }
     }
+    const snapshotsRepaired = repairedIds.length;
 
     // ③ 当天的扣费 + 跨零点的补查
     const dayCharges: UsageCharge[] = [];

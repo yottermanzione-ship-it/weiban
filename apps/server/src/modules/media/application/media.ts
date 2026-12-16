@@ -7,6 +7,7 @@ import {
   MEDIA_LIMITS,
   MEDIA_LINK_TTL_MS,
   MediaPurpose as MediaPurposeSchema,
+  type MediaMetadata,
   type MediaObject,
   type MediaAvatarReadPort,
   type MediaPurpose,
@@ -469,11 +470,54 @@ export class MediaService
 
   // ---------- 读取与访问链接 ----------
 
-  async getMedia(userId: string, mediaId: string): Promise<MediaObject> {
-    const row = await this.get(mediaId);
+  async getMedia(userId: string, mediaId: string, tx?: Tx): Promise<MediaObject> {
+    const dbTx = tx ? asDbTx(tx) : undefined;
+    const row = await this.get(mediaId, dbTx);
     if (row.ownerId !== null && row.ownerId !== userId)
       throw new AppError('not_found', '找不到媒体');
-    return this.toMedia(row, userId);
+    return this.toMedia(row, userId, dbTx);
+  }
+
+  async getMediaMetadata(userId: string, mediaId: string, tx?: Tx): Promise<MediaMetadata> {
+    const dbTx = tx ? asDbTx(tx) : undefined;
+    const row = await this.get(mediaId, dbTx);
+    if (row.ownerId !== null && row.ownerId !== userId)
+      throw new AppError('not_found', '找不到媒体');
+    return this.toMetadata(row);
+  }
+
+  async getMediaMetadataMany(
+    userId: string,
+    mediaIds: readonly string[],
+    tx?: Tx,
+  ): Promise<Record<string, MediaMetadata>> {
+    const unique = [...new Set(mediaIds)];
+    if (!unique.length) return {};
+    const db = (tx ? asDbTx(tx) : this.database).db;
+    const rows = await db
+      .select()
+      .from(objects)
+      .where(
+        and(
+          inArray(objects.id, unique),
+          eq(objects.state, 'ready'),
+          or(isNull(objects.ownerId), eq(objects.ownerId, userId)),
+        ),
+      );
+    return Object.fromEntries(rows.map((row) => [row.id, this.toMetadata(row)]));
+  }
+
+  private toMetadata(row: Row): MediaMetadata {
+    const purpose = MediaPurposeSchema.safeParse(row.purpose);
+    return {
+      mediaId: row.id,
+      purpose: (purpose.success ? purpose.data : 'chat_image') as MediaPurpose,
+      mimeType: row.mimeType,
+      sizeBytes: row.sizeBytes,
+      width: row.width,
+      height: row.height,
+      durationMs: row.durationMs,
+    };
   }
 
   /** 内部：读一行 ready 的元数据（不检查归属）。 */
@@ -485,18 +529,19 @@ export class MediaService
     return row ?? null;
   }
 
-  private async get(id: string): Promise<Row> {
-    const row = await this.findReady(id);
+  private async get(id: string, tx?: DbTx): Promise<Row> {
+    const row = await this.findReady(id, tx);
     if (!row) throw new AppError('not_found', '找不到媒体');
     return row;
   }
 
-  private async linkFor(row: Row, userId: string, variant: 'o' | 't', expires: Date) {
+  private async linkFor(row: Row, userId: string, variant: 'o' | 't', expires: Date, tx?: DbTx) {
     const token = (
       await this.crypto.seal(
         PLATFORM_KEY_OWNER,
         `media-link:${row.id}`,
         JSON.stringify({ userId, expiresAt: expires.getTime(), v: variant }),
+        tx,
       )
     ).toString('base64url');
     return this.signedContentUrl(row.id, token, expires.getTime());
@@ -541,16 +586,16 @@ export class MediaService
     );
   }
 
-  async toMedia(row: Row, userId: string): Promise<MediaObject> {
+  async toMedia(row: Row, userId: string, tx?: DbTx): Promise<MediaObject> {
     const expires = new Date(this.clock.nowMs() + MEDIA_LINK_TTL_MS);
-    const url = await this.linkFor(row, userId, 'o', expires);
+    const url = await this.linkFor(row, userId, 'o', expires, tx);
     const hasPreview =
       row.mimeType.startsWith('image/') ||
       (row.mimeType === 'video/mp4' && Boolean(row.thumbStorageKey));
     const thumbnailUrl = !hasPreview
       ? null
       : row.thumbStorageKey
-        ? await this.linkFor(row, userId, 't', expires)
+        ? await this.linkFor(row, userId, 't', expires, tx)
         : url;
     const purpose = MediaPurposeSchema.safeParse(row.purpose);
     return {
@@ -634,10 +679,60 @@ export class MediaService
 
   // ---------- MediaSystemPort ----------
 
-  async canUse(userId: string, mediaId: string, allowedPurposes: MediaPurpose[]): Promise<boolean> {
-    const row = await this.findReady(mediaId);
-    if (!row || !allowedPurposes.includes(row.purpose as MediaPurpose)) return false;
+  private isRowUsableBy(
+    row: Row,
+    userId: string,
+    allowedPurposes: readonly MediaPurpose[],
+  ): boolean {
+    if (!allowedPurposes.includes(row.purpose as MediaPurpose)) return false;
     return row.ownerId === userId || (row.ownerId === null && LIBRARY_PURPOSES.has(row.purpose));
+  }
+
+  async canUse(
+    userId: string,
+    mediaId: string,
+    allowedPurposes: MediaPurpose[],
+    tx?: Tx,
+  ): Promise<boolean> {
+    return (await this.findUsable(userId, mediaId, allowedPurposes, tx)) !== null;
+  }
+
+  async findUsable(
+    userId: string,
+    mediaId: string,
+    allowedPurposes: MediaPurpose[],
+    tx?: Tx,
+  ): Promise<MediaMetadata | null> {
+    const row = await this.findReady(mediaId, tx ? asDbTx(tx) : undefined);
+    if (!row || !this.isRowUsableBy(row, userId, allowedPurposes)) return null;
+    return this.toMetadata(row);
+  }
+
+  async findUsableMany(
+    userId: string,
+    mediaIds: readonly string[],
+    allowedPurposes: MediaPurpose[],
+    tx?: Tx,
+  ): Promise<Record<string, MediaMetadata>> {
+    const unique = [...new Set(mediaIds)];
+    if (!unique.length || !allowedPurposes.length) return {};
+    const db = (tx ? asDbTx(tx) : this.database).db;
+    const rows = await db
+      .select()
+      .from(objects)
+      .where(
+        and(
+          inArray(objects.id, unique),
+          eq(objects.state, 'ready'),
+          inArray(objects.purpose, allowedPurposes),
+          or(eq(objects.ownerId, userId), isNull(objects.ownerId)),
+        ),
+      );
+    const out: Record<string, MediaMetadata> = {};
+    for (const row of rows) {
+      if (this.isRowUsableBy(row, userId, allowedPurposes)) out[row.id] = this.toMetadata(row);
+    }
+    return out;
   }
 
   /** 内置素材转 PNG（模型和复制品统一用位图，避免下游不认 SVG）。 */

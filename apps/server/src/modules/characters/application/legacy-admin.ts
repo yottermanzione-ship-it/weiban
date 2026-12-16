@@ -99,7 +99,7 @@ export class CharacterLegacyAdminService {
       if (!row) throw new AppError('not_found', '角色不存在');
       const raw = row.legacyCard;
       if (!raw || !parseLegacyCard(raw)) throw this.notLegacy();
-      await this.assertAvatar(adminId, body);
+      await this.assertAvatar(adminId, body, tx);
       const lorebook = await this.lorebookRows(characterId, tx);
       const examples = await this.exampleRows(characterId, tx);
       const plan = planLegacyAdminUpdate({
@@ -351,11 +351,18 @@ export class CharacterLegacyAdminService {
   }
 
   /** 头像只接受平台素材（purpose = character_avatar）；用户私有图片不能变成公共角色头像。 */
-  private async assertAvatar(adminId: string, body: AdminLegacyCharacterPatch): Promise<void> {
+  private async assertAvatar(
+    adminId: string,
+    body: AdminLegacyCharacterPatch,
+    tx?: DbTx,
+  ): Promise<void> {
     if (body.avatarMediaId === undefined || body.avatarMediaId === null) return;
     let purpose: string;
     try {
-      purpose = (await this.media.getMedia(adminId, body.avatarMediaId)).purpose;
+      const meta = this.media.getMediaMetadata
+        ? await this.media.getMediaMetadata(adminId, body.avatarMediaId, tx)
+        : await this.media.getMedia(adminId, body.avatarMediaId, tx);
+      purpose = meta.purpose;
     } catch {
       throw new AppError('bad_request', '头像文件不存在或尚未就绪', { status: 422 });
     }
