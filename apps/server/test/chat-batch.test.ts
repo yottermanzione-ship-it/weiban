@@ -129,6 +129,22 @@ describeDb('聊天合批的事务和同步', () => {
     ).toHaveLength(1);
   });
 
+  it('拍一拍用大写 UUID 查找本会话成员，保留原始 ID，不能跨会话', async () => {
+    const id = await create();
+    const { rows } = await db.query<{ id: string }>(
+      "SELECT id FROM chat.participants WHERE conversation_id=$1 AND kind='character'",
+      [id],
+    );
+    const content = { type: 'nudge' as const, targetParticipantId: rows[0]!.id.toUpperCase() };
+    const item = { clientMsgId: newId(), content };
+    const ack = await sender.sendMessage(owner, id, item);
+    expect(ack.message.content).toEqual({ ...content, targetKind: 'character' });
+    expect(await sender.sendMessage(owner, id, item)).toEqual(ack);
+    await expect(sender.sendMessage(owner, await create(), item)).rejects.toMatchObject({
+      code: 'bad_request',
+    });
+  });
+
   it('旧键重放、新旧混合、批内重复、隐藏和中途失败不产生额外消息、同步或发件箱事件', async () => {
     const id = await create();
     const reader = app.get<ChatReadPort>(CHAT_READ_PORT);

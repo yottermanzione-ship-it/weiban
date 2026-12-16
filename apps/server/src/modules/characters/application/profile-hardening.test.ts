@@ -227,6 +227,14 @@ function createHarness(opts: HarnessOptions) {
   }
 
   const database = makeDb();
+  const avatar = (mediaId: string) => ({
+    mediaId,
+    purpose: 'character_avatar',
+    url: `https://media.test/${mediaId}`,
+  });
+  const profileAvatarLinks = vi.fn(async (_u: string, ids: readonly string[]) =>
+    Object.fromEntries(ids.map((id) => [id, avatar(id)])),
+  );
   const service = new CharacterService(
     database as never,
     clock,
@@ -244,11 +252,8 @@ function createHarness(opts: HarnessOptions) {
     { send: vi.fn(async () => undefined) } as never,
     { register: vi.fn() } as never,
     {
-      getMedia: async (_u: string, mediaId: string) => ({
-        mediaId,
-        purpose: 'character_avatar',
-        url: `https://media.test/${mediaId}`,
-      }),
+      getMedia: async (_u: string, mediaId: string) => avatar(mediaId),
+      profileAvatarLinks,
       characterAvatarUrls: async () => ({}),
     } as never,
     null,
@@ -285,6 +290,7 @@ function createHarness(opts: HarnessOptions) {
     state,
     service,
     plazaPort,
+    profileAvatarLinks,
     weiboPub,
     searchIndex,
     openSpy,
@@ -421,6 +427,7 @@ describe('M3 + M8：32/80 字微博昵称向后兼容与运行时干净本名', 
       expect(CharacterProfile.parse(profile).name).toBe(expectedPublic);
       expect(CharacterSummary.parse(profile).name).toBe(expectedPublic);
       const cards = await h.plazaPort.getOfficialCards(USER_ID, [ROLE_ID]);
+      expect(h.profileAvatarLinks).toHaveBeenCalledWith(USER_ID, [MEDIA_OLD]);
       expect(cards[0]?.name).toBe(expectedPublic);
       expect(await h.service.getDisplayName(USER_ID, ROLE_ID)).toBe(expectedPublic);
       const admin = await h.service.adminDetail(ADMIN_ID, ROLE_ID);

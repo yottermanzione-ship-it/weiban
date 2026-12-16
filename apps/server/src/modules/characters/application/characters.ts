@@ -450,13 +450,14 @@ export class CharacterService implements OnModuleInit, CharacterReadPort, UserDa
     userId: string,
     ids: readonly (string | null | undefined)[],
   ): Promise<AvatarBatch> {
-    const unique = [...new Set(ids.filter((id): id is string => Boolean(id)))];
+    // PostgreSQL 的 uuid 统一返回小写。只规范化查找键，资料里的原始 ID 保持不变。
+    const unique = [...new Set(ids.flatMap((id) => (id ? [id.toLowerCase()] : [])))];
     if (!unique.length) return {};
     return this.media.profileAvatarLinks(userId, unique);
   }
   private async avatarMedia(userId: string, id: string, avatars?: AvatarBatch) {
     if (!avatars) return this.media.getMedia(userId, id);
-    const media = avatars[id];
+    const media = avatars[id.toLowerCase()];
     if (!media) throw new AppError('not_found', '找不到媒体');
     return media;
   }

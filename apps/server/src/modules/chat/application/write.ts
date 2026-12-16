@@ -124,9 +124,9 @@ export class ChatWriteService {
       ...new Set(
         items.flatMap((item) =>
           item.type === 'image' || item.type === 'voice' || item.type === 'sticker'
-            ? [item.mediaId]
+            ? [item.mediaId.toLowerCase()]
             : item.type === 'link' && item.coverMediaId
-              ? [item.coverMediaId]
+              ? [item.coverMediaId.toLowerCase()]
               : [],
         ),
       ),
@@ -271,7 +271,8 @@ export class ChatWriteService {
     }
     let repliesToRoleSticker = false;
     if (content.type === 'nudge') {
-      const targetId = content.targetParticipantId;
+      // 参与者主键是 PostgreSQL uuid，批内查找也应接受大小写混用的输入。
+      const targetId = content.targetParticipantId.toLowerCase();
       const target = batch
         ? batch.members.find((p) => p.id === targetId)
         : (
@@ -373,13 +374,15 @@ export class ChatWriteService {
             .from(participants)
             .where(and(eq(participants.conversationId, row.id), isNull(participants.leftAt)));
       const ids = new Set(active.map((p) => p.id));
-      mentionedParticipantIds = [...new Set(content.mentions)].filter((m) => ids.has(m));
+      mentionedParticipantIds = [...new Set(content.mentions.map((m) => m.toLowerCase()))].filter(
+        (m) => ids.has(m),
+      );
     }
     // 3.1（积压 ⑲）：图片消息从媒体记录填入字节数（客户端据此判断「添加到表情」是否可用）。
     if (content.type === 'image' && content.sizeBytes == null) {
       const sizeBytes =
         resolvedImageSizeBytes ??
-        forwardMeta?.get(content.mediaId)?.sizeBytes ??
+        forwardMeta?.get(content.mediaId.toLowerCase())?.sizeBytes ??
         (await this.imageSize(tx, row.ownerUserId, content.mediaId));
       if (sizeBytes !== null) content = { ...content, sizeBytes };
     }
@@ -586,7 +589,7 @@ export class ChatWriteService {
     switch (content.type) {
       case 'image': {
         if (prefetched) {
-          const meta = prefetched.chatImages[content.mediaId];
+          const meta = prefetched.chatImages[content.mediaId.toLowerCase()];
           return meta
             ? { error: null, sizeBytes: meta.sizeBytes }
             : { error: '图片不存在或不能发送' };
@@ -603,7 +606,7 @@ export class ChatWriteService {
       }
       case 'voice': {
         if (prefetched) {
-          return prefetched.chatVoices[content.mediaId]
+          return prefetched.chatVoices[content.mediaId.toLowerCase()]
             ? { error: null }
             : { error: '语音不存在或不能发送' };
         }
@@ -626,7 +629,7 @@ export class ChatWriteService {
       case 'link': {
         if (!content.coverMediaId) return { error: null };
         if (prefetched) {
-          return prefetched.chatImages[content.coverMediaId]
+          return prefetched.chatImages[content.coverMediaId.toLowerCase()]
             ? { error: null }
             : { error: '链接封面不存在' };
         }

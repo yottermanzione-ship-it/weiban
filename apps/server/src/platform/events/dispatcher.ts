@@ -36,6 +36,7 @@ interface ClaimedRow {
   attempts: number;
   created_at: Date;
   locked_until: Date;
+  reconcile_only: boolean;
 }
 
 export function backoffMs(attempts: number): number {
@@ -125,16 +126,18 @@ export class EventDispatcher {
     const { rows } = await this.database.query<ClaimedRow>(
       `UPDATE platform.outbox o
           SET locked_until = $2, attempts = o.attempts + 1
-        WHERE o.id IN (
-          SELECT id FROM platform.outbox
+        FROM (
+          SELECT id, locked_until IS NOT NULL AND attempts >= $4 AS reconcile_only
+            FROM platform.outbox
            WHERE dispatched_at IS NULL AND dead_at IS NULL
              AND next_attempt_at <= $1
              AND (locked_until IS NULL OR locked_until <= $1)
            ORDER BY created_at, id
            LIMIT $3
-           FOR UPDATE SKIP LOCKED)
-        RETURNING o.id, o.event, o.attempts, o.created_at, o.locked_until`,
-      [now, leaseUntil, limit],
+           FOR UPDATE SKIP LOCKED) pending
+        WHERE o.id = pending.id
+        RETURNING o.id, o.event, o.attempts, o.created_at, o.locked_until, pending.reconcile_only`,
+      [now, leaseUntil, limit, MAX_ATTEMPTS],
     );
     return rows.sort(
       (a, b) => a.created_at.getTime() - b.created_at.getTime() || a.id.localeCompare(b.id),
@@ -158,9 +161,13 @@ export class EventDispatcher {
       for (const subscription of this.bus.subscribersOf(event.type)) {
         try {
           if (subscription.accepts && !subscription.accepts(event)) continue;
-          await this.inbox.processOnce(subscription.consumer, event.eventId, (tx) =>
-            subscription.handle(event, tx),
-          );
+          await this.inbox.processOnce(subscription.consumer, event.eventId, async (tx) => {
+            // 最后一轮在到期边界退出或进程崩溃时，接手者只核对回执。唯一键会等待
+            // 在途事务，已成功则跳过，缺回执则回滚占位，不再执行第 11 次业务。
+            // 人工清除 dead_at 后原租约为空，仍可正常复投。
+            if (row.reconcile_only) throw new Error('已达投递上限，租约到期后未找到成功回执');
+            await subscription.handle(event, tx);
+          });
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           failures.push(`${subscription.consumer}: ${message}`);
@@ -192,6 +199,25 @@ export class EventDispatcher {
         return 'dispatched';
       }
       const lastError = redactString(failures.join(' | ')).slice(0, 200);
+      // 到期瞬间优先让轮询者接手，原租约本身永远不能写回。超过到期时间且
+      // 仍无人接手时，只为本轮失败结算重新取得租约，既不重复投递也不增加次数。
+      const finishedAt = this.clock.now();
+      if (finishedAt > row.locked_until) {
+        const renewed = await this.database.query<{ locked_until: Date }>(
+          `UPDATE platform.outbox SET locked_until = $4
+            WHERE id = $1 AND attempts = $2 AND locked_until = $3
+              AND locked_until < $5 AND dispatched_at IS NULL AND dead_at IS NULL
+            RETURNING locked_until`,
+          [
+            row.id,
+            row.attempts,
+            row.locked_until,
+            new Date(finishedAt.getTime() + LEASE_MS),
+            finishedAt,
+          ],
+        );
+        if (renewed.rows[0]) row.locked_until = renewed.rows[0].locked_until;
+      }
       if (row.attempts >= MAX_ATTEMPTS) {
         const marked = await this.markDead(row, lastError);
         if (!marked) return 'stale';

@@ -269,6 +269,83 @@ describeDb('事件发件箱与幂等收件箱（真实 PostgreSQL）', () => {
     ).toBe(1);
   });
 
+  it('慢失败仍逐次退避，十次后脱敏留痕，人工复投不重复成功订阅', async () => {
+    const { bus, outbox, dispatcher } = setup();
+    let done = 0;
+    let calls = 0;
+    bus.subscribe({
+      consumer: 'test.done',
+      eventType: 'identity.user_registered',
+      handle: async () => {
+        done++;
+      },
+    });
+    bus.subscribe({
+      consumer: 'test.slow',
+      eventType: 'identity.user_registered',
+      handle: async () => {
+        if (++calls <= MAX_ATTEMPTS) {
+          clock.advance(61_000);
+          throw new Error('慢失败 sk-weiban-canary-shouldnotleak123');
+        }
+      },
+    });
+    await database.transaction((tx) =>
+      outbox.publish(tx, 'identity.user_registered', 'identity', payload()),
+    );
+    for (let i = 1; i <= MAX_ATTEMPTS; i++) {
+      const summary = await dispatcher.dispatchOnce();
+      expect(summary.claimed).toBe(1);
+      expect(i === MAX_ATTEMPTS ? summary.dead : summary.failed).toBe(1);
+      clock.advance(backoffMs(i) - 1);
+      expect((await dispatcher.dispatchOnce()).claimed).toBe(0);
+      clock.advance(1);
+    }
+    expect((await dispatcher.dispatchOnce()).claimed).toBe(0);
+    const { rows } = await database.query(
+      'SELECT attempts,dead_at,locked_until,last_error FROM platform.outbox',
+    );
+    expect(rows[0]).toEqual({
+      attempts: MAX_ATTEMPTS,
+      dead_at: expect.any(Date),
+      locked_until: null,
+      last_error: 'test.slow: 慢失败 [REDACTED]',
+    });
+    await database.query('UPDATE platform.outbox SET dead_at=NULL');
+    expect((await dispatcher.dispatchOnce()).dispatched).toBe(1);
+    expect(calls).toBe(MAX_ATTEMPTS + 1);
+    expect(done).toBe(1);
+  });
+
+  it.each([true, false])('最后一次刚好到期只核对回执，不重复执行，成功=%s', async (success) => {
+    const { bus, outbox, dispatcher, inbox } = setup();
+    const event = await database.transaction((tx) =>
+      outbox.publish(tx, 'identity.user_registered', 'identity', payload()),
+    );
+    await database.query('UPDATE platform.outbox SET attempts=$1', [MAX_ATTEMPTS - 1]);
+    let calls = 0;
+    bus.subscribe({
+      consumer: 'test.boundary',
+      eventType: 'identity.user_registered',
+      handle: async () => {
+        calls++;
+        clock.advance(60_000);
+        if (!success) throw new Error('到期失败');
+      },
+    });
+    expect(await dispatcher.dispatchOnce()).toEqual({
+      claimed: 1,
+      dispatched: 0,
+      failed: 0,
+      dead: 0,
+    });
+    const next = await dispatcher.dispatchOnce();
+    expect(success ? next.dispatched : next.dead).toBe(1);
+    expect(await inbox.hasProcessed('test.boundary', event.eventId)).toBe(success);
+    expect((await dispatcher.dispatchOnce()).claimed).toBe(0);
+    expect(calls).toBe(1);
+  });
+
   it('租约：被领取但进程崩溃的事件，租约过期后可被重新领取', async () => {
     const { outbox, dispatcher } = setup();
     await database.transaction((tx) =>
