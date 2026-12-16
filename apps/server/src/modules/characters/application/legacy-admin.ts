@@ -460,7 +460,7 @@ export class CharacterLegacyAdminService {
       `SELECT details
          FROM platform.audit_log
         WHERE module = 'characters'
-          AND action IN ('preset.legacy_updated', 'preset.legacy_restored')
+          AND action IN ('preset.legacy_updated', 'preset.legacy_restored', 'preset.profile_corrected')
           AND target_id = $1
         ORDER BY occurred_at DESC
         LIMIT 100`,

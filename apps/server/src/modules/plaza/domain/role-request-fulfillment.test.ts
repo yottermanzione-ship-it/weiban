@@ -72,4 +72,57 @@ describe('requestedCharacter', () => {
     expect(result.works).toEqual(['潮汐', '图书馆']);
     expect(result.card.data.profileExtra?.workSource).toBe('潮汐、图书馆');
   });
+
+  it('申请真人但包非真人时直接报 422 拒绝，绝不静默按虚构上架（M5）', () => {
+    for (const basis of ['fictional', 'original'] as const) {
+      const sub = submission();
+      sub.classification = {
+        basis,
+        realPersonKind: null,
+        ageSetting: 'adult',
+        childAppearance: false,
+      };
+      expect(() =>
+        requestedCharacter(request({ basis: 'real_person', categoryId: 'celebrity' }), sub),
+      ).toThrow(expect.objectContaining({ status: 422 }));
+    }
+  });
+
+  it('申请非真人但包为真人时直接报 422 拒绝，绝不降级真人硬边界（M5）', () => {
+    for (const requestedBasis of ['fictional', 'original'] as const) {
+      const sub = submission();
+      sub.classification = {
+        basis: 'real_person',
+        realPersonKind: 'celebrity',
+        ageSetting: 'adult',
+        childAppearance: false,
+      };
+      expect(() =>
+        requestedCharacter(request({ basis: requestedBasis, categoryId: requestedBasis }), sub),
+      ).toThrow(expect.objectContaining({ status: 422 }));
+    }
+  });
+
+  it('申请未指定类型或与真人包一致时保留包内真人分类与子类', () => {
+    const sub = submission();
+    sub.classification = {
+      basis: 'real_person',
+      realPersonKind: 'celebrity',
+      ageSetting: 'adult',
+      childAppearance: false,
+    };
+    const matched = requestedCharacter(
+      request({ basis: 'real_person', categoryId: 'celebrity' }),
+      sub,
+    );
+    expect(matched.classification).toMatchObject({
+      basis: 'real_person',
+      realPersonKind: 'celebrity',
+    });
+    const unspecified = requestedCharacter(request({ basis: null, categoryId: null }), sub);
+    expect(unspecified.classification).toMatchObject({
+      basis: 'real_person',
+      realPersonKind: 'celebrity',
+    });
+  });
 });

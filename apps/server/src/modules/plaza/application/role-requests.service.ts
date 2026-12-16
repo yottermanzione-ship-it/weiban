@@ -14,6 +14,8 @@
  *   不建申请）；完成时扣除（pointsCharged = pointsCost），被拒或撤回时退回。扣除 / 退回在状态变化提交后调用，
  *   失败只记日志，由每 10 分钟的清扫（PlazaLifecycle）补做，所以钱不会卡在冻结里。
  */
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { and, asc, count, desc, eq, gt, gte, lt, inArray, sql, type SQL } from 'drizzle-orm';
 import {
@@ -22,6 +24,7 @@ import {
   RoleRequestAdminEndpoints,
   RoleRequestConfig,
   RoleRequestStatus,
+  type AdminCharacterWrite,
   type AdminRoleRequest,
   type ContactsWritePort,
   type IdentityDirectoryPort,
@@ -40,12 +43,14 @@ import {
 import { z } from 'zod';
 import {
   AUDIT_LOG,
+  LOGGER,
   AppError,
   asDbTx,
   newId,
   parseContract,
   type AuditLog,
   type DbTx,
+  type Logger as PlatformLogger,
 } from '../../../platform/index.js';
 import { BILLING_SERVICE_FEE_PORT } from '../../billing/index.js';
 import { CONTACTS_WRITE_PORT } from '../../contacts/index.js';
@@ -108,6 +113,19 @@ const STATUS_TEXT: Record<RoleRequestStatusValue, string> = {
   cancelled: '已撤回',
 };
 
+function avatarSourceHashOf(url: string | undefined): string | null {
+  return url ? createHash('sha256').update(url).digest('hex') : null;
+}
+
+function withoutAvatarMediaId(body: AdminCharacterWrite): unknown {
+  return JSON.parse(JSON.stringify({ ...body, avatar: { ...body.avatar, imageMediaId: null } }));
+}
+
+function fulfillmentRoleLabel(roleName: string, deliveredName?: string | null): string {
+  const clean = deliveredName?.trim();
+  return clean && clean !== roleName ? `「${roleName}」（角色：${clean}）` : `「${roleName}」`;
+}
+
 @Injectable()
 export class RoleRequestService {
   private readonly logger = new Logger('RoleRequestService');
@@ -127,6 +145,7 @@ export class RoleRequestService {
     @Optional() @Inject(IDENTITY_DIRECTORY_PORT) private readonly directory?: IdentityDirectoryPort,
     @Optional() @Inject(PLAZA_CHARACTERS) private readonly characters?: PlazaCharacters,
     @Optional() @Inject(BILLING_SERVICE_FEE_PORT) private readonly fees?: BillingServiceFeePort,
+    @Optional() @Inject(LOGGER) private readonly pinoLogger?: PlatformLogger,
   ) {}
 
   private get db() {
@@ -534,34 +553,112 @@ export class RoleRequestService {
     const stage = this.characters?.stageRequestedPreset?.bind(this.characters);
     const publish = this.characters?.publishRequestedPreset?.bind(this.characters);
     if (!stage || !publish) throw new AppError('service_unavailable', '角色制作服务暂不可用');
+    // 先在短事务中核验申请存在与状态，终态请求直接返回/拒绝，绝不白抓头像写孤儿媒体（M4）。
+    const precheck = await this.db.transaction(async (tx) => {
+      const [row] = await tx.db.select().from(roleRequests).where(eq(roleRequests.id, requestId));
+      if (!row) throw new AppError('not_found', '申请不存在');
+      return row;
+    });
+    if (precheck.status === 'completed' && precheck.fulfillmentRevision && precheck.characterId) {
+      if (!body.character && body.expectedRevision !== precheck.fulfillmentRevision)
+        throw new AppError('conflict', '申请已用另一修订完成', {
+          details: { revision: precheck.fulfillmentRevision },
+        });
+      const addedToContacts = await this.deliverFulfilledRequest(precheck);
+      return {
+        requestId,
+        characterId: precheck.characterId,
+        revision: precheck.fulfillmentRevision,
+        status: 'completed' as const,
+        addedToContacts,
+      };
+    }
+    if (precheck.status !== 'pending' && precheck.status !== 'in_progress') {
+      throw this.closed(precheck);
+    }
+
     // 头像：独立 avatarUrl 优先，没有则用微博头像；抓不到先空着进草稿，
     // publish 结构检查报 failedChecks: ['avatar']，不静默上架空头像（2026-12-15）。
+    // 同稿带图重试时优先复用已有草稿的有效头像；新抓取对象若最终未绑定则在 finally 清理（M4）。
     let avatarMediaId: string | null = null;
+    let newlyFetchedMediaId: string | null = null;
+    let boundNewMedia = false;
+    const avatarUrl = body.character
+      ? (body.character.avatarUrl ?? body.character.card.data.profileExtra.weibo?.avatarUrl)
+      : undefined;
+    const avatarSourceHash = avatarSourceHashOf(avatarUrl);
+    let deliveredName: string | null = body.character?.name ?? null;
+
     if (body.character) {
-      const avatarUrl =
-        body.character.avatarUrl ?? body.character.card.data.profileExtra.weibo?.avatarUrl;
-      if (avatarUrl && this.fetcher)
-        avatarMediaId = await fetchAvatarMedia(this.fetcher, this.media, avatarUrl).catch(
-          () => null,
+      // 前置分类冲突校验（M5），冲突直接 422 拒绝，不触发网络抓取。
+      const normalizedWithoutAvatar = requestedCharacter(precheck, body.character, null);
+      const existing = (await this.characters?.inspectRequestedPreset?.(requestId)) ?? null;
+      const sameNormalizedCard =
+        existing !== null &&
+        isDeepStrictEqual(
+          withoutAvatarMediaId(normalizedWithoutAvatar),
+          withoutAvatarMediaId(existing.body),
         );
-    }
-    const draft = await this.db.transaction(async (tx) => {
-      const current = await this.lock(tx, requestId);
-      if (current.status === 'completed' && current.fulfillmentRevision && current.characterId) {
-        if (!body.character && body.expectedRevision !== current.fulfillmentRevision)
-          throw new AppError('conflict', '申请已用另一修订完成', {
-            details: { revision: current.fulfillmentRevision },
-          });
-        return {
-          characterId: current.characterId,
-          revision: current.fulfillmentRevision,
-          completed: true,
-        };
+      const canReuseExistingAvatar =
+        existing !== null &&
+        existing.avatarMediaId !== null &&
+        ((sameNormalizedCard &&
+          (!avatarSourceHash ||
+            !existing.avatarSourceHash ||
+            existing.avatarSourceHash === avatarSourceHash)) ||
+          (!sameNormalizedCard &&
+            body.expectedRevision === existing.revision &&
+            avatarSourceHash !== null &&
+            existing.avatarSourceHash === avatarSourceHash));
+      if (canReuseExistingAvatar) {
+        avatarMediaId = existing.avatarMediaId;
+      } else {
+        const wouldConflictBeforeFetch =
+          existing !== null && !sameNormalizedCard && body.expectedRevision !== existing.revision;
+        if (avatarUrl && this.fetcher && !wouldConflictBeforeFetch) {
+          const fetchLogger = this.pinoLogger
+            ? {
+                warn: (obj: Record<string, unknown>, msg: string) =>
+                  this.pinoLogger!.warn(obj, msg),
+              }
+            : {
+                warn: (obj: Record<string, unknown>, msg: string) =>
+                  this.logger.warn(`${msg} ${JSON.stringify(obj)}`),
+              };
+          newlyFetchedMediaId = await fetchAvatarMedia(
+            this.fetcher,
+            this.media,
+            avatarUrl,
+            fetchLogger,
+          );
+          avatarMediaId = newlyFetchedMediaId;
+        }
       }
-      if (current.status !== 'pending' && current.status !== 'in_progress')
-        throw this.closed(current);
-      return {
-        ...(await stage(tx, {
+    }
+
+    let draft: {
+      characterId: string;
+      revision: number;
+      completed: boolean;
+      reusedAvatar?: boolean;
+    };
+    try {
+      draft = await this.db.transaction(async (tx) => {
+        const current = await this.lock(tx, requestId);
+        if (current.status === 'completed' && current.fulfillmentRevision && current.characterId) {
+          if (!body.character && body.expectedRevision !== current.fulfillmentRevision)
+            throw new AppError('conflict', '申请已用另一修订完成', {
+              details: { revision: current.fulfillmentRevision },
+            });
+          return {
+            characterId: current.characterId,
+            revision: current.fulfillmentRevision,
+            completed: true,
+          };
+        }
+        if (current.status !== 'pending' && current.status !== 'in_progress')
+          throw this.closed(current);
+        const staged = await stage(tx, {
           adminId,
           requestId,
           ...(body.character
@@ -570,11 +667,28 @@ export class RoleRequestService {
           ...(body.expectedRevision === undefined
             ? {}
             : { expectedRevision: body.expectedRevision }),
-        })),
-        completed: false,
-      };
-    });
+          ...(avatarSourceHash ? { avatarSourceHash } : {}),
+        });
+        return {
+          characterId: staged.characterId,
+          revision: staged.revision,
+          completed: false,
+          reusedAvatar: staged.reusedAvatar,
+        };
+      });
+      if (newlyFetchedMediaId && !draft.completed && !draft.reusedAvatar) {
+        boundNewMedia = true;
+      }
+    } finally {
+      if (newlyFetchedMediaId && !boundNewMedia) {
+        await this.media.deleteObject(newlyFetchedMediaId).catch(() => undefined);
+      }
+    }
     const { characterId, revision } = draft;
+    if (!deliveredName) {
+      const existing = (await this.characters?.inspectRequestedPreset?.(requestId)) ?? null;
+      deliveredName = existing?.body.name ?? null;
+    }
     const publishInput = {
       adminId,
       requestId,
@@ -599,7 +713,7 @@ export class RoleRequestService {
             dbTx,
             current,
             'completed',
-            `「${current.roleName}」已做好`,
+            `${fulfillmentRoleLabel(current.roleName, deliveredName)}已做好`,
             'admin',
             {
               handledBy: adminId,
@@ -623,13 +737,16 @@ export class RoleRequestService {
         });
     const addedToContacts =
       publication.status === 'completed'
-        ? await this.deliverFulfilledRequest(await this.find(requestId))
+        ? await this.deliverFulfilledRequest(await this.find(requestId), deliveredName)
         : false;
     return { requestId, characterId, revision, ...publication, addedToContacts };
   }
 
   /** 联系人写入用原申请编号幂等。后台清扫可恢复发布后进程中断造成的待交付。 */
-  private async deliverFulfilledRequest(row: RoleRequestRow): Promise<boolean> {
+  private async deliverFulfilledRequest(
+    row: RoleRequestRow,
+    deliveredName?: string | null,
+  ): Promise<boolean> {
     const { characterId } = row;
     if (!row.fulfillmentAttachPending || !characterId) return row.addedToContacts;
     let added: boolean;
@@ -645,6 +762,13 @@ export class RoleRequestService {
       this.logger.warn(`申请 ${row.id} 自动添加角色失败：${String(error)}`);
       return false;
     }
+    const cleanName =
+      deliveredName ??
+      (await this.characters
+        ?.getOfficialProfile?.(row.userId, characterId)
+        .then((found) => found?.profile.name ?? null)
+        .catch(() => null));
+    const label = fulfillmentRoleLabel(row.roleName, cleanName);
     const [delivered] = await this.db.transaction(async (tx) => {
       const out = await tx.db
         .update(roleRequests)
@@ -653,8 +777,8 @@ export class RoleRequestService {
           addedToContacts: added,
           updatedAt: this.clock.now(),
           adminMessage: added
-            ? `「${row.roleName}」已做好，已加到你的通讯录`
-            : `「${row.roleName}」已做好，去角色广场添加 TA 吧`,
+            ? `${label}已做好，已加到你的通讯录`
+            : `${label}已做好，去角色广场添加 TA 吧`,
         })
         .where(
           and(

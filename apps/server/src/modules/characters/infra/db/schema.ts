@@ -75,6 +75,7 @@ export const characters = charactersSchema.table(
         error?: string;
         evaluatorVersion?: number;
         personaDiagnostics?: RoleRequestPersonaDiagnostics;
+        avatarSourceHash?: string;
       }>()
       .notNull(),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull(),
