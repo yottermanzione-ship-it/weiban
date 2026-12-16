@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   addRefreshGuard,
+  reloadMissingPage,
   readDeployedWebBuild,
   refreshToLatestWeb,
   consumeWebRefreshResult,
@@ -31,6 +32,27 @@ function setup(build = 101) {
   });
   return { fetcher, events, reload };
 }
+it('分块恢复遵守刷新保护，保存中切走则恢复聊天且不刷新', async () => {
+  const { events, reload, fetcher } = setup();
+  const resume = vi.fn();
+  events.addEventListener('weiban:update-failed', resume);
+  const remove = addRefreshGuard(() => '正在通话');
+  try {
+    await expect(reloadMissingPage(() => true)).rejects.toThrow('正在通话');
+  } finally {
+    remove();
+  }
+  expect(resume).not.toHaveBeenCalled();
+  let stillHere = true;
+  const pending = reloadMissingPage(() => stillHere);
+  stillHere = false;
+  await expect(pending).rejects.toThrow('已离开此页');
+  expect(reload).not.toHaveBeenCalled();
+  expect(resume).toHaveBeenCalledOnce();
+  await reloadMissingPage(() => true);
+  expect(reload).toHaveBeenCalledOnce();
+  expect(fetcher).not.toHaveBeenCalled();
+});
 it('checks deployed build without the cache and without refreshing or erasing stored user data', async () => {
   const { fetcher, reload } = setup();
   expect(await readDeployedWebBuild()).toEqual({ version: '0.1.0', versionCode: 101 });

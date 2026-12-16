@@ -435,9 +435,16 @@ export class ChatDriver {
   private online = () => {
     this.replaced = false;
     this.connect();
-    void this.poll();
+    // 恢复时 online、pageshow、visibilitychange 可能连续触发，复用刚发出的读数。
+    if (Date.now() - this.lastPoll >= 1000) void this.poll();
   };
+  private retirePoll() {
+    this.polling?.abort();
+    this.polling = null;
+    this.lastPoll = -Infinity;
+  }
   private offline = () => {
+    this.retirePoll();
     this.canSync = false;
     this.upToDate = false;
     this.bootstrapping = false;
@@ -447,10 +454,11 @@ export class ChatDriver {
   };
   private visibility = () => {
     this.presence();
-    if (document.visibilityState === 'visible') {
-      this.replaced = false;
-      this.connect();
-      void this.poll();
+    if (document.visibilityState === 'hidden') {
+      // 隐藏前的响应不能充当回到前台后的补查，也不应因主动取消而提示断网。
+      this.retirePoll();
+    } else if (document.visibilityState === 'visible') {
+      this.online();
       if (this.focusId) this.focus(this.focusId);
     }
   };
@@ -527,7 +535,7 @@ export class ChatDriver {
             this.lastPong = Date.now();
             break;
           case 'update':
-            if (this.authenticated) {
+            if (this.authenticated && this.api.owns(this.owner)) {
               announceUpdate(frame.data);
               void this.runner?.dispatch({ type: 'update', update: frame.data }).catch(() => {});
             }

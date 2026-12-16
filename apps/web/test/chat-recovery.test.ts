@@ -206,6 +206,51 @@ it('前台鉴权成功 25 秒对账，后台和后台联网不轮询，重新可
   expect(reads()).toHaveLength(3);
 });
 
+it('短暂切后台淘汰在途旧读，恢复事件只补查一次，迟到失败不影响新读', async () => {
+  const { call, connection } = await start();
+  call.mockClear();
+  connection.mockClear();
+  let rejectOld!: (error: Error) => void;
+  let completeNew!: (state: { latestUpdateSeq: number }) => void;
+  call
+    .mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectOld = reject;
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          completeNew = resolve;
+        }),
+    );
+  await vi.advanceTimersByTimeAsync(SYNC_POLL_CONNECTED_MS);
+  const old = call.mock.calls[0]![1]!.signal!;
+  expect(old.aborted).toBe(false);
+  Object.assign(document, { visibilityState: 'hidden' });
+  document.dispatchEvent(new Event('visibilitychange'));
+  await vi.advanceTimersByTimeAsync(700);
+  window.dispatchEvent(new Event('online'));
+  expect(old.aborted).toBe(true);
+  expect(call).toHaveBeenCalledTimes(1);
+  Object.assign(document, { visibilityState: 'visible' });
+  window.dispatchEvent(new Event('pageshow'));
+  document.dispatchEvent(new Event('visibilitychange'));
+  window.dispatchEvent(new Event('online'));
+  expect(call).toHaveBeenCalledTimes(2);
+  const fresh = call.mock.calls[1]![1]!.signal!;
+  rejectOld(new Error('obsolete'));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fresh.aborted).toBe(false);
+  expect(connection).not.toHaveBeenCalledWith(false);
+  completeNew({ latestUpdateSeq: 0 });
+  await vi.advanceTimersByTimeAsync(1);
+  window.dispatchEvent(new Event('pageshow'));
+  expect(call).toHaveBeenCalledTimes(2);
+  expect(connection).toHaveBeenLastCalledWith(true);
+});
+
 it('长连接因发布断开后，HTTP对账成功即恢复在线显示，不等新消息或刷新', async () => {
   const { connection, call } = await start();
   Socket.instances[0]!.closed();

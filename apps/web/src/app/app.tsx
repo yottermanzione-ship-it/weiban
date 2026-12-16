@@ -1,4 +1,5 @@
-import { Suspense, lazy, useCallback, useEffect, useState, type ComponentType } from 'react';
+import { lazy, useCallback, useEffect, useState, type ComponentType } from 'react';
+import { loadChunk, RouteBoundary } from './route-boundary.js';
 import { NavLink, Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
 import { RouteMotion } from '../features/route-motion.js';
 import { BackArrow, ComingSoonPage, useBack } from '../features/shell-kit.js';
@@ -26,7 +27,7 @@ function lazyRoute<K extends string, M extends Record<K, ComponentType>>(
   load: () => Promise<M>,
   exportName: K,
 ) {
-  return lazy(() => load().then((mod) => ({ default: mod[exportName] })));
+  return lazy(() => loadChunk(load).then((mod) => ({ default: mod[exportName] })));
 }
 
 const CallLinkPage = lazyRoute(() => import('../features/call-screen.js'), 'CallLinkPage');
@@ -473,13 +474,7 @@ function Shell() {
               )}
             {(() => {
               const routes = (
-                <Suspense
-                  fallback={
-                    <main className="route-loading" aria-busy="true" role="status">
-                      加载中…
-                    </main>
-                  }
-                >
+                <RouteBoundary path={location.pathname} canReturn={!onboarding}>
                   <Routes location={location}>
                     <Route
                       path="/"
@@ -653,7 +648,7 @@ function Shell() {
                     <Route path="/characters/:characterId" element={<CharacterPage />} />
                     <Route path="*" element={<Navigate to="/me" replace />} />
                   </Routes>
-                </Suspense>
+                </RouteBoundary>
               );
               return miniApp ? (
                 <MiniAppFrame key={miniApp.id} app={miniApp}>

@@ -25,6 +25,7 @@ import { useRemote, friendlyError } from '../data/use-remote.js';
 import { useUpdates } from '../data/updates.js';
 import { useChat } from '../app/chat.js';
 import { addRefreshGuard } from '../app/manual-update.js';
+import { ChunkLoadError, loadChunk } from '../app/route-boundary.js';
 import { Dialog, showToast } from './toast.js';
 import { formatDuration, isIPhone, voicePlayer } from './media.js';
 import { openMicrophone, microphoneProblem, type MicrophoneProblem } from './microphone.js';
@@ -375,7 +376,63 @@ function endText(outcome: string | null, durationSec: number) {
   return '通话已结束';
 }
 
-const CallScreen = lazy(() => import('./call-screen.js'));
+// 通话面板独立于路由。旧分块失效时保留通话控制，不卸载下层正在编辑的页面。
+const CallScreen = lazy(async () => {
+  try {
+    return await loadChunk(() => import('./call-screen.js'));
+  } catch (error) {
+    if (!(error instanceof ChunkLoadError)) throw error;
+    return { default: BasicCallScreen };
+  }
+});
+
+function BasicCallScreen({
+  view,
+  onMinimize,
+  onDecline,
+  onHangUp,
+  onAnswer,
+  onMute,
+  onReattach,
+}: React.ComponentProps<typeof import('./call-screen.js').default>) {
+  return (
+    <div className="call-screen" role="dialog" aria-label="语音通话">
+      <p role="status">
+        {view.phase === 'ended' ? view.endText : '通话界面未完整加载，请在通话结束后刷新。'}
+      </p>
+      {view.phase === 'incoming' ? (
+        <>
+          <button type="button" onClick={onAnswer}>
+            接听
+          </button>
+          <button type="button" onClick={onDecline}>
+            拒绝
+          </button>
+        </>
+      ) : (
+        view.phase !== 'ended' && (
+          <>
+            <button type="button" onClick={onMinimize}>
+              收起通话
+            </button>
+            {view.detached ? (
+              <button type="button" onClick={onReattach}>
+                继续通话
+              </button>
+            ) : (
+              <button type="button" onClick={onMute}>
+                {view.muted ? '取消静音' : '静音'}
+              </button>
+            )}
+            <button type="button" onClick={onHangUp}>
+              挂断
+            </button>
+          </>
+        )
+      )}
+    </div>
+  );
+}
 
 export function CallProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();

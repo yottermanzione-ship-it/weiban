@@ -53,7 +53,7 @@ import {
   preloadMomentsFeed,
   type PostPage,
 } from './moments-cache.js';
-import { announceMomentsSeen, useMomentsBadge } from './tab-badges.js';
+import { markMomentsSeen, useMomentsBadge } from './tab-badges.js';
 export { preloadMomentsFeed, useMomentsBadge };
 
 function timeText(iso: string): string {
@@ -730,10 +730,7 @@ export function MomentsFeedPage() {
   const cameraPress = useLongPress(() => navigate('/moments/new'));
   const list = usePostList(feedRequest, FEED_CACHE);
   useEffect(() => {
-    void api
-      .call(MomentsEndpoints.markSeen, { body: { scope: 'posts' } })
-      .then(announceMomentsSeen)
-      .catch(() => {});
+    void markMomentsSeen('posts').catch(() => {});
   }, []);
   type Row =
     | MomentsPost
@@ -1359,10 +1356,7 @@ export function MomentsNotificationsPage() {
   }, [cursor, loading, register]);
   useEffect(() => {
     load();
-    void api
-      .call(MomentsEndpoints.markSeen, { body: { scope: 'interactions' } })
-      .then(announceMomentsSeen)
-      .catch(() => {});
+    void markMomentsSeen('interactions').catch(() => {});
     // 只在进入时加载第一页。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

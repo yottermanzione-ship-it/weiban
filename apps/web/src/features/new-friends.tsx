@@ -8,7 +8,7 @@ import { useRemote, friendlyError } from '../data/use-remote.js';
 import { useUpdates } from '../data/updates.js';
 import { CharacterAvatar } from './character-avatar.js';
 import { StatusTag } from './role-plaza.js';
-import { announceNewFriendsSeen, useNewFriendsDot } from './tab-badges.js';
+import { markNewFriendsSeen, useNewFriendsDot } from './tab-badges.js';
 import { NavBar, MenuGroup, MenuRow, GroupHeader } from './shell-kit.js';
 
 export { useNewFriendsDot };
@@ -100,10 +100,7 @@ export function NewFriendsPage() {
   const [removed, setRemoved] = useState<string[]>([]);
   const [error, setError] = useState('');
   useEffect(() => {
-    void api
-      .call(NewFriendsEndpoints.markSeen)
-      .then(announceNewFriendsSeen)
-      .catch(() => {});
+    void markNewFriendsSeen().catch(() => {});
   }, []);
   const items = (remote.data?.items ?? []).filter((item) => !removed.includes(item.itemId));
   const names = useCharacterNames(

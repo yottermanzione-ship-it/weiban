@@ -60,15 +60,17 @@ import {
 import { AlertDialog, showToast } from './toast.js';
 import { SelectField } from './wheel-picker.js';
 
-import { announceRoleRequestsSeen, useRoleRequestBadge } from './tab-badges.js';
+import {
+  announceRoleRequestsSeen,
+  markRoleRequestsSeen,
+  useRoleRequestBadge,
+} from './tab-badges.js';
 export { useRoleRequestBadge };
 
 const code = (error: unknown) => (error instanceof ApiFailure ? error.code : '');
 const chars = (text: string) => Array.from(text).length;
 
 // ---------- 申请制作红点 ----------
-
-const announceSeen = announceRoleRequestsSeen;
 
 /** 「添加朋友」顶部两行：角色广场、角色创建（同风格列表行）。 */
 export function AddFriendEntries() {
@@ -807,6 +809,7 @@ export function RoleRequestListPage() {
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [loadError, setLoadError] = useState('');
   const load = useCallback(async (after?: string) => {
+    const owner = api.ownerKey();
     setState('loading');
     setLoadError('');
     try {
@@ -814,14 +817,11 @@ export function RoleRequestListPage() {
         query: { cursor: after, limit: 20 },
         networkOnly: true,
       });
+      if (owner !== api.ownerKey()) return;
       setItems((prev) => (after ? [...prev, ...page.items] : page.items));
       setCursor(page.nextCursor);
       setState('ready');
-      if (!after && page.unseenCount > 0)
-        void api
-          .call(RoleRequestEndpoints.markAllSeen)
-          .then(announceSeen)
-          .catch(() => {});
+      if (!after && page.unseenCount > 0) void markRoleRequestsSeen().catch(() => {});
     } catch (e) {
       setLoadError(friendlyError(e));
       setState('error');
@@ -1245,7 +1245,7 @@ export function RoleRequestDetailPage() {
   const [confirm, setConfirm] = useState(false);
   const data = remote.data;
   useEffect(() => {
-    if (data) announceSeen();
+    if (data) announceRoleRequestsSeen();
   }, [data]);
   useUpdates((update) => {
     if (
