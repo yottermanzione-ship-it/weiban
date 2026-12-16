@@ -15,8 +15,7 @@
  *     - 常用图标；
  *     - 表情商店列表与封面（读进内存，没缓存的下载并存本机）。
  *   后台（不等）：朋友圈第一页。
- * 主要页面的代码：网页版目前是一个整包（没有懒加载的路由分块），JS 下载完即全部就绪，并由
- * Service Worker 预缓存；这里不需要另外取分块。
+ * 其他路由按需加载，由 Service Worker 预缓存，启动时不主动导入。
  */
 import {
   BillingEndpoints,
@@ -35,7 +34,8 @@ import { loadCharacterProfile } from '../data/character-profile.js';
 import { preloadAvatar, rememberCharacterAvatar } from '../features/avatar-cache.js';
 import { iconUrl } from '../features/old-icons.js';
 import { preloadCover, readStoreSnapshot, saveStoreSnapshot } from '../features/sticker-cache.js';
-import { preloadMomentsFeed } from '../features/moments.js';
+import { preloadMomentsFeed } from '../features/moments-cache.js';
+import { preloadNewFriendsBadge } from '../features/tab-badges.js';
 
 /** 从打开网址算起最多等这么久，到点无论如何进入。 */
 export const BOOT_HARD_CAP_MS = 8000;
@@ -71,7 +71,7 @@ const COMMON: Pair[] = [
 ];
 
 /** 四个页签首屏和聊天页常用的图标与彩色图（其余图标由 Service Worker 预缓存，用到时不走网络）。 */
-const ICONS = [
+export const ICONS = [
   'wechat/search',
   'wechat/add_circle',
   'wechat/chat',
@@ -189,6 +189,12 @@ function until(at: number): Promise<void> {
 
 /** 解码过的图标留着引用：浏览器才不会把解码结果丢掉，页面里同一地址的 <img> 首帧就能画出来。 */
 const decodedIcons: HTMLImageElement[] = [];
+let iconsReady: Promise<void> | undefined;
+/** 恢复会话和从欢迎页完成登录走同一路径，每次打开网页至多跑一次。 */
+export function preloadIcons(step: (fraction: number) => void = () => {}) {
+  if (api.ownerKey() === 'public') return Promise.resolve();
+  return (iconsReady ??= pool(ICONS, 8, (name) => decodeImage(iconUrl(name)), step));
+}
 function decodeImage(url: string): Promise<void> {
   const image = new Image();
   image.src = url;
@@ -293,7 +299,7 @@ export type BootReport = {
 };
 
 /**
- * 启动预加载。owner 为空（未登录）时只准备常用图标。
+ * 启动预加载。owner 为空（未登录）时跳过登录后界面图标与接口预加载，避免未登录首访多余请求。
  * chatReady：本机聊天数据就绪（initialized）时给出当前状态；拿不到时给 null。
  */
 export async function preloadForBoot({
@@ -305,6 +311,11 @@ export async function preloadForBoot({
   chatReady: Promise<LocalSyncState | null>;
   onProgress(fraction: number): void;
 }): Promise<BootReport> {
+  if (!owner || !api.owns(owner)) {
+    onProgress(1);
+    const now = performance.now();
+    return { criticalAt: now, readyAt: now, skipped: [] };
+  }
   const progress = new Progress(onProgress);
   const critical: Promise<unknown>[] = [];
   const all: Promise<unknown>[] = [];
@@ -327,79 +338,78 @@ export async function preloadForBoot({
     all.push(job);
     return job;
   };
-  track('icons', 1, false, (step) => pool(ICONS, 8, (name) => decodeImage(iconUrl(name)), step));
-  if (owner) {
-    const chat = track('chat', 3, true, async () => {
-      const state = await chatReady;
-      if (!state || !api.owns(owner)) return null;
-      const sorted = recentConversations(state);
-      return {
-        state,
-        recentIds: recentCharacters(sorted, RECENT_AVATARS * 2),
-        groupMediaIds: [
-          ...new Set(
-            sorted
-              .slice(0, RECENT_AVATARS)
-              .flatMap((item) =>
-                item.type === 'group' && item.group?.avatarMediaId
-                  ? [item.group.avatarMediaId]
-                  : [],
-              ),
-          ),
-        ],
-      };
-    });
-    const cache = track('cache', 2, true, async (step) => {
-      await api.primeMany(COMMON);
-      step(0.4);
-      const snapshot = await chat;
-      if (!snapshot || !api.owns(owner)) return;
-      // 最近会话 + 全部联系人的角色资料（只读本机库，不发请求）：会话列表、通讯录首帧就有名字和头像地址。
-      const { recentIds: recent, state } = snapshot;
-      const ids = [
-        ...new Set([...recent, ...state.contacts.map((contact) => contact.characterId)]),
-      ].slice(0, PRIME_PROFILES);
-      await api.primeMany([
-        ...ids.map((id): Pair => [CharacterEndpoints.getProfile, { params: { characterId: id } }]),
-        ...recent
-          .slice(0, RECENT_AVATARS)
-          .map((id): Pair => [ModelAccessEndpoints.getModelStatus, { query: { characterId: id } }]),
-      ]);
-    });
-    track('refresh', 1, false, (step) =>
-      pool(
-        [...COMMON],
-        PARALLEL,
-        ([endpoint, options]) =>
-          api.owns(owner) ? api.call(endpoint, options) : Promise.resolve(),
-        step,
-      ),
+  track('icons', 1, false, preloadIcons);
+  preloadNewFriendsBadge();
+  const chat = track('chat', 3, true, async () => {
+    const state = await chatReady;
+    if (!state || !api.owns(owner)) return null;
+    const sorted = recentConversations(state);
+    return {
+      state,
+      recentIds: recentCharacters(sorted, RECENT_AVATARS * 2),
+      groupMediaIds: [
+        ...new Set(
+          sorted
+            .slice(0, RECENT_AVATARS)
+            .flatMap((item) =>
+              item.type === 'group' && item.group?.avatarMediaId ? [item.group.avatarMediaId] : [],
+            ),
+        ),
+      ],
+    };
+  });
+  const cache = track('cache', 2, true, async (step) => {
+    await api.primeMany(COMMON);
+    step(0.4);
+    const snapshot = await chat;
+    if (!snapshot || !api.owns(owner)) return;
+    // 最近会话 + 全部联系人的角色资料（只读本机库，不发请求）：会话列表、通讯录首帧就有名字和头像地址。
+    // 保留本机记录的真实缓存时间戳，刚缓存不久的资料无需刷新立刻 N+1 重拉；真正过期的仍会回源。
+    const { recentIds: recent, state } = snapshot;
+    const ids = [
+      ...new Set([...recent, ...state.contacts.map((contact) => contact.characterId)]),
+    ].slice(0, PRIME_PROFILES);
+    await api.primeMany([
+      ...ids.map((id): Pair => [CharacterEndpoints.getProfile, { params: { characterId: id } }]),
+      ...recent
+        .slice(0, RECENT_AVATARS)
+        .map((id): Pair => [ModelAccessEndpoints.getModelStatus, { query: { characterId: id } }]),
+    ]);
+  });
+  track('refresh', 1, false, (step) =>
+    pool(
+      COMMON.filter(([endpoint]) => endpoint !== NewFriendsEndpoints.list),
+      PARALLEL,
+      ([endpoint, options]) => (api.owns(owner) ? api.call(endpoint, options) : Promise.resolve()),
+      step,
+    ),
+  );
+  track('avatars', 4, false, async (step) => {
+    // 等资料读进内存再挑通讯录首屏（按名字排序要用到名字）。
+    await cache;
+    const snapshot = await chat;
+    if (!snapshot || !api.owns(owner)) return;
+    await preloadRecentAvatars(
+      owner,
+      snapshot.state,
+      snapshot.recentIds,
+      snapshot.groupMediaIds,
+      step,
     );
-    track('avatars', 4, false, async (step) => {
-      // 等资料读进内存再挑通讯录首屏（按名字排序要用到名字）。
-      await cache;
-      const snapshot = await chat;
-      if (!snapshot || !api.owns(owner)) return;
-      await preloadRecentAvatars(
-        owner,
-        snapshot.state,
-        snapshot.recentIds,
-        snapshot.groupMediaIds,
-        step,
-      );
-    });
-    track('me', 1, false, async () => {
-      const profile = await api.call(IdentityEndpoints.getProfile);
-      if (profile.avatarMediaId && api.owns(owner)) await preloadAvatar(profile.avatarMediaId);
-    });
-    track('stickers', 1, false, preloadStickerStore);
-  }
+  });
+  track('me', 1, false, async () => {
+    const profile =
+      api.peek(IdentityEndpoints.getProfile)?.value ??
+      (await api.call(IdentityEndpoints.getProfile));
+    if (profile.avatarMediaId && api.owns(owner)) await preloadAvatar(profile.avatarMediaId);
+  });
+  track('stickers', 1, false, preloadStickerStore);
   await Promise.race([Promise.all(critical), until(BOOT_HARD_CAP_MS)]);
   const criticalAt = performance.now();
   const softUntil = Math.min(BOOT_HARD_CAP_MS, Math.max(SOFT_CAP_MS, criticalAt + SOFT_GRACE_MS));
   await Promise.race([Promise.all(all), until(softUntil)]);
   const readyAt = performance.now();
   // 后台：进入后再取朋友圈第一页，不和首屏抢网络。
-  if (owner && api.owns(owner)) void preloadMomentsFeed().catch(() => {});
+  if (api.owns(owner)) void preloadMomentsFeed().catch(() => {});
   return { criticalAt, readyAt, skipped: [...pending] };
 }

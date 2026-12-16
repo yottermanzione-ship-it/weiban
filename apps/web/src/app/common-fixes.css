@@ -375,3 +375,19 @@ html[data-backdrop='moments'] {
     background: var(--ui-status-page-base);
   }
 }
+
+.route-loading {
+  display: grid;
+  place-items: center;
+  color: var(--wb-color-text-secondary);
+  min-height: 100%;
+  background: var(--wb-color-bg-page);
+}
+
+.update-progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin-top: var(--wb-space-3);
+  accent-color: var(--wb-color-brand-primary);
+}

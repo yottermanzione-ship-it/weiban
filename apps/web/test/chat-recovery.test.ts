@@ -12,7 +12,7 @@ import {
   type IndexedLocalStore,
   type LocalSyncState,
 } from '@weiban/client-core';
-import { ChatDriver } from '../src/data/chat-driver.js';
+import { ChatDriver, SYNC_POLL_CONNECTED_MS } from '../src/data/chat-driver.js';
 
 vi.mock('../src/data/runtime-logs.js', () => ({ runtimeLogs: { connection: vi.fn() } }));
 const id = '11111111-1111-4111-8111-111111111111';
@@ -187,6 +187,25 @@ it('前一条发送失败时，后面排队的消息不触发空写盘；其他�
   expect(batches()).toHaveLength(1);
 });
 
+it('前台鉴权成功 25 秒对账，后台和后台联网不轮询，重新可见立即补查一次', async () => {
+  const { call } = await start();
+  const reads = () => call.mock.calls.filter(([endpoint]) => endpoint === SyncEndpoints.getState);
+  expect(reads()).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(24_000);
+  expect(reads()).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(reads()).toHaveLength(2);
+  Object.assign(document, { visibilityState: 'hidden' });
+  document.dispatchEvent(new Event('visibilitychange'));
+  window.dispatchEvent(new Event('online'));
+  await vi.advanceTimersByTimeAsync(61_000);
+  expect(reads()).toHaveLength(2);
+  Object.assign(document, { visibilityState: 'visible' });
+  document.dispatchEvent(new Event('visibilitychange'));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(reads()).toHaveLength(3);
+});
+
 it('长连接因发布断开后，HTTP对账成功即恢复在线显示，不等新消息或刷新', async () => {
   const { connection, call } = await start();
   Socket.instances[0]!.closed();
@@ -218,7 +237,8 @@ it('后台暂停超过请求时限后，卡住的状态读取不会永久挡住�
     // 模拟被冻结的请求尚未结算；驱动须放弃旧轮次，迟到回调也不能改新轮次。
     return new Promise(() => {});
   });
-  await vi.advanceTimersByTimeAsync(5000);
+  await vi.advanceTimersByTimeAsync(SYNC_POLL_CONNECTED_MS);
+  expect(pendingSignal?.aborted).toBe(false);
   const calls = call.mock.calls.length;
   await vi.advanceTimersByTimeAsync(25_000);
   expect(pendingSignal?.aborted).toBe(true);
@@ -250,17 +270,33 @@ it('连续挂起请求被替换时明确离线，恢复后原页面重新上线'
 
 it('超时旧轮次的迟到失败不会把已经恢复的页面改回离线', async () => {
   const { call, connection } = await start();
+  call.mockClear();
+  connection.mockClear();
   let rejectPrevious!: (error: Error) => void;
+  let previousSignal: AbortSignal | undefined;
   call.mockImplementationOnce(
-    () =>
+    (_, options) =>
       new Promise((_resolve, reject) => {
+        previousSignal = options?.signal;
         rejectPrevious = reject;
       }),
   );
-  await vi.advanceTimersByTimeAsync(26_000);
+  await vi.advanceTimersByTimeAsync(SYNC_POLL_CONNECTED_MS);
+  expect(previousSignal?.aborted).toBe(false);
+  expect(call).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(previousSignal?.aborted).toBe(true);
+  expect(call.mock.calls.map(([endpoint]) => endpoint)).toEqual([
+    SyncEndpoints.getState,
+    SyncEndpoints.getState,
+  ]);
+  await expect(call.mock.results[1]!.value).resolves.toEqual({ latestUpdateSeq: 0 });
+  expect(connection).toHaveBeenCalledWith(false);
   expect(connection).toHaveBeenLastCalledWith(true);
+  const notifications = connection.mock.calls.length;
   rejectPrevious(new Error('obsolete request'));
   await vi.advanceTimersByTimeAsync(1);
+  expect(connection).toHaveBeenCalledTimes(notifications);
   expect(connection).toHaveBeenLastCalledWith(true);
 });
 

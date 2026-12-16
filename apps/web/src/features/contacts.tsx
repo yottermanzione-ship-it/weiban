@@ -21,7 +21,7 @@ import { api } from '../data/client.js';
 import { useRemote, friendlyError } from '../data/use-remote.js';
 import { useOnboardingDraft } from '../data/onboarding-draft.js';
 import { AddFriendEntries } from './role-plaza.js';
-import { useCharacterNames } from '../data/character-names.js';
+import { useCharacterDirectory } from '../data/character-names.js';
 import { useStars } from '../data/stars.js';
 import { CharacterName } from './chat.js';
 import { CharacterAvatar } from './character-avatar.js';
@@ -31,8 +31,7 @@ import { FamiliarityLine } from './growth.js';
 import { PersonaUpdateBadge } from './supplement.js';
 import { RecentRow } from './timeline.js';
 import { RelationsRow } from './relations.js';
-import { useNewFriendsDot } from './new-friends.js';
-import { useMomentsBadge } from './moments.js';
+import { useMomentsBadge, useNewFriendsDot } from './tab-badges.js';
 import { PRIVATE_MODE_CALL_HINT, useCall, useCallAccess } from './call.js';
 import { PlazaOriginNote, PlazaTab } from './plaza.js';
 import { MediaImg } from './media.js';
@@ -225,6 +224,18 @@ function LetterIndex({
   );
 }
 
+/** M7-Web：通讯录搜索同时匹配备注、当前显示名/本名以及已加载角色档案的别名。 */
+export function matchesContactQuery(
+  query: string,
+  fields: { remark?: string | null; name?: string | null; aliases?: readonly string[] },
+): boolean {
+  const needle = query.trim().toLocaleLowerCase();
+  if (!needle) return true;
+  if (fields.remark?.toLocaleLowerCase().includes(needle)) return true;
+  if (fields.name?.toLocaleLowerCase().includes(needle)) return true;
+  return Boolean(fields.aliases?.some((alias) => alias.toLocaleLowerCase().includes(needle)));
+}
+
 export function ContactsPage() {
   const { state } = useChat();
   const page = useRef<HTMLElement>(null);
@@ -232,10 +243,17 @@ export function ContactsPage() {
   const stars = useStars();
   const [query, setQuery] = useState('');
   const contactIds = state.contacts.map((contact) => contact.characterId);
-  const names = stableNames(contactIds, useCharacterNames(contactIds));
+  const directory = useCharacterDirectory(contactIds);
+  const names = stableNames(contactIds, directory.names);
   const label = (c: (typeof state.contacts)[number]) => c.remark || names[c.characterId] || '';
   const contacts = [...state.contacts]
-    .filter((c) => !query.trim() || label(c).includes(query.trim()))
+    .filter((c) =>
+      matchesContactQuery(query, {
+        remark: c.remark,
+        name: names[c.characterId],
+        aliases: directory.aliases[c.characterId],
+      }),
+    )
     .sort((a, b) => collator.compare(label(a), label(b)));
   const groups = new Map<string, typeof contacts>();
   for (const c of contacts) {
@@ -727,9 +745,13 @@ export function CharacterPage({
   const [query] = useSearchParams();
   const referrer = onboarding ? null : query.get('ref');
   const fromGroup = onboarding ? null : query.get('group');
-  const referrerProfile = useRemote(CharacterEndpoints.getProfile, {
-    params: { characterId: referrer ?? characterId },
-  });
+  const referrerProfile = useRemote(
+    CharacterEndpoints.getProfile,
+    {
+      params: { characterId: referrer ?? characterId },
+    },
+    Boolean(referrer),
+  );
   const referrerName = referrer
     ? state.contacts.find((c) => c.characterId === referrer)?.remark || referrerProfile.data?.name
     : null;

@@ -19,7 +19,7 @@ import {
 import { ApiFailure } from '@weiban/client-core';
 import { api } from '../data/client.js';
 import { friendlyError } from '../data/use-remote.js';
-import { CachedImage, forgetPicture, useMediaLink } from './avatar-cache.js';
+import { CachedImage, forgetPicture, pictureSource, useMediaLink } from './avatar-cache.js';
 import { useUpdates } from '../data/updates.js';
 import { showToast } from './toast.js';
 
@@ -67,12 +67,19 @@ export const MediaImg = memo(function MediaImg({
   });
   const [broken, setBroken] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [loadedKey, setLoadedKey] = useState('');
   const variant = thumbnail ? 't' : 'o';
   const mediaKey = `${variant}:${mediaId}`;
+  const currentLoadKey = `${mediaKey}:${attempt}`;
   const url = thumbnail ? (link?.thumbnailUrl ?? link?.url) : link?.url;
   // 缩略图一定是图；只有原图才需要先确认类型（hint / 旧缓存可能没有 mimeType）。
   const kindUnknown = !thumbnail && Boolean(url) && !link?.mimeType;
   const legacyVideo = !thumbnail && link?.mimeType === 'video/mp4';
+  const originalLoading = !thumbnail && loadedKey !== currentLoadKey;
+  const thumbPreview =
+    !thumbnail && originalLoading
+      ? (pictureSource(`t:${mediaId}`) ?? link?.thumbnailUrl ?? undefined)
+      : undefined;
   if (broken || (error && (!url || kindUnknown)))
     return (
       <button
@@ -83,6 +90,7 @@ export const MediaImg = memo(function MediaImg({
           event.stopPropagation();
           forgetPicture(mediaKey);
           setBroken(false);
+          setLoadedKey('');
           setAttempt((value) => value + 1);
           reload(true);
         }}
@@ -91,7 +99,10 @@ export const MediaImg = memo(function MediaImg({
       </button>
     );
   return (
-    <span className={`media-frame ${className ?? ''}`}>
+    <span className={`media-frame ${originalLoading ? 'loading-original' : ''} ${className ?? ''}`}>
+      {thumbPreview && (
+        <img className="viewer-thumb-placeholder" src={thumbPreview} alt="" aria-hidden="true" />
+      )}
       {!kindUnknown &&
         (legacyVideo ? (
           <video
@@ -105,11 +116,12 @@ export const MediaImg = memo(function MediaImg({
             onClick={(event) => event.stopPropagation()}
             onTouchStart={(event) => event.stopPropagation()}
             onTouchEnd={(event) => event.stopPropagation()}
+            onLoadedData={() => setLoadedKey(currentLoadKey)}
             onError={() => setBroken(true)}
           />
         ) : (
           <CachedImage
-            key={`${mediaKey}:${attempt}`}
+            key={currentLoadKey}
             mediaKey={mediaKey}
             url={url}
             alt={alt}
@@ -118,9 +130,16 @@ export const MediaImg = memo(function MediaImg({
             eager={!thumbnail}
             cache={cache}
             onLinkBroken={reload}
+            onLoaded={() => setLoadedKey(currentLoadKey)}
             onBroken={() => setBroken(true)}
           />
         ))}
+      {originalLoading && (
+        <span className="viewer-loading" role="status" aria-label="正在加载原图">
+          <span className="spinner" aria-hidden="true" />
+          <span>加载中…</span>
+        </span>
+      )}
     </span>
   );
 });
@@ -884,8 +903,8 @@ export function HoldToTalk({
         }}
         onPointerMove={(e) => {
           if (state === 'idle') return;
-          // 手指离开底部 150 以上进入取消态。
-          const cancel = window.innerHeight - e.clientY > 150 || startY.current - e.clientY > 150;
+          // 相对按下点上滑超过 72px 进入取消态，避免分屏/非全屏视口误触发。
+          const cancel = isHoldToTalkCancelled(startY.current, e.clientY);
           cancelled.current = cancel;
           setState(cancel ? 'cancel' : 'recording');
         }}
@@ -912,6 +931,7 @@ export function HoldToTalk({
                 <i key={i} style={{ animationDelay: `${-((i * 97) % 760)}ms` }} />
               ))}
             </span>
+            <span className="wx-record-time numeric">{formatRecordElapsed(elapsed)}</span>
           </div>
           <p className="wx-record-hint">
             {state === 'cancel'
@@ -924,6 +944,20 @@ export function HoldToTalk({
       )}
     </>
   );
+}
+
+/** 按住说话相对按下点上滑取消阈值（px）。 */
+export const HOLD_TO_TALK_CANCEL_PX = 72;
+
+export function isHoldToTalkCancelled(startY: number, clientY: number): boolean {
+  return startY - clientY > HOLD_TO_TALK_CANCEL_PX;
+}
+
+export function formatRecordElapsed(ms: number): string {
+  const totalSec = Math.min(60, Math.max(0, Math.floor(ms / 1000)));
+  const minutes = String(Math.floor(totalSec / 60)).padStart(2, '0');
+  const seconds = String(totalSec % 60).padStart(2, '0');
+  return `${minutes}:${seconds}`;
 }
 
 // 表情面板与消息媒体共用原导出入口。

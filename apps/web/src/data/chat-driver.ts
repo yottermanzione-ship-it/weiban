@@ -22,6 +22,11 @@ import {
 import { syncHttp } from './sync-http.js';
 import { announceUpdate } from './updates.js';
 import { describeDevice } from './device-info.js';
+/** 前台 WS 已鉴权时的兜底对账间隔（兼顾半开连接感知与 Q-043 时延边界）。 */
+export const SYNC_POLL_CONNECTED_MS = 25_000;
+/** 断连/重连恢复期间的快速对账间隔。 */
+export const SYNC_POLL_DISCONNECTED_MS = 5_000;
+
 export interface ChatDriverObserver {
   state(state: LocalSyncState): void;
   connection(online: boolean): void;
@@ -621,6 +626,7 @@ export class ChatDriver {
   }
   private async poll(): Promise<void> {
     if (
+      document.visibilityState === 'hidden' ||
       this.stopped ||
       this.paused ||
       !navigator.onLine ||
@@ -659,7 +665,7 @@ export class ChatDriver {
       /*
        * U8：服务器没有新内容（序号没涨，或只是排队期间被实时推送超过的过时读数）且上次对账成功时，
        * 不再走 reconnect：那一趟要把整份本机数据复制几遍、整份写回 IndexedDB、再通知界面整页重画，
-       * 每 5 秒一次，滑动列表时正好撞上就卡一下（实测每次 50～140ms 长任务）。到期的待发消息由 tick 照常发出。
+       * 频繁轮询时，滑动列表时正好撞上就卡一下（实测每次 50～140ms 长任务）。到期的待发消息由 tick 照常发出。
        * 读数比 since 还小（服务器真倒退）、有待合并的更新、还没初始化时照旧对账。
        */
       const runner = this.runner;
@@ -721,7 +727,13 @@ export class ChatDriver {
   private tick(): void {
     if (this.stopped || this.paused) return;
     const now = Date.now();
-    if (now - this.lastPoll >= 5000) void this.poll();
+    if (document.visibilityState !== 'hidden') {
+      const interval =
+        this.authenticated && this.canSync && !this.polling
+          ? SYNC_POLL_CONNECTED_MS
+          : SYNC_POLL_DISCONNECTED_MS;
+      if (now - this.lastPoll >= interval) void this.poll();
+    }
     if (this.staleSocket(now)) {
       this.releaseSocket();
       this.scheduleReconnect();

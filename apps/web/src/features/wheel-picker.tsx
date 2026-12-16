@@ -476,6 +476,7 @@ export function SelectField<T extends string | number>({
   title,
   label,
   placeholder = '请选择',
+  emptyValue,
   disabled,
   className,
 }: {
@@ -485,16 +486,19 @@ export function SelectField<T extends string | number>({
   title: string;
   label?: string;
   placeholder?: string;
+  /** 将指定枚举值（如 'unspecified'）按占位灰阶样式展示，与日期/地区未填态保持一致。 */
+  emptyValue?: T;
   disabled?: boolean;
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
   const current = options.find((option) => option.value === value);
+  const isEmpty = emptyValue !== undefined && value === emptyValue;
   return (
     <>
       <PickerTrigger
-        text={current?.label}
-        placeholder={placeholder}
+        text={isEmpty ? '' : current?.label}
+        placeholder={isEmpty ? (current?.label ?? placeholder) : placeholder}
         disabled={disabled}
         className={className}
         label={label ?? title}

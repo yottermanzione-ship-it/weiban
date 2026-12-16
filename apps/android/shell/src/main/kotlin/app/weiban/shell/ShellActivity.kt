@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
@@ -39,13 +41,23 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 
 private const val SAVED_SHELL_BUILD = "weiban:shell-build"
+private const val BOOT_GREEN = 0xff07c160.toInt()
+private const val LIGHT_PAGE_BG = 0xffededed.toInt()
+private const val DARK_PAGE_BG = 0xff111111.toInt()
+private const val LIGHT_TEXT_PRIMARY = 0xff191919.toInt()
+private const val DARK_TEXT_PRIMARY = 0xffe6e6e6.toInt()
+private const val DARK_BUTTON_BG = 0xff2c2c2e.toInt()
+
+private fun Configuration.isNightMode(): Boolean = (uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
 class ShellActivity : ComponentActivity() {
     private lateinit var webView: WebView
     private lateinit var errorPanel: LinearLayout
+    private lateinit var errorExplanation: TextView
+    private lateinit var errorRetry: Button
     private lateinit var progress: ProgressBar
     private val microphone = ShellPermissions(this) { currentUrl() }
-    private val files = ShellFilePicker(this) { currentUrl() }
+    private val files = ShellFilePicker(this, ::currentUrl)
     private val downloads = ShellDownloads(this) { currentUrl() }
     private val appUpdates = ShellAppUpdates(this) { currentUrl() }
     private val notices = ShellNoticeBridge(this) { currentUrl() }
@@ -56,6 +68,7 @@ class ShellActivity : ComponentActivity() {
     private var keyboardBottom = 0
     private var webOwnsTopInset = false
     private var publishedTopInset: Float? = null
+    private var initialBoot = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -63,7 +76,7 @@ class ShellActivity : ComponentActivity() {
         webView = WebView(this)
         root = createLayout()
         setContentView(root)
-        applySystemTheme(false)
+        applySystemTheme(dark = false, surface = "boot")
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             systemInsets = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             keyboardBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
@@ -99,24 +112,25 @@ class ShellActivity : ComponentActivity() {
 
     private fun createLayout(): FrameLayout {
         val root = FrameLayout(this)
-        root.setBackgroundColor(0xffededed.toInt())
+        root.setBackgroundColor(BOOT_GREEN)
         root.addView(webView, FrameLayout.LayoutParams(-1, -1))
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        progress.visibility = View.GONE
         root.addView(progress, FrameLayout.LayoutParams(-1, (3 * resources.displayMetrics.density).toInt(), Gravity.TOP))
         errorPanel = LinearLayout(this)
         errorPanel.orientation = LinearLayout.VERTICAL
         errorPanel.gravity = Gravity.CENTER
         errorPanel.setPadding(32, 32, 32, 32)
-        errorPanel.setBackgroundColor(0xffededed.toInt())
-        val explanation = TextView(this)
-        explanation.setText(R.string.shell_connection_error)
-        explanation.gravity = Gravity.CENTER
-        explanation.textSize = 17f
-        errorPanel.addView(explanation)
-        val retry = Button(this)
-        retry.text = "重新连接"
-        retry.setOnClickListener { loadEntry(lastPage) }
-        errorPanel.addView(retry)
+        errorExplanation = TextView(this)
+        errorExplanation.setText(R.string.shell_connection_error)
+        errorExplanation.gravity = Gravity.CENTER
+        errorExplanation.textSize = 17f
+        errorPanel.addView(errorExplanation)
+        errorRetry = Button(this)
+        errorRetry.text = "重新连接"
+        errorRetry.setOnClickListener { loadEntry(lastPage) }
+        errorPanel.addView(errorRetry)
+        applyErrorPanelTheme()
         errorPanel.visibility = View.GONE
         root.addView(errorPanel, FrameLayout.LayoutParams(-1, -1))
         return root
@@ -168,20 +182,21 @@ class ShellActivity : ComponentActivity() {
                 files.cancel()
                 downloads.cancel()
                 appUpdates.cancel()
-                device.reset()
+                device.reset(if (initialBoot) "boot" else "page")
                 if (!ShellPolicy.trusted(url)) {
                     view.stopLoading()
                     return
                 }
                 lastPage = checkNotNull(url)
                 errorPanel.visibility = View.GONE
-                progress.visibility = View.VISIBLE
+                progress.visibility = if (initialBoot) View.GONE else View.VISIBLE
             }
 
             override fun onPageFinished(
                 view: WebView,
                 url: String?,
             ) {
+                initialBoot = false
                 progress.visibility = View.GONE
                 CookieManager.getInstance().flush()
             }
@@ -191,7 +206,7 @@ class ShellActivity : ComponentActivity() {
                 request: WebResourceRequest,
                 error: WebResourceError,
             ) {
-                if (request.isForMainFrame) errorPanel.visibility = View.VISIBLE
+                if (request.isForMainFrame) showErrorPanel()
             }
 
             override fun onReceivedHttpError(
@@ -199,7 +214,7 @@ class ShellActivity : ComponentActivity() {
                 request: WebResourceRequest,
                 response: WebResourceResponse,
             ) {
-                if (request.isForMainFrame && response.statusCode >= 400) errorPanel.visibility = View.VISIBLE
+                if (request.isForMainFrame && response.statusCode >= 400) showErrorPanel()
             }
 
             override fun onReceivedSslError(
@@ -208,7 +223,7 @@ class ShellActivity : ComponentActivity() {
                 error: SslError,
             ) {
                 handler.cancel()
-                errorPanel.visibility = View.VISIBLE
+                showErrorPanel()
             }
         }
 
@@ -301,16 +316,45 @@ class ShellActivity : ComponentActivity() {
         }
     }
 
+    private fun applyErrorPanelTheme(dark: Boolean = resources.configuration.isNightMode()) {
+        if (!::errorPanel.isInitialized) return
+        errorPanel.setBackgroundColor(if (dark) DARK_PAGE_BG else LIGHT_PAGE_BG)
+        errorExplanation.setTextColor(if (dark) DARK_TEXT_PRIMARY else LIGHT_TEXT_PRIMARY)
+        errorRetry.setTextColor(if (dark) Color.WHITE else LIGHT_TEXT_PRIMARY)
+        errorRetry.backgroundTintList = ColorStateList.valueOf(if (dark) DARK_BUTTON_BG else Color.WHITE)
+    }
+
+    private fun showErrorPanel() {
+        initialBoot = false
+        progress.visibility = View.GONE
+        val dark = resources.configuration.isNightMode()
+        applyErrorPanelTheme(dark)
+        applySystemTheme(dark, "page")
+        errorPanel.visibility = View.VISIBLE
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val dark = newConfig.isNightMode()
+        applyErrorPanelTheme(dark)
+        if (::errorPanel.isInitialized && errorPanel.visibility == View.VISIBLE) {
+            applySystemTheme(dark, "page")
+        }
+    }
+
     @Suppress("DEPRECATION") // Before enforced edge-to-edge, clear the default system scrim too.
     internal fun applySystemTheme(dark: Boolean, surface: String = "page", darkCoverIcons: Boolean? = null) {
         if (!::root.isInitialized) return
+        val bootSurface = surface == "boot"
+        if (!bootSurface) initialBoot = false
         webOwnsTopInset = surface == "moments"
         applyLayoutInsets()
         root.setBackgroundColor(
             when (surface) {
+                "boot" -> BOOT_GREEN
                 "call" -> 0xff252a30.toInt()
                 "white" -> if (dark) 0xff191919.toInt() else Color.WHITE
-                else -> if (dark) 0xff202020.toInt() else 0xffededed.toInt()
+                else -> if (dark) 0xff202020.toInt() else LIGHT_PAGE_BG
             },
         )
         window.statusBarColor = Color.TRANSPARENT
@@ -320,8 +364,8 @@ class ShellActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         WindowCompat.getInsetsController(window, root).apply {
-            isAppearanceLightStatusBars = darkCoverIcons ?: !dark
-            isAppearanceLightNavigationBars = !dark
+            isAppearanceLightStatusBars = if (bootSurface) false else (darkCoverIcons ?: !dark)
+            isAppearanceLightNavigationBars = if (bootSurface) false else !dark
         }
     }
 

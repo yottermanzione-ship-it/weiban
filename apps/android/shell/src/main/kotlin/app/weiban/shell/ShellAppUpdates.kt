@@ -5,6 +5,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
@@ -31,6 +32,35 @@ internal class ShellUpdateProvider : FileProvider()
 private const val APK_MIME = "application/vnd.android.package-archive"
 private const val UPDATE_CACHE = "weiban-updates"
 private const val MAX_APK_BYTES = 64L * 1024 * 1024
+private const val PROGRESS_INTERVAL_MS = 250L
+private const val PROGRESS_PERCENT_STEP = 2
+
+internal class DownloadProgressReporter(
+    private val minIntervalMs: Long = PROGRESS_INTERVAL_MS,
+    private val minPercentStep: Int = PROGRESS_PERCENT_STEP,
+) {
+    private var lastPercent = -1
+    private var lastReportedAt = 0L
+
+    fun onBytes(
+        bytesRead: Long,
+        totalBytes: Long,
+        nowMs: Long,
+    ): Int? {
+        if (totalBytes <= 0L) return null
+        val percent = ((bytesRead * 100L) / totalBytes).toInt().coerceIn(0, 100)
+        val shouldEmit =
+            lastPercent < 0 ||
+                (percent == 100 && lastPercent < 100) ||
+                percent - lastPercent >= minPercentStep ||
+                (percent > lastPercent && nowMs - lastReportedAt >= minIntervalMs)
+        if (shouldEmit) {
+            lastPercent = percent
+            lastReportedAt = nowMs
+        }
+        return percent.takeIf { shouldEmit }
+    }
+}
 
 internal class ShellAppUpdates(
     private val activity: ComponentActivity,
@@ -143,7 +173,14 @@ internal class ShellAppUpdates(
                     call: Call,
                     response: Response,
                 ) {
-                    val file = response.use { runCatching { saveUpdate(it, pending.versionCode) }.getOrNull() }
+                    val file =
+                        response.use {
+                            runCatching {
+                                saveUpdate(it, pending.versionCode) { percent ->
+                                    reportProgress(pending, percent)
+                                }
+                            }.getOrNull()
+                        }
                     received(pending, file)
                 }
             },
@@ -168,9 +205,21 @@ internal class ShellAppUpdates(
         }
     }
 
+    private fun reportProgress(
+        pending: Pending,
+        percent: Int,
+    ) {
+        activity.runOnUiThread {
+            if (active === pending) {
+                respond(pending.reply, pending.id, "downloading", percent)
+            }
+        }
+    }
+
     private fun saveUpdate(
         response: Response,
         versionCode: Int,
+        onProgress: (Int) -> Unit = {},
     ): File {
         val body = checkNotNull(response.body)
         check(response.code == 200 && response.header("Content-Type")?.substringBefore(';') == APK_MIME)
@@ -180,6 +229,7 @@ internal class ShellAppUpdates(
         check(directory.isDirectory || directory.mkdirs())
         directory.listFiles()?.filter { it.name.startsWith("weiban-update-") }?.forEach { it.delete() }
         val file = File.createTempFile("weiban-update-", ".apk", directory)
+        val reporter = DownloadProgressReporter()
         var verified = false
         try {
             var bytes = 0L
@@ -191,6 +241,7 @@ internal class ShellAppUpdates(
                     bytes += count
                     check(bytes <= MAX_APK_BYTES)
                     output.write(buffer, 0, count)
+                    reporter.onBytes(bytes, expectedSize, SystemClock.elapsedRealtime())?.let(onProgress)
                     count = input.read(buffer)
                 }
             }
@@ -256,8 +307,11 @@ internal class ShellAppUpdates(
         reply: JavaScriptReplyProxy,
         id: String,
         status: String,
+        progress: Int? = null,
     ) {
-        runCatching { reply.postMessage(JSONObject().put("id", id).put("status", status).toString()) }
+        val payload = JSONObject().put("id", id).put("status", status)
+        if (progress != null) payload.put("progress", progress)
+        runCatching { reply.postMessage(payload.toString()) }
     }
 
     fun cancel() {

@@ -510,6 +510,7 @@ export function CachedImage({
   fallback = null,
   onBroken,
   onLinkBroken,
+  onLoaded,
 }: {
   mediaKey: string;
   url?: string;
@@ -527,6 +528,8 @@ export function CachedImage({
   onBroken?(): void;
   /** 网络链接（hint / 旧签名）加载失败：交给上层回源正式 getMedia。 */
   onLinkBroken?(): void;
+  /** 图片完成加载（含命中已画/内存缓存）时通知上层隐藏加载态。 */
+  onLoaded?(): void;
 }) {
   ensureScope();
   const owner = api.ownerKey();
@@ -546,11 +549,16 @@ export function CachedImage({
    */
   const linkBroken = useRef(onLinkBroken);
   const broken = useRef(onBroken);
+  const loadedCallback = useRef(onLoaded);
   const retried = useRef(false);
   useLayoutEffect(() => {
     linkBroken.current = onLinkBroken;
     broken.current = onBroken;
+    loadedCallback.current = onLoaded;
   });
+  useEffect(() => {
+    if (state.loaded) loadedCallback.current?.();
+  }, [state.loaded, identity]);
   useLayoutEffect(() => {
     retried.current = false;
   }, [identity]);

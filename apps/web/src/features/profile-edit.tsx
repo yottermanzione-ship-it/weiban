@@ -490,7 +490,7 @@ function AboutEditor({ initial }: { initial: string }) {
 // ---------- 微伴号 ----------
 
 function WeibanMark() {
-  return <img className="info-logo" src="/assets/old-ui/brand/weiban_logo.png" alt="" width={68} />;
+  return <img className="info-logo" src="/Icon-192.png" alt="" width={68} />;
 }
 
 export function AliasInfoPage() {

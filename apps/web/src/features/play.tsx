@@ -1,12 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import {
-  Link,
-  useBlocker,
-  useLocation,
-  useNavigate,
-  useParams,
-  useSearchParams,
-} from 'react-router-dom';
+import { Link, useBlocker, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   CheckCircle,
   Circle,
@@ -15,7 +8,6 @@ import {
   Lock,
   PencilSimple,
   Plus,
-  Timer,
 } from './old-icons.js';
 import {
   DailyQuestionEndpoints,
@@ -28,7 +20,6 @@ import {
   type DailyQuestionToday,
   type FocusSession,
   type Letter,
-  type Message,
   type Reminder,
   type ReminderRepeat,
   type WishlistItem,
@@ -40,7 +31,9 @@ import { friendlyError, useRemote } from '../data/use-remote.js';
 import { useUpdates } from '../data/updates.js';
 import { useCharacterNames } from '../data/character-names.js';
 import { CharacterAvatar } from './character-avatar.js';
-import { openShare } from './share.js';
+import { DailyQuestionBubble, FocusCapsule, LetterBubble, useActiveFocus } from './play-bubbles.js';
+import { openShare } from './share-entry.js';
+export { DailyQuestionBubble, FocusCapsule, LetterBubble, useActiveFocus };
 import { ActionSheet, EmptyState, NavBar, Sheet, useBack } from './shell-kit.js';
 import { AlertDialog, showSnackbar, showToast } from './toast.js';
 import { SubPageLayer } from './edit-page.js';
@@ -408,24 +401,6 @@ export function DailyHistoryPage() {
         </button>
       )}
     </main>
-  );
-}
-
-/** 私聊里的每日一问卡片（C 4.2 QuestionAnswerCard），点击回到历史里这一题。 */
-export function DailyQuestionBubble({
-  content,
-}: {
-  content: Extract<Message['content'], { type: 'daily_question' }>;
-}) {
-  return (
-    <Link
-      className="action-card play-chat-card"
-      to={`/play/daily/history?answer=${content.answerId}`}
-    >
-      <small className="hint">每日一问 · {dateText(content.date)}</small>
-      <strong>{content.question}</strong>
-      <p>{content.answer}</p>
-    </Link>
   );
 }
 
@@ -1237,43 +1212,7 @@ export function LetterPage() {
   );
 }
 
-/** 私聊里的信件卡片（C 4.2 LetterCard）。 */
-export function LetterBubble({
-  content,
-  characterId,
-}: {
-  content: Extract<Message['content'], { type: 'letter' }>;
-  characterId: string;
-}) {
-  const { nameOf } = useFriends();
-  const name = nameOf(characterId);
-  return (
-    <Link className="action-card play-chat-card" to={`/play/letters/${content.letterId}`}>
-      <span className="role-row">
-        <EnvelopeSimple size={24} aria-hidden="true" />
-        <strong>
-          {content.direction === 'to_character'
-            ? `你给 ${name} 寄了一封信`
-            : `${name} 给你寄来了一封信`}
-        </strong>
-      </span>
-      <small className="hint clamp-2">{content.body}</small>
-    </Link>
-  );
-}
-
 // ---------- 陪你专注（PLAY-06） ----------
-
-export function useActiveFocus() {
-  const focus = useRemote(FocusEndpoints.getActive, { networkOnly: true });
-  useSection('focus', focus.refresh);
-  return {
-    session: focus.data?.session ?? null,
-    refresh: focus.refresh,
-    loading: focus.loading,
-    error: focus.error,
-  };
-}
 
 function remainingText(ms: number) {
   const total = Math.max(0, Math.ceil(ms / 1000));
@@ -1289,22 +1228,6 @@ function useNow(active: boolean) {
     return () => window.clearInterval(timer);
   }, [active]);
   return now;
-}
-
-/** 收起后顶部的 FocusCapsule（专注页以外显示）。 */
-export function FocusCapsule() {
-  const location = useLocation();
-  const { session } = useActiveFocus();
-  const running = !!session && session.result === 'in_progress';
-  const now = useNow(running);
-  if (!running || location.pathname.startsWith('/play/focus')) return null;
-  const left = new Date(session.endsAt).getTime() - now;
-  if (left <= 0) return null;
-  return (
-    <Link to="/play/focus" className="play-capsule" aria-label="正在专注">
-      <Timer size={16} aria-hidden="true" /> 专注中 {remainingText(left)}
-    </Link>
-  );
 }
 
 export function FocusPage() {

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { saveImageFile } from '../data/shell-files.js';
-import { useLocation, useNavigate, type NavigateFunction } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Lock } from './old-icons.js';
-import type { z } from 'zod';
+import { SHARE_REJECT_TEXT, type ShareSource } from './share-entry.js';
 import {
   CharacterEndpoints,
   GrowthCardEndpoints,
@@ -10,7 +10,6 @@ import {
   IdentityEndpoints,
   ShareEndpoints,
   ShareRejectedDetails,
-  ShareSource as ShareSourceSchema,
   type ShareImageData,
 } from '@weiban/contracts';
 import {
@@ -48,13 +47,7 @@ import { readSignedPicture, signedMediaId } from './avatar-cache.js';
  * v3：三套模板 A 微信原样 / B 柔和信纸 / C 卡片海报（C 只用于卡片）；契约仍是 v2 四个值，读写映射见 share-render.ts。
  */
 
-export type ShareSource = z.infer<typeof ShareSourceSchema>;
-
-export const SHARE_REJECT_TEXT = '成人模式 / 健康相关的消息不能生成分享图';
-
-export function openShare(navigate: NavigateFunction, source: ShareSource) {
-  navigate('/share', { state: { source } });
-}
+export { SHARE_REJECT_TEXT, openShare, type ShareSource } from './share-entry.js';
 
 const CARD_ONLY_TEXT = '卡片分享使用卡片海报，保留卡面与编号';
 const POSTER_ONLY_CARD_TEXT = '卡片海报只用于卡片，聊天和朋友圈请用微信原样或柔和信纸';

@@ -25,6 +25,7 @@ export function WebUpdatePanel() {
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [status, setStatus] = useState('');
+  const [downloadPercent, setDownloadPercent] = useState<number | null>(null);
   const [checked, setChecked] = useState<CheckedUpdates>();
   const androidBuild = installedAndroidBuild();
   useEffect(() => {
@@ -72,11 +73,17 @@ export function WebUpdatePanel() {
       }
       setChecked(undefined);
       setBusy(true);
+      setDownloadPercent(null);
       setStatus('正在准备下载安卓安装包…');
-      await downloadAndroidUpdate(bridge, update, setStatus);
+      await downloadAndroidUpdate(bridge, update, (message, progress) => {
+        setStatus(message);
+        if (progress !== undefined) setDownloadPercent(progress);
+      });
+      setDownloadPercent(null);
       setStatus('安卓安装包已下载，请在系统界面确认安装');
     } catch (error) {
       setChecked(undefined);
+      setDownloadPercent(null);
       setStatus(error instanceof Error ? error.message : '安卓安装包下载失败，请重试');
     } finally {
       setBusy(false);
@@ -127,6 +134,14 @@ export function WebUpdatePanel() {
           onDismiss={busy ? undefined : () => setStatus('')}
         >
           <p role="status">{status}</p>
+          {busy && downloadPercent !== null && (
+            <progress
+              className="update-progress"
+              max={100}
+              value={downloadPercent}
+              aria-label="安卓安装包下载进度"
+            />
+          )}
         </Dialog>
       )}
       {checked && (

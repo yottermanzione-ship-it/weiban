@@ -7,8 +7,11 @@ import { useCharacterNames } from '../data/character-names.js';
 import { useRemote, friendlyError } from '../data/use-remote.js';
 import { useUpdates } from '../data/updates.js';
 import { CharacterAvatar } from './character-avatar.js';
-import { StatusTag, useRoleRequestBadge } from './role-plaza.js';
+import { StatusTag } from './role-plaza.js';
+import { announceNewFriendsSeen, useNewFriendsDot } from './tab-badges.js';
 import { NavBar, MenuGroup, MenuRow, GroupHeader } from './shell-kit.js';
+
+export { useNewFriendsDot };
 
 /*
  * 新的朋友（CHR-04、CHR-05；social-l4.md 第 4 节）。
@@ -31,13 +34,6 @@ export function useNewFriends() {
     if (isNewFriendsChange(update)) refresh();
   });
   return remote;
-}
-
-/** 通讯录「新的朋友」行与底部标签的红点：服务器给的未看过名片推荐数。 */
-export function useNewFriendsDot(): boolean {
-  const { data } = useNewFriends();
-  const requests = useRoleRequestBadge();
-  return (data?.unseenCount ?? 0) > 0 || requests > 0;
 }
 
 function RoleRequestsSection() {
@@ -104,7 +100,10 @@ export function NewFriendsPage() {
   const [removed, setRemoved] = useState<string[]>([]);
   const [error, setError] = useState('');
   useEffect(() => {
-    void api.call(NewFriendsEndpoints.markSeen).catch(() => {});
+    void api
+      .call(NewFriendsEndpoints.markSeen)
+      .then(announceNewFriendsSeen)
+      .catch(() => {});
   }, []);
   const items = (remote.data?.items ?? []).filter((item) => !removed.includes(item.itemId));
   const names = useCharacterNames(

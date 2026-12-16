@@ -145,13 +145,50 @@ button.danger {
   min-height: 0;
 }
 .viewer-stage .media-frame {
+  position: relative;
+  display: grid;
+  place-items: center;
   width: auto;
   height: auto;
+  min-width: 120px;
+  min-height: 120px;
 }
 .viewer-stage img {
   max-width: 100vw;
   max-height: 80dvh;
   object-fit: contain;
+}
+.viewer-stage .viewer-thumb-placeholder {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: 100vw;
+  max-height: 80dvh;
+  object-fit: contain;
+  opacity: 0.72;
+  filter: blur(4px);
+}
+.viewer-stage .viewer-loading {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wb-space-2);
+  padding: var(--wb-space-2) var(--wb-space-4);
+  border-radius: var(--wb-radius-full);
+  background: rgb(0 0 0 / 0.65);
+  color: var(--ui-text-on-color);
+  font-size: var(--wb-font-size-footnote);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.viewer-stage .viewer-loading .spinner {
+  margin: 0;
+  border-color: rgb(255 255 255 / 0.3);
+  border-top-color: var(--ui-text-on-color);
 }
 .viewer-button {
   background: none;
