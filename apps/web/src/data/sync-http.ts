@@ -32,6 +32,23 @@ export async function syncHttp(
         return result.items.map((ack) => ({ type: 'ack', ack, now: Date.now() }));
       } catch (error) {
         if (signal.aborted) return [];
+        // One invalid attachment cannot permanently block the other, valid bubbles.
+        if (
+          error instanceof ApiFailure &&
+          [400, 422].includes(error.status) &&
+          effect.items.length > 1
+        ) {
+          const results: ClientSyncOperation[] = [];
+          for (const body of effect.items)
+            results.push(
+              ...(await syncHttp(
+                api,
+                { type: 'send', conversationId: effect.conversationId, body },
+                signal,
+              )),
+            );
+          return results;
+        }
         return effect.items.map((body) => ({
           type: 'send.failed',
           conversationId: effect.conversationId,

@@ -35,19 +35,10 @@ export class SyncEngine {
   private rebuildStart: number | null = null;
   private readonly activeMessagePulls = new Map<string, number>();
   private effects: SyncEffect[] = [];
-  constructor(
-    state: unknown = freshSyncState(),
-    private readonly retryFailedSends = true,
-  ) {
+  constructor(state: unknown = freshSyncState()) {
     this.value = LocalSyncState.parse(state);
-    this.restoreUnconfirmedSends();
-  }
-  private restoreUnconfirmedSends(): void {
-    for (const item of this.value.outbox) {
-      if (item.state === 'sending') item.state = this.retryFailedSends ? 'pending' : 'failed';
-      if (!this.retryFailedSends && item.state === 'pending' && item.failures > 0)
-        item.state = 'failed';
-    }
+    // 未收到确认的发送在重启后仍用原ID，先补同步再发送。
+    for (const item of this.value.outbox) if (item.state === 'sending') item.state = 'pending';
   }
   apply(input: unknown): void {
     const operation = ClientSyncOperation.parse(input);
@@ -238,7 +229,7 @@ export class SyncEngine {
     this.rebuilding = false;
     this.rebuildStart = null;
     this.activeMessagePulls.clear();
-    this.restoreUnconfirmedSends();
+    for (const item of this.value.outbox) if (item.state === 'sending') item.state = 'pending';
   }
   private reconnect(latestUpdateSeq: number, now: number): void {
     this.online = true;
@@ -313,7 +304,7 @@ export class SyncEngine {
     );
     if (!item) return;
     item.state = 'pending';
-    if (!this.retryFailedSends || (httpStatus !== null && httpStatus >= 400 && httpStatus < 500)) {
+    if (httpStatus !== null && httpStatus >= 400 && httpStatus < 500) {
       item.state = 'failed';
       return;
     }

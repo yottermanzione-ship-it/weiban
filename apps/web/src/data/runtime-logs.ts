@@ -2,6 +2,7 @@ import { IndexedLocalStore, type ApiFailureRecord } from '@weiban/client-core';
 import {
   ClientLogBatch,
   ClientRuntimeEvent,
+  IdentityEndpoints,
   clientLogRoute,
   clientLogCodeId,
   clientLogResourceId,
@@ -311,6 +312,14 @@ class RuntimeLogs {
     void this.flush().catch(() => {});
   }
   apiFailure(event: ApiFailureRecord) {
+    if (
+      event.code === 'invalid_response' &&
+      event.method === 'POST' &&
+      [IdentityEndpoints.login.path, IdentityEndpoints.register.path].includes(event.route)
+    ) {
+      this.captureAuth('request', 'invalid_data');
+      return;
+    }
     const requestId = z.uuid().safeParse(event.requestId);
     this.record('api_failure', event.code, {
       api: {

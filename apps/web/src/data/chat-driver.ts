@@ -106,7 +106,6 @@ export class ChatDriver {
       };
     }
     this.runner = new SyncRunner(initial, {
-      retryFailedSends: false,
       save: (state) =>
         this.store.saveChatState(this.owner, this.key, state, this.view?.outbox ?? []),
       execute: (effect, signal) => syncHttp(this.api, effect, signal),
