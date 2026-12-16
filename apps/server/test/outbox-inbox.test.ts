@@ -360,7 +360,51 @@ describeDb('事件发件箱与幂等收件箱（真实 PostgreSQL）', () => {
     expect((await dispatcher.dispatchOnce()).claimed).toBe(1);
   });
 
-  it.each(['完成', '重试', '放弃'])('租约过期且还未重领时也不允许迟到的%s回写', async (outcome) => {
+  it.each([59_999, 60_000, 60_001])(
+    '首次失败耗时 %i ms，无人接手时记录错误并完整退避',
+    async (delay) => {
+      const { outbox, bus, dispatcher } = setup();
+      await database.transaction((tx) =>
+        outbox.publish(tx, 'identity.user_registered', 'identity', payload()),
+      );
+      let calls = 0;
+      bus.subscribe({
+        consumer: 'test.edge',
+        eventType: 'identity.user_registered',
+        handle: async () => {
+          if (++calls === 1) {
+            clock.advance(delay);
+            throw new Error('模拟迟到');
+          }
+        },
+      });
+      expect(await dispatcher.dispatchOnce()).toEqual({
+        claimed: 1,
+        dispatched: 0,
+        failed: 1,
+        dead: 0,
+      });
+      const { rows } = await database.query(
+        'SELECT attempts,last_error,next_attempt_at,locked_until,dead_at,dispatched_at FROM platform.outbox',
+      );
+      expect(rows[0]).toEqual({
+        attempts: 1,
+        last_error: 'test.edge: 模拟迟到',
+        next_attempt_at: new Date(clock.nowMs() + 1000),
+        locked_until: null,
+        dead_at: null,
+        dispatched_at: null,
+      });
+      expect((await dispatcher.dispatchOnce()).claimed).toBe(0);
+      clock.advance(999);
+      expect((await dispatcher.dispatchOnce()).claimed).toBe(0);
+      clock.advance(1);
+      expect((await dispatcher.dispatchOnce()).dispatched).toBe(1);
+      expect(calls).toBe(2);
+    },
+  );
+
+  it.each(['完成', '放弃'])('租约到期时不直接回写%s，接手者核对回执', async (outcome) => {
     const { outbox, bus, dispatcher } = setup();
     const event = await database.transaction((tx) =>
       outbox.publish(tx, 'identity.user_registered', 'identity', payload()),
@@ -394,73 +438,78 @@ describeDb('事件发件箱与幂等收件箱（真实 PostgreSQL）', () => {
       locked_until: clock.now(),
       last_error: null,
     });
-    expect((await setup().dispatcher.dispatchOnce()).dispatched).toBe(1);
+    const next = await dispatcher.dispatchOnce();
+    expect(outcome === '完成' ? next.dispatched : next.dead).toBe(1);
+    expect((await dispatcher.dispatchOnce()).claimed).toBe(0);
   });
 
-  it('S14 租约回写保护：旧 worker 超时后迟到回写被租约条件拦截，不覆盖新 worker 状态', async () => {
-    const { outbox } = setup();
-    const event = await database.transaction((tx) =>
-      outbox.publish(tx, 'identity.user_registered', 'identity', payload()),
-    );
-    let releaseA!: () => void;
-    let startedA!: () => void;
-    const readyA = new Promise<void>((resolve) => (startedA = resolve));
-    const busA = new EventBus();
-    busA.subscribe({
-      consumer: 'test.s14_slow_a',
-      eventType: 'identity.user_registered',
-      handle: async () => {
-        startedA();
-        await new Promise<void>((resolve) => {
-          releaseA = resolve;
-        });
-        throw new Error('slow worker A failed after lease expiry');
-      },
-    });
-    const busB = new EventBus();
-    busB.subscribe({
-      consumer: 'test.s14_fast_b',
-      eventType: 'identity.user_registered',
-      handle: async () => undefined,
-    });
-    const inbox = new EventInbox(database, clock);
-    const logA = captureLogger();
-    const dispatcherA = new EventDispatcher(database, busA, inbox, clock, logA.logger, 1000);
-    const dispatcherB = new EventDispatcher(
-      database,
-      busB,
-      inbox,
-      clock,
-      captureLogger().logger,
-      1000,
-    );
+  it.each([60_000, 61_000])(
+    'S14 租约回写保护：%i ms 时已被接手，旧 worker 不得覆盖新状态',
+    async (delay) => {
+      const { outbox } = setup();
+      const event = await database.transaction((tx) =>
+        outbox.publish(tx, 'identity.user_registered', 'identity', payload()),
+      );
+      let releaseA!: () => void;
+      let startedA!: () => void;
+      const readyA = new Promise<void>((resolve) => (startedA = resolve));
+      const busA = new EventBus();
+      busA.subscribe({
+        consumer: 'test.s14_slow_a',
+        eventType: 'identity.user_registered',
+        handle: async () => {
+          startedA();
+          await new Promise<void>((resolve) => {
+            releaseA = resolve;
+          });
+          throw new Error('slow worker A failed after lease expiry');
+        },
+      });
+      const busB = new EventBus();
+      busB.subscribe({
+        consumer: 'test.s14_fast_b',
+        eventType: 'identity.user_registered',
+        handle: async () => undefined,
+      });
+      const inbox = new EventInbox(database, clock);
+      const logA = captureLogger();
+      const dispatcherA = new EventDispatcher(database, busA, inbox, clock, logA.logger, 1000);
+      const dispatcherB = new EventDispatcher(
+        database,
+        busB,
+        inbox,
+        clock,
+        captureLogger().logger,
+        1000,
+      );
 
-    const pA = dispatcherA.dispatchOnce();
-    await readyA;
+      const pA = dispatcherA.dispatchOnce();
+      await readyA;
 
-    // 超过 60 秒租约后，Worker B 重新领取并成功完成
-    clock.advance(61_000);
-    expect(await dispatcherB.dispatchOnce()).toEqual({
-      claimed: 1,
-      dispatched: 1,
-      failed: 0,
-      dead: 0,
-    });
+      // 租约到点或超过期限后，Worker B 重新领取并成功完成
+      clock.advance(delay);
+      expect(await dispatcherB.dispatchOnce()).toEqual({
+        claimed: 1,
+        dispatched: 1,
+        failed: 0,
+        dead: 0,
+      });
 
-    // 迟到的 Worker A 失败回写不得覆盖 Worker B 已写好的 dispatched_at / last_error
-    releaseA();
-    expect(await pA).toEqual({ claimed: 1, dispatched: 0, failed: 0, dead: 0 });
-    const { rows } = await database.query<{
-      dispatched_at: Date | null;
-      last_error: string | null;
-      locked_until: Date | null;
-    }>('SELECT dispatched_at, last_error, locked_until FROM platform.outbox WHERE id = $1', [
-      event.eventId,
-    ]);
-    expect(rows[0]?.dispatched_at).not.toBeNull();
-    expect(rows[0]?.last_error).toBeNull();
-    expect(rows[0]?.locked_until).toBeNull();
-  });
+      // 迟到的 Worker A 失败回写不得覆盖 Worker B 已写好的 dispatched_at / last_error
+      releaseA();
+      expect(await pA).toEqual({ claimed: 1, dispatched: 0, failed: 0, dead: 0 });
+      const { rows } = await database.query<{
+        dispatched_at: Date | null;
+        last_error: string | null;
+        locked_until: Date | null;
+      }>('SELECT dispatched_at, last_error, locked_until FROM platform.outbox WHERE id = $1', [
+        event.eventId,
+      ]);
+      expect(rows[0]?.dispatched_at).not.toBeNull();
+      expect(rows[0]?.last_error).toBeNull();
+      expect(rows[0]?.locked_until).toBeNull();
+    },
+  );
 
   it('订阅者名必须唯一且符合格式', () => {
     const bus = new EventBus();

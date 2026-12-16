@@ -199,14 +199,16 @@ export class EventDispatcher {
         return 'dispatched';
       }
       const lastError = redactString(failures.join(' | ')).slice(0, 200);
-      // 到期瞬间优先让轮询者接手，原租约本身永远不能写回。超过到期时间且
-      // 仍无人接手时，只为本轮失败结算重新取得租约，既不重复投递也不增加次数。
+      // 领取条件为 locked_until <= now。可重试的失败在到点时也须重新获权，
+      // 否则下一轮会跳过退避。末次恰逢交接则由接手者核对回执，不再执行业务。
       const finishedAt = this.clock.now();
-      if (finishedAt > row.locked_until) {
+      const terminal = row.attempts >= MAX_ATTEMPTS;
+      const elapsed = finishedAt.getTime() - row.locked_until.getTime();
+      if (elapsed > 0 || (elapsed === 0 && !terminal)) {
         const renewed = await this.database.query<{ locked_until: Date }>(
           `UPDATE platform.outbox SET locked_until = $4
             WHERE id = $1 AND attempts = $2 AND locked_until = $3
-              AND locked_until < $5 AND dispatched_at IS NULL AND dead_at IS NULL
+              AND locked_until <= $5 AND dispatched_at IS NULL AND dead_at IS NULL
             RETURNING locked_until`,
           [
             row.id,
@@ -216,9 +218,16 @@ export class EventDispatcher {
             finishedAt,
           ],
         );
-        if (renewed.rows[0]) row.locked_until = renewed.rows[0].locked_until;
+        if (!renewed.rows[0]) {
+          this.logger.warn(
+            { eventId: row.id, eventType: event.type, attempts: row.attempts },
+            terminal ? '发件箱事件租约已失效，跳过放弃回写' : '发件箱事件租约已失效，跳过失败回写',
+          );
+          return 'stale';
+        }
+        row.locked_until = renewed.rows[0].locked_until;
       }
-      if (row.attempts >= MAX_ATTEMPTS) {
+      if (terminal) {
         const marked = await this.markDead(row, lastError);
         if (!marked) return 'stale';
         this.logger.error(
@@ -227,7 +236,8 @@ export class EventDispatcher {
         );
         return 'dead';
       }
-      const now = this.clock.now();
+      // 未重领时用同一时点做有效性判断和回写，避免两次读取时钟恰好跨过边界。
+      const now = elapsed >= 0 ? this.clock.now() : finishedAt;
       const next = new Date(now.getTime() + backoffMs(row.attempts));
       const updated = await this.database.query(
         `UPDATE platform.outbox
