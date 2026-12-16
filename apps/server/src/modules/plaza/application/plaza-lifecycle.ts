@@ -6,17 +6,19 @@
  * **不删除**别人的复制关系和复制得到的角色；别人的改编作品里「原作者」改显示「已注销用户」。
  * 发布草稿保留 24 小时，过期由每小时的清扫删除。
  */
-import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, Optional, type OnModuleInit } from '@nestjs/common';
 import { and, count, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import type { MediaSystemPort } from '@weiban/contracts';
 import {
   AppError,
   CHARACTER_PURGE_REGISTRY,
   JOB_QUEUE,
+  LOGGER,
   USER_DATA_REGISTRY,
   type CharacterPurgeRegistry,
   type DbTx,
   type JobQueue,
+  type Logger,
   type UserDataRegistry,
 } from '../../../platform/index.js';
 import { MEDIA_SYSTEM_PORT } from '../../media/index.js';
@@ -52,6 +54,7 @@ export class PlazaLifecycle implements OnModuleInit {
     @Inject(CHARACTER_PURGE_REGISTRY) private readonly purgeRegistry: CharacterPurgeRegistry,
     @Inject(MEDIA_SYSTEM_PORT) private readonly media: MediaSystemPort,
     @Inject(RoleRequestService) private readonly roleRequests: RoleRequestService,
+    @Optional() @Inject(LOGGER) private readonly logger?: Logger,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -67,11 +70,30 @@ export class PlazaLifecycle implements OnModuleInit {
     });
     await this.jobs.work(PLAZA_DRAFT_SWEEP_JOB, () => this.sweepDrafts());
     await this.jobs.schedule(PLAZA_DRAFT_SWEEP_JOB, '23 * * * *', { notify: true });
-    await this.jobs.work(PLAZA_ROLE_REQUEST_FEE_SWEEP_JOB, async () => {
-      await this.roleRequests.sweepFees();
-      await this.roleRequests.sweepFulfillmentDelivery();
-    });
+    await this.jobs.work(PLAZA_ROLE_REQUEST_FEE_SWEEP_JOB, () =>
+      this.sweepRoleRequestMaintenance(),
+    );
     await this.jobs.schedule(PLAZA_ROLE_REQUEST_FEE_SWEEP_JOB, '*/10 * * * *');
+  }
+
+  /** 积分清扫与自动加好友补送独立隔离，任一项抛错都不阻断另一项。 */
+  async sweepRoleRequestMaintenance(): Promise<void> {
+    try {
+      await this.roleRequests.sweepFees();
+    } catch (error) {
+      this.logger?.error(
+        { err: error, module: 'plaza', stage: 'sweep_fees' },
+        '角色申请积分清扫失败',
+      );
+    }
+    try {
+      await this.roleRequests.sweepFulfillmentDelivery();
+    } catch (error) {
+      this.logger?.error(
+        { err: error, module: 'plaza', stage: 'sweep_fulfillment_delivery' },
+        '角色申请自动加好友补送失败',
+      );
+    }
   }
 
   /**

@@ -334,11 +334,32 @@ export class MomentsService implements MomentsReadPort, MomentsCharacterPort, On
     let before: Date | null = null;
     let beforeId = '';
     if (query.cursor) {
-      const [at, id] = Buffer.from(query.cursor, 'base64url').toString('utf8').split('|');
-      before = new Date(at ?? '');
-      beforeId = id ?? '';
+      const decoded = Buffer.from(query.cursor, 'base64url').toString('utf8');
+      const sep = decoded.indexOf('|');
+      const at = sep >= 0 ? decoded.slice(0, sep) : decoded;
+      beforeId = sep >= 0 ? decoded.slice(sep + 1) : '';
+      before = new Date(at);
       if (Number.isNaN(before.getTime())) throw new AppError('bad_request', '分页游标不正确');
     }
+    // 严格按 (created_at, notification_id COLLATE "C") < 游标 在 SQL 层过滤并同序排列，
+    // 避免 <= 边界让前一页末条占掉 limit+1 探测位、提前断链。
+    const likeNotifId = sql`('like:' || ${likes.postId}::text || ':' || ${likes.actorRefId}::text) COLLATE "C"`;
+    const commentNotifId = sql`('comment:' || ${comments.id}::text) COLLATE "C"`;
+    const likeCursorFilter = before
+      ? or(
+          lt(likes.createdAt, before),
+          and(eq(likes.createdAt, before), sql`${likeNotifId} < (${beforeId}::text COLLATE "C")`),
+        )
+      : undefined;
+    const commentCursorFilter = before
+      ? or(
+          lt(comments.createdAt, before),
+          and(
+            eq(comments.createdAt, before),
+            sql`${commentNotifId} < (${beforeId}::text COLLATE "C")`,
+          ),
+        )
+      : undefined;
     const likeRows = await this.db.db
       .select({ like: likes, post: posts })
       .from(likes)
@@ -349,10 +370,10 @@ export class MomentsService implements MomentsReadPort, MomentsCharacterPort, On
           eq(posts.authorKind, 'user'),
           eq(likes.actorKind, 'character'),
           inArray(likes.actorRefId, active),
-          before ? sql`${likes.createdAt} <= ${before}` : undefined,
+          likeCursorFilter,
         ),
       )
-      .orderBy(desc(likes.createdAt))
+      .orderBy(desc(likes.createdAt), sql`${likeNotifId} DESC`)
       .limit(limit + 1);
     const commentRows = await this.db.db
       .select({ comment: comments, post: posts })
@@ -368,55 +389,110 @@ export class MomentsService implements MomentsReadPort, MomentsCharacterPort, On
             eq(comments.replyToKind, 'user'),
             eq(comments.mentionsUser, true),
           ),
-          before ? sql`${comments.createdAt} <= ${before}` : undefined,
+          commentCursorFilter,
         ),
       )
-      .orderBy(desc(comments.createdAt))
+      .orderBy(desc(comments.createdAt), sql`${commentNotifId} DESC`)
       .limit(limit + 1);
-    type Entry = { id: string; at: Date; build: () => Promise<MomentsNotification> };
-    const preview = async (post: typeof posts.$inferSelect) => {
-      const [image] = await this.db.db
-        .select({ mediaId: postMedia.mediaId })
+
+    type RawEntry =
+      | {
+          id: string;
+          at: Date;
+          kind: 'like';
+          like: typeof likes.$inferSelect;
+          post: typeof posts.$inferSelect;
+        }
+      | {
+          id: string;
+          at: Date;
+          kind: 'comment';
+          comment: typeof comments.$inferSelect;
+          post: typeof posts.$inferSelect;
+        };
+
+    const entries: RawEntry[] = [
+      ...likeRows.map(({ like, post }) => ({
+        id: `like:${post.id}:${like.actorRefId}`,
+        at: like.createdAt,
+        kind: 'like' as const,
+        like,
+        post,
+      })),
+      ...commentRows.map(({ comment, post }) => ({
+        id: `comment:${comment.id}`,
+        at: comment.createdAt,
+        kind: 'comment' as const,
+        comment,
+        post,
+      })),
+    ]
+      .filter(
+        (e) =>
+          !before ||
+          e.at.getTime() < before.getTime() ||
+          (e.at.getTime() === before.getTime() && e.id < beforeId),
+      )
+      .sort((a, b) => b.at.getTime() - a.at.getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+
+    const page = entries.slice(0, limit);
+    // 按本页不同 postId 一次批查首图并缓存动态预览，消除逐条 N+1 查询与重复解封。
+    const uniquePosts = new Map<string, typeof posts.$inferSelect>();
+    for (const entry of page) uniquePosts.set(entry.post.id, entry.post);
+    const postIds = [...uniquePosts.keys()];
+    const firstImageByPost = new Map<string, string>();
+    if (postIds.length) {
+      const mediaRows = await this.db.db
+        .select({
+          postId: postMedia.postId,
+          mediaId: postMedia.mediaId,
+          position: postMedia.position,
+        })
         .from(postMedia)
-        .where(eq(postMedia.postId, post.id))
-        .orderBy(asc(postMedia.position))
-        .limit(1);
+        .where(inArray(postMedia.postId, postIds))
+        .orderBy(asc(postMedia.postId), asc(postMedia.position));
+      for (const m of mediaRows) {
+        if (!firstImageByPost.has(m.postId)) firstImageByPost.set(m.postId, m.mediaId);
+      }
+    }
+    const previewByPost = new Map<string, MomentsNotification['post']>();
+    for (const [postId, post] of uniquePosts) {
       const text = await this.open(
         post.ownerUserId,
         `moments:post:${post.id}`,
         post.textCiphertext,
       );
-      return {
+      previewByPost.set(postId, {
         author:
           post.authorKind === 'user'
             ? { kind: 'user' as const, refId: post.ownerUserId }
             : { kind: 'character' as const, refId: post.authorCharacterId! },
         text: text.slice(0, 100),
-        imageMediaId: image?.mediaId ?? null,
-      };
-    };
-    const entries: Entry[] = [
-      ...likeRows.map(({ like, post }) => ({
-        id: `like:${post.id}:${like.actorRefId}`,
-        at: like.createdAt,
-        build: async () =>
+        imageMediaId: firstImageByPost.get(postId) ?? null,
+      });
+    }
+
+    const items: MomentsNotification[] = [];
+    for (const entry of page) {
+      const postPreview = previewByPost.get(entry.post.id)!;
+      if (entry.kind === 'like') {
+        items.push(
           MomentsNotification.parse({
-            notificationId: `like:${post.id}:${like.actorRefId}`,
+            notificationId: entry.id,
             kind: 'like',
-            postId: post.id,
+            postId: entry.post.id,
             commentId: null,
-            actor: { kind: 'character', refId: like.actorRefId },
+            actor: { kind: 'character', refId: entry.like.actorRefId },
             text: null,
-            post: await preview(post),
-            createdAt: like.createdAt.toISOString(),
+            post: postPreview,
+            createdAt: entry.like.createdAt.toISOString(),
           }),
-      })),
-      ...commentRows.map(({ comment, post }) => ({
-        id: `comment:${comment.id}`,
-        at: comment.createdAt,
-        build: async () =>
+        );
+      } else {
+        const { comment, post } = entry;
+        items.push(
           MomentsNotification.parse({
-            notificationId: `comment:${comment.id}`,
+            notificationId: entry.id,
             kind: comment.mentionsUser
               ? 'mention'
               : comment.replyToKind === 'user'
@@ -430,21 +506,12 @@ export class MomentsService implements MomentsReadPort, MomentsCharacterPort, On
               `moments:comment:${comment.id}`,
               comment.textCiphertext,
             ),
-            post: await preview(post),
+            post: postPreview,
             createdAt: comment.createdAt.toISOString(),
           }),
-      })),
-    ]
-      .filter(
-        (e) =>
-          !before ||
-          e.at.getTime() < before.getTime() ||
-          (e.at.getTime() === before.getTime() && e.id < beforeId),
-      )
-      .sort((a, b) => b.at.getTime() - a.at.getTime() || (a.id < b.id ? 1 : -1));
-    const page = entries.slice(0, limit);
-    const items: MomentsNotification[] = [];
-    for (const entry of page) items.push(await entry.build());
+        );
+      }
+    }
     const last = page.at(-1);
     return {
       items,

@@ -113,7 +113,7 @@ export class ChatGroupService implements ChatGroupAdminPort, ChatGroupReadPort {
       await this.lockAvatars(tx, userId);
       const row = await this.loadGroup(tx, conversationId, userId);
       if (row.groupAvatarMediaId === mediaId) return this.store.conversation(tx, row);
-      if (mediaId && !(await this.media.canUse(userId, mediaId, ['group_avatar'])))
+      if (mediaId && !(await this.media.canUse(userId, mediaId, ['group_avatar'], tx)))
         throw new AppError('bad_request', '请使用本人上传的群头像图片');
       const [updated] = await tx.db
         .update(conversations)

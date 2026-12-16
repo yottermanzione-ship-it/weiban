@@ -35,7 +35,7 @@ import { EVENT_BUS, EventBus } from './events/event-bus.js';
 import { EVENT_INBOX, EventInbox } from './events/inbox.js';
 import { OUTBOX, Outbox } from './events/outbox.js';
 import { ApiErrorFilter } from './http/error-filter.js';
-import { HealthController } from './http/health.controller.js';
+import { HEALTH_BACKGROUND_ENABLED, HealthController } from './http/health.controller.js';
 import { requestContextMiddleware } from './http/request-context.middleware.js';
 import { JOB_QUEUE, JobQueue } from './jobs/job-queue.js';
 import { createLogger, LOGGER, type Logger } from './logging/logger.js';
@@ -79,16 +79,21 @@ class PlatformLifecycle implements OnApplicationBootstrap, OnApplicationShutdown
     try {
       await this.jobs.start();
     } catch (error) {
+      if (this.shuttingDown) return;
       const delayMs = Math.min(1000 * 2 ** (attempt - 1), 60_000);
-      this.logger.error({ err: error, attempt, retryInMs: delayMs }, '后台工作启动失败，稍后重试');
+      this.logger.error(
+        { err: error, attempt, retryInMs: delayMs, jobs: this.jobs.status },
+        '后台工作启动失败，稍后重试',
+      );
       this.retryTimer = setTimeout(() => void this.startBackground(attempt + 1), delayMs);
       return;
     }
+    if (this.shuttingDown) return;
     if (role !== 'web') {
       this.outbox.setOnCommitted(() => this.dispatcher.wake());
       this.dispatcher.start();
     }
-    this.logger.info({ role }, '平台内核后台工作已启动');
+    this.logger.info({ role, jobs: this.jobs.status }, '平台内核后台工作已启动');
   }
 
   async onApplicationShutdown(): Promise<void> {
@@ -119,6 +124,7 @@ export class PlatformModule implements NestModule {
       controllers: [HealthController],
       providers: [
         { provide: PLATFORM_OPTIONS, useValue: options },
+        { provide: HEALTH_BACKGROUND_ENABLED, useValue: options.background !== false },
         { provide: APP_CONFIG, useValue: config },
         { provide: CLOCK, useValue: options.clock ?? new SystemClock() },
         {

@@ -27,7 +27,22 @@ import {
   type IdentityUserLabel,
   type ModelPurpose,
 } from '@weiban/contracts';
-import { and, desc, eq, gte, inArray, isNull, lt, like, ne, or, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNull,
+  lt,
+  like,
+  ne,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import {
   AUDIT_LOG,
   AppError,
@@ -299,18 +314,33 @@ export class UsageRecorder {
         ),
       );
   }
-  async interruptedMedia(): Promise<UsageRow[]> {
+  async interruptedMedia(options?: {
+    limit?: number;
+    after?: { createdAt: Date; id: string };
+  }): Promise<UsageRow[]> {
+    const limit = Math.max(1, Math.min(options?.limit ?? 100, 500));
+    const conditions: SQL[] = [
+      eq(usageRecords.status, 'pending'),
+      like(usageRecords.idempotencyKey, 'media:%'),
+      lt(usageRecords.createdAt, new Date(this.clock.nowMs() - 120000)),
+    ];
+    if (options?.after) {
+      conditions.push(
+        or(
+          gt(usageRecords.createdAt, options.after.createdAt),
+          and(
+            eq(usageRecords.createdAt, options.after.createdAt),
+            gt(usageRecords.id, options.after.id),
+          ),
+        )!,
+      );
+    }
     return this.database.db
       .select()
       .from(usageRecords)
-      .where(
-        and(
-          eq(usageRecords.status, 'pending'),
-          like(usageRecords.idempotencyKey, 'media:%'),
-          lt(usageRecords.createdAt, new Date(this.clock.nowMs() - 120000)),
-        ),
-      )
-      .limit(100);
+      .where(and(...conditions))
+      .orderBy(asc(usageRecords.createdAt), asc(usageRecords.id))
+      .limit(limit);
   }
 
   /** v3.4：失败切换后改记实际调用的账号与上游模型名。 */

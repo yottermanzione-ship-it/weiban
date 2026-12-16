@@ -66,7 +66,13 @@ export class WeiboRuntime implements OnApplicationShutdown {
   async reconcile(): Promise<void> {
     if (this.stopping) return;
     if (channelRuntimeConfig(this.config, 'weibo').integration !== 'live') return;
-    const rows = await this.store.activeBindings('weibo', 200).catch(() => [] as BindingRow[]);
+    let rows: BindingRow[];
+    try {
+      rows = await this.store.allActiveBindings('weibo');
+    } catch (error) {
+      this.logger.warn({ err: error }, '微博渠道读取活跃绑定失败，保留当前连接不变');
+      return;
+    }
     const alive = new Set<string>();
     for (const binding of rows) {
       if (!isChannelUserAllowed(this.config, 'weibo', binding.user_id)) continue;

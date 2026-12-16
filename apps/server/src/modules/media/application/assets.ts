@@ -15,6 +15,7 @@ import {
   type MediaAssetReadPort,
   type StickerPack,
   type StickerStorePackDetail,
+  type Tx,
   type UserSticker,
   type Voice,
 } from '@weiban/contracts';
@@ -23,6 +24,7 @@ import {
   CLOCK,
   DATABASE,
   AppError,
+  asDbTx,
   newId,
   parseContract,
   type AuditLog,
@@ -600,15 +602,17 @@ export class MediaAssetService
   async canSendSticker(
     userId: string,
     input: { stickerId: string; source: 'library' | 'user'; mediaId: string },
+    tx?: Tx,
   ): Promise<boolean> {
+    const db = (tx ? asDbTx(tx) : this.database).db;
     if (input.source === 'user') {
-      const [row] = await this.database.db
-        .select()
+      const [row] = await db
+        .select({ mediaId: userStickers.mediaId })
         .from(userStickers)
         .where(and(eq(userStickers.id, input.stickerId), eq(userStickers.userId, userId)));
       return !!row && row.mediaId === input.mediaId;
     }
-    const [row] = await this.database.db
+    const [row] = await db
       .select({ mediaId: libraryStickers.mediaId })
       .from(libraryStickers)
       .innerJoin(stickerPacks, eq(stickerPacks.id, libraryStickers.packId))

@@ -158,7 +158,7 @@ export class ChatForwardService {
             if (!content) throw new AppError('bad_request', '消息已不可读取');
             let snapshot = this.snapshot(content, message, names);
             if (snapshot.type === 'voice' && !snapshot.transcript) {
-              const transcript = await this.transcripts.getTranscript(snapshot.mediaId);
+              const transcript = await this.transcripts.getTranscript(snapshot.mediaId, tx);
               if (transcript.status === 'ready' && transcript.text)
                 snapshot = { ...snapshot, transcript: transcript.text };
             }

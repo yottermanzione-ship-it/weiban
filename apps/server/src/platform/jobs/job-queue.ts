@@ -65,31 +65,84 @@ export interface JobQueueOptions {
   /** 是否在本进程消费任务（APP_ROLE = worker / all）。为 false 时 work() 只登记不消费。 */
   consume: boolean;
   schema?: string;
+  /** 仅供单元测试注入假 pg-boss 工厂；生产代码不传。 */
+  createBoss?: () => PgBoss;
+}
+
+export interface JobQueueStatus {
+  /** 底层 pg-boss 是否已连接（不等价于消费与定时任务全部登记就绪）。 */
+  connected: boolean;
+  /** 底层已连接且全部声明的 work/schedule 均已完成登记。 */
+  ready: boolean;
+  consume: boolean;
+  expectedWorkers: number;
+  registeredWorkers: number;
+  expectedSchedules: number;
+  registeredSchedules: number;
+  /** 预期登记数与已登记数之差；就绪时必为 0。 */
+  registrationGap: number;
+  startAttempts: number;
+  startFailures: number;
+}
+
+interface DeclaredWorker {
+  name: string;
+  handler: JobHandler<unknown>;
+  options: JobWorkerOptions;
+}
+
+interface DeclaredSchedule {
+  name: string;
+  cron: string;
+  options: ScheduleOptions;
 }
 
 export class JobQueue {
   private bossInstance: PgBoss;
-  private started = false;
+  private bossConnected = false;
+  private ready = false;
+  private startInFlight: Promise<void> | null = null;
+  private lifecycleGeneration = 0;
+  private startAttempts = 0;
+  private startFailures = 0;
   private readonly knownQueues = new Set<string>();
   private readonly statelyQueues = new Set<string>();
-  private readonly pendingWorkers: Array<{
-    name: string;
-    handler: JobHandler<unknown>;
-    options: JobWorkerOptions;
-  }> = [];
-  private readonly pendingSchedules: Array<{
-    name: string;
-    cron: string;
-    options: ScheduleOptions;
-  }> = [];
+  private readonly declaredWorkers: DeclaredWorker[] = [];
+  private readonly declaredSchedules: DeclaredSchedule[] = [];
+  private readonly registeredWorkers = new Set<DeclaredWorker>();
+  private readonly registeredSchedules = new Set<DeclaredSchedule>();
 
   constructor(private readonly options: JobQueueOptions) {
     this.bossInstance = this.createBoss();
   }
 
-  /** 模块启动对账只能在队列连接就绪后投递；实际消费仍由APP_ROLE决定。 */
+  private get registrationGap(): number {
+    return (
+      this.declaredWorkers.length -
+      this.registeredWorkers.size +
+      (this.declaredSchedules.length - this.registeredSchedules.size)
+    );
+  }
+
+  /** 模块启动对账与就绪检查只能在底层连接且全部声明登记完成后视为就绪；实际消费仍由 APP_ROLE 决定。 */
   get isReady(): boolean {
-    return this.started;
+    return this.ready && this.bossConnected && this.registrationGap === 0;
+  }
+
+  /** 当前进程队列连接与登记进度（监控与健康检查用）。 */
+  get status(): JobQueueStatus {
+    return {
+      connected: this.bossConnected,
+      ready: this.isReady,
+      consume: this.options.consume,
+      expectedWorkers: this.declaredWorkers.length,
+      registeredWorkers: this.registeredWorkers.size,
+      expectedSchedules: this.declaredSchedules.length,
+      registeredSchedules: this.registeredSchedules.size,
+      registrationGap: this.registrationGap,
+      startAttempts: this.startAttempts,
+      startFailures: this.startFailures,
+    };
   }
 
   /** 底层 pg-boss 实例（测试与排查用；业务代码用本类的方法）。 */
@@ -98,6 +151,7 @@ export class JobQueue {
   }
 
   private createBoss(): PgBoss {
+    if (this.options.createBoss) return this.options.createBoss();
     const boss = new PgBoss({
       connectionString: this.options.databaseUrl,
       schema: this.options.schema ?? 'pgboss',
@@ -123,29 +177,100 @@ export class JobQueue {
     return boss;
   }
 
-  /** 启动；失败（例如数据库暂时连不上）时抛错，可以再次调用重试。 */
-  async start(): Promise<void> {
-    if (this.started) return;
-    try {
-      await this.bossInstance.start();
-    } catch (error) {
-      await this.bossInstance.stop({ graceful: false }).catch(() => undefined);
+  private async resetBoss(boss: PgBoss, graceful: boolean): Promise<void> {
+    this.ready = false;
+    this.bossConnected = false;
+    this.knownQueues.clear();
+    this.registeredWorkers.clear();
+    this.registeredSchedules.clear();
+    await boss
+      .stop(graceful ? { graceful: true, timeout: 10_000 } : { graceful: false })
+      .catch(() => undefined);
+    if (this.bossInstance === boss) {
       this.bossInstance = this.createBoss();
+    }
+  }
+
+  /**
+   * 启动；失败（例如数据库暂时连不上或中途任一 work/schedule 登记失败）时停净底层实例并保留完整声明清单，
+   * 抛出错误，下次调用 start() 会完整重新连接并登记，全部成功后才置 isReady=true。
+   */
+  async start(): Promise<void> {
+    if (this.isReady) return;
+    if (this.startInFlight) return this.startInFlight;
+    const task = this.runStart();
+    this.startInFlight = task;
+    try {
+      await task;
+    } finally {
+      if (this.startInFlight === task) this.startInFlight = null;
+    }
+  }
+
+  private async runStart(): Promise<void> {
+    const generation = this.lifecycleGeneration;
+    this.startAttempts++;
+    const boss = this.bossInstance;
+    try {
+      await boss.start();
+      if (generation !== this.lifecycleGeneration) {
+        await this.resetBoss(boss, false);
+        return;
+      }
+      this.bossConnected = true;
+      for (;;) {
+        const nextWorker = this.declaredWorkers.find((w) => !this.registeredWorkers.has(w));
+        if (nextWorker) {
+          if (generation !== this.lifecycleGeneration) {
+            await this.resetBoss(boss, false);
+            return;
+          }
+          await this.startWorker(nextWorker.name, nextWorker.handler, nextWorker.options);
+          this.registeredWorkers.add(nextWorker);
+          continue;
+        }
+        const nextSchedule = this.declaredSchedules.find((s) => !this.registeredSchedules.has(s));
+        if (nextSchedule) {
+          if (generation !== this.lifecycleGeneration) {
+            await this.resetBoss(boss, false);
+            return;
+          }
+          await this.startSchedule(nextSchedule.name, nextSchedule.cron, nextSchedule.options);
+          this.registeredSchedules.add(nextSchedule);
+          continue;
+        }
+        break;
+      }
+      if (generation !== this.lifecycleGeneration) {
+        await this.resetBoss(boss, false);
+        return;
+      }
+      this.ready = true;
+    } catch (error) {
+      this.startFailures++;
+      await this.resetBoss(boss, false);
       throw error;
-    }
-    this.started = true;
-    for (const { name, handler, options } of this.pendingWorkers.splice(0)) {
-      await this.startWorker(name, handler, options);
-    }
-    for (const { name, cron, options } of this.pendingSchedules.splice(0)) {
-      await this.startSchedule(name, cron, options);
     }
   }
 
   async stop(): Promise<void> {
-    if (!this.started) return;
-    this.started = false;
-    await this.boss.stop({ graceful: true, timeout: 10_000 });
+    this.lifecycleGeneration++;
+    const pending = this.startInFlight;
+    if (pending) {
+      await pending.catch(() => undefined);
+    }
+    const boss = this.bossInstance;
+    const wasConnected = this.bossConnected;
+    this.ready = false;
+    this.bossConnected = false;
+    this.knownQueues.clear();
+    this.registeredWorkers.clear();
+    this.registeredSchedules.clear();
+    if (!wasConnected) return;
+    await boss.stop({ graceful: true, timeout: 10_000 });
+    if (this.bossInstance === boss) {
+      this.bossInstance = this.createBoss();
+    }
   }
 
   /** 投递一个任务，返回任务 ID（singletonKey 去重命中时返回 null）。 */
@@ -241,15 +366,18 @@ export class JobQueue {
     )
       throw new Error('任务本机并发须为1～16');
     if (!this.options.consume) return;
-    if (!this.started) {
-      this.pendingWorkers.push({
-        name,
-        handler: handler as JobHandler<unknown>,
-        options: { ...options },
-      });
+    const entry: DeclaredWorker = {
+      name,
+      handler: handler as JobHandler<unknown>,
+      options: { ...options },
+    };
+    if (!this.ready) {
+      this.declaredWorkers.push(entry);
       return;
     }
-    await this.startWorker(name, handler as JobHandler<unknown>, options);
+    await this.startWorker(entry.name, entry.handler, entry.options);
+    this.declaredWorkers.push(entry);
+    this.registeredWorkers.add(entry);
   }
 
   /**
@@ -260,11 +388,14 @@ export class JobQueue {
   async schedule(name: string, cron: string, options: ScheduleOptions = {}): Promise<void> {
     assertQueueName(name);
     if (!this.options.consume) return;
-    if (!this.started) {
-      this.pendingSchedules.push({ name, cron, options: { ...options } });
+    const entry: DeclaredSchedule = { name, cron, options: { ...options } };
+    if (!this.ready) {
+      this.declaredSchedules.push(entry);
       return;
     }
-    await this.startSchedule(name, cron, options);
+    await this.startSchedule(entry.name, entry.cron, entry.options);
+    this.declaredSchedules.push(entry);
+    this.registeredSchedules.add(entry);
   }
 
   private async startSchedule(
@@ -305,7 +436,7 @@ export class JobQueue {
   private async ensureQueue(name: string): Promise<void> {
     assertQueueName(name);
     if (this.knownQueues.has(name)) return;
-    if (!this.started) throw new Error('任务队列尚未启动（JobQueue.start）');
+    if (!this.bossConnected) throw new Error('任务队列尚未启动（JobQueue.start）');
     const existing = await this.boss.getQueue(name);
     if (!existing) {
       try {
