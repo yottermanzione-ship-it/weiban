@@ -37,6 +37,38 @@ function session(username = 'test_user') {
   });
 }
 const store = () => new IndexedLocalStore('weiban-test', new IDBFactory());
+it('两个连接原子竞争注销权，结束与重试只匹配当前尝试', async () => {
+  const factory = new IDBFactory();
+  const a = new IndexedLocalStore('weiban-overlap', factory);
+  const b = new IndexedLocalStore('weiban-overlap', factory);
+  const auth = session();
+  await new ApiClient(a).authenticate(auth);
+  const owner = { userId: auth.user.userId, sessionId: auth.session.sessionId };
+  const attempts = [crypto.randomUUID(), crypto.randomUUID()];
+  const claims = await Promise.all(
+    [a, b].map((store, index) => store.beginDeletion(owner, attempts[index]!)),
+  );
+  expect(claims.sort()).toEqual(['pending', 'started']);
+  const first = (await a.deletionIntent())!.attempt;
+  const second = crypto.randomUUID();
+  expect(await b.beginDeletion(owner, second, first)).toBe('pending');
+  expect(await a.updateDeletion(first, { active: false })).toBe(true);
+  expect(await b.beginDeletion(owner, second)).toBe('pending');
+  expect(await b.beginDeletion(owner, second, first)).toBe('started');
+  expect(await a.updateDeletion(first, null)).toBe(false);
+  expect(await a.updateDeletion(first, { active: false })).toBe(false);
+  expect(await a.deletionIntent()).toMatchObject({ attempt: second, active: true });
+  const legacy = crypto.randomUUID();
+  await a.set('account-deletion-intent', {
+    ...owner,
+    attempt: legacy,
+    invalidated: false,
+    pushPaused: false,
+    cleaned: false,
+  });
+  expect(await b.deletionIntent()).toMatchObject({ attempt: legacy, active: false });
+  expect(await b.beginDeletion(owner, crypto.randomUUID(), legacy)).toBe('started');
+});
 it('会话清除原子保留必要的注销标记，迟到的同账号旧会话不能再清新草稿', async () => {
   const factory = new IDBFactory();
   const storeA = new IndexedLocalStore('weiban-test', factory);
@@ -48,13 +80,14 @@ it('会话清除原子保留必要的注销标记，迟到的同账号旧会话�
   const attempt = crypto.randomUUID();
   await a.authenticate(old);
   await b.restore();
-  expect(await storeA.beginDeletion(owner, attempt)).toBe(true);
+  expect(await storeA.beginDeletion(owner, attempt)).toBe('started');
   expect(await storeA.deletionIntent()).toEqual({
     ...owner,
     attempt,
     invalidated: false,
     pushPaused: false,
     cleaned: false,
+    active: true,
   });
   await a.forgetIf(owner);
   expect(await storeB.deletionIntent()).toMatchObject({ ...owner, attempt, invalidated: true });

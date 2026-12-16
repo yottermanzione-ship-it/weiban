@@ -303,6 +303,107 @@ test('本机无法保存注销意图时保留登录和数据，不发送 DELETE'
   );
 });
 
+for (const fallback of [false, true]) {
+  test(`跨标签注销占用、关闭后恢复与过时检查（${fallback ? 'IndexedDB 后备' : 'Web Locks'}）`, async ({
+    page,
+    context,
+  }, info) => {
+    if (fallback)
+      await context.addInitScript(() =>
+        Object.defineProperty(navigator, 'locks', { value: undefined }),
+      );
+    await context.routeWebSocket(`**${WS_PATH}`, () => {});
+    const { dialog } = await openDeletion(page, 'browser_layout', 'correct horse battery');
+    const other = await context.newPage();
+    await other.goto('/settings/delete-account');
+    const open = (tab: Page) => tab.getByRole('button', { name: '注销账号', exact: true });
+    const dialogOf = (tab: Page) => tab.getByRole('dialog', { name: '输入密码确认注销' });
+    const check = (tab: Page) => tab.getByRole('button', { name: '检查登录状态' });
+    const me = (tab: Page) =>
+      tab.waitForResponse(
+        (response) =>
+          response.request().method() === 'GET' && response.url().endsWith('/api/v1/me'),
+      );
+    const fill = (tab: Page) => dialogOf(tab).getByLabel('密码').fill('correct horse battery');
+    const confirm = (tab: Page) => dialogOf(tab).getByRole('button', { name: '注销账号' }).click();
+    let calls = 0;
+    const held = new Map<Page, () => void>();
+    const hold = (tab: Page) =>
+      tab.route('**/api/v1/me', async (route) => {
+        if (route.request().method() !== 'DELETE') return route.continue();
+        calls++;
+        await new Promise<void>((resolve) => held.set(tab, resolve));
+        await route.abort().catch(() => {});
+      });
+    await hold(page);
+    await hold(other);
+    await open(other).click();
+    await fill(other);
+    await dialog.getByLabel('密码').fill('correct horse battery');
+    await confirm(page);
+    try {
+      await expect.poll(() => calls).toBe(1);
+      await confirm(other);
+      await expect(dialogOf(other).getByRole('alert')).toContainText('仍在处理');
+      await dialogOf(other).getByRole('button', { name: '关闭' }).click();
+      await other.reload();
+      await expect(open(other)).toBeDisabled();
+      for (let read = 0; read < 2; read++) {
+        const response = me(other);
+        await check(other).click();
+        expect((await response).status()).toBe(200);
+        await expect(check(other)).toBeEnabled();
+        await expect(other.getByRole('alert')).toContainText('仍在处理');
+        await expect(open(other)).toBeDisabled();
+      }
+      await other.screenshot({ path: info.outputPath('deletion-in-progress.png') });
+      expect(calls).toBe(1);
+
+      await page.close();
+      held.get(page)?.();
+      const next = await context.newPage();
+      await hold(next);
+      await next.goto('/settings/delete-account');
+      await expect(check(next)).toBeVisible();
+      const fresh = me(next);
+      await check(next).click();
+      expect((await fresh).status()).toBe(200);
+      await expect(open(next)).toBeEnabled();
+      expect(calls).toBe(1);
+      await open(next).click();
+      await fill(next);
+
+      let deliver!: () => void;
+      let readStatus = 0;
+      const wait = new Promise<void>((resolve) => {
+        deliver = resolve;
+      });
+      await other.route('**/api/v1/me', async (route) => {
+        const response = await route.fetch();
+        readStatus = response.status();
+        await wait;
+        await route.fulfill({ response });
+      });
+      const stale = me(other);
+      await check(other).click();
+      try {
+        await expect.poll(() => readStatus).toBe(200);
+        await confirm(next);
+        await expect.poll(() => calls).toBe(2);
+      } finally {
+        deliver();
+      }
+      expect((await stale).status()).toBe(200);
+      await expect(check(other)).toBeEnabled();
+      await expect(other.getByRole('alert')).toContainText('请先检查上次注销的结果');
+      await expect(open(other)).toBeDisabled();
+      expect(calls).toBe(2);
+    } finally {
+      for (const release of held.values()) release();
+    }
+  });
+}
+
 test('扫码订单没有回执后只查询记录，不重发下单请求', async ({ page }) => {
   await signIn(page, 'browser_layout', 'correct horse battery');
   await page.route('**/api/v1/billing/scan/options', (route) =>

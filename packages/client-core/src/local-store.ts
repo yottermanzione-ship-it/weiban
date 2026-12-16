@@ -7,6 +7,7 @@ export const DeletionIntent = z.object({
   invalidated: z.boolean(),
   pushPaused: z.boolean(),
   cleaned: z.boolean(),
+  active: z.boolean().default(false),
 });
 export type DeletionIntent = z.infer<typeof DeletionIntent>;
 const deletionKey = 'account-deletion-intent';
@@ -299,14 +300,55 @@ export class IndexedLocalStore implements LocalStore {
   async deletionIntent(): Promise<DeletionIntent | undefined> {
     return DeletionIntent.safeParse(await this.get(deletionKey)).data;
   }
-  beginDeletion(owner: StoreOwner, attempt: string): Promise<boolean> {
-    return this.setOwned(owner, deletionKey, {
-      ...owner,
-      attempt,
-      invalidated: false,
-      pushPaused: false,
-      cleaned: false,
-    });
+  /** Compare the checked attempt and current session within the same transaction as the claim. */
+  async beginDeletion(
+    owner: StoreOwner,
+    attempt: string,
+    checkedAttempt?: string,
+  ): Promise<'started' | 'pending' | 'session_changed'> {
+    return this.transaction(
+      'records',
+      'readwrite',
+      (tx) =>
+        new Promise((resolve, reject) => {
+          const records = tx.objectStore('records');
+          const session = records.get('session');
+          let result: 'started' | 'pending' | 'session_changed' = 'session_changed';
+          let writeError: unknown;
+          session.onsuccess = () => {
+            const auth = AuthResponse.safeParse(session.result).data;
+            if (!auth || !sameOwner(sessionOwner(auth), owner)) return;
+            const pending = records.get(deletionKey);
+            pending.onsuccess = () => {
+              const previous = DeletionIntent.safeParse(pending.result).data;
+              const current = previous && sameOwner(previous, owner) ? previous : undefined;
+              if (current?.invalidated || current?.active || current?.attempt !== checkedAttempt) {
+                result = 'pending';
+                return;
+              }
+              try {
+                records.put(
+                  {
+                    ...owner,
+                    attempt,
+                    invalidated: false,
+                    pushPaused: false,
+                    cleaned: false,
+                    active: true,
+                  },
+                  deletionKey,
+                );
+                result = 'started';
+              } catch (error) {
+                writeError = error;
+                tx.abort();
+              }
+            };
+          };
+          tx.oncomplete = () => resolve(result);
+          tx.onabort = tx.onerror = () => reject(storeError('保存注销状态失败', tx, writeError));
+        }),
+    );
   }
   /** Run cross-tab work while a transaction on a dedicated lock database is active. */
   async exclusive<T>(work: () => Promise<T>): Promise<T> {
@@ -341,7 +383,7 @@ export class IndexedLocalStore implements LocalStore {
   }
   async updateDeletion(
     attempt: string,
-    change: Partial<Pick<DeletionIntent, 'pushPaused' | 'cleaned'>> | null,
+    change: Partial<Pick<DeletionIntent, 'pushPaused' | 'cleaned' | 'active'>> | null,
   ): Promise<boolean> {
     return this.transaction(
       'records',

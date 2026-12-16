@@ -6,7 +6,7 @@ import { ApiFailure, sameOwner, sessionOwner } from '@weiban/client-core';
 import { pointsText } from './points.js';
 import { useAuth } from '../app/auth.js';
 import { api, localStore } from '../data/client.js';
-import { withSessionTransition } from '../data/deletion-cleanup.js';
+import { deletionAttemptEnded, holdDeletionAttempt } from '../data/deletion-attempt.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import { Dialog } from './toast.js';
 
@@ -26,6 +26,8 @@ const deletedItems = [
   '提醒、心愿清单、每日一问的回答、信件',
   '你在人设广场发布的作品、评论和点赞',
 ];
+const inProgress = '上次注销请求仍在处理。请等它结束后，再检查登录状态。';
+const checkAgain = '请先检查上次注销的结果。';
 
 export function AccountDeletionPage() {
   const navigate = useNavigate();
@@ -36,27 +38,35 @@ export function AccountDeletionPage() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const [lockedUntil, setLockedUntil] = useState(0);
+  const [loadingIntent, setLoadingIntent] = useState(true);
   const [uncertain, setUncertain] = useState(false);
   const [checking, setChecking] = useState(false);
   const checkedAttempt = useRef<string>(undefined);
   const submitting = useRef(false);
   const input = useRef<HTMLInputElement>(null);
+  const userId = auth.session?.user.userId;
+  const sessionId = auth.session?.session.sessionId;
   useEffect(() => {
-    if (!auth.session) return;
-    const owner = sessionOwner(auth.session);
+    if (!userId || !sessionId) return;
+    const owner = { userId, sessionId };
     let active = true;
     void localStore
       .deletionIntent()
-      .then((intent) => {
+      .then(async (intent) => {
+        if (!intent || !sameOwner(intent, owner)) return;
+        const ended = await deletionAttemptEnded(intent);
         if (!active || submitting.current || !api.owns(owner) || !sameOwner(intent, owner)) return;
         setUncertain(true);
-        setError('暂时无法确认注销结果。请先检查登录状态。');
+        setError(ended ? '暂时无法确认注销结果。请先检查登录状态。' : inProgress);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingIntent(false);
+      });
     return () => {
       active = false;
     };
-  }, [auth.session]);
+  }, [userId, sessionId]);
   useEffect(() => {
     if (dialog) input.current?.focus();
   }, [dialog, error]);
@@ -71,11 +81,26 @@ export function AccountDeletionPage() {
     if (!auth.session || checking) return;
     const owner = sessionOwner(auth.session);
     setChecking(true);
+    checkedAttempt.current = undefined;
     try {
       const intent = await localStore.deletionIntent();
+      const prior = intent && sameOwner(intent, owner) ? intent : undefined;
+      // A 200 only authorizes retrying the same attempt if it had already stopped before the read.
+      const ended = !prior || (await deletionAttemptEnded(prior));
       await api.call(IdentityEndpoints.me, { networkOnly: true });
       if (!api.owns(owner)) return;
-      checkedAttempt.current = sameOwner(intent, owner) ? intent?.attempt : undefined;
+      const current = await localStore.deletionIntent();
+      if (!api.owns(owner)) return;
+      if (
+        !ended ||
+        current?.attempt !== intent?.attempt ||
+        (prior?.active && !(await localStore.updateDeletion(prior.attempt, { active: false })))
+      ) {
+        setUncertain(true);
+        setError(!ended ? inProgress : checkAgain);
+        return;
+      }
+      checkedAttempt.current = prior?.attempt;
       setUncertain(false);
       setError('当前登录仍有效。如需继续注销，请重新输入密码确认。');
     } catch (error) {
@@ -87,7 +112,15 @@ export function AccountDeletionPage() {
 
   async function submit() {
     const session = auth.session;
-    if (!session || !password || submitting.current || lockedUntil > Date.now() || uncertain)
+    if (
+      !session ||
+      !password ||
+      submitting.current ||
+      loadingIntent ||
+      checking ||
+      lockedUntil > Date.now() ||
+      uncertain
+    )
       return;
     if (!LoginPassword.safeParse(password).success) {
       setError('请输入 1–128 位的登录密码');
@@ -100,29 +133,42 @@ export function AccountDeletionPage() {
     const owner = sessionOwner(session);
     const attempt = crypto.randomUUID();
     let prepared = false;
+    let release: (() => void) | undefined;
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    window.addEventListener('pagehide', cancel);
     try {
-      await withSessionTransition(async () => {
+      release = await holdDeletionAttempt(attempt, cancel);
+      if (!api.owns(owner)) throw new ApiFailure('session_changed', '登录状态已改变', 0);
+      const claim = await localStore.beginDeletion(owner, attempt, checkedAttempt.current);
+      if (claim === 'session_changed') throw new ApiFailure(claim, '登录状态已改变', 0);
+      if (claim === 'pending') {
         const previous = await localStore.deletionIntent();
-        if (sameOwner(previous, owner) && previous?.attempt !== checkedAttempt.current)
-          throw new ApiFailure('deletion_pending', '请先检查上次注销的结果', 0);
-        if (!api.owns(owner) || !(await localStore.beginDeletion(owner, attempt)))
-          throw new ApiFailure('session_changed', '登录状态已改变', 0);
-        prepared = true;
-      });
+        const live =
+          previous && sameOwner(previous, owner) && !(await deletionAttemptEnded(previous));
+        setUncertain(true);
+        setError(live ? inProgress : checkAgain);
+        return;
+      }
+      prepared = true;
       await api.call(IdentityEndpoints.deleteAccount, {
         body: { password, confirm: 'DELETE' },
         networkOnly: true,
+        signal: controller.signal,
       });
       auth.completeDeletion(owner);
     } catch (e) {
       const unknown = e instanceof ApiFailure && e.outcomeUnknown;
-      if (prepared && !unknown) await localStore.updateDeletion(attempt, null).catch(() => {});
+      if (prepared)
+        await localStore
+          .updateDeletion(attempt, unknown ? { active: false } : null)
+          .catch(() => {});
       if (e instanceof ApiFailure && e.status === 403 && e.code === 'invalid_credentials')
         setError('密码错误');
       else if (e instanceof ApiFailure && e.status === 429) {
         setError(e.message || '尝试次数过多，请稍后再试');
         setLockedUntil(Date.now() + 15 * 60_000);
-      } else if (unknown || (e instanceof ApiFailure && e.code === 'deletion_pending')) {
+      } else if (unknown) {
         setUncertain(true);
         setError(`${e.message}，暂时无法确认注销结果。请先返回，恢复连接后检查登录状态。`);
       } else
@@ -132,6 +178,8 @@ export function AccountDeletionPage() {
             : '本机暂时无法保存注销状态，请稍后再试',
         );
     } finally {
+      window.removeEventListener('pagehide', cancel);
+      release?.();
       submitting.current = false;
       setPending(false);
     }
@@ -163,7 +211,11 @@ export function AccountDeletionPage() {
           别人已经从人设广场添加的角色属于对方，会保留，作者显示为「已注销用户」。
         </p>
       </div>
-      <button className="danger danger-row" disabled={uncertain} onClick={() => setDialog(true)}>
+      <button
+        className="danger danger-row"
+        disabled={loadingIntent || uncertain}
+        onClick={() => setDialog(true)}
+      >
         注销账号
       </button>
       {uncertain && !dialog && (
