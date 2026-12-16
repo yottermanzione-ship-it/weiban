@@ -154,20 +154,11 @@ async function main(): Promise<void> {
         out(`回复：${result.value.text.slice(0, 200)}`);
       } else {
         out(`真实调用：网关返回 ${result.error}，直连上游取原始错误……`);
-        const raw = await upstreamService.withApiKey(upstream.upstreamId, async (key) => {
-          const res = await fetch(`${upstream.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              model: UPSTREAM_MODEL_ID,
-              messages: [{ role: 'user', content: '你好' }],
-              max_tokens: 20,
-            }),
-            signal: AbortSignal.timeout(30000),
-          });
-          return `HTTP ${res.status} ${(await res.text()).slice(0, 800)}`;
-        });
-        out(`上游原始响应：${raw.split(upstream.upstreamId).join('[id]')}`);
+        const raw = await upstreamService.diagnoseLocalModel(
+          upstream.upstreamId,
+          UPSTREAM_MODEL_ID,
+        );
+        out(`上游原始响应：${raw}`);
         process.exitCode = 3;
       }
     }

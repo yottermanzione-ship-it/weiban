@@ -70,6 +70,7 @@ async function probeText(input: {
   baseUrl: string;
   apiKey: string;
   model: string;
+  outputParameter: 'max_tokens' | 'max_completion_tokens';
 }): Promise<ProbeOutcome> {
   const anthropic = input.kind === 'anthropic';
   const url = anthropic
@@ -86,7 +87,7 @@ async function probeText(input: {
       }
     : {
         model: input.model,
-        max_tokens: PROBE_MAX_TOKENS,
+        [input.outputParameter]: PROBE_MAX_TOKENS,
         stream: false,
         messages: [{ role: 'user', content: PROBE_TEXT }],
       };
@@ -170,16 +171,10 @@ export class ModelTestService {
       };
     const upstreams = await this.upstreams.list();
     const byId = new Map(upstreams.map((u) => [u.upstreamId, u]));
-    const targets =
-      model.routes?.length && model.routes.length > 0
-        ? model.routes
-            .filter((r) => r.enabled)
-            .slice(0, 8)
-            .map((r) => ({
-              upstreamId: r.upstreamId,
-              upstreamModelId: r.upstreamModelId,
-            }))
-        : [{ upstreamId: model.upstreamId, upstreamModelId: model.upstreamModelId }];
+    // 与正式网关一致，只有没有路由行的旧模型才读目录上的配置。
+    const targets = model.routes?.length
+      ? model.routes.filter((r) => r.enabled).slice(0, 8)
+      : [model];
     const unsupported = targets.find((t) => {
       if (isRetiredDecisionModel(t.upstreamModelId)) return true;
       const kind = byId.get(t.upstreamId)?.kind;
@@ -221,6 +216,10 @@ export class ModelTestService {
             baseUrl: upstream.baseUrl,
             apiKey,
             model: target.upstreamModelId,
+            outputParameter:
+              target.billingBounds?.text?.outputParameter === 'max_completion_tokens'
+                ? 'max_completion_tokens'
+                : 'max_tokens',
           }),
         );
       } catch {

@@ -136,6 +136,7 @@ export interface ModelFacts {
   entry: CatalogRow | null;
   upstreamStatus: UpstreamStatus | null;
   upstreamBaseUrl?: string | null;
+  upstreamKind?: string | null;
   /** 3.24：不可用的具体原因（只在要求时计算：facts(keys, { detail: true })）。 */
   detail?: ModelUnavailableDetail | null;
 }
@@ -1262,6 +1263,7 @@ export class CatalogService {
         entry: modelCatalog,
         upstreamStatus: upstreams.status,
         upstreamBaseUrl: upstreams.baseUrl,
+        upstreamKind: upstreams.kind,
       })
       .from(modelCatalog)
       .leftJoin(upstreams, eq(upstreams.id, modelCatalog.upstreamId))
@@ -1275,6 +1277,7 @@ export class CatalogService {
         upstreamStatus:
           routed.get(r.entry.modelKey) ?? (r.upstreamStatus as UpstreamStatus | null) ?? null,
         upstreamBaseUrl: r.upstreamBaseUrl,
+        upstreamKind: r.upstreamKind,
       });
     }
     if (options.detail) {

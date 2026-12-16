@@ -58,6 +58,13 @@ export interface MediaTarget {
 
 export type SearchHit = WebSearchResultItem;
 
+interface ImageRequest {
+  prompt: string;
+  size: string;
+  /** 只传线路核准的固定档位，不允许模型自动选择。 */
+  quality?: 'standard' | 'low' | 'medium' | 'high';
+}
+
 export interface MediaAdapter {
   synthesize(
     t: MediaTarget,
@@ -75,7 +82,7 @@ export interface MediaAdapter {
   ): Promise<MediaAdapterResult<{ text: string; asrSeconds?: number }>>;
   generateImage(
     t: MediaTarget,
-    input: { prompt: string; size: string },
+    input: ImageRequest,
   ): Promise<MediaAdapterResult<{ bytes: Uint8Array; mimeType: string }>>;
   search(
     t: MediaTarget,
@@ -166,6 +173,44 @@ function url(base: string, path: string): string {
   return `${base.replace(/\/+$/, '')}${path}`;
 }
 
+// 只匹配官方端点和已核对的模型名。中转站可使用相同模型名、不同的流式协议。
+function officialOpenAi(t: Omit<MediaTarget, 'apiKey'>, models: ReadonlySet<string>): boolean {
+  return (
+    t.kind === 'openai_compatible' &&
+    models.has(t.model) &&
+    new URL(t.baseUrl).href.replace(/\/+$/, '') === 'https://api.openai.com/v1'
+  );
+}
+
+const OPENAI_SPEECH_MODELS = new Set([
+  'tts-1',
+  'tts-1-hd',
+  'gpt-4o-mini-tts',
+  'gpt-4o-mini-tts-2025-03-20',
+  'gpt-4o-mini-tts-2025-12-15',
+]);
+
+// 根据 Create image 和停用公告，排除已关闭的 1.x 和 chatgpt-image-latest。
+const OPENAI_IMAGE_MODELS = new Set([
+  'gpt-image-2',
+  'gpt-image-2-2026-04-21',
+  'gpt-image-2.5-sunburst',
+  'gpt-image-2.5-sunburst-2026-09-08',
+  'gpt-image-2.5-flare',
+  'gpt-image-2.5-flare-2026-09-08',
+  'gpt-image-2.6-sunburst',
+  'gpt-image-2.6-flare',
+]);
+
+/** 网关冻结前和适配器发请求前共用。standard 没有等价档位，省略则变成按图浮动的 auto。 */
+export function imageProtocol(
+  target: Omit<MediaTarget, 'apiKey'>,
+  quality: ImageRequest['quality'],
+): 'compatible' | 'openai' | 'unsupported' {
+  if (!officialOpenAi(target, OPENAI_IMAGE_MODELS)) return 'compatible';
+  return ['low', 'medium', 'high'].includes(quality ?? '') ? 'openai' : 'unsupported';
+}
+
 /** 中文约每秒 4 字；用于估算没有时长信息的合成音频时长。 */
 export function estimateSpeechMs(text: string): number {
   return Math.max(800, Math.min(300_000, Math.round([...text].length * 250)));
@@ -247,17 +292,19 @@ export class OpenAiCompatibleMediaAdapter implements MediaAdapter {
     signal: AbortSignal,
   ): Promise<MediaAdapterResult<AsyncIterable<Uint8Array>>> {
     try {
+      const official = officialOpenAi(t, OPENAI_SPEECH_MODELS);
+      const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS * 4)]);
       const response = await fetch(url(t.baseUrl, '/audio/speech'), {
         method: 'POST',
         redirect: 'manual',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS * 4)]),
+        signal: requestSignal,
         headers: { Authorization: `Bearer ${t.apiKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model: t.model,
           input: input.text,
           voice: input.voice,
           response_format: 'pcm',
-          stream: true,
+          ...(official ? { stream_format: 'audio' } : { stream: true }),
         }),
       });
       if (!response.ok) return { ok: false, category: await errorOf(response) };
@@ -266,9 +313,10 @@ export class OpenAiCompatibleMediaAdapter implements MediaAdapter {
       async function* chunks(): AsyncIterable<Uint8Array> {
         const reader = body!.getReader();
         try {
-          for (;;) {
+          // fetch 负责中断网络读取，已进入本地缓冲区的 PCM 也不能再交付。
+          while (!official || !requestSignal.aborted) {
             const part = await reader.read();
-            if (part.done) return;
+            if (part.done || (official && requestSignal.aborted)) return;
             yield part.value;
           }
         } catch {
@@ -325,9 +373,11 @@ export class OpenAiCompatibleMediaAdapter implements MediaAdapter {
 
   async generateImage(
     t: MediaTarget,
-    input: { prompt: string; size: string },
+    input: ImageRequest,
   ): Promise<MediaAdapterResult<{ bytes: Uint8Array; mimeType: string }>> {
     try {
+      const protocol = imageProtocol(t, input.quality);
+      if (protocol === 'unsupported') return { ok: false, category: 'bad_request', zeroCost: true };
       const response = await fetch(url(t.baseUrl, '/images/generations'), {
         method: 'POST',
         redirect: 'manual',
@@ -338,8 +388,9 @@ export class OpenAiCompatibleMediaAdapter implements MediaAdapter {
           prompt: input.prompt,
           size: input.size,
           n: 1,
-          quality: 'standard',
-          response_format: 'b64_json',
+          ...(protocol === 'openai'
+            ? { quality: input.quality }
+            : { quality: 'standard', response_format: 'b64_json' }),
         }),
       });
       if (!response.ok) return { ok: false, category: await errorOf(response) };
