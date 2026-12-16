@@ -337,6 +337,25 @@ export class UpstreamService {
     return out;
   }
 
+  /** 仅供 setup-local-model --probe 网关失败后诊断 MiMo。会发生成请求，不用于连通检查。 */
+  async diagnoseLocalModel(upstreamId: string, model: string): Promise<string> {
+    const { baseUrl } = await this.get(upstreamId);
+    return this.withApiKey(upstreamId, async (key) => {
+      const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: '你好' }],
+          max_tokens: 20,
+        }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      const body = (await res.text()).replaceAll(key, '[key]').slice(0, 800);
+      return `HTTP ${res.status} ${body.replaceAll(upstreamId, '[id]')}`;
+    });
+  }
+
   /** v3.4：从账号拉取可用模型列表；失败 422 upstream_test_failed。 */
   async models(upstreamId: string): Promise<{ items: Array<{ id: string }> }> {
     const row = await this.get(upstreamId);
