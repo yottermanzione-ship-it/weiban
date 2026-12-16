@@ -174,7 +174,7 @@ function url(base: string, path: string): string {
 }
 
 // 只匹配官方端点和已核对的模型名。中转站可使用相同模型名、不同的流式协议。
-function officialOpenAi(t: MediaTarget, models: ReadonlySet<string>): boolean {
+function officialOpenAi(t: Omit<MediaTarget, 'apiKey'>, models: ReadonlySet<string>): boolean {
   return (
     t.kind === 'openai_compatible' &&
     models.has(t.model) &&
@@ -201,6 +201,15 @@ const OPENAI_IMAGE_MODELS = new Set([
   'gpt-image-2.6-sunburst',
   'gpt-image-2.6-flare',
 ]);
+
+/** 网关冻结前和适配器发请求前共用。standard 没有等价档位，省略则变成按图浮动的 auto。 */
+export function imageProtocol(
+  target: Omit<MediaTarget, 'apiKey'>,
+  quality: ImageRequest['quality'],
+): 'compatible' | 'openai' | 'unsupported' {
+  if (!officialOpenAi(target, OPENAI_IMAGE_MODELS)) return 'compatible';
+  return ['low', 'medium', 'high'].includes(quality ?? '') ? 'openai' : 'unsupported';
+}
 
 /** 中文约每秒 4 字；用于估算没有时长信息的合成音频时长。 */
 export function estimateSpeechMs(text: string): number {
@@ -367,10 +376,8 @@ export class OpenAiCompatibleMediaAdapter implements MediaAdapter {
     input: ImageRequest,
   ): Promise<MediaAdapterResult<{ bytes: Uint8Array; mimeType: string }>> {
     try {
-      const official = officialOpenAi(t, OPENAI_IMAGE_MODELS);
-      // 现有计费契约只核准 standard。GPT Image 没有等价档位，省略会变成按图浮动的 auto。
-      if (official && !['low', 'medium', 'high'].includes(input.quality ?? ''))
-        return { ok: false, category: 'bad_request', zeroCost: true };
+      const protocol = imageProtocol(t, input.quality);
+      if (protocol === 'unsupported') return { ok: false, category: 'bad_request', zeroCost: true };
       const response = await fetch(url(t.baseUrl, '/images/generations'), {
         method: 'POST',
         redirect: 'manual',
@@ -381,7 +388,7 @@ export class OpenAiCompatibleMediaAdapter implements MediaAdapter {
           prompt: input.prompt,
           size: input.size,
           n: 1,
-          ...(official
+          ...(protocol === 'openai'
             ? { quality: input.quality }
             : { quality: 'standard', response_format: 'b64_json' }),
         }),

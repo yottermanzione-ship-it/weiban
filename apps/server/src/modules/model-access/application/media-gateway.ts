@@ -54,6 +54,7 @@ import { IDENTITY_ACCOUNT_STATUS_PORT, IDENTITY_DIRECTORY_PORT } from '../../ide
 import { MEDIA_ASSET_READ_PORT, MEDIA_READ_PORT, MEDIA_SYSTEM_PORT } from '../../media/index.js';
 import {
   FakeMediaAdapter,
+  imageProtocol,
   isFakeModel,
   isMimoChatAudioModel,
   wavFromPcm,
@@ -360,15 +361,13 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
     return this.cached('image', input, async () => {
       const model = await this.resolve('image_generation', null, input);
       if (!model.ok) return model;
-      const image = model.value.billingBounds.image;
-      if (!image?.sizes.includes(input.size)) return { ok: false, error: 'model_unavailable' };
       return this.run(input, model.value, { images: 1 }, async (target, adapter) => {
         const styled =
           input.style === 'classical_illustration' ? `古风插画风格，非写实。${prompt}` : prompt;
         const result = await adapter.generateImage(target, {
           prompt: styled,
           size: input.size,
-          quality: image.quality,
+          quality: model.value.billingBounds.image?.quality,
         });
         if (!result.ok) return result;
         const saved = await this.media.putObject({
@@ -986,7 +985,7 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
   private async resolve(
     service: Service,
     preferredModelKey: string | null,
-    base: MediaCallBase,
+    base: MediaCallBase & { size?: GenerateImageInput['size'] },
     callComponent?: 'asr' | 'tts',
     legacyVoice = false,
   ): Promise<PortResult<Resolved, GenerateError>> {
@@ -1031,10 +1030,8 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
     if (reason === 'model_removed' || !facts.entry)
       return { ok: false, error: 'model_unavailable' };
     if (reason === 'provider_unavailable') return { ok: false, error: 'provider_unavailable' };
-    if (
-      service === 'web_search' &&
-      !isFakeModel(facts.entry.upstreamModelId, this.config.nodeEnv === 'production')
-    ) {
+    const fake = isFakeModel(facts.entry.upstreamModelId, this.config.nodeEnv === 'production');
+    if (service === 'web_search' && !fake) {
       const upstream = await this.upstreams.get(facts.entry.upstreamId);
       if (!['deepseek_search', 'bocha_search'].includes(upstream.kind))
         return { ok: false, error: 'not_configured' };
@@ -1053,13 +1050,28 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
             ? billingBounds?.image
             : billingBounds?.search;
     if (!billingBounds || !profile) return { ok: false, error: 'model_unavailable' };
+    if (service === 'image_generation') {
+      const image = billingBounds.image;
+      if (!base.size || !image?.sizes.includes(base.size))
+        return { ok: false, error: 'model_unavailable' };
+      // 复用目录已联查的地址与协议，已知不支持时不进入冻结、发送和取密钥流程。
+      if (!fake && facts.upstreamKind && facts.upstreamBaseUrl) {
+        const target = {
+          kind: facts.upstreamKind,
+          baseUrl: facts.upstreamBaseUrl,
+          model: facts.entry.upstreamModelId,
+        };
+        if (imageProtocol(target, image.quality) === 'unsupported')
+          return { ok: false, error: 'bad_request' };
+      }
+    }
     return {
       ok: true,
       value: {
         modelKey: facts.entry.modelKey,
         upstreamId: facts.entry.upstreamId,
         upstreamModelId: facts.entry.upstreamModelId,
-        fake: isFakeModel(facts.entry.upstreamModelId, this.config.nodeEnv === 'production'),
+        fake,
         billingBounds,
       },
     };
