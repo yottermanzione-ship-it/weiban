@@ -49,8 +49,11 @@ describeDb('models.dev snapshot cache', () => {
   }
 
   it('sees the last committed price when two refreshes start in the same millisecond', async () => {
-    const delayed = Promise.withResolvers<unknown>();
-    const writerFetch = vi.fn(() => delayed.promise);
+    let release!: (value: unknown) => void;
+    const delayed = new Promise<unknown>((resolve) => {
+      release = resolve;
+    });
+    const writerFetch = vi.fn(() => delayed);
     const writer = service(writerDb, writerFetch);
     const reader = service(readerDb, async () => payload(4));
     const refresh = writer.refresh(null);
@@ -61,7 +64,7 @@ describeDb('models.dev snapshot cache', () => {
       await reader.refresh(null);
       before = await reader.lookup({ items: [model] });
     } finally {
-      delayed.resolve(payload(5));
+      release(payload(5));
       await Promise.all([refresh, duplicate]);
     }
     const cached = await reader.lookup({ items: [model] });
