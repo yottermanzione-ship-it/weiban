@@ -2,7 +2,7 @@ import { useCallback, useEffect, useEffectEvent, useRef } from 'react';
 
 /** Refresh visible display data. A change during an active read needs one follow-up read. */
 export function useVisibleRefresh(
-  intervalMs: number,
+  intervalMs: number | null,
   load: (signal: AbortSignal) => Promise<void>,
 ) {
   const read = useEffectEvent(load);
@@ -10,13 +10,14 @@ export function useVisibleRefresh(
 
   useEffect(() => {
     let dueAt = 0;
-    let dirty = false;
+    let dirty = true;
     let disposed = false;
     let timer: number | undefined;
     let request: AbortController | undefined;
     function schedule() {
       window.clearTimeout(timer);
       if (disposed || document.visibilityState === 'hidden' || request) return;
+      if (!dirty && intervalMs === null) return;
       timer = window.setTimeout(start, dirty ? 0 : Math.max(0, dueAt - Date.now()));
     }
     function start() {
@@ -25,7 +26,7 @@ export function useVisibleRefresh(
       request = new AbortController();
       const finish = () => {
         request = undefined;
-        dueAt = Date.now() + intervalMs;
+        dueAt = Date.now() + (intervalMs ?? 0);
         schedule();
       };
       void read(request.signal).then(finish, finish);
@@ -34,13 +35,17 @@ export function useVisibleRefresh(
       dirty = true;
       schedule();
     };
-    document.addEventListener('visibilitychange', schedule);
+    // Event-driven consumers read on return even when no polling timer is running.
+    const wake = intervalMs === null ? invalidate.current : schedule;
+    document.addEventListener('visibilitychange', wake);
+    if (intervalMs === null) window.addEventListener('online', wake);
     schedule();
     return () => {
       disposed = true;
       window.clearTimeout(timer);
       request?.abort();
-      document.removeEventListener('visibilitychange', schedule);
+      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener('online', wake);
     };
   }, [intervalMs]);
 

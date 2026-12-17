@@ -1,33 +1,94 @@
-import { useEffect, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Alert, AutoComplete, Button, Collapse, Tag } from 'antd';
 import dayjs from 'dayjs';
 import { ModelAccessAdminEndpoints, type LeaderboardSnapshotStatus } from '@weiban/contracts';
 import { api } from '../../data/client.js';
-import { errorText, useRemote } from '../../data/hooks.js';
+import { errorText } from '../../data/hooks.js';
+import { useVisibleRefresh } from '../../app/use-visible-refresh.js';
 import { SectionCard, useToast } from '../../ui/page.js';
 
 const fmt = (iso: string) => dayjs(iso).format('YYYY-MM-DD HH:mm');
 
+type UnmatchedModel = LeaderboardSnapshotStatus['unmatched'][number];
+type MatchDrafts = Record<string, { item: UnmatchedModel; value: string }>;
+
 export function LeaderboardSourceCard() {
-  const remote = useRemote(ModelAccessAdminEndpoints.getLeaderboardStatus);
-  const [status, setStatus] = useState<LeaderboardSnapshotStatus | null>(null);
-  const current = status ?? remote.data;
+  const [status, setStatus] = useState<LeaderboardSnapshotStatus>();
+  const [error, setError] = useState('');
+  const [drafts, setDrafts] = useState<MatchDrafts>({});
+  const revision = useRef(0);
+  const activeWrites = useRef(0);
+  const savedDrafts = useRef(new Map<string, MatchDrafts[string]>());
+  const refresh = useVisibleRefresh(null, async (signal) => {
+    if (activeWrites.current) return;
+    const requestedAt = revision.current;
+    const isCurrent = () => !signal.aborted && requestedAt === revision.current;
+    try {
+      const next = await api.call(ModelAccessAdminEndpoints.getLeaderboardStatus, { signal });
+      if (isCurrent()) {
+        setStatus(next);
+        setError('');
+        if (savedDrafts.current.size) {
+          const saved = savedDrafts.current;
+          savedDrafts.current = new Map();
+          setDrafts((current) => {
+            const pending = { ...current };
+            for (const [key, draft] of saved) if (pending[key] === draft) delete pending[key];
+            return pending;
+          });
+        }
+      }
+    } catch (e) {
+      if (isCurrent()) setError(errorText(e));
+    }
+  });
+
+  function editDraft(item: UnmatchedModel, value: string) {
+    setDrafts((current) => ({ ...current, [item.modelKey]: { item, value } }));
+  }
+
+  async function saveMatch(item: UnmatchedModel, arenaModelName: string | null) {
+    const draft = drafts[item.modelKey];
+    revision.current++;
+    activeWrites.current++;
+    try {
+      await api.call(ModelAccessAdminEndpoints.updateArenaName, {
+        params: { modelKey: item.modelKey },
+        body: { arenaModelName },
+      });
+      if (draft) savedDrafts.current.set(item.modelKey, draft);
+    } finally {
+      revision.current++;
+      if (--activeWrites.current === 0) refresh();
+    }
+  }
 
   return (
     <SectionCard title="参榜模型" desc="每六小时同步 Arena 官方数据">
-      {remote.error && <Alert type="error" showIcon message={remote.error} />}
-      {current && <SnapshotStatus status={current} onStatus={setStatus} />}
+      {error && <Alert type="error" showIcon message={error} />}
+      {status && (
+        <SnapshotStatus status={status} drafts={drafts} onEdit={editDraft} onSave={saveMatch} />
+      )}
     </SectionCard>
   );
 }
 
 function SnapshotStatus({
   status,
-  onStatus,
+  drafts,
+  onEdit,
+  onSave,
 }: {
   status: LeaderboardSnapshotStatus;
-  onStatus: (next: LeaderboardSnapshotStatus) => void;
+  drafts: MatchDrafts;
+  onEdit: (item: UnmatchedModel, value: string) => void;
+  onSave: (item: UnmatchedModel, value: string | null) => Promise<void>;
 }) {
+  const editable = new Map(status.unmatched.map((item) => [item.modelKey, item]));
+  // A sync can move an edited model into the matched list. Keep its draft until the operator saves it.
+  for (const { item } of Object.values(drafts)) {
+    if (!editable.has(item.modelKey)) editable.set(item.modelKey, item);
+  }
   return (
     <div className="leaderboard-status">
       <div>
@@ -84,13 +145,19 @@ function SnapshotStatus({
                     {m.relativeRank}. {m.displayName}（原榜第 {m.rank} 名 · {m.arenaModelName}）
                   </Tag>
                 ))}
-                {status.unmatched.length > 0 && (
+                {editable.size > 0 && (
                   <div className="leaderboard-unmatched">
                     <div className="field-help" style={{ marginBottom: 6 }}>
                       以下文本模型需要核对名称。可选择候选或填写 Arena 使用的名称。
                     </div>
-                    {status.unmatched.map((m) => (
-                      <UnmatchedRow key={m.modelKey} item={m} onStatus={onStatus} />
+                    {[...editable.values()].map((item) => (
+                      <UnmatchedRow
+                        key={item.modelKey}
+                        item={item}
+                        value={drafts[item.modelKey]?.value ?? item.arenaModelName ?? ''}
+                        onEdit={onEdit}
+                        onSave={onSave}
+                      />
                     ))}
                   </div>
                 )}
@@ -105,16 +172,18 @@ function SnapshotStatus({
 
 function UnmatchedRow({
   item,
-  onStatus,
+  value,
+  onEdit,
+  onSave,
 }: {
-  item: LeaderboardSnapshotStatus['unmatched'][number];
-  onStatus: (next: LeaderboardSnapshotStatus) => void;
+  item: UnmatchedModel;
+  value: string;
+  onEdit: (item: UnmatchedModel, value: string) => void;
+  onSave: (item: UnmatchedModel, value: string | null) => Promise<void>;
 }) {
   const toast = useToast();
-  const [value, setValue] = useState(item.arenaModelName ?? '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  useEffect(() => setValue(item.arenaModelName ?? ''), [item.arenaModelName]);
   const options = (item.suggestions ?? []).map((s) => ({
     value: s.name,
     label: `${s.name}（原榜第 ${s.rank} 名 · 相似 ${Math.round(s.score * 100)}%）`,
@@ -123,11 +192,7 @@ function UnmatchedRow({
     setSaving(true);
     setError('');
     try {
-      const status = await api.call(ModelAccessAdminEndpoints.updateArenaName, {
-        params: { modelKey: item.modelKey },
-        body: { arenaModelName: next },
-      });
-      onStatus(status);
+      await onSave(item, next);
       toast.success(next ? '已保存榜单匹配' : '已改为自动匹配');
     } catch (e) {
       setError(errorText(e));
@@ -152,7 +217,8 @@ function UnmatchedRow({
         filterOption={(input, option) =>
           option?.value.toLowerCase().includes(input.toLowerCase()) ?? false
         }
-        onChange={(v) => setValue(v ?? '')}
+        onChange={(v) => onEdit(item, v ?? '')}
+        disabled={saving}
         aria-label="榜单模型名"
         placeholder="输入或选择榜单上的模型名"
         style={{ width: 'min(360px, 100%)' }}

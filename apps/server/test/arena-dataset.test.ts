@@ -218,7 +218,7 @@ describe('official Dataset Viewer adapter', () => {
   it('retries a page whose fetch throws (connection reset) and recovers', async () => {
     const fetcher = vi
       .fn()
-      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockRejectedValueOnce(new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }))
       .mockResolvedValueOnce(viewerPage(page(0, 1, (i) => raw(i, 'overall'))));
     const result = await fetchArenaDataset(fetcher, {
       ...noDelay,

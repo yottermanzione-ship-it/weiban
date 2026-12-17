@@ -61,25 +61,6 @@ function readViaProxy(agent: Agent, url: string, init: RequestInit): Promise<Res
   });
 }
 
-const connectionErrors = new Set([
-  'UND_ERR_CONNECT_TIMEOUT',
-  'ETIMEDOUT',
-  'ENETUNREACH',
-  'EHOSTUNREACH',
-  'ECONNREFUSED',
-  'ECONNRESET',
-  'EAI_AGAIN',
-  'ENOTFOUND',
-]);
-
-function canUseBackup(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  if (error.name === 'TimeoutError') return true;
-  // fetch wraps the transport failure as TypeError.cause. TLS and redirect failures stay failures.
-  const cause = error.cause as { code?: string } | undefined;
-  return connectionErrors.has(cause?.code ?? '');
-}
-
 export async function fetchOfficialArenaDataset(
   proxyUrl?: string,
   verified?: VerifiedArenaRevision,
@@ -94,20 +75,19 @@ export async function fetchOfficialArenaDataset(
       !/^&offset=\d+&length=100$/.test(url.slice(ARENA_DATASET_URL.length))
     )
       throw new Error('Arena 请求地址无效');
-    if (!backup) {
-      try {
-        return await direct(url, init);
-      } catch (error) {
-        if (!agent || !canUseBackup(error)) throw error;
-        backup = agent;
-        // Let the viewer adapter retry with a fresh per-page signal and the same total deadline.
-        throw new Error('Arena 官方直连失败，切换备用出站', { cause: error });
-      }
-    }
-    return readViaProxy(backup, url, init);
+    return backup ? readViaProxy(backup, url, init) : direct(url, init);
   };
   try {
-    return await fetchArenaDataset(fetchPage, options, verified);
+    return await fetchArenaDataset(
+      fetchPage,
+      {
+        ...options,
+        onTransientRetry: () => {
+          backup = agent;
+        },
+      },
+      verified,
+    );
   } finally {
     agent?.destroy();
   }

@@ -272,6 +272,40 @@ describeDb('Arena refresh with real database transactions', () => {
     }
   }, 25_000);
 
+  it('retains the last official snapshot with a specific diagnostic after bounded body retries', async () => {
+    const fetcher = vi.fn(
+      async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"rows":'));
+            },
+          }),
+          { headers: { 'x-revision': 'c'.repeat(40) } },
+        ),
+    );
+    const leaderboard = service(() =>
+      fetchArenaDataset(fetcher, {
+        pageTimeoutMs: 20,
+        transientRetryBackoffMs: [0],
+      }),
+    );
+    // The real HTTP tests cover socket aborts; this stream also checks cancellation when an adapter ignores the signal.
+    const keepAlive = setTimeout(() => {}, 1_000);
+    try {
+      await expect(leaderboard.refresh()).rejects.toThrow('同步失败');
+    } finally {
+      clearTimeout(keepAlive);
+    }
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(await leaderboard.status()).toMatchObject({
+      lastOutcome: 'failed',
+      lastError: expect.stringMatching(/第1页.*已重试2次.*正文读取超时/),
+      snapshot: { fetchedAt: old.fetchedAt, publishedAt: old.publishedAt },
+    });
+    expect((await catalog.leaderboardSnapshot())?.entries).toEqual(old.entries);
+  });
+
   it('retains the snapshot on a missing page, distinguishes success, identical payload and stale data', async () => {
     const raw = (index: number) => ({
       row_idx: index,
