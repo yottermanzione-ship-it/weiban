@@ -23,6 +23,14 @@ async function login(page: Page, account = 'browser_avatar') {
   await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible();
 }
 
+function holdResponse() {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { pending, release };
+}
+
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('permissions-onboarded', '1'));
   await page.goto('/');
@@ -141,11 +149,11 @@ test('晚到的公告列表不会重新弹出刚读过的公告，后续合法�
   await page.clock.install();
   let reads = 0;
   let marks = 0;
-  const stale = Promise.withResolvers<void>();
+  const stale = holdResponse();
   const payload = { unreadCount: 1, items: [{ ...notice, popup: true }] };
   await page.route('**/api/v1/announcements?*', async (route) => {
     if (++reads !== 2) return route.fulfill({ json: payload });
-    await stale.promise;
+    await stale.pending;
     // A visible change confirms the old snapshot has already been applied.
     await route.fulfill({
       json: { ...payload, items: [{ ...payload.items[0], title: '晚到快照里的旧未读' }] },
@@ -168,7 +176,7 @@ test('晚到的公告列表不会重新弹出刚读过的公告，后续合法�
   const staleResponse = page.waitForResponse((response) =>
     response.url().includes('/api/v1/announcements?'),
   );
-  stale.resolve();
+  stale.release();
   await (await staleResponse).finished();
   await page.getByRole('link', { name: '我', exact: true }).click();
   await page.getByRole('link', { name: '设置', exact: true }).click();
@@ -186,13 +194,13 @@ test('晚到的公告列表不会重新弹出刚读过的公告，后续合法�
 });
 
 test('会话切换后忽略旧公告和额度提醒的迟到回包', async ({ page }) => {
-  const stale = Promise.withResolvers<void>();
+  const stale = holdResponse();
   let announcements = 0;
   let consumes = 0;
   let oldReplies = 0;
   await page.route('**/api/v1/announcements?*', async (route) => {
     const first = ++announcements === 1;
-    if (first) await stale.promise;
+    if (first) await stale.pending;
     await route.fulfill({
       json: {
         unreadCount: Number(first),
@@ -203,7 +211,7 @@ test('会话切换后忽略旧公告和额度提醒的迟到回包', async ({ pa
   });
   await page.route('**/api/v1/billing/ecology-insufficient-notice/consume', async (route) => {
     const first = ++consumes === 1;
-    if (first) await stale.promise;
+    if (first) await stale.pending;
     await route.fulfill({
       json: {
         notice: {
@@ -226,7 +234,7 @@ test('会话切换后忽略旧公告和额度提醒的迟到回包', async ({ pa
   await login(page, 'browser_other');
   await expect.poll(() => [announcements, consumes]).toEqual([2, 2]);
   await expect(page.getByText('当前会话合成提醒')).toBeVisible();
-  stale.resolve();
+  stale.release();
   await expect.poll(() => oldReplies).toBe(2);
   await page.getByRole('link', { name: '我', exact: true }).click();
   await page.getByRole('link', { name: '设置', exact: true }).click();
