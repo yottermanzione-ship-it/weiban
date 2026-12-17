@@ -166,6 +166,9 @@ test.describe('iPhone 触屏首次引导时机', () => {
     await page.getByRole('link', { name: /测试陪伴角色/ }).tap();
     await expect(page).toHaveURL(/\/chat\/[^/]+$/);
     await expect(page.getByLabel('消息', { exact: true })).toBeVisible();
+    await expect(page.getByRole('list', { name: '聊天消息' })).toContainText(
+      '已通过好友申请，现在可以开始聊天了',
+    );
     await expect(page.getByRole('dialog')).toHaveCount(0);
     expect(await readGuideMarker(page)).toBeNull();
   });
@@ -190,7 +193,10 @@ test.describe('iPhone 触屏首次引导时机', () => {
     await page.goto('/chat');
     await page.getByRole('link', { name: /测试陪伴角色/ }).tap();
     await expect(page).toHaveURL(/\/chat\/[^/]+$/);
-    await expect(page.getByText('浏览器历史消息 0', { exact: true })).toBeVisible();
+    const firstReply = page
+      .getByRole('list', { name: '聊天消息' })
+      .getByText('浏览器历史消息 0', { exact: true });
+    await expect(firstReply).toBeVisible();
 
     const mic = page.getByRole('dialog', { name: '开启麦克风' });
     await expect(mic).toBeVisible();
@@ -208,7 +214,7 @@ test.describe('iPhone 触屏首次引导时机', () => {
     await close.tap();
     await expect(page.locator('header.wx-chat-head')).toBeFocused();
     await page.reload();
-    await expect(page.getByText('浏览器历史消息 0', { exact: true })).toBeVisible();
+    await expect(firstReply).toBeVisible();
     await expect(page.getByRole('dialog')).toHaveCount(0);
   });
 
