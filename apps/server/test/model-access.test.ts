@@ -1959,7 +1959,14 @@ describeDb('model-access 模块（真实 PostgreSQL）', () => {
 
   it('同一 models.dev 接口支持编辑单条和导入批量查价，保留请求名且没有目录或价目表写入', async () => {
     const snapshot = {
-      providers: { openai: 'OpenAI', one: 'One', two: 'Two' },
+      providers: {
+        openai: 'OpenAI',
+        one: 'One',
+        two: 'Two',
+        google: 'Google',
+        anthropic: 'Anthropic',
+        empty: 'Empty Provider',
+      },
       models: [
         ...[
           ['one', 'named-pdz', 1],
@@ -1968,6 +1975,9 @@ describeDb('model-access 模块（真实 PostgreSQL）', () => {
           ['one', 'sample-4-1', 9],
           ['one', 'vendor/openai/shared', 1],
           ['two', 'other/shared', 9],
+          ['google', 'gemini-demo', 42],
+          ['anthropic', 'claude-unrelated', 99],
+          ['openai', 'sample-4.1', 1],
         ].map(([p, id, price]) => ({
           p,
           id,
@@ -2042,6 +2052,13 @@ describeDb('model-access 模块（真实 PostgreSQL）', () => {
       { name: 'sample-4.1-PDZ', vendor: undefined },
       { name: 'sample_4_1', vendor: undefined },
       { name: 'vendor/openai/shared-PDZ', vendor: 'two' },
+      { name: 'openai/sample-4.1-P-D-Z:free', vendor: 'Anthropic' },
+      { name: 'openai/gemini-demo-pdz', vendor: undefined },
+      { name: 'gemini-demo-PDZ', vendor: 'OpenAI' },
+      { name: 'gemini-demo', vendor: 'Empty Provider' },
+      { name: 'vendor/openai/gemini-demo', vendor: undefined },
+      { name: 'other/unrelated-model-PDZ', vendor: undefined },
+      { name: 'some-relay/gemini-demo-pdz', vendor: 'Some Relay' },
     );
     const batch = await http().post(path, adminToken).send({ items: inputs }).expect(200);
     const { items } = ModelsDevLookupResponse.parse(batch.body);
@@ -2073,6 +2090,13 @@ describeDb('model-access 模块（真实 PostgreSQL）', () => {
       1,
       null,
       null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      42,
     ]);
     expect(await catalogState()).toBe(before);
   });

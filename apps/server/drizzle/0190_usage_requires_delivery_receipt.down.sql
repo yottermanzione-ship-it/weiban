@@ -1,1 +1,3 @@
-ALTER TABLE model_access.usage_records DROP COLUMN requires_delivery_receipt;
+-- 撤销迁移登记供旧版本启动，保留用量的业务事实。旧进程不写此列，由默认值保持历史口径。
+-- 再升级复用兼容列，避免把已经标记的未送达调用当成历史聊天。
+SELECT 1;

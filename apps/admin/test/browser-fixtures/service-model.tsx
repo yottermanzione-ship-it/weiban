@@ -18,6 +18,10 @@ import { ModelWizard } from '../../src/features/model/models.js';
 import { AppearanceProvider } from '../../src/app/appearance.js';
 import { ImportModelsButton } from '../../src/features/model/import.js';
 import { api } from '../../src/data/client.js';
+import {
+  buildLookupIndex,
+  lookupModel,
+} from '../../../server/src/modules/model-access/domain/models-dev.js';
 const saved: unknown[] = [];
 Object.assign(window, { serviceSaved: saved });
 const params = new URLSearchParams(window.location.search);
@@ -25,7 +29,47 @@ const modelsDevEdit = params.has('models-dev-edit');
 const modelsDevImport = params.has('models-dev-import');
 if (modelsDevEdit || modelsDevImport) await import('@ant-design/v5-patch-for-react-19');
 const routeName = 'openai/demo-4.1-P-D-Z:free';
-const matchedPrice = { input: 1, output: 2, cacheRead: 0.25, cacheWrite: 0.5 };
+const modelsDevIndex = buildLookupIndex({
+  providers: { openai: 'OpenAI', anthropic: 'Anthropic', google: 'Google' },
+  models: [
+    {
+      p: 'openai',
+      id: 'demo-4.1',
+      n: 'Demo',
+      c: [1, 2, 0.25, 0.5],
+      ctx: 128000,
+      out: 8000,
+      img: true,
+    },
+    {
+      p: 'openai',
+      id: 'sample-4.1',
+      n: 'Sample',
+      c: [1, 2, 0.25, 0.5],
+      ctx: 128000,
+      out: 8000,
+      img: true,
+    },
+    {
+      p: 'google',
+      id: 'gemini-demo',
+      n: 'Gemini Demo',
+      c: [42, 84, 21, null],
+      ctx: 128000,
+      out: 8000,
+      img: true,
+    },
+    {
+      p: 'anthropic',
+      id: 'claude-unrelated',
+      n: 'Claude',
+      c: [99, 198, null, null],
+      ctx: 128000,
+      out: 8000,
+      img: true,
+    },
+  ],
+});
 Object.assign(api, {
   cached: async () => undefined,
   call: async (endpoint: unknown, options: { body?: unknown }) => {
@@ -44,22 +88,7 @@ Object.assign(api, {
         usdCnyRate: 7.2,
         items: items.map(({ name, vendor }) => ({
           name,
-          match:
-            name === routeName && vendor !== 'unknown'
-              ? {
-                  providerId: 'openai',
-                  providerName: 'OpenAI',
-                  modelId: 'demo-4.1',
-                  name: 'Demo',
-                  exact: false,
-                  alternatives: 0,
-                  priceUsd: matchedPrice,
-                  priceCny: { input: 7.2, output: 14.4, cacheRead: 1.8, cacheWrite: 3.6 },
-                  contextTokens: 128000,
-                  maxOutputTokens: 8000,
-                  supportsImage: true,
-                }
-              : null,
+          match: lookupModel(modelsDevIndex, name, vendor, 7.2),
         })),
       };
     }

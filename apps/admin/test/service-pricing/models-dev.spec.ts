@@ -61,7 +61,7 @@ test('改厂商只重查该行，手填零、原文件售价与缓存写入零�
   await expect(prices.nth(5)).toHaveValue('4.00');
   await expect(model).toContainText('5 分钟 16');
   await prices.nth(5).fill('0');
-  await vendor.fill('unknown');
+  await vendor.fill('Anthropic');
   await expect(prices.nth(2)).toHaveValue('3.20');
   await expect(prices.nth(5)).toHaveValue('0.00');
   await expect(model).toContainText('同输入价');
@@ -81,6 +81,43 @@ test('改厂商只重查该行，手填零、原文件售价与缓存写入零�
   await page.getByRole('button', { name: '取消', exact: true }).click();
   await upload.setInputFiles(file);
   await expect(prices.nth(5)).toHaveValue('4.00');
+});
+
+test('已知来源冲突时不预填，未知中转仍可匹配', async ({ page }, info) => {
+  await page.goto(`${url}?models-dev-import`);
+  const models = [
+    { model: 'openai/sample-4.1-P-D-Z:free', vendor: 'Anthropic' },
+    { model: 'openai/gemini-demo-pdz', vendor: 'Relay' },
+    { model: 'gemini-demo-PDZ', vendor: 'OpenAI' },
+    { model: 'some-relay/sample-4.1-pdz', vendor: 'Some Relay' },
+  ];
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'source-conflicts.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(
+      JSON.stringify({
+        models: models.map((row) => ({
+          ...row,
+          retail_prices_cny_per_mtok: { input: 32, output: 0, cache_write: 0 },
+        })),
+      }),
+    ),
+  });
+  for (const [i, { model }] of models.entries()) {
+    const row = page.getByRole('row').filter({ has: page.locator(`input[value="${model}"]`) });
+    await expect(row).toContainText(i < 3 ? '没找到，请手填' : '近似匹配 · openai');
+    await expect(row.getByRole('spinbutton').nth(0)).toHaveValue('32.00');
+    await expect(row.getByRole('spinbutton').nth(1)).toHaveValue('0.00');
+    await expect(row.getByRole('spinbutton').nth(2)).toHaveValue(i < 3 ? '3.20' : '8.00');
+    await expect(row).toContainText('5 分钟 0');
+  }
+  expect(
+    await page.evaluate(() => (window as typeof window & { serviceSaved: unknown[] }).serviceSaved),
+  ).toEqual([]);
+  await page.screenshot({
+    path: info.outputPath('models-dev-source-conflicts.png'),
+    fullPage: true,
+  });
 });
 
 test('批量导入标记近似匹配与未知规格，文件原价、型号留在预览', async ({ page }, info) => {

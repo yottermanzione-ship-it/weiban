@@ -64,4 +64,23 @@ describe('models.dev 价格检索', () => {
     });
     expect(lookup('only')).toMatchObject({ modelId: 'only-20261217', exact: false });
   });
+
+  it('从完整目录识别厂商名称、别名和命名空间，即使目标型号不在其下', () => {
+    const sources = buildLookupIndex(
+      compactModelsDev({
+        openai: { models: { 'sample-4.1': model(1) } },
+        google: { name: 'Google AI Studio', models: { 'gemini-demo': model(42) } },
+        first: { name: 'First Provider', models: { 'catalog/sibling': model(9) } },
+      }),
+    );
+    expect(lookupModel(sources, 'gemini-demo-PDZ', 'Google AI Studio', 7.2)?.providerId).toBe(
+      'google',
+    );
+    expect(lookupModel(sources, 'sample-4.1-P-D-Z', 'First Provider', 7.2)).toBeNull();
+    expect(lookupModel(sources, 'sample-4.1', 'Anthropic', 7.2)).toBeNull();
+    expect(lookupModel(sources, 'catalog/gemini-demo-PDZ', undefined, 7.2)).toBeNull();
+    expect(lookupModel(sources, 'custom-relay/gemini-demo-PDZ', 'Relay', 7.2)?.providerId).toBe(
+      'google',
+    );
+  });
 });

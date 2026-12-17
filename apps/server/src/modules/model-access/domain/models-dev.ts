@@ -148,12 +148,35 @@ export interface ModelsDevLookupIndex {
   exact: Map<string, CompactModel[]>;
   loose: Map<string, CompactModel[]>;
   providers: Record<string, string>;
+  providerNames: Map<string, Set<string>>;
+  namespaces: Set<string>;
+}
+
+function providerHint(value: string | undefined): string {
+  return (value ?? '').trim().toLowerCase();
+}
+
+function modelNamespace(id: string): string {
+  return id.slice(0, id.lastIndexOf('/') + 1).toLowerCase();
 }
 
 export function buildLookupIndex(index: ModelsDevIndex): ModelsDevLookupIndex {
   const original = new Map<string, CompactModel[]>();
   const exact = new Map<string, CompactModel[]>();
   const loose = new Map<string, CompactModel[]>();
+  const providerNames = new Map<string, Set<string>>();
+  const namespaces = new Set<string>();
+  const registerProviderName = (name: string, providerId: string) => {
+    const key = providerHint(name);
+    if (!key) return;
+    const ids = providerNames.get(key) ?? new Set<string>();
+    ids.add(providerId);
+    providerNames.set(key, ids);
+  };
+  for (const [id, name] of Object.entries(index.providers)) {
+    registerProviderName(id, id);
+    registerProviderName(name, id);
+  }
   const push = (map: Map<string, CompactModel[]>, key: string, m: CompactModel) => {
     if (!key) return;
     const list = map.get(key);
@@ -161,12 +184,15 @@ export function buildLookupIndex(index: ModelsDevIndex): ModelsDevLookupIndex {
     else map.set(key, [m]);
   };
   for (const m of index.models) {
+    registerProviderName(m.p, m.p);
+    const namespace = modelNamespace(m.id);
+    if (namespace) namespaces.add(namespace);
     const n = normalizeModelName(m.id);
     push(original, m.id.trim().toLowerCase(), m);
     push(exact, n, m);
     push(loose, looseModelName(n), m);
   }
-  return { original, exact, loose, providers: index.providers };
+  return { original, exact, loose, providers: index.providers, providerNames, namespaces };
 }
 
 function pickBest(candidates: CompactModel[], preferred: string[]): CompactModel {
@@ -185,6 +211,11 @@ function pickBest(candidates: CompactModel[], preferred: string[]): CompactModel
 
 const round4 = (v: number) => Math.round(v * 10_000) / 10_000;
 
+function knownProviders(index: ModelsDevLookupIndex, hint: string | undefined): Set<string> {
+  const name = providerHint(hint);
+  return index.providerNames.get(name) ?? new Set(vendorProviders(name));
+}
+
 function matchCandidates(
   index: ModelsDevLookupIndex,
   input: string,
@@ -201,34 +232,27 @@ function matchCandidates(
   const all = [...new Set([...original, ...exact, ...loose])];
   if (!all.length) return null;
 
-  const prefix = input.split('/').at(-2);
-  const prefixIds = [prefix?.toLowerCase(), ...vendorProviders(prefix)];
-  const vendorIds = [vendor?.trim().toLowerCase(), ...vendorProviders(vendor)];
-  const namespace = prefix ? input.slice(0, input.lastIndexOf('/') + 1).toLowerCase() : null;
-  const byNamespace = all.filter(
-    (model) => namespace && model.id.toLowerCase().startsWith(namespace),
-  );
-  const byProvider = all.filter((model) => prefixIds.includes(model.p));
-  // 中转前缀可指向已识别的原厂；显式厂商与该命名空间冲突时仍应留空。
-  const byPrefix =
-    relayBase && byProvider.length ? byProvider : byNamespace.length ? byNamespace : byProvider;
-  const byVendor = all.filter((model) => vendorIds.includes(model.p));
-  const preferred =
-    byPrefix.length && byVendor.length
-      ? byPrefix.filter((model) => byVendor.includes(model))
-      : byPrefix.length
-        ? byPrefix
-        : byVendor;
+  const prefixIds = knownProviders(index, input.split('/').at(-2));
+  const vendorIds = knownProviders(index, vendor);
+  const namespace = modelNamespace(input);
+  const knownNamespace = index.namespaces.has(namespace);
+  // 完整原名可以是目录实际登记的命名空间。去掉中转标记后，已识别的厂商前缀仍然约束原厂价格。
+  const useNamespace = knownNamespace && !(relayBase && prefixIds.size);
   const bareName = input.split('/').at(-1)?.toLowerCase();
   const bareOriginal = all.filter((model) => model.id.toLowerCase() === bareName);
   const originalTiers =
-    relayBase && byProvider.length
+    relayBase && prefixIds.size
       ? [bareOriginal, sameCase, original]
       : [sameCase, original, bareOriginal];
   const tier = [...originalTiers, exact, loose].find((models) => models.length)!;
   // 先锁定原名层次。若有可靠厂商线索，只能在同一层内消歧；互相矛盾时留空。
-  const candidates =
-    byPrefix.length || byVendor.length ? tier.filter((model) => preferred.includes(model)) : tier;
+  const candidates = tier.filter(
+    (model) =>
+      (!vendorIds.size || vendorIds.has(model.p)) &&
+      (useNamespace
+        ? modelNamespace(model.id) === namespace
+        : !prefixIds.size || prefixIds.has(model.p)),
+  );
   const prices = candidates
     .filter((model) => model.c !== null)
     .map((model) => JSON.stringify(model.c));

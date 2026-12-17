@@ -99,7 +99,7 @@ it('S 搜索服务完整依赖图可装配（不启动数据库与任务）', as
   }
 });
 
-describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费', () => {
+function gatewaySuite(groupOnly: boolean) {
   let app: INestApplication;
   let fake: Server;
   let db: Database;
@@ -405,193 +405,15 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
     ...extra,
   });
 
-  it('群聊只按写入事务采用的用量排名，写入失败可从持久结果恢复且并发重放只发一次', async () => {
-    const writer = app.get<ChatParticipantPort>(CHAT_PARTICIPANT_PORT);
-    const chat = app.get<ChatReadPort>(CHAT_READ_PORT);
-    const store = app.get(GroupReplyStore);
-    const outcomes = app.get<ModelTaskOutcomePort>(MODEL_TASK_OUTCOME_PORT);
-    const groups = app.get<ChatGroupAdminPort>(CHAT_GROUP_ADMIN_PORT);
-    const start = clock.now();
-    const char = newId();
-    const created = await groups.createGroupConversation(null, {
-      ownerUserId: user,
-      characterIds: [char, newId()],
-      createdByCharacterId: null,
-      title: '合成测试群',
-      idempotencyKey: newId(),
-    });
-    if (!created.ok) throw Error('群聊夹具未创建');
-    const conversation = created.value;
-    const userParticipant = conversation.participants.find((p) => p.kind === 'user')!;
-    const speaker = {
-      participantId: conversation.participants.find((p) => p.refId === char)!.participantId,
-      characterId: char,
-      name: '测试角色',
-      aliases: [],
-      hobbies: [],
-      familiarity: 2,
-    };
-    async function postUser() {
-      const sent = await writer.postMessage({
-        conversationId: conversation.conversationId,
-        senderParticipantId: userParticipant.participantId,
-        idempotencyKey: newId(),
-        content: { type: 'text', text: '合成发言' },
-      });
-      if (!sent.ok) throw Error('用户夹具消息未写入');
-      return sent.value;
-    }
-    async function claim() {
-      const trigger = await postUser();
-      await db.transaction((tx) =>
-        store.enqueue(tx, {
-          userId: user,
-          conversationId: conversation.conversationId,
-          triggerMessageId: trigger.messageId,
-          triggerSeq: trigger.seq,
-          scope: 'normal',
-        }),
-      );
-      clock.advance(60_000);
-      const row = await store.claim(user, conversation.conversationId);
-      if (!row) throw Error('群聊夹具任务未获取');
-      return row;
-    }
-    const send = (body: PostMessageInput) => writer.postMessage(body);
-    const generate = vi.fn((request: GenerateTextInput) => gateway.generateText(request));
-    const receipts = vi.spyOn(outcomes, 'record');
-    function speak(row: GroupReplyPlan, post = send) {
-      const service = Object.assign(Object.create(GroupChatService.prototype), {
-        stillActive: async () => true,
-        history: async () => [],
-        typingIfPresent: async () => undefined,
-        newerUserMessage: async () => false, // 故意绕过写入前检查，验证会话写锁内的竞态保护。
-        characters: {
-          getForRuntime: async () => ({ profile: { name: speaker.name, aliases: [] }, card: null }),
-        },
-        policy: {
-          getCharacterPolicy: async () => ({
-            isRealPerson: false,
-            isMinor: false,
-            romanceAllowed: true,
-          }),
-        },
-        identity: { getProfile: async () => null },
-        brain: {
-          build: async () => ({ scope: 'normal', prefix: '合成测试', recall: '', daily: '' }),
-        },
-        gateway,
-        adultBoundary: { generate },
-        replies: store,
-        writer: { postMessage: post },
-        outcomes,
-      }) as {
-        speak(input: { conversation: Conversation } & Record<string, unknown>): Promise<unknown>;
-      };
-      return service.speak({
-        userId: user,
-        conversation,
-        members: [speaker],
-        speaker,
-        reason: 'picked',
-        instant: true,
-        scenarioMode: 'daily',
-        idempotencyKey: `group:${row.triggerMessageId}:0`,
-        purpose: 'chat_reply',
-        topic: null,
-        labels: [],
-        triggerSeq: row.triggerSeq,
-        durable: row,
-      });
-    }
-    const reads = () =>
-      chat.readMessages({
-        conversationId: conversation.conversationId,
-        scopes: ['normal'],
-        limit: 50,
-      });
-    const ranking = async () =>
-      (await db.query(hotUsageOrderSql, [start, new Date(clock.nowMs() + 1)])).rows;
-    try {
-      const stale = await claim();
-      expect(
-        await speak(stale, async (body) => {
-          await postUser(); // 在生成成功、准备写角色消息时有一条更新的用户消息抢先写入。
-          return send(body);
-        }),
-      ).toBeNull();
-      expect((await reads()).filter((m) => m.senderKind === 'character')).toHaveLength(0);
-      expect(await ranking()).toEqual([]);
-      expect(receipts).not.toHaveBeenCalled();
-
-      const first = await claim();
-      let unusedUsageId: string | undefined;
-      generate.mockImplementationOnce(async (request) => {
-        const result = await gateway.generateText(request);
-        if (!result.ok) return result;
-        unusedUsageId = result.value.usageRecordId;
-        return {
-          ok: true,
-          value: { ...result.value, text: '我们需要回答群聊。需要判断角色。没有指定是谁。' },
-        };
-      });
-      await expect(
-        speak(first, (body) =>
-          send({
-            ...body,
-            onInserted: async (tx) => {
-              await body.onInserted?.(tx);
-              throw Error('模拟消息事务提交失败');
-            },
-          }),
-        ),
-      ).rejects.toThrow('模拟消息事务提交失败');
-      expect((await reads()).filter((m) => m.senderKind === 'character')).toHaveLength(0);
-      expect(await ranking()).toEqual([]);
-      expect(receipts).toHaveBeenCalledTimes(1);
-      const adopted = receipts.mock.calls[0]?.[0].usageRecordId;
-      expect(adopted).toBeTruthy();
-      expect(unusedUsageId).toBeTruthy();
-      expect(adopted).not.toBe(unusedUsageId);
-
-      clock.advance(16 * 60_000);
-      const resumed = await store.claim(user, conversation.conversationId);
-      expect(resumed?.id).toBe(first.id);
-      if (!resumed) throw Error('未能从持久检查点恢复');
-      await Promise.all([speak(resumed), speak(resumed)]);
-      expect(generate).toHaveBeenCalledTimes(3);
-      expect(calls).toBe(3);
-      expect((await reads()).filter((m) => m.senderKind === 'character')).toHaveLength(1);
-      expect(receipts).toHaveBeenCalledTimes(2);
-      expect(receipts.mock.calls[1]?.[0].usageRecordId).toBe(adopted);
-      expect(await ranking()).toEqual([{ modelKey }]);
-      const task = modelTaskKey(user, `ai:group:${first.triggerMessageId}:0:epoch:0`);
-      const adoptedRows = await db.query(
-        `SELECT t.usage_record_id, t.state, u.requires_delivery_receipt
-        FROM model_access.task_outcomes t JOIN model_access.usage_records u ON u.id=t.usage_record_id
-        WHERE t.task_key=$1`,
-        [task],
-      );
-      expect(adoptedRows.rows).toEqual([
-        { usage_record_id: adopted, state: 'delivered', requires_delivery_receipt: true },
-      ]);
-
-      const local = await claim();
-      const localResult = await store.checkpoint(local, {
-        result: { text: '合成本地兜底', stopChain: true, adoptedUsageId: null },
-      });
-      if (!localResult) throw Error('本地兜底夹具未保存');
-      await speak(localResult);
-      expect(receipts.mock.calls.at(-1)?.[0]).toMatchObject({
-        state: 'delivered',
-        reason: 'local_reply_fallback',
-        usageRecordId: null,
-      });
-      expect(generate).toHaveBeenCalledTimes(3);
-    } finally {
-      receipts.mockRestore();
-    }
-  }, 60_000);
+  if (groupOnly) {
+    // 为群聊重建独立的数据库夹具、应用和上游，普通网关组仍从空用量和账本开始。
+    it(
+      '群聊只按写入事务采用的用量排名，写入失败可从持久结果恢复且并发重放只发一次',
+      () => groupDelivery({ app, db, user, clock, gateway, modelKey, upstreamCalls: () => calls }),
+      60_000,
+    );
+    return;
+  }
   it('并发与重复只调用一次、扣一次；准确区分缓存输入；输出加密且用量表无正文', async () => {
     const request = input({ responseFormat: 'json' });
     const [a, b] = await Promise.all([
@@ -1589,4 +1411,225 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
       }
     },
   );
+}
+
+describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费', () => {
+  gatewaySuite(false);
 });
+
+describeDb('群聊采用回执（独立装配与数据库夹具）', () => {
+  gatewaySuite(true);
+});
+
+async function groupDelivery({
+  app,
+  db,
+  user,
+  clock,
+  gateway,
+  modelKey,
+  upstreamCalls,
+}: {
+  app: INestApplication;
+  db: Database;
+  user: string;
+  clock: TestClock;
+  gateway: ModelGatewayPort;
+  modelKey: string;
+  upstreamCalls: () => number;
+}) {
+  const writer = app.get<ChatParticipantPort>(CHAT_PARTICIPANT_PORT);
+  const chat = app.get<ChatReadPort>(CHAT_READ_PORT);
+  const store = app.get(GroupReplyStore);
+  const outcomes = app.get<ModelTaskOutcomePort>(MODEL_TASK_OUTCOME_PORT);
+  const groups = app.get<ChatGroupAdminPort>(CHAT_GROUP_ADMIN_PORT);
+  const start = clock.now();
+  const char = newId();
+  const created = await groups.createGroupConversation(null, {
+    ownerUserId: user,
+    characterIds: [char, newId()],
+    createdByCharacterId: null,
+    title: '合成测试群',
+    idempotencyKey: newId(),
+  });
+  if (!created.ok) throw Error('群聊夹具未创建');
+  const conversation = created.value;
+  const userParticipant = conversation.participants.find((p) => p.kind === 'user')!;
+  const speaker = {
+    participantId: conversation.participants.find((p) => p.refId === char)!.participantId,
+    characterId: char,
+    name: '测试角色',
+    aliases: [],
+    hobbies: [],
+    familiarity: 2,
+  };
+  async function postUser() {
+    const sent = await writer.postMessage({
+      conversationId: conversation.conversationId,
+      senderParticipantId: userParticipant.participantId,
+      idempotencyKey: newId(),
+      content: { type: 'text', text: '合成发言' },
+    });
+    if (!sent.ok) throw Error('用户夹具消息未写入');
+    return sent.value;
+  }
+  async function claim() {
+    const trigger = await postUser();
+    await db.transaction((tx) =>
+      store.enqueue(tx, {
+        userId: user,
+        conversationId: conversation.conversationId,
+        triggerMessageId: trigger.messageId,
+        triggerSeq: trigger.seq,
+        scope: 'normal',
+      }),
+    );
+    clock.advance(60_000);
+    const row = await store.claim(user, conversation.conversationId);
+    if (!row) throw Error('群聊夹具任务未获取');
+    return row;
+  }
+  const send = (body: PostMessageInput) => writer.postMessage(body);
+  const generate = vi.fn((request: GenerateTextInput) => gateway.generateText(request));
+  const receipts = vi.spyOn(outcomes, 'record');
+  function speak(row: GroupReplyPlan, post = send) {
+    const service = Object.assign(Object.create(GroupChatService.prototype), {
+      stillActive: async () => true,
+      history: async () => [],
+      typingIfPresent: async () => undefined,
+      newerUserMessage: async () => false, // 故意绕过写入前检查，验证会话写锁内的竞态保护。
+      characters: {
+        getForRuntime: async () => ({ profile: { name: speaker.name, aliases: [] }, card: null }),
+      },
+      policy: {
+        getCharacterPolicy: async () => ({
+          isRealPerson: false,
+          isMinor: false,
+          romanceAllowed: true,
+        }),
+      },
+      identity: { getProfile: async () => null },
+      brain: {
+        build: async () => ({ scope: 'normal', prefix: '合成测试', recall: '', daily: '' }),
+      },
+      gateway,
+      adultBoundary: { generate },
+      replies: store,
+      writer: { postMessage: post },
+      outcomes,
+    }) as {
+      speak(input: { conversation: Conversation } & Record<string, unknown>): Promise<unknown>;
+    };
+    return service.speak({
+      userId: user,
+      conversation,
+      members: [speaker],
+      speaker,
+      reason: 'picked',
+      instant: true,
+      scenarioMode: 'daily',
+      idempotencyKey: `group:${row.triggerMessageId}:0`,
+      purpose: 'chat_reply',
+      topic: null,
+      labels: [],
+      triggerSeq: row.triggerSeq,
+      durable: row,
+    });
+  }
+  const reads = () =>
+    chat.readMessages({
+      conversationId: conversation.conversationId,
+      scopes: ['normal'],
+      limit: 50,
+    });
+  const ranking = async () =>
+    (await db.query(hotUsageOrderSql, [start, new Date(clock.nowMs() + 1)])).rows;
+  try {
+    const stale = await claim();
+    expect(
+      await speak(stale, async (body) => {
+        await postUser(); // 在生成成功、准备写角色消息时有一条更新的用户消息抢先写入。
+        return send(body);
+      }),
+    ).toBeNull();
+    expect((await reads()).filter((m) => m.senderKind === 'character')).toHaveLength(0);
+    expect(await ranking()).toEqual([]);
+    expect(receipts).not.toHaveBeenCalled();
+
+    const first = await claim();
+    let unusedUsageId: string | undefined;
+    generate.mockImplementationOnce(async (request) => {
+      const result = await gateway.generateText(request);
+      if (!result.ok) return result;
+      unusedUsageId = result.value.usageRecordId;
+      return {
+        ok: true,
+        value: { ...result.value, text: '我们需要回答群聊。需要判断角色。没有指定是谁。' },
+      };
+    });
+    await expect(
+      speak(first, (body) =>
+        send({
+          ...body,
+          onInserted: async (tx) => {
+            await body.onInserted?.(tx);
+            throw Error('模拟消息事务提交失败');
+          },
+        }),
+      ),
+    ).rejects.toThrow('模拟消息事务提交失败');
+    expect((await reads()).filter((m) => m.senderKind === 'character')).toHaveLength(0);
+    expect(await ranking()).toEqual([]);
+    expect(receipts).toHaveBeenCalledTimes(1);
+    const adopted = receipts.mock.calls[0]?.[0].usageRecordId;
+    expect(adopted).toBeTruthy();
+    expect(unusedUsageId).toBeTruthy();
+    expect(adopted).not.toBe(unusedUsageId);
+
+    clock.advance(16 * 60_000);
+    const resumed = await store.claim(user, conversation.conversationId);
+    expect(resumed?.id).toBe(first.id);
+    if (!resumed) throw Error('未能从持久检查点恢复');
+    await Promise.all([speak(resumed), speak(resumed)]);
+    expect(generate).toHaveBeenCalledTimes(3);
+    expect(upstreamCalls()).toBe(3);
+    expect((await reads()).filter((m) => m.senderKind === 'character')).toHaveLength(1);
+    expect(receipts).toHaveBeenCalledTimes(2);
+    expect(receipts.mock.calls[1]?.[0].usageRecordId).toBe(adopted);
+    expect(await ranking()).toEqual([{ modelKey }]);
+    const task = modelTaskKey(user, `ai:group:${first.triggerMessageId}:0:epoch:0`);
+    const adoptedRows = await db.query(
+      `SELECT t.usage_record_id, t.state, u.requires_delivery_receipt
+        FROM model_access.task_outcomes t JOIN model_access.usage_records u ON u.id=t.usage_record_id
+        WHERE t.task_key=$1`,
+      [task],
+    );
+    expect(adoptedRows.rows).toEqual([
+      { usage_record_id: adopted, state: 'delivered', requires_delivery_receipt: true },
+    ]);
+
+    const local = await claim();
+    const localResult = await store.checkpoint(local, {
+      result: { text: '合成本地兜底', stopChain: true, adoptedUsageId: null },
+    });
+    if (!localResult) throw Error('本地兜底夹具未保存');
+    await speak(localResult);
+    expect(receipts.mock.calls.at(-1)?.[0]).toMatchObject({
+      state: 'delivered',
+      reason: 'local_reply_fallback',
+      usageRecordId: null,
+    });
+    expect(generate).toHaveBeenCalledTimes(3);
+    const charges = await db.query<{ usage_id: string; amount: string }>(
+      `SELECT l.usage_record_id AS usage_id, l.amount_micros AS amount FROM billing.ledger_entries l
+         JOIN model_access.usage_records u ON u.id=l.usage_record_id
+         WHERE l.type = 'charge' AND u.conversation_id = $1`,
+      [conversation.conversationId],
+    );
+    expect(charges.rows).toHaveLength(3);
+    expect(new Set(charges.rows.map((row) => row.usage_id)).size).toBe(3);
+    expect(charges.rows.every((row) => Number(row.amount) === -330)).toBe(true);
+  } finally {
+    receipts.mockRestore();
+  }
+}
