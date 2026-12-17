@@ -77,7 +77,13 @@ for (const [name, viewport] of [
         await rejection.pending;
         await route.fulfill({
           status: 403,
-          json: { error: { code: 'forbidden', message: 'SYNTHETIC_REJECTION_CANARY' } },
+          json: {
+            error: {
+              code: 'forbidden',
+              message: 'SYNTHETIC_REJECTION_CANARY',
+              requestId: 'fixture-read-rejected',
+            },
+          },
         });
       });
       await login(page);
@@ -407,6 +413,37 @@ for (const stateAtExpiry of ['可见且在线', '隐藏', '离线'] as const) {
   });
 }
 
+test('另一端在冷却期间消费提醒，到期检查不重放旧提醒', async ({ page }) => {
+  await page.clock.install();
+  let consumes = 0;
+  const quotaNotice = {
+    message: '另一端已收到的合成额度提醒',
+    insufficientSince: notice.updatedAt,
+  };
+  let consumedElsewhere = false;
+  await page.route('**/api/v1/billing/ecology-insufficient-notice/consume', (route) => {
+    if (++consumes === 1) return route.abort('failed');
+    return route.fulfill({ json: { notice: consumedElsewhere ? null : quotaNotice } });
+  });
+  const firstFailure = page.waitForEvent('requestfailed', {
+    predicate: (request) => request.url().endsWith('/ecology-insufficient-notice/consume'),
+  });
+  await login(page);
+  await firstFailure;
+  await page.clock.fastForward(10_000);
+  await foreground(page);
+  expect(consumes).toBe(1);
+  consumedElsewhere = true;
+  const refreshed = page.waitForResponse(
+    (response) => response.url().endsWith('/ecology-insufficient-notice/consume') && response.ok(),
+  );
+  await page.clock.fastForward(51_000);
+  await (await refreshed).finished();
+  await page.clock.fastForward(120_000);
+  await expect(page.getByText(quotaNotice.message)).toHaveCount(0);
+  expect(consumes).toBe(2);
+});
+
 test('退出旧会话会取消额度恢复定时和迟到的公告已读错误', async ({ page }) => {
   await page.clock.install();
   const posted = holdResponse();
@@ -425,7 +462,10 @@ test('退出旧会话会取消额度恢复定时和迟到的公告已读错误',
   await page.route('**/api/v1/announcements/read', async (route) => {
     if (++marks > 1) return route.fulfill({ status: 204 });
     await posted.pending;
-    await route.fulfill({ status: 403, json: { error: { code: 'forbidden', message: 'old' } } });
+    await route.fulfill({
+      status: 403,
+      json: { error: { code: 'forbidden', message: 'old', requestId: 'fixture-read-old' } },
+    });
   });
   await login(page);
   await firstFailure;
@@ -464,7 +504,13 @@ test('已读接口明确未登录时退出当前会话，匿名页面不再提�
     marks++;
     return route.fulfill({
       status: 401,
-      json: { error: { code: 'unauthenticated', message: 'SYNTHETIC_SESSION_CANARY' } },
+      json: {
+        error: {
+          code: 'unauthenticated',
+          message: 'SYNTHETIC_SESSION_CANARY',
+          requestId: 'fixture-session-expired',
+        },
+      },
     });
   });
   await login(page);
