@@ -1,0 +1,67 @@
+import { describe, expect, it } from 'vitest';
+import { buildLookupIndex, compactModelsDev, lookupModel } from './models-dev.js';
+
+const model = (input: number) => ({ cost: { input, output: input * 2 } });
+const index = buildLookupIndex(
+  compactModelsDev({
+    openai: {
+      models: {
+        'sample-4.1': model(1),
+        'sample-4.1-mini': model(2),
+        'other-4.1-preview': model(3),
+        'named-pdz': model(4),
+        named: model(5),
+        'sample:Q4': model(6),
+        'dated-20261217': model(7),
+        'Case-PDZ': model(8),
+        'case-pdz': model(9),
+      },
+    },
+    one: { models: { conflict: model(11), same: model(12), 'only-20261217': model(13) } },
+    two: { models: { conflict: model(21), same: model(12), 'openai/sample-4.1': model(23) } },
+  }),
+);
+const lookup = (name: string, vendor?: string) => lookupModel(index, name, vendor, 7.2);
+
+describe('models.dev 价格检索', () => {
+  it.each([
+    ['openai/sample-4.1-PDZ', 'sample-4.1', 1],
+    ['relay/OpenAI/sample-4.1-pDz:free', 'sample-4.1', 1],
+    ['sample-4.1-mini-P-D-z', 'sample-4.1-mini', 2],
+    ['other-4.1-preview-PDZ', 'other-4.1-preview', 3],
+    ['sample:Q4-pdz', 'sample:Q4', 6],
+    ['dated-20261217-PDZ', 'dated-20261217', 7],
+    ['same-PDZ', 'same', 12],
+  ])('匹配 %s，保留原规格', (name, modelId, input) => {
+    expect(lookup(name)).toMatchObject({ modelId, exact: false, priceUsd: { input } });
+  });
+
+  it.each([
+    ['named-PDZ', 'named-pdz', 4],
+    ['Case-PDZ', 'Case-PDZ', 8],
+    ['openai/sample-4.1', 'openai/sample-4.1', 23],
+  ])('目录存在原名 %s 时优先使用原名的不同价格', (name, modelId, input) => {
+    expect(lookup(name)).toMatchObject({ modelId, exact: true, priceUsd: { input } });
+  });
+
+  it.each([
+    'sample-4.1-max-PDZ',
+    'sample-4.1-pdz-v2',
+    'sample-4.1-pdz:q4',
+    'sample-4.1-preview-PDZ',
+    'other-4.1-PDZ',
+    'dated-20261101-PDZ',
+    'sample-4.1-Q8-P-D-Z',
+    'sample-4.1-P_D_Z',
+    'sample:Q8',
+    'conflict-PDZ',
+  ])('价格歧义或规格不匹配时留空：%s', (name) => expect(lookup(name)).toBeNull());
+
+  it('支持明确的厂商以及原有的非中转名近似匹配', () => {
+    expect(lookup('conflict-PDZ', 'two')).toMatchObject({
+      providerId: 'two',
+      priceUsd: { input: 21 },
+    });
+    expect(lookup('only')).toMatchObject({ modelId: 'only-20261217', exact: false });
+  });
+});

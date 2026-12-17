@@ -6,15 +6,22 @@ import { App, ConfigProvider } from 'antd';
 import {
   AdminModelWrite,
   ModelAccessAdminEndpoints,
+  ModelsDevLookupRequest,
   type Upstream,
   type AdminModel,
 } from '@weiban/contracts';
 import '../../../../docs/design/tokens.css';
 import '../../src/app/weiban-os.css';
 import { ModelWizard } from '../../src/features/model/models.js';
+import { ImportModelsButton } from '../../src/features/model/import.js';
 import { api } from '../../src/data/client.js';
 const saved: unknown[] = [];
 Object.assign(window, { serviceSaved: saved });
+const params = new URLSearchParams(window.location.search);
+const modelsDevEdit = params.has('models-dev-edit');
+const modelsDevImport = params.has('models-dev-import');
+const routeName = 'openai/demo-4.1-P-D-Z:free';
+const matchedPrice = { input: 1, output: 2, cacheRead: 0.25, cacheWrite: null };
 Object.assign(api, {
   cached: async () => undefined,
   call: async (endpoint: unknown, options: { body?: unknown }) => {
@@ -23,50 +30,86 @@ Object.assign(api, {
       saved.push(body);
       return body;
     }
+    if (
+      endpoint === ModelAccessAdminEndpoints.lookupModelsDev &&
+      (modelsDevEdit || modelsDevImport)
+    ) {
+      const { items } = ModelsDevLookupRequest.parse(options.body);
+      return {
+        fetchedAt: '2026-12-17T01:00:00.000Z',
+        usdCnyRate: 7.2,
+        items: items.map(({ name }) => ({
+          name,
+          match:
+            name === routeName
+              ? {
+                  providerId: 'openai',
+                  providerName: 'OpenAI',
+                  modelId: 'demo-4.1',
+                  name: 'Demo',
+                  exact: false,
+                  alternatives: 0,
+                  priceUsd: matchedPrice,
+                  priceCny: { input: 7.2, output: 14.4, cacheRead: 1.8, cacheWrite: null },
+                  contextTokens: 128000,
+                  maxOutputTokens: 8000,
+                  supportsImage: true,
+                }
+              : null,
+        })),
+      };
+    }
     return { items: [], fetchedAt: null, usdCnyRate: 7.2 };
   },
 });
 const upstream = {
   upstreamId: '019f7f00-0000-7000-8000-000000000131',
-  name: 'DeepSeek 联网搜索',
-  kind: 'deepseek_search',
+  name: modelsDevEdit || modelsDevImport ? 'Relay' : 'DeepSeek 联网搜索',
+  kind: modelsDevEdit || modelsDevImport ? 'openai_compatible' : 'deepseek_search',
   baseUrl: 'https://search.example.test',
   status: 'active',
   enabled: true,
 } as Upstream;
-const legacy = new URLSearchParams(window.location.search).has('legacy')
-  ? ({
-      modelKey: 'deepseek/legacy-search',
-      displayName: 'Legacy Search',
-      vendorName: 'DeepSeek',
-      upstreamId: upstream.upstreamId,
-      upstreamModelId: 'deepseek-search',
-      enabled: true,
-      capabilities: ['web_search'],
-      scenarios: [],
-      tags: [],
-      defaultFor: [],
-      sortOrder: 0,
-      leaderboardRank: null,
-      rates: { input: 0, output: 0, cache: 0 },
-      costRates: { input: 0, output: 0, cache: 0 },
-      hasTimeBands: false,
-      pointsPerReply: 0,
-      updatedAt: '2026-10-22T10:00:00.000Z',
-      billingBounds: {
-        format: 'billing-bounds-v1',
-        text: {
-          contextTokens: 128000,
-          maxOutputTokens: 8192,
-          totalOutputIncludesReasoning: true,
-          outputParameter: 'max_tokens',
-          maxImages: 0,
+const legacy =
+  params.has('legacy') || modelsDevEdit
+    ? ({
+        modelKey: modelsDevEdit ? 'openai/demo-relay' : 'deepseek/legacy-search',
+        displayName: modelsDevEdit ? 'Demo Relay' : 'Legacy Search',
+        vendorName: modelsDevEdit ? 'OpenAI' : 'DeepSeek',
+        upstreamId: upstream.upstreamId,
+        upstreamModelId: modelsDevEdit ? routeName : 'deepseek-search',
+        enabled: true,
+        capabilities: modelsDevEdit ? [] : ['web_search'],
+        scenarios: modelsDevEdit ? ['chat'] : [],
+        tags: [],
+        defaultFor: [],
+        sortOrder: 0,
+        leaderboardRank: null,
+        rates: modelsDevEdit
+          ? { input: 3, output: 6, cache: 1 }
+          : { input: 0, output: 0, cache: 0 },
+        costRates: { input: 0, output: 0, cache: 0 },
+        hasTimeBands: false,
+        pointsPerReply: 0,
+        updatedAt: '2026-10-22T10:00:00.000Z',
+        billingBounds: {
+          format: 'billing-bounds-v1',
+          text: {
+            contextTokens: 128000,
+            maxOutputTokens: 8192,
+            totalOutputIncludesReasoning: true,
+            outputParameter: 'max_tokens',
+            maxImages: 0,
+          },
         },
-      },
-    } as AdminModel)
-  : null;
+      } as AdminModel)
+    : null;
 function Fixture() {
   const [result, setResult] = useState('');
+  if (modelsDevImport)
+    return (
+      <ImportModelsButton loadModels={async () => []} upstreams={[upstream]} onDone={() => {}} />
+    );
   return (
     <>
       <ModelWizard

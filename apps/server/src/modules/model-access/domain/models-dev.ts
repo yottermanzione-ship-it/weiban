@@ -90,14 +90,14 @@ export function compactModelsDev(raw: unknown): ModelsDevIndex {
 }
 
 /**
- * 模型名规范化：小写；去掉「服务商/」前缀与「:free」之类后缀；空格、下划线、点号统一成连字符
+ * 模型名规范化：小写；去掉「服务商/」前缀与已知的「:free」标记，保留规格后缀；空格、下划线、点号统一成连字符
  * （claude-opus-4.6 与 claude-opus-4-6 视为同一个）。
  */
 export function normalizeModelName(name: string): string {
   let s = name.trim().toLowerCase();
   if (s.includes('/')) s = s.slice(s.lastIndexOf('/') + 1);
   s = s.replace(/^~/, '');
-  if (s.includes(':')) s = s.slice(0, s.indexOf(':'));
+  s = s.replace(/:free$/, '');
   return s
     .replace(/[\s_.]+/g, '-')
     .replace(/-+/g, '-')
@@ -144,12 +144,14 @@ function vendorProviders(...hints: Array<string | undefined>): string[] {
 }
 
 export interface ModelsDevLookupIndex {
+  original: Map<string, CompactModel[]>;
   exact: Map<string, CompactModel[]>;
   loose: Map<string, CompactModel[]>;
   providers: Record<string, string>;
 }
 
 export function buildLookupIndex(index: ModelsDevIndex): ModelsDevLookupIndex {
+  const original = new Map<string, CompactModel[]>();
   const exact = new Map<string, CompactModel[]>();
   const loose = new Map<string, CompactModel[]>();
   const push = (map: Map<string, CompactModel[]>, key: string, m: CompactModel) => {
@@ -160,10 +162,11 @@ export function buildLookupIndex(index: ModelsDevIndex): ModelsDevLookupIndex {
   };
   for (const m of index.models) {
     const n = normalizeModelName(m.id);
+    push(original, m.id.trim().toLowerCase(), m);
     push(exact, n, m);
     push(loose, looseModelName(n), m);
   }
-  return { exact, loose, providers: index.providers };
+  return { original, exact, loose, providers: index.providers };
 }
 
 function pickBest(candidates: CompactModel[], preferred: string[]): CompactModel {
@@ -182,6 +185,31 @@ function pickBest(candidates: CompactModel[], preferred: string[]): CompactModel
 
 const round4 = (v: number) => Math.round(v * 10_000) / 10_000;
 
+function relayPriceCandidates(
+  index: ModelsDevLookupIndex,
+  baseName: string,
+  explicitProviders: string[],
+  inferredProviders: string[],
+): CompactModel[] {
+  const candidates = index.exact.get(normalizeModelName(baseName)) ?? [];
+  const explicit = candidates.filter((model) => explicitProviders.includes(model.p));
+  const base = baseName.toLowerCase();
+  const fullName = base.includes('/')
+    ? candidates.filter((model) => model.id.toLowerCase() === base)
+    : [];
+  const official = candidates.filter((model) => inferredProviders.includes(model.p));
+  const matches = explicit.length
+    ? explicit
+    : fullName.length
+      ? fullName
+      : official.length
+        ? official
+        : candidates;
+  const priced = matches.filter((model) => model.c !== null);
+  // 只有同一可信层的价格一致时才预填。原始型号、版本和量化规格始终完整保留。
+  return new Set(priced.map((model) => JSON.stringify(model.c))).size > 1 ? [] : matches;
+}
+
 export function toCny(price: ModelsDevPrice, rate: number): ModelsDevPrice {
   const f = (v: number | null) => (v === null ? null : Math.min(100_000, round4(v * rate)));
   return {
@@ -199,15 +227,32 @@ export function lookupModel(
   vendor: string | undefined,
   rate: number,
 ): ModelsDevMatch | null {
-  const normalized = normalizeModelName(name);
+  const input = name.trim();
+  const normalized = normalizeModelName(input);
   if (!normalized) return null;
-  const prefix = name.includes('/') ? name.slice(0, name.indexOf('/')) : undefined;
-  const preferred = vendorProviders(vendor, prefix, normalized);
+  const prefix = input.includes('/')
+    ? input.slice(0, input.lastIndexOf('/')).split('/').at(-1)
+    : undefined;
+  const explicitProviders = [
+    prefix?.toLowerCase(),
+    vendor?.trim().toLowerCase(),
+    ...vendorProviders(vendor, prefix),
+  ].filter((id): id is string => Boolean(id));
+  const inferredProviders = vendorProviders(normalized);
+  const preferred = [...explicitProviders, ...inferredProviders];
   let exact = true;
-  let candidates = index.exact.get(normalized) ?? [];
+  const original = index.original.get(input.toLowerCase()) ?? [];
+  const sameCase = original.filter((model) => model.id === input);
+  const candidatesByName = sameCase.length ? sameCase : original;
+  let candidates = candidatesByName.length ? candidatesByName : (index.exact.get(normalized) ?? []);
   if (!candidates.length) {
     exact = false;
-    candidates = index.loose.get(looseModelName(normalized)) ?? [];
+    const beforeFree = input.replace(/:free$/i, '');
+    const base = beforeFree.replace(/-(?:pdz|p-d-z)$/i, '');
+    candidates =
+      base !== beforeFree
+        ? relayPriceCandidates(index, base, explicitProviders, inferredProviders)
+        : (index.loose.get(looseModelName(normalized)) ?? []);
   }
   if (!candidates.length) return null;
   const best = pickBest(candidates, preferred);

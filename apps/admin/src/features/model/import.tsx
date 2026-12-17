@@ -396,7 +396,10 @@ function ImportPreview({
     let active = true;
     void (async () => {
       const list = initialRows;
-      const results = new Map<string, { match: ModelsDevMatch | null; noData: boolean }>();
+      const results = new Map<
+        string,
+        { row: ImportRow; match: ModelsDevMatch | null; noData: boolean }
+      >();
       try {
         for (let i = 0; i < list.length; i += 200) {
           const chunk = list.slice(i, i + 200);
@@ -409,7 +412,11 @@ function ImportPreview({
             },
           });
           chunk.forEach((r, k) =>
-            results.set(r.id, { match: res.items[k]?.match ?? null, noData: !res.fetchedAt }),
+            results.set(r.id, {
+              row: r,
+              match: res.items[k]?.match ?? null,
+              noData: !res.fetchedAt,
+            }),
           );
         }
       } catch (e) {
@@ -420,7 +427,10 @@ function ImportPreview({
       setRows((current) =>
         current.map((r) => {
           const hit = results.get(r.id);
-          return hit && !r.result ? withModelsDev(r, hit.match, hit.noData) : r;
+          if (!hit || r.result) return r;
+          return r.upstreamModelId === hit.row.upstreamModelId && r.vendorName === hit.row.vendorName
+            ? withModelsDev(r, hit.match, hit.noData)
+            : withModelsDev(r, null, false);
         }),
       );
     })();

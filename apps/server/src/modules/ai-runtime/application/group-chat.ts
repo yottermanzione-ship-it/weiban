@@ -69,6 +69,7 @@ import {
   JOB_QUEUE,
   LOGGER,
   OUTBOX,
+  modelTaskKey,
   newId,
   type Clock,
   type Database,
@@ -1224,6 +1225,11 @@ export class GroupChatService {
         }))
       )
         return null;
+    }
+    if (input.purpose === 'chat_reply') {
+      // 同一次角色回应跨重试轮次、看图降级和正文补救只记一个任务。兼容原首轮的任务键。
+      const firstKey = `ai:${input.idempotencyKey}${input.durable ? ':epoch:0' : ''}`;
+      request = { ...request, taskKey: modelTaskKey(input.userId, firstKey) };
     }
     let cached = input.durable
       ? await this.replies.open<{ text: string; stopChain: boolean; sticker?: MessageContent }>(
