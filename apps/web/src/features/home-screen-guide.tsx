@@ -10,7 +10,7 @@ import {
   PlusSquare,
   X,
 } from '@phosphor-icons/react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { MenuGroup, MenuRow } from './shell-kit.js';
 import './home-screen-guide.css';
 
@@ -36,9 +36,11 @@ export function iosDeviceInfo() {
 export function HomeScreenGuide({
   received = false,
   manual = false,
+  fallbackFocus,
 }: {
   received?: boolean;
   manual?: boolean;
+  fallbackFocus?: RefObject<HTMLElement | null>;
 }) {
   const [open, setOpen] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -58,23 +60,26 @@ export function HomeScreenGuide({
   }, [manual, phone, installed, received]);
   useEffect(() => {
     const element = dialog.current;
-    if (!element) return;
-    if (open) {
-      if (typeof element.showModal === 'function') element.showModal();
-      else {
-        const previousFocus = document.activeElement;
-        element.setAttribute('open', '');
-        closeButton.current?.focus();
-        return () => {
-          element.removeAttribute('open');
-          if (previousFocus instanceof HTMLElement) previousFocus.focus();
-        };
-      }
-    } else {
+    if (!open || !element) return;
+    const previousFocus = document.activeElement;
+    const fallback = fallbackFocus?.current;
+    if (typeof element.showModal === 'function') element.showModal();
+    else element.setAttribute('open', '');
+    closeButton.current?.focus({ preventScroll: true });
+    return () => {
       if (typeof element.close === 'function') element.close();
       else element.removeAttribute('open');
-    }
-  }, [open]);
+      if (
+        previousFocus instanceof HTMLElement &&
+        previousFocus !== document.body &&
+        previousFocus.isConnected
+      ) {
+        previousFocus.focus({ preventScroll: true });
+      } else {
+        fallback?.focus({ preventScroll: true });
+      }
+    };
+  }, [open, fallbackFocus]);
   if (!phone && !manual) return null;
   return (
     <>
@@ -98,7 +103,10 @@ export function HomeScreenGuide({
             : undefined
         }
         aria-labelledby={titleId}
-        onClose={() => setOpen(false)}
+        onCancel={(event) => {
+          event.preventDefault();
+          setOpen(false);
+        }}
         onKeyDown={(event) => {
           if (event.key === 'Escape' && typeof event.currentTarget.showModal !== 'function') {
             setOpen(false);

@@ -37,6 +37,7 @@
 .home-screen-heading h2 {
   margin: 0;
   font-size: var(--wb-font-size-title3);
+  text-wrap: balance;
 }
 .home-screen-close {
   display: grid;

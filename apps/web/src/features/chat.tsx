@@ -619,6 +619,7 @@ function ConversationView({
   const prefill = (location.state as { prefill?: string } | null)?.prefill;
   const ownerKey = api.ownerKey();
   const composerRef = useRef<ChatComposerHandle | null>(null);
+  const chatHeaderRef = useRef<HTMLElement>(null);
   const [overrides, setOverrides] = useState<Record<string, Message>>({});
   const whileAway = useWhileAway(id, group ? undefined : role?.refId);
   const [awayOpen, setAwayOpen] = useState<boolean | null>(null);
@@ -1772,7 +1773,7 @@ function ConversationView({
 
   return (
     <main className={`wx-chat ${panel !== 'none' ? 'with-panel' : ''}`}>
-      <header className="wx-chat-head">
+      <header className="wx-chat-head" ref={chatHeaderRef} tabIndex={-1}>
         {selecting ? (
           <button type="button" className="wx-head-text" onClick={endSelect}>
             取消
@@ -1806,6 +1807,7 @@ function ConversationView({
         settingsPath={group ? `/chat/${id}/group` : `/chat/${id}/settings`}
       />
       <HomeScreenGuide
+        fallbackFocus={chatHeaderRef}
         received={
           !permissionPromptActive &&
           messages.some(

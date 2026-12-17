@@ -35,7 +35,9 @@ const CHANNEL_ROWS: ReadonlyArray<{ id: 'wechat' | 'qq' | 'weibo'; label: string
   { id: 'qq', label: 'QQ接入' },
   { id: 'weibo', label: '微博接入' },
 ];
-const qqManagerUrl = 'https://q.qq.com/qqbot/openclaw/index.html';
+const qqManagerDirectory = 'https://q.qq.com/qqbot/openclaw/';
+const qqManagerFile = 'index.html';
+const qqManagerUrl = qqManagerDirectory + qqManagerFile;
 
 function statusText(state: ChannelState | null): string {
   if (!state) return '未绑定';
@@ -763,7 +765,9 @@ function QqSetupGuide({ pending }: { pending: boolean }) {
         target="_blank"
         rel="noopener noreferrer"
       >
-        {qqManagerUrl}
+        {qqManagerDirectory}
+        <wbr />
+        {qqManagerFile}
       </a>
       <button
         type="button"

@@ -1,10 +1,10 @@
 import { expect, test, type Page } from './fixtures.js';
 const safari = (version: string) =>
   `Mozilla/5.0 (iPhone; CPU iPhone OS ${version} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.4 Mobile/15E148 Safari/604.1`;
-async function login(page: Page) {
+async function login(page: Page, username = 'browser_guide') {
   await page.goto('/');
   await page.getByRole('button', { name: '登录', exact: true }).click();
-  await page.getByLabel('账号', { exact: true }).fill('browser_guide');
+  await page.getByLabel('账号', { exact: true }).fill(username);
   await page.getByLabel('密码', { exact: true }).fill('correct horse battery');
   await page.getByRole('button', { name: '同意并登录', exact: true }).click();
   await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible();
@@ -14,6 +14,9 @@ async function openChat(page: Page) {
   await page.getByRole('link', { name: /测试陪伴角色/ }).click();
   await expect(page.getByRole('heading', { name: '测试陪伴角色', exact: true })).toBeVisible();
 }
+const readGuideMarker = (page: Page) =>
+  page.evaluate(() => localStorage.getItem('weiban:home-screen-guide-seen'));
+
 test.describe('iPhone安装状态夹具与真实角色消息/本机一次性记录', () => {
   test.use({ userAgent: safari('16_4') });
   test('登录不打断；收到角色消息后只自动提示一次，设置可再次查看且支持键盘关闭', async ({
@@ -113,12 +116,144 @@ test.describe('首次聊天同时遇到权限和主屏引导', () => {
       await page.screenshot({ path: testInfo.outputPath('first-visit-guide.png') });
       await page.keyboard.press('Escape');
       await expect(guide).toBeHidden();
+      await expect(page.locator('header.wx-chat-head')).toBeFocused();
       await page.reload();
       await expect(page).toHaveURL(/\/chat\/[^/]+$/);
       await expect(page.getByText(/浏览器历史消息/).first()).toBeVisible();
       await expect(page.getByRole('dialog')).toHaveCount(0);
     });
   }
+});
+
+test.describe('iPhone 触屏首次引导时机', () => {
+  test.use({ storageState: { cookies: [], origins: [] }, hasTouch: true });
+
+  test('从我的页面完成权限，手动查看教程，空聊天仍保留自动机会', async ({ page }) => {
+    await page.addInitScript((ua) => {
+      Object.defineProperty(navigator, 'userAgent', { value: ua });
+      Reflect.deleteProperty(window, 'Notification');
+      const query = navigator.permissions.query.bind(navigator.permissions);
+      navigator.permissions.query = async (descriptor) =>
+        descriptor.name === 'microphone'
+          ? ({ state: 'granted' } as PermissionStatus)
+          : query(descriptor);
+    }, safari('26_0'));
+    await login(page, 'browser_guide_empty_chat');
+    await page.locator('[data-guide="nav-me"]').tap();
+    await expect(page).toHaveURL(/\/me(?:\?|$)/);
+    await expect
+      .poll(() => page.evaluate(() => localStorage.getItem('permissions-onboarded')))
+      .toBe('1');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(await readGuideMarker(page)).toBeNull();
+
+    await page.goto('/settings');
+    const entry = page.getByRole('button', { name: '添加到主屏幕', exact: true });
+    await entry.tap();
+    const guide = page.getByRole('dialog', { name: '把微伴添加到主屏幕' });
+    const close = guide.getByRole('button', { name: '关闭教程' });
+    await expect(close).toBeFocused();
+    const more = guide.getByText('工具栏没有共享按钮？', { exact: true });
+    await more.tap();
+    await expect(guide.getByText(/页面菜单（更多）/)).toBeVisible();
+    await more.tap();
+    await expect(guide.getByText(/页面菜单（更多）/)).toBeHidden();
+    await close.tap();
+    await expect(entry).toBeFocused();
+    expect(await readGuideMarker(page)).toBeNull();
+
+    await page.goto('/chat');
+    await page.getByRole('link', { name: /测试陪伴角色/ }).tap();
+    await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+    await expect(page.getByLabel('消息', { exact: true })).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(await readGuideMarker(page)).toBeNull();
+  });
+
+  test('触屏进入有首条角色消息的聊天，申请中不弹教程，拒绝后显示一次', async ({ page }) => {
+    await page.addInitScript((ua) => {
+      Object.defineProperty(navigator, 'userAgent', { value: ua });
+      Reflect.deleteProperty(window, 'Notification');
+      const query = navigator.permissions.query.bind(navigator.permissions);
+      navigator.permissions.query = async (descriptor) =>
+        descriptor.name === 'microphone'
+          ? ({ state: 'prompt' } as PermissionStatus)
+          : query(descriptor);
+      navigator.mediaDevices.getUserMedia = () =>
+        new Promise((_, reject) => {
+          Reflect.set(window, 'denyGuideMicrophone', () =>
+            reject(new DOMException('未授权', 'NotAllowedError')),
+          );
+        });
+    }, safari('26_0'));
+    await login(page);
+    await page.goto('/chat');
+    await page.getByRole('link', { name: /测试陪伴角色/ }).tap();
+    await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+    await expect(page.getByText('浏览器历史消息 0', { exact: true })).toBeVisible();
+
+    const mic = page.getByRole('dialog', { name: '开启麦克风' });
+    await expect(mic).toBeVisible();
+    await mic.getByRole('button', { name: '开启麦克风' }).tap();
+    await expect(mic).toHaveCount(0);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(await readGuideMarker(page)).toBeNull();
+    await page.evaluate(() => Reflect.get(window, 'denyGuideMicrophone')());
+
+    const guide = page.getByRole('dialog', { name: '把微伴添加到主屏幕' });
+    const close = guide.getByRole('button', { name: '关闭教程' });
+    await expect(close).toBeFocused();
+    await expect(page.getByRole('dialog')).toHaveCount(1);
+    expect(await readGuideMarker(page)).toBe('1');
+    await close.tap();
+    await expect(page.locator('header.wx-chat-head')).toBeFocused();
+    await page.reload();
+    await expect(page.getByText('浏览器历史消息 0', { exact: true })).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
+
+  test('设置先打开手动教程，较晚返回的权限检查不叠弹层也不记已看', async ({ page }) => {
+    await page.addInitScript((ua) => {
+      Object.defineProperty(navigator, 'userAgent', { value: ua });
+      Reflect.deleteProperty(window, 'Notification');
+      const query = navigator.permissions.query.bind(navigator.permissions);
+      navigator.permissions.query = (descriptor) =>
+        descriptor.name === 'microphone'
+          ? new Promise((resolve) => {
+              Reflect.set(window, 'finishGuidePermissionCheck', () =>
+                resolve({ state: 'prompt' } as PermissionStatus),
+              );
+            })
+          : query(descriptor);
+    }, safari('26_0'));
+    await login(page);
+    await page.goto('/settings');
+    await page.getByRole('heading', { name: '设置', exact: true }).tap();
+    await page.waitForFunction(
+      () => typeof Reflect.get(window, 'finishGuidePermissionCheck') === 'function',
+    );
+    const entry = page.getByRole('button', { name: '添加到主屏幕', exact: true });
+    await entry.tap();
+    const guide = page.getByRole('dialog', { name: '把微伴添加到主屏幕' });
+    await expect(guide).toBeVisible();
+    await page.evaluate(() => Reflect.get(window, 'finishGuidePermissionCheck')());
+    // 等实际点击触发下一轮查询，证明上轮已结束、权限提示仍可正常出现。
+    await expect(page.getByRole('dialog')).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await expect(entry).toBeFocused();
+    expect(await readGuideMarker(page)).toBeNull();
+    await page.evaluate(() => Reflect.deleteProperty(window, 'finishGuidePermissionCheck'));
+    await page.getByRole('heading', { name: '设置', exact: true }).tap();
+    await page.waitForFunction(
+      () => typeof Reflect.get(window, 'finishGuidePermissionCheck') === 'function',
+    );
+    await page.evaluate(() => Reflect.get(window, 'finishGuidePermissionCheck')());
+    const mic = page.getByRole('dialog', { name: '开启麦克风' });
+    await expect(mic).toBeVisible();
+    await mic.getByRole('button', { name: '暂不开启' }).tap();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(await readGuideMarker(page)).toBeNull();
+  });
 });
 test('iPhone 内置浏览器不自动提示，手动教程先引导打开 Safari', async ({ page }) => {
   await page.addInitScript(
