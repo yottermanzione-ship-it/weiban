@@ -55,6 +55,42 @@ for (const [name, viewport] of [
 ] as const) {
   test.describe(name, () => {
     test.use({ viewport });
+    test('检查普通编辑过的公告后，等用户手动重试才再次写入', async ({ page }, testInfo) => {
+      let reads = 0;
+      let writes = 0;
+      const edited = {
+        ...notice,
+        title: '合成公告普通编辑',
+        updatedAt: '2026-12-17T00:01:00.000Z',
+      };
+      await page.route('**/api/v1/announcements?*', (route) =>
+        route.fulfill({ json: { unreadCount: 1, items: [++reads === 1 ? notice : edited] } }),
+      );
+      await page.route('**/api/v1/announcements/read', (route) => {
+        expect(route.request().postDataJSON()).toEqual({
+          announcementIds: [notice.announcementId],
+        });
+        return ++writes === 1 ? route.abort('failed') : route.fulfill({ status: 204 });
+      });
+      await login(page);
+      await openAbout(page);
+      await page.getByRole('link', { name: '公告' }).click();
+      await expect(page.getByRole('alert')).toHaveText('已读结果未知，请先检查。');
+      await page.getByRole('button', { name: '检查已读状态' }).click();
+      await expect(page.getByText(edited.title)).toBeVisible();
+      await expect(page.getByRole('alert')).toHaveText('有公告仍未读。');
+      expect(reads).toBe(2);
+      expect(writes).toBe(1);
+      await page.screenshot({ path: testInfo.outputPath('普通编辑后等待手动已读.png') });
+      await page.getByRole('button', { name: '重试标记已读' }).click();
+      await expect(page.getByRole('alert')).toHaveCount(0);
+      expect(writes).toBe(2);
+      await page.getByRole('button', { name: '返回', exact: true }).click();
+      const entry = page.getByRole('link', { name: '公告' });
+      await expect(entry).toBeVisible();
+      await expect(entry.locator('[aria-label="有新内容"]')).toHaveCount(0);
+    });
+
     test('拒绝已读会保留未读红点，手工重试成功才清除', async ({ page }, testInfo) => {
       await page.clock.install();
       let reads = 0;
@@ -368,6 +404,99 @@ test('公告列表先返回旧未读，之后成功已读的回执仍清除弹�
   await expect(entry).toBeVisible();
   await expect(entry.locator('[aria-label="有新内容"]')).toHaveCount(0);
 });
+
+test('列表先返回编辑和新公告，迟到的拒绝仍只拦住同一 ID', async ({ page }) => {
+  await page.clock.install();
+  const posted = holdResponse();
+  const edited = { ...notice, title: '普通编辑未读公告', updatedAt: '2026-12-17T00:01:00.000Z' };
+  const added = {
+    ...notice,
+    title: '同时出现的新公告',
+    announcementId: '019f7f00-0000-7000-8000-000000000100',
+  };
+  let reads = 0;
+  const writes: string[][] = [];
+  await page.route('**/api/v1/announcements?*', (route) => {
+    const items = ++reads === 1 ? [notice] : [edited, added];
+    return route.fulfill({ json: { unreadCount: items.length, items } });
+  });
+  await page.route('**/api/v1/announcements/read', async (route) => {
+    writes.push(route.request().postDataJSON().announcementIds);
+    if (writes.length > 1) return route.fulfill({ status: 204 });
+    await posted.pending;
+    return route.fulfill({
+      status: 403,
+      json: {
+        error: { code: 'forbidden', message: 'synthetic', requestId: 'edited-read-rejected' },
+      },
+    });
+  });
+  await login(page);
+  await openAbout(page);
+  await page.getByRole('link', { name: '公告' }).click();
+  await expect.poll(() => writes).toEqual([[notice.announcementId]]);
+  await page.clock.fastForward(16_000);
+  await foreground(page);
+  await expect(page.getByText(edited.title)).toBeVisible();
+  await expect(page.getByText(added.title)).toBeVisible();
+  await expect.poll(() => writes).toEqual([[notice.announcementId], [added.announcementId]]);
+  posted.release();
+  await expect(page.getByRole('alert')).toHaveText('有公告仍未读。');
+  await page.getByRole('button', { name: '重试标记已读' }).click();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(writes).toEqual([
+    [notice.announcementId],
+    [added.announcementId],
+    [notice.announcementId],
+  ]);
+});
+
+for (const getFirst of [true, false]) {
+  test(`修订变化与旧 204 交错时先核对服务端已读（${getFirst ? '列表先到' : '204 先到'}）`, async ({
+    page,
+  }) => {
+    await page.clock.install();
+    const refresh = holdResponse();
+    const posted = holdResponse();
+    const original = { ...notice, popup: true };
+    const edited = { ...original, title: '旧已读期间编辑', updatedAt: '2026-12-17T00:01:00.000Z' };
+    let reads = 0;
+    let writes = 0;
+    await page.route('**/api/v1/announcements?*', async (route) => {
+      const n = ++reads;
+      if (n === 2) await refresh.pending;
+      const item = n === 1 ? original : { ...edited, readAt: n > 2 ? edited.updatedAt : null };
+      return route.fulfill({ json: { unreadCount: item.readAt ? 0 : 1, items: [item] } });
+    });
+    await page.route('**/api/v1/announcements/read', async (route) => {
+      writes++;
+      await posted.pending;
+      return route.fulfill({ status: 204 });
+    });
+    await login(page);
+    const initialPopup = page.getByRole('dialog', { name: original.title });
+    await initialPopup.getByRole('button', { name: '知道了' }).click();
+    await expect.poll(() => writes).toBe(1);
+    await page.clock.fastForward(16_000);
+    await foreground(page);
+    await expect.poll(() => reads).toBe(2);
+    const editedPopup = page.getByRole('dialog', { name: edited.title });
+    if (getFirst) {
+      refresh.release();
+      await expect(editedPopup.getByRole('button', { name: '知道了' })).toBeDisabled();
+      posted.release();
+    } else {
+      posted.release();
+      await expect(initialPopup).toHaveCount(0);
+      refresh.release();
+    }
+    await expect(editedPopup.getByRole('alert')).toHaveText('已读结果未知，请先检查。');
+    await editedPopup.getByRole('button', { name: '检查已读状态' }).click();
+    await expect(editedPopup).toHaveCount(0);
+    expect(reads).toBe(3);
+    expect(writes).toBe(1);
+  });
+}
 
 for (const stateAtExpiry of ['可见且在线', '隐藏', '离线'] as const) {
   test(`冷却内的恢复信号只合并一次，到期页面${stateAtExpiry}`, async ({ page }) => {

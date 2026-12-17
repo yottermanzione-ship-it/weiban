@@ -58,10 +58,12 @@ export function AboutPage() {
 
 export function AnnouncementsPage() {
   const { items, status, reads } = useAnnouncementState();
-  const needsCheck = [...reads.values()].some((read) => read.status === 'unknown');
-  const canRetry = [...reads.entries()]
-    .filter(([, read]) => read.status === 'rejected' || read.status === 'unread')
-    .map(([id]) => id);
+  const ids = items.filter((item) => !item.readAt).map((item) => item.announcementId);
+  const needsCheck = ids.some((id) => reads.get(id)?.status === 'unknown');
+  const canRetry = ids.filter((id) => {
+    const status = reads.get(id)?.status;
+    return status === 'rejected' || status === 'unread';
+  });
   useEffect(() => {
     void loadAnnouncements();
   }, []);

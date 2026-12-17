@@ -16,7 +16,6 @@ export const releasePlatform = 'web' as const;
 type ReadAttempt = { revision: string; readAt?: string };
 type ReadState = {
   status: 'sending' | 'rejected' | 'unknown' | 'unread';
-  revision: string;
   dismissed?: boolean;
 };
 type AnnouncementState = {
@@ -70,25 +69,28 @@ export async function loadAnnouncements(retry = false) {
     // An overlapping list can predate a successful write. Keep the server's state
     // for pending or failed writes and when the announcement revision has changed.
     let unread = result.unreadCount;
+    const reads = new Map(state.reads);
     const items = result.items.map((item) => {
-      const attempt = overlappingReads.get(item.announcementId);
-      const readAt = attempt?.revision === item.updatedAt ? attempt.readAt : undefined;
-      if (item.readAt || !readAt) return item;
-      unread--;
-      return { ...item, readAt };
-    });
-    const reads = new Map<string, ReadState>();
-    for (const item of items) {
       const id = item.announcementId;
-      const current = state.reads.get(id);
-      if (!current || current.revision !== item.updatedAt || item.readAt) continue;
-      reads.set(
-        id,
-        current.status === 'unknown' && readsAtStart.get(id)?.status === 'unknown'
-          ? { ...current, status: 'unread' }
-          : current,
-      );
-    }
+      const attempt = overlappingReads.get(id);
+      const current = reads.get(id);
+      if (item.readAt) {
+        // A reset may arrive while our write is still pending.
+        if (current?.status === 'sending') reads.set(id, { status: 'sending' });
+        else reads.delete(id);
+      } else if (attempt?.readAt && attempt.revision === item.updatedAt) {
+        reads.delete(id);
+        unread--;
+        return { ...item, readAt: attempt.readAt };
+      } else {
+        // Edits and temporary absence from the list do not resolve a read attempt.
+        // A newer revision overlapping a 204 needs a fresh read, since it may be a reset.
+        if (!current && attempt?.readAt) reads.set(id, { status: 'unknown' });
+        else if (current?.status === 'unknown' && readsAtStart.get(id)?.status === 'unknown')
+          reads.set(id, { ...current, status: 'unread' });
+      }
+      return item;
+    });
     state = { items, unread: Math.max(0, unread), status: 'ready', reads };
   } catch {
     if (ownerKey !== owner || api.ownerKey() !== owner) return;
@@ -118,7 +120,7 @@ export async function markAnnouncementsRead(ids: string[], retry = false) {
     const attempt: ReadAttempt = { revision };
     submitted.set(id, attempt);
     refreshReads?.set(id, attempt);
-    reads.set(id, { status: 'sending', revision, dismissed: reads.get(id)?.dismissed });
+    reads.set(id, { status: 'sending', dismissed: reads.get(id)?.dismissed });
   }
   state = { ...state, reads };
   emit();
@@ -139,28 +141,27 @@ export async function markAnnouncementsRead(ids: string[], retry = false) {
   if (submittingReads !== submitted || api.ownerKey() !== owner) return;
   const settled = new Map(state.reads);
   const now = new Date().toISOString();
+  for (const id of pendingIds) {
+    const read = settled.get(id);
+    if (read?.status !== 'sending') continue;
+    if (!failure) submitted.get(id)!.readAt = now;
+    settled.set(id, failure ? { ...read, status: failure } : { status: 'unknown' });
+  }
   let unread = state.unread;
   const items = state.items.map((item) => {
     const id = item.announcementId;
-    const attempt = submitted.get(id);
-    if (!pendingIds.has(id) || !attempt || attempt.revision !== item.updatedAt) return item;
-    if (item.readAt) return item;
-    if (failure) {
-      settled.set(id, {
-        status: failure,
-        revision: attempt.revision,
-        dismissed: settled.get(id)?.dismissed,
-      });
+    if (!pendingIds.has(id)) return item;
+    if (item.readAt) {
+      settled.delete(id);
       return item;
     }
+    const attempt = submitted.get(id);
+    if (!attempt?.readAt || attempt.revision !== item.updatedAt) return item;
     settled.delete(id);
     unread--;
-    return { ...item, readAt: now };
+    return { ...item, readAt: attempt.readAt };
   });
-  for (const { announcementId: id } of pending) {
-    if (!failure) submitted.get(id)!.readAt = now;
-    submitted.delete(id);
-  }
+  for (const id of pendingIds) submitted.delete(id);
   state = { ...state, items, unread: Math.max(0, unread), reads: settled };
   emit();
 }
