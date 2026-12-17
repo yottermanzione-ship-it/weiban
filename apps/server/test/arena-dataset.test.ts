@@ -33,10 +33,13 @@ function page(offset: number, total: number, make = raw) {
 function fixture(total = 201) {
   return vi.fn(async (url: string) => {
     const offset = Number(new URL(url).searchParams.get('offset'));
-    return Response.json(
+    return viewerPage(
       page(offset, total, (index) => raw(index, index === 200 ? 'overall' : 'other')),
     );
   });
+}
+function viewerPage(body: unknown, init?: ResponseInit) {
+  return Response.json(body, init ?? { headers: { 'x-revision': 'a'.repeat(40) } });
 }
 const noDelay = { pageIntervalMs: 0 };
 
@@ -67,7 +70,7 @@ describe('official Dataset Viewer adapter', () => {
     const revision = 'a'.repeat(40);
     const read = vi.fn(async (url: string) => {
       const offset = Number(new URL(url).searchParams.get('offset'));
-      return Response.json(
+      return viewerPage(
         page(offset, 101, (i) => raw(i, i === 100 ? 'overall' : 'other')),
         { headers: { 'x-revision': revision } },
       );
@@ -89,10 +92,7 @@ describe('official Dataset Viewer adapter', () => {
     await expect(
       fetchArenaDataset(
         async () =>
-          Response.json(
-            { ...page(0, 101), partial: true },
-            { headers: { 'x-revision': revision } },
-          ),
+          viewerPage({ ...page(0, 101), partial: true }, { headers: { 'x-revision': revision } }),
         noDelay,
         { revision, totalRows: 101 },
       ),
@@ -101,7 +101,7 @@ describe('official Dataset Viewer adapter', () => {
   it('does not stop after finding overall in the first page', async () => {
     const fetcher = vi.fn(async (url: string) => {
       const offset = Number(new URL(url).searchParams.get('offset'));
-      return Response.json(page(offset, 101, (i) => raw(i, i === 0 ? 'overall' : 'other')));
+      return viewerPage(page(offset, 101, (i) => raw(i, i === 0 ? 'overall' : 'other')));
     });
     expect((await fetchArenaDataset(fetcher, noDelay)).entries).toHaveLength(1);
     expect(fetcher).toHaveBeenCalledTimes(2);
@@ -120,7 +120,7 @@ describe('official Dataset Viewer adapter', () => {
             (value.rows[0]!.truncated_cells as unknown[]) = ['model_name'];
           if (failure === 'changedTotal') value.num_rows_total = 102;
         }
-        return Response.json(value);
+        return viewerPage(value);
       });
       await expect(fetchArenaDataset(fetcher, noDelay)).rejects.toThrow();
     },
@@ -128,12 +128,29 @@ describe('official Dataset Viewer adapter', () => {
   it('rejects a dataset revision change even if the row count stays constant', async () => {
     const fetcher = vi.fn(async (url: string) => {
       const offset = Number(new URL(url).searchParams.get('offset'));
-      return Response.json(
+      return viewerPage(
         page(offset, 101, (i) => raw(i, 'overall')),
-        { headers: { 'x-revision': offset ? 'new' : 'old' } },
+        { headers: { 'x-revision': offset ? 'b'.repeat(40) : 'a'.repeat(40) } },
       );
     });
     await expect(fetchArenaDataset(fetcher, noDelay)).rejects.toThrow('版本');
+  });
+  it('requires an official revision on every successful page', async () => {
+    await expect(fetchArenaDataset(async () => Response.json(page(0, 1)), noDelay)).rejects.toThrow(
+      '版本缺失',
+    );
+  });
+  it('rejects a mixed date on a non-overall page', async () => {
+    const fetcher = async (url: string) => {
+      const offset = Number(new URL(url).searchParams.get('offset'));
+      return viewerPage(
+        page(offset, 101, (index) => ({
+          ...raw(index, index === 0 ? 'overall' : 'other'),
+          leaderboard_publish_date: offset ? '2026-10-19' : '2026-10-20',
+        })),
+      );
+    };
+    await expect(fetchArenaDataset(fetcher, noDelay)).rejects.toThrow('混合发布日期');
   });
   it('rejects 429 without retrying or returning partial entries', async () => {
     const fetcher = vi.fn(async () => new Response('limited', { status: 429 }));
@@ -150,7 +167,7 @@ describe('official Dataset Viewer adapter', () => {
         .mockResolvedValueOnce(
           new Response('limited', { status: 429, headers: { 'Retry-After': '0' } }),
         )
-        .mockResolvedValueOnce(Response.json(page(0, 1, (i) => raw(i, 'overall'))));
+        .mockResolvedValueOnce(viewerPage(page(0, 1, (i) => raw(i, 'overall'))));
       const pending = fetchArenaDataset(fetcher, noDelay);
       await vi.advanceTimersByTimeAsync(1_000);
       expect((await pending).entries).toHaveLength(1);
@@ -184,7 +201,7 @@ describe('official Dataset Viewer adapter', () => {
       const fetcher = vi
         .fn()
         .mockResolvedValueOnce(new Response('transient', { status: 502 }))
-        .mockResolvedValueOnce(Response.json(page(0, 1, (i) => raw(i, 'overall'))));
+        .mockResolvedValueOnce(viewerPage(page(0, 1, (i) => raw(i, 'overall'))));
       const pending = fetchArenaDataset(fetcher, noDelay);
       await vi.advanceTimersByTimeAsync(2_000);
       expect((await pending).entries).toHaveLength(1);
@@ -202,7 +219,7 @@ describe('official Dataset Viewer adapter', () => {
     const fetcher = vi
       .fn()
       .mockRejectedValueOnce(new TypeError('fetch failed'))
-      .mockResolvedValueOnce(Response.json(page(0, 1, (i) => raw(i, 'overall'))));
+      .mockResolvedValueOnce(viewerPage(page(0, 1, (i) => raw(i, 'overall'))));
     const result = await fetchArenaDataset(fetcher, {
       ...noDelay,
       transientRetryBackoffMs: [0, 0],
@@ -214,7 +231,7 @@ describe('official Dataset Viewer adapter', () => {
     const fetcher = vi
       .fn()
       .mockResolvedValueOnce(new Response('boom', { status: 500 }))
-      .mockResolvedValueOnce(Response.json(page(0, 1, (i) => raw(i, 'overall'))));
+      .mockResolvedValueOnce(viewerPage(page(0, 1, (i) => raw(i, 'overall'))));
     const result = await fetchArenaDataset(fetcher, {
       ...noDelay,
       transientRetryBackoffMs: [0, 0],
@@ -224,11 +241,11 @@ describe('official Dataset Viewer adapter', () => {
   });
   it('bounds fetch-throw retries and records the failing page in the error', async () => {
     const fetcher = vi.fn(async () => {
-      throw new TypeError('socket hangup');
+      throw new TypeError('socket hangup; synthetic secret', { cause: { code: 'ECONNRESET' } });
     });
     await expect(
       fetchArenaDataset(fetcher, { ...noDelay, transientRetryBackoffMs: [0, 0] }),
-    ).rejects.toThrow(/连接失败.*offset=0.*socket hangup/);
+    ).rejects.toThrow(/连接失败.*offset=0.*ECONNRESET/);
     expect(fetcher).toHaveBeenCalledTimes(3);
   });
   it('bounds HTTP 500 retries and records the failing page in the error', async () => {
@@ -243,7 +260,7 @@ describe('official Dataset Viewer adapter', () => {
       const offset = Number(new URL(url).searchParams.get('offset'));
       const value = page(offset, 201, (i) => raw(i, 'overall'));
       if (offset === 100) value.rows = [];
-      return Response.json(value);
+      return viewerPage(value);
     });
     await expect(fetchArenaDataset(fetcher, noDelay)).rejects.toThrow('offset=100');
     expect(fetcher).toHaveBeenCalledTimes(2);
@@ -268,11 +285,29 @@ describe('official Dataset Viewer adapter', () => {
   });
   it('rejects an oversized response', async () => {
     await expect(
-      fetchArenaDataset(async () => new Response('x'.repeat(2_000_001)), noDelay),
+      fetchArenaDataset(
+        async () =>
+          new Response('x'.repeat(2_000_001), { headers: { 'x-revision': 'a'.repeat(40) } }),
+        noDelay,
+      ),
     ).rejects.toThrow('过大');
   });
-  it('rejects missing overall, invalid numeric fields, mixed dates, and duplicate raw names', async () => {
-    await expect(fetchArenaDataset(async () => Response.json(page(0, 1)), noDelay)).rejects.toThrow(
+  it('keeps official same-name rows with distinct ranks and uses the best rank for matching', async () => {
+    const sameName = page(0, 2, (i) => ({
+      ...raw(i, 'overall'),
+      model_name: 'Same Official Model',
+      rank: i ? 110 : 116,
+      vote_count: i ? 562 : 41_107,
+    }));
+    const result = await fetchArenaDataset(async () => viewerPage(sameName), noDelay);
+    expect(result.entries.map(({ rank, voteCount }) => [rank, voteCount])).toEqual([
+      [110, 562],
+      [116, 41_107],
+    ]);
+    expect(bestArenaRanks(result.entries).get(normalizeArenaName('Same Official Model'))).toBe(110);
+  });
+  it('rejects missing overall, invalid numeric fields, mixed dates, and duplicate model/rank records', async () => {
+    await expect(fetchArenaDataset(async () => viewerPage(page(0, 1)), noDelay)).rejects.toThrow(
       'overall',
     );
     for (const row of [
@@ -284,7 +319,7 @@ describe('official Dataset Viewer adapter', () => {
       await expect(
         fetchArenaDataset(
           async () =>
-            Response.json({ ...page(0, 1), rows: [{ row_idx: 0, row, truncated_cells: [] }] }),
+            viewerPage({ ...page(0, 1), rows: [{ row_idx: 0, row, truncated_cells: [] }] }),
           noDelay,
         ),
       ).rejects.toThrow();
@@ -293,11 +328,9 @@ describe('official Dataset Viewer adapter', () => {
       ...raw(i, 'overall'),
       leaderboard_publish_date: i ? '2026-10-21' : '2026-10-20',
     }));
-    await expect(fetchArenaDataset(async () => Response.json(mixed), noDelay)).rejects.toThrow(
-      '混合',
-    );
+    await expect(fetchArenaDataset(async () => viewerPage(mixed), noDelay)).rejects.toThrow('混合');
     const duplicate = page(0, 2, () => raw(0, 'overall'));
-    await expect(fetchArenaDataset(async () => Response.json(duplicate), noDelay)).rejects.toThrow(
+    await expect(fetchArenaDataset(async () => viewerPage(duplicate), noDelay)).rejects.toThrow(
       '重复',
     );
   });
@@ -404,7 +437,7 @@ it('preserves an empty organization supplied by the real official dataset withou
     vote_count: 31261,
   };
   const response = { ...page(0, 1), rows: [{ row_idx: 0, row, truncated_cells: [] }] };
-  const result = await fetchArenaDataset(async () => Response.json(response), noDelay);
+  const result = await fetchArenaDataset(async () => viewerPage(response), noDelay);
   expect(result.entries[0]).toMatchObject({
     name: 'Trinity Large Preview',
     organization: '',
@@ -413,7 +446,7 @@ it('preserves an empty organization supplied by the real official dataset withou
   await expect(
     fetchArenaDataset(
       async () =>
-        Response.json({
+        viewerPage({
           ...response,
           rows: [{ row_idx: 0, row: { ...row, organization: null }, truncated_cells: [] }],
         }),

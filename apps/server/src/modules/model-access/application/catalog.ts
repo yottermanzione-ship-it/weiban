@@ -127,6 +127,7 @@ export interface LeaderboardSnapshot {
   revision?: string;
   previousEntries?: LeaderboardEntry[];
   lastAttemptAt: string | null;
+  lastOutcome?: 'updated' | 'unchanged' | 'failed';
   lastError: string | null;
 }
 
@@ -580,35 +581,6 @@ export class CatalogService {
       ? source.data
       : { label: 'Arena', url: 'https://arena.ai/leaderboard/chat/text', asOf: null };
   }
-  async setLeaderboardSource(operatorUserId: string, input: unknown) {
-    const source = ModelLeaderboardSource.parse(input);
-    await this.database.transaction(async (tx) => {
-      await tx.db
-        .insert(modelAccessSettings)
-        .values({
-          key: 'leaderboard_source',
-          value: source,
-          updatedAt: this.clock.now(),
-          updatedBy: operatorUserId,
-        })
-        .onConflictDoUpdate({
-          target: modelAccessSettings.key,
-          set: { value: source, updatedAt: this.clock.now(), updatedBy: operatorUserId },
-        });
-      await this.audit.record(
-        {
-          module: 'model-access',
-          action: 'leaderboard_source.updated',
-          actorType: 'admin',
-          actorId: operatorUserId,
-          targetType: 'model_settings',
-          targetId: null,
-        },
-        tx,
-      );
-    });
-    return source;
-  }
   /** 3.24：榜单快照（没有为 null）。 */
   async leaderboardSnapshot(tx?: DbTx): Promise<LeaderboardSnapshot | null> {
     const [row] = await (tx ?? this.database).db
@@ -637,6 +609,11 @@ export class CatalogService {
         : [],
       lastAttemptAt: typeof value.lastAttemptAt === 'string' ? value.lastAttemptAt : null,
       lastError: typeof value.lastError === 'string' ? value.lastError : null,
+      ...(value.lastOutcome === 'updated' ||
+      value.lastOutcome === 'unchanged' ||
+      value.lastOutcome === 'failed'
+        ? { lastOutcome: value.lastOutcome }
+        : {}),
     };
   }
 
