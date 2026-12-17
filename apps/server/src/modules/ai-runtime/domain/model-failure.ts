@@ -15,6 +15,7 @@ const MODEL_CAUSES = new Set([
   'rate_limited',
   'quota_exhausted',
   'invalid_key',
+  'truncated_reasoning',
 ]);
 
 export function modelFailureReason(result: { error: string; message?: string }): string {

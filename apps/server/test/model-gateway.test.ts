@@ -150,6 +150,18 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
         res.writeHead(429).end('{"error":{"code":"insufficient_quota"}}');
         return;
       }
+      if (mode === 'parameter-rejected' || mode === 'unknown-parameter') {
+        res.writeHead(400, { 'Content-Type': 'application/json' }).end(
+          JSON.stringify({
+            error: {
+              code: 'unsupported_parameter',
+              param: mode === 'parameter-rejected' ? 'response_format' : 'PRIVATE_FIELD_CANARY',
+              message: `PRIVATE_PROVIDER_CANARY ${key}`,
+            },
+          }),
+        );
+        return;
+      }
       // T-20261103j：上游安全策略拦截（Abliteration 生产实际返回的形状，正文自造）与不带安全策略正文的 403。
       if (mode === 'policy403') {
         res.writeHead(403, { 'Content-Type': 'application/json' }).end(
@@ -200,9 +212,15 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
           );
         return;
       }
-      if (mode === 'reasoning-model' || mode === 'reasoning-empty') {
+      if (
+        mode === 'reasoning-model' ||
+        mode === 'reasoning-empty' ||
+        mode === 'reasoning-recovery'
+      ) {
         const limit = Number(requests.at(-1)?.max_tokens);
-        const exhausted = mode === 'reasoning-empty' || limit < 4096;
+        const exhausted =
+          mode === 'reasoning-empty' ||
+          (mode === 'reasoning-recovery' ? calls === 1 : limit < 4096);
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(
           JSON.stringify({
             choices: [
@@ -215,8 +233,10 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
             ],
             usage: {
               ...usage,
-              completion_tokens: exhausted ? limit : 3020,
-              completion_tokens_details: { reasoning_tokens: exhausted ? limit : 3000 },
+              completion_tokens: exhausted ? limit : Math.min(limit, 3020),
+              completion_tokens_details: {
+                reasoning_tokens: exhausted ? limit : Math.min(limit - 20, 3000),
+              },
             },
           }),
         );
@@ -558,6 +578,83 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
       ).rows[0]!.n,
     ).toBe(before);
   });
+  it.each(['reasoning-recovery', 'reasoning-empty'])(
+    '角色唤醒最多重试一次，同一任务可恢复或保留最终原因（%s）',
+    async (scenario) => {
+      mode = scenario;
+      const wake = {
+        purpose: 'behavior_planning',
+        countAsBackground: true,
+        ecologyTask: true,
+        roleWakeDecision: true,
+        maxOutputTokens: 500,
+      } as const;
+      const task = input({ ...wake, taskKey: newId() });
+      const result = await gateway.generateText(task);
+      if (scenario === 'reasoning-recovery')
+        expect(result).toMatchObject({ ok: true, value: { text: output } });
+      else
+        expect(result).toEqual({
+          ok: false,
+          error: 'provider_unavailable',
+          message: 'truncated_reasoning',
+        });
+      expect(await gateway.generateText(task)).toEqual(result);
+      expect(calls).toBe(2);
+      expect(requests.map(({ model, max_tokens }) => ({ model, max_tokens }))).toEqual([
+        { model: 'fake', max_tokens: 500 },
+        { model: 'fake', max_tokens: 750 },
+      ]);
+      const attempts = await db.query(
+        'SELECT error_code, status, charged_micros FROM model_access.usage_records WHERE task_key=$1 ORDER BY retry_count',
+        [task.taskKey],
+      );
+      expect(attempts.rows).toHaveLength(2);
+      expect(attempts.rows[0]).toMatchObject({
+        error_code: 'truncated_reasoning',
+        status: 'failed',
+        charged_micros: '0',
+      });
+      if (scenario === 'reasoning-recovery')
+        expect(attempts.rows[1]).toMatchObject({ error_code: null, status: 'succeeded' });
+      else
+        expect(attempts.rows[1]).toMatchObject({
+          error_code: 'truncated_reasoning',
+          status: 'failed',
+          charged_micros: '0',
+        });
+    },
+  );
+
+  it.each(['parameter-rejected', 'unknown-parameter'])(
+    '聊天参数拒绝只留固定诊断，也不重试或扣用户（%s）',
+    async (scenario) => {
+      mode = scenario;
+      const taskKey = newId();
+      const result = await gateway.generateText(input({ taskKey, responseFormat: 'json' }));
+      const field = scenario === 'parameter-rejected' ? 'response_format' : undefined;
+      expect(result).toEqual({ ok: false, error: 'bad_request', ...(field && { message: field }) });
+      expect(calls).toBe(1);
+      const { rows } = await db.query<{ diagnostic: { requestField?: string } }>(
+        `SELECT u.error_code,u.charged_micros,a.bound_snapshot->'providerDiagnostic' AS diagnostic
+       FROM model_access.usage_records u JOIN model_access.generation_attempts a ON a.usage_record_id=u.id
+       WHERE u.task_key=$1`,
+        [taskKey],
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        error_code: 'bad_request',
+        charged_micros: '0',
+        diagnostic: { httpStatus: 400, providerCode: 'unsupported_parameter' },
+      });
+      expect(rows[0]!.diagnostic.requestField).toBe(field);
+      expect(JSON.stringify([result, rows, logs.capture.text])).not.toMatch(
+        /PRIVATE_(FIELD|PROVIDER)_CANARY/,
+      );
+      expect((await app.get(UpstreamService).get(upstreamId)).status).toBe('active');
+    },
+  );
+
   it('角色唤醒可以安静等待两分钟，尊重更早的截止，网络结果不明确时不再派发', async () => {
     const wake: Partial<GenerateTextInput> = {
       purpose: 'behavior_planning',
@@ -891,7 +988,25 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
           expect((await service.test(admin, upstreamId)).status).toBe('quota_exhausted');
           expect(await scheduler.plan(modelKey, null)).toEqual([]);
         }
+        const recoveryCount = async () =>
+          (
+            await db.query(
+              "SELECT 1 FROM platform.outbox WHERE event_type='platform.admin_alert_raised' AND event->'payload'->>'kind'='upstream_recovered' AND event->'payload'->'refs'->>'upstreamId'=$1",
+              [upstreamId],
+            )
+          ).rowCount;
+        const priorRecoveries = await recoveryCount();
         expect((await service.test(admin, upstreamId, failure === 'quota')).status).toBe('active');
+        await service.reportStatus(upstreamId, 'active', 'probe');
+        expect(await recoveryCount()).toBe(priorRecoveries! + 1);
+        expect(
+          (
+            await db.query(
+              "SELECT 1 FROM platform.outbox WHERE event_type='platform.admin_alert_raised' AND event->'payload'->>'kind'=$1 AND event->'payload'->'refs'->>'upstreamId'=$2",
+              [alertKind, upstreamId],
+            )
+          ).rowCount,
+        ).toBe(raised.rowCount);
         if (failure === 'quota') {
           await service.reportStatus(upstreamId, 'quota_exhausted', 'gateway', 'quota_exhausted');
           const verified = await app.get(ModelTestService).test(admin, modelKey);

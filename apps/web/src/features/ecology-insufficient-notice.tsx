@@ -15,7 +15,7 @@ export function EcologyInsufficientNotice({
     const owner = { userId, sessionId };
     let active = true;
     let inFlight = false;
-    let lastAttempt = 0;
+    let nextCheck = 0;
     let pendingMessage: string | null = null;
     const ready = () =>
       active && api.owns(owner) && document.visibilityState === 'visible' && navigator.onLine;
@@ -26,9 +26,9 @@ export function EcologyInsufficientNotice({
         pendingMessage = null;
         return;
       }
-      if (inFlight || Date.now() - lastAttempt < 5000) return;
+      if (inFlight || performance.now() < nextCheck) return;
       inFlight = true;
-      lastAttempt = Date.now();
+      let cooldownMs = 5000;
       try {
         const { notice } = await api.call(BillingEndpoints.consumeEcologyInsufficientNotice, {
           networkOnly: true,
@@ -38,7 +38,11 @@ export function EcologyInsufficientNotice({
         else pendingMessage = notice.message;
       } catch {
         // 离线/失效不额外弹错。响应丢失可能漏提醒，采用服务器至多一次语义。
+        cooldownMs = 60_000;
       } finally {
+        // Count the cooldown from the receipt or failure. A long timeout must not make
+        // another foreground event immediately send another consumption request.
+        nextCheck = performance.now() + cooldownMs;
         inFlight = false;
       }
     };

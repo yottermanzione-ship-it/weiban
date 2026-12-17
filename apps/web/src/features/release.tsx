@@ -3,10 +3,10 @@
  * 网页不再显示版本提示；打开应用与回到前台只读取未读公告。
  * 网页版本号 = 构建号 __WEB_BUILD__（vite.config.ts 注入，每次打包递增）。
  */
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { ReleaseEndpoints } from '@weiban/contracts';
 import { shellBuild, shellVersion } from '../data/device-info.js';
-import { friendlyError, useRemote } from '../data/use-remote.js';
+import { useRemote } from '../data/use-remote.js';
 import { MenuGroup, MenuRow, NavBar } from './shell-kit.js';
 import {
   WEB_BUILD,
@@ -15,7 +15,7 @@ import {
   markAnnouncementsRead,
   releasePlatform as platform,
   ReleaseCenter,
-  useAnnouncementList,
+  useAnnouncementState,
   useAnnouncementUnread,
 } from './release-center.js';
 
@@ -57,23 +57,29 @@ export function AboutPage() {
 }
 
 export function AnnouncementsPage() {
-  const items = useAnnouncementList();
-  const [loaded, setLoaded] = useState(false);
-  const [error, setError] = useState('');
+  const { items, status } = useAnnouncementState();
   useEffect(() => {
-    void loadAnnouncements()
-      .then((list) => {
-        setLoaded(true);
-        void markAnnouncementsRead(list.filter((a) => !a.readAt).map((a) => a.announcementId));
-      })
-      .catch((e) => setError(friendlyError(e)));
+    void loadAnnouncements();
   }, []);
+  useEffect(() => {
+    if (status === 'ready')
+      void markAnnouncementsRead(items.filter((a) => !a.readAt).map((a) => a.announcementId));
+  }, [items, status]);
   return (
     <main>
       <NavBar title="公告" fallback="/settings/about" />
-      {error && <p role="alert">{error}</p>}
-      {!loaded && !error && <div className="skeleton-row" role="status" />}
-      {loaded && items.length === 0 && <p className="empty">暂时没有公告</p>}
+      {status === 'error' && (
+        <div className="empty">
+          <p role="alert">公告加载失败</p>
+          <button type="button" className="btn" onClick={() => void loadAnnouncements(true)}>
+            重试
+          </button>
+        </div>
+      )}
+      {(status === 'idle' || (status === 'loading' && items.length === 0)) && (
+        <div className="skeleton-row" role="status" />
+      )}
+      {status === 'ready' && items.length === 0 && <p className="empty">暂时没有公告</p>}
       <div className="menu-group">
         {items.map((item) => (
           <article key={item.announcementId} className="announcement-item">
