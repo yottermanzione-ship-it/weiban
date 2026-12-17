@@ -381,7 +381,11 @@ function ActionCardBubble({
   );
 }
 
-export function ConversationPage() {
+export function ConversationPage({
+  permissionPromptActive = false,
+}: {
+  permissionPromptActive?: boolean;
+}) {
   const { conversationId = '' } = useParams();
   const chat = useChat();
   const { focus } = chat;
@@ -408,7 +412,13 @@ export function ConversationPage() {
         </p>
       </main>
     );
-  return <ConversationView key={conversationId} conversation={conversation} />;
+  return (
+    <ConversationView
+      key={conversationId}
+      conversation={conversation}
+      permissionPromptActive={permissionPromptActive}
+    />
+  );
 }
 
 type Row =
@@ -546,7 +556,13 @@ function BackWithUnread({ excludeId }: { excludeId: string }) {
   );
 }
 
-function ConversationView({ conversation }: { conversation: Conversation }) {
+function ConversationView({
+  conversation,
+  permissionPromptActive,
+}: {
+  conversation: Conversation;
+  permissionPromptActive: boolean;
+}) {
   const chat = useChat();
   const id = conversation.conversationId;
   const group = conversation.type === 'group';
@@ -1790,12 +1806,15 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
         settingsPath={group ? `/chat/${id}/group` : `/chat/${id}/settings`}
       />
       <HomeScreenGuide
-        received={messages.some(
-          (message) =>
-            message.senderKind === 'character' &&
-            message.status === 'normal' &&
-            message.content !== null,
-        )}
+        received={
+          !permissionPromptActive &&
+          messages.some(
+            (message) =>
+              message.senderKind === 'character' &&
+              message.status === 'normal' &&
+              message.content !== null,
+          )
+        }
       />
       {modelGate.element}
       {modelGate.needsSetup && (

@@ -18,15 +18,23 @@ test.describe('iPhone安装状态夹具与真实角色消息/本机一次性记�
   test.use({ userAgent: safari('16_4') });
   test('登录不打断；收到角色消息后只自动提示一次，设置可再次查看且支持键盘关闭', async ({
     page,
-  }) => {
+  }, testInfo) => {
     await login(page);
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await openChat(page);
-    const guide = page.getByRole('dialog', { name: '添加到主屏幕，才能收到 TA 的消息提醒' });
+    const guide = page.getByRole('dialog', { name: '把微伴添加到主屏幕' });
     await expect(guide).toBeVisible();
-    await expect(guide.getByRole('listitem')).toHaveCount(5);
-    await expect(guide.getByRole('img', { name: /操作示意$/ })).toHaveCount(5);
-    await page.screenshot({ path: 'apps/web/test-results/home-screen-guide.png', fullPage: true });
+    await expect(guide.getByRole('listitem')).toHaveCount(3);
+    await expect(guide.getByRole('figure')).toContainText('从主屏幕点「微伴」');
+    await expect(guide.getByText('工具栏上有共享按钮时，直接点它。')).toBeVisible();
+    const pageMenu = guide.getByText('点地址栏旁边的「···」页面菜单（更多），再点「共享」。');
+    await expect(pageMenu).toBeHidden();
+    await guide.getByText('工具栏没有共享按钮？', { exact: true }).click();
+    await expect(pageMenu).toBeVisible();
+    await guide.getByText('没看到「添加到主屏幕」？', { exact: true }).click();
+    await expect(guide.getByText(/查看全部.*编辑操作/)).toBeVisible();
+    await expect(guide.getByText(/打开.*再点右上角的「添加」/)).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath('home-screen-guide.png'), fullPage: true });
     await guide.getByRole('button', { name: '知道了' }).click();
     await expect(guide).toBeHidden();
     await page.reload();
@@ -61,6 +69,90 @@ test.describe('iPhone安装状态夹具与真实角色消息/本机一次性记�
     await page.getByRole('button', { name: '添加到主屏幕', exact: true }).click();
     await expect(page.getByText('你已从主屏幕打开微伴，可在新消息通知中开启提醒。')).toBeVisible();
   });
+});
+
+test.describe('首次聊天同时遇到权限和主屏引导', () => {
+  test.use({ storageState: { cookies: [], origins: [] } });
+
+  for (const [version, guideTitle] of [
+    ['26_0', '把微伴添加到主屏幕'],
+    ['16_3', '消息提醒说明'],
+  ] as const) {
+    test(`iOS ${version} 先处理麦克风，再只显示一次主屏说明`, async ({ page }, testInfo) => {
+      await page.addInitScript((ua) => {
+        Object.defineProperty(navigator, 'userAgent', { value: ua });
+        Reflect.deleteProperty(window, 'Notification');
+        const query = navigator.permissions.query.bind(navigator.permissions);
+        navigator.permissions.query = async (descriptor) =>
+          descriptor.name === 'microphone'
+            ? ({ state: 'prompt' } as PermissionStatus)
+            : query(descriptor);
+      }, safari(version));
+      await login(page);
+      await page.goto('/chat');
+      await page.getByRole('link', { name: /测试陪伴角色/ }).click();
+      await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+
+      const mic = page.getByRole('dialog', { name: '开启麦克风' });
+      const guide = page.getByRole('dialog', { name: guideTitle });
+      // 等真实历史消息进入页面，确保两个触发条件已经相遇。
+      await expect(page.getByText(/浏览器历史消息/).first()).toBeVisible();
+      await expect(page.getByRole('dialog')).toHaveCount(1);
+      await expect(mic).toBeVisible();
+      await expect(guide).toBeHidden();
+      expect(
+        await page.evaluate(() => localStorage.getItem('weiban:home-screen-guide-seen')),
+      ).toBeNull();
+      await page.screenshot({ path: testInfo.outputPath('first-visit-permission.png') });
+
+      await mic.getByRole('button', { name: '暂不开启' }).click();
+      await expect(mic).toHaveCount(0);
+      await expect(guide).toBeVisible();
+      await expect(page.getByRole('dialog')).toHaveCount(1);
+      await expect(guide.getByRole('button', { name: '关闭教程' })).toBeFocused();
+      await page.screenshot({ path: testInfo.outputPath('first-visit-guide.png') });
+      await page.keyboard.press('Escape');
+      await expect(guide).toBeHidden();
+      await page.reload();
+      await expect(page).toHaveURL(/\/chat\/[^/]+$/);
+      await expect(page.getByText(/浏览器历史消息/).first()).toBeVisible();
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+    });
+  }
+});
+test('iPhone 内置浏览器不自动提示，手动教程先引导打开 Safari', async ({ page }) => {
+  await page.addInitScript(
+    (ua) => {
+      Object.defineProperty(navigator, 'userAgent', { value: ua });
+    },
+    safari('26_0') + ' MicroMessenger/8.0.68',
+  );
+  await login(page);
+  await openChat(page);
+  await expect(page.getByText(/浏览器历史消息/).first()).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.goto('/settings');
+  await page.getByRole('button', { name: '添加到主屏幕', exact: true }).click();
+  await expect(page.getByRole('dialog')).toContainText('或复制微伴网页链接到 Safari');
+  await page.getByRole('button', { name: '关闭教程' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('电脑可查看 iPhone 教程，使用实际深色与大字体也不横向滚动', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('weiban:scheme', 'dark');
+    localStorage.setItem('weiban:font-scale', '1.35');
+  });
+  await login(page);
+  await page.goto('/settings');
+  await page.getByRole('button', { name: '添加到主屏幕', exact: true }).click();
+  const guide = page.getByRole('dialog', { name: '把微伴添加到主屏幕' });
+  await expect(guide).toContainText('这是 iPhone 教程');
+  await expect(page.locator('html')).toHaveAttribute('data-scheme', 'dark');
+  await page.setViewportSize({ width: 320, height: 690 });
+  await expect
+    .poll(() => guide.evaluate((node) => node.scrollWidth <= node.clientWidth))
+    .toBe(true);
 });
 test.describe('旧iOS版本夹具', () => {
   test.use({ userAgent: safari('16_3') });
