@@ -134,6 +134,18 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
         res.writeHead(503).end('{"error":{"code":"model_unavailable"}}');
         return;
       }
+      if (mode === 'reasoning-rate-limit' && calls > 1) {
+        res.writeHead(429, { 'Content-Type': 'application/json' }).end(
+          JSON.stringify({
+            error: { code: 'rate_limit_exceeded', message: 'WAKE_PRIVATE_CANARY' },
+          }),
+        );
+        return;
+      }
+      if (mode === 'reasoning-provider-error' && calls > 1) {
+        res.writeHead(503).end('WAKE_PRIVATE_CANARY');
+        return;
+      }
       if (mode === '429' && calls <= 3) {
         res.writeHead(429).end(JSON.stringify({ error: { message: key } }));
         return;
@@ -215,7 +227,9 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
       if (
         mode === 'reasoning-model' ||
         mode === 'reasoning-empty' ||
-        mode === 'reasoning-recovery'
+        mode === 'reasoning-recovery' ||
+        mode === 'reasoning-rate-limit' ||
+        mode === 'reasoning-provider-error'
       ) {
         const limit = Number(requests.at(-1)?.max_tokens);
         const exhausted =
@@ -623,6 +637,83 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
           status: 'failed',
           charged_micros: '0',
         });
+    },
+  );
+
+  it.each([
+    ['reasoning-rate-limit', 'rate_limited'],
+    ['reasoning-provider-error', 'provider_error'],
+  ] as const)('截断后保留第二次实际失败 %s', async (scenario, reason) => {
+    mode = scenario;
+    const task = input({
+      purpose: 'behavior_planning',
+      countAsBackground: true,
+      ecologyTask: true,
+      roleWakeDecision: true,
+      maxOutputTokens: 500,
+      taskKey: newId(),
+    });
+    const failure = { ok: false, error: 'provider_unavailable', message: reason };
+    expect(await gateway.generateText(task)).toEqual(failure);
+    expect(await gateway.generateText(task)).toEqual(failure);
+    expect(requests.map(({ max_tokens }) => max_tokens)).toEqual([500, 750]);
+    const { rows } = await db.query(
+      'SELECT error_code, status, charged_micros FROM model_access.usage_records WHERE task_key=$1 ORDER BY retry_count',
+      [task.taskKey],
+    );
+    expect(rows).toEqual([
+      { error_code: 'truncated_reasoning', status: 'failed', charged_micros: '0' },
+      { error_code: reason, status: 'failed', charged_micros: '0' },
+    ]);
+    expect(logs.capture.text).not.toContain('WAKE_PRIVATE_CANARY');
+  });
+
+  it.each(['candidate-busy', 'deadline'] as const)(
+    '首次截断后未再次发送（%s），保留已发送的原因',
+    async (stop) => {
+      mode = 'reasoning-empty';
+      const scheduler = app.get(UpstreamScheduler);
+      const acquireAccount = vi.spyOn(scheduler, 'acquireAccount');
+      const recorder = app.get(UsageRecorder);
+      const finish = vi.spyOn(recorder, 'finish').mockImplementationOnce(async (...args) => {
+        await UsageRecorder.prototype.finish.apply(recorder, args);
+        if (stop === 'deadline') {
+          const now = performance.now.bind(performance);
+          const time = vi.spyOn(performance, 'now').mockImplementation(() => now() + 10_000);
+          restoredTime = () => time.mockRestore();
+        } else acquireAccount.mockReturnValue(false);
+      });
+      let restoredTime = () => {};
+      try {
+        const task = input({
+          purpose: 'behavior_planning',
+          countAsBackground: true,
+          ecologyTask: true,
+          roleWakeDecision: true,
+          maxOutputTokens: 500,
+          deadlineAt: new Date(clock.nowMs() + 5000).toISOString(),
+          taskKey: newId(),
+        });
+        expect(await gateway.generateText(task)).toEqual({
+          ok: false,
+          error: 'provider_unavailable',
+          message: 'truncated_reasoning',
+        });
+        expect(calls).toBe(1);
+        expect(requests[0]?.max_tokens).toBe(500);
+        expect(
+          (
+            await db.query(
+              'SELECT error_code, charged_micros FROM model_access.usage_records WHERE task_key=$1',
+              [task.taskKey],
+            )
+          ).rows,
+        ).toEqual([{ error_code: 'truncated_reasoning', charged_micros: '0' }]);
+      } finally {
+        restoredTime();
+        finish.mockRestore();
+        acquireAccount.mockRestore();
+      }
     },
   );
 

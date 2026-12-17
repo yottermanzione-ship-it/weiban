@@ -31,6 +31,19 @@ function holdResponse() {
   return { pending, release };
 }
 
+async function openAbout(page: Page) {
+  await page.getByRole('link', { name: /^(有新内容 )?我$/ }).click();
+  await page.getByRole('link', { name: /^(有新内容 )?设置( 有新内容)?$/ }).click();
+  await page.getByRole('link', { name: /^(有新内容 )?关于微伴( 有新内容)?$/ }).click();
+}
+
+function foreground(page: Page) {
+  return page.evaluate(() => {
+    window.dispatchEvent(new Event('focus'));
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+}
+
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('permissions-onboarded', '1'));
   await page.goto('/');
@@ -42,6 +55,110 @@ for (const [name, viewport] of [
 ] as const) {
   test.describe(name, () => {
     test.use({ viewport });
+    test('拒绝已读会保留未读红点，手工重试成功才清除', async ({ page }, testInfo) => {
+      await page.clock.install();
+      let reads = 0;
+      let marks = 0;
+      const refresh = holdResponse();
+      const rejection = holdResponse();
+      const getFirst = name === '桌面';
+      await page.route('**/api/v1/announcements?*', async (route) => {
+        const n = ++reads;
+        if (n === 2) await refresh.pending;
+        await route.fulfill({
+          json: {
+            unreadCount: 1,
+            items: [{ ...notice, popup: true, body: n === 2 ? '第二次列表仍未读' : notice.body }],
+          },
+        });
+      });
+      await page.route('**/api/v1/announcements/read', async (route) => {
+        if (++marks > 1) return route.fulfill({ status: 204 });
+        await rejection.pending;
+        await route.fulfill({
+          status: 403,
+          json: { error: { code: 'forbidden', message: 'SYNTHETIC_REJECTION_CANARY' } },
+        });
+      });
+      await login(page);
+      const popup = page.getByRole('dialog', { name: notice.title });
+      await expect(popup).toBeVisible();
+      await page.clock.fastForward(16_000);
+      await foreground(page);
+      await expect.poll(() => reads).toBe(2);
+      await popup.getByRole('button', { name: '知道了' }).click();
+      await expect(popup.getByRole('button', { name: '知道了' })).toBeDisabled();
+      if (getFirst) {
+        refresh.release();
+        await expect(popup.getByText('第二次列表仍未读')).toBeVisible();
+        expect(marks).toBe(1);
+      }
+      rejection.release();
+      await expect(popup.getByRole('alert')).toHaveText('公告仍未读，可重试或稍后处理。');
+      if (!getFirst) {
+        refresh.release();
+        await expect(popup.getByText('第二次列表仍未读')).toBeVisible();
+      }
+      await expect(page.getByText('SYNTHETIC_REJECTION_CANARY')).toHaveCount(0);
+      await page.screenshot({ path: testInfo.outputPath('公告已读被拒绝.png') });
+      await popup.getByRole('button', { name: '稍后' }).click();
+      await openAbout(page);
+      const entry = page.getByRole('link', { name: '公告' });
+      await expect(entry.locator('[aria-label="有新内容"]')).toHaveCount(1);
+      await entry.click();
+      await expect(page.getByRole('alert')).toHaveText('有公告仍未读。');
+      await page.clock.fastForward(16_000);
+      await foreground(page);
+      await expect(page.getByText(notice.body)).toBeVisible();
+      await expect(popup).toHaveCount(0);
+      expect(marks).toBe(1);
+      await page.getByRole('button', { name: '重试标记已读' }).click();
+      await expect(page.getByRole('alert')).toHaveCount(0);
+      expect(marks).toBe(2);
+      await page.getByRole('button', { name: '返回', exact: true }).click();
+      await expect(entry).toBeVisible();
+      await expect(entry.locator('[aria-label="有新内容"]')).toHaveCount(0);
+      await page.screenshot({ path: testInfo.outputPath('重试后清除未读.png') });
+    });
+
+    test('已读回执丢失后先查服务器，确认已读时不再提交', async ({ page }, testInfo) => {
+      let reads = 0;
+      let marks = 0;
+      const writeApplied = name === '手机';
+      await page.route('**/api/v1/announcements?*', (route) => {
+        const read = ++reads > 1 && writeApplied;
+        return route.fulfill({
+          json: {
+            unreadCount: read ? 0 : 1,
+            items: [{ ...notice, readAt: read ? notice.updatedAt : null }],
+          },
+        });
+      });
+      await page.route('**/api/v1/announcements/read', (route) => {
+        return ++marks === 1 ? route.abort('failed') : route.fulfill({ status: 204 });
+      });
+      await login(page);
+      await openAbout(page);
+      const entry = page.getByRole('link', { name: '公告' });
+      await expect(entry.locator('[aria-label="有新内容"]')).toHaveCount(1);
+      await entry.click();
+      await expect(page.getByRole('alert')).toHaveText('已读结果未知，请先检查。');
+      expect(marks).toBe(1);
+      await page.screenshot({ path: testInfo.outputPath('公告已读回执未知.png') });
+      await page.getByRole('button', { name: '检查已读状态' }).click();
+      if (!writeApplied) {
+        await expect(page.getByRole('alert')).toHaveText('有公告仍未读。');
+        expect(marks).toBe(1);
+        await page.getByRole('button', { name: '重试标记已读' }).click();
+      }
+      await expect(page.getByRole('alert')).toHaveCount(0);
+      expect(reads).toBe(2);
+      expect(marks).toBe(writeApplied ? 1 : 2);
+      await page.getByRole('button', { name: '返回' }).click();
+      await expect(entry).toBeVisible();
+      await expect(entry.locator('[aria-label="有新内容"]')).toHaveCount(0);
+    });
+
     test('公告失败后留在原页重试，风暴期间不重复消费或回传日志故障', async ({ page }, testInfo) => {
       let reads = 0;
       let consumes = 0;
@@ -152,7 +269,14 @@ test('晚到的公告列表不会重新弹出刚读过的公告，后续合法�
   const stale = holdResponse();
   const payload = { unreadCount: 1, items: [{ ...notice, popup: true }] };
   await page.route('**/api/v1/announcements?*', async (route) => {
-    if (++reads !== 2) return route.fulfill({ json: payload });
+    if (++reads === 1) return route.fulfill({ json: payload });
+    if (reads === 3)
+      return route.fulfill({
+        json: {
+          unreadCount: 1,
+          items: [{ ...payload.items[0], updatedAt: '2026-12-17T00:05:00.000Z' }],
+        },
+      });
     await stale.pending;
     // A visible change confirms the old snapshot has already been applied.
     await route.fulfill({
@@ -191,6 +315,168 @@ test('晚到的公告列表不会重新弹出刚读过的公告，后续合法�
   await refresh();
   await expect.poll(() => reads).toBe(3);
   await expect(popup).toBeVisible();
+});
+
+test('公告列表先返回旧未读，之后成功已读的回执仍清除弹窗和红点', async ({ page }) => {
+  await page.clock.install();
+  let reads = 0;
+  let marks = 0;
+  const refresh = holdResponse();
+  const mark = holdResponse();
+  await page.route('**/api/v1/announcements?*', async (route) => {
+    const first = ++reads === 1;
+    if (!first) await refresh.pending;
+    await route.fulfill({
+      json: {
+        unreadCount: 1,
+        items: [
+          {
+            ...notice,
+            popup: true,
+            body: first ? notice.body : '新收到的列表显示旧未读',
+          },
+        ],
+      },
+    });
+  });
+  await page.route('**/api/v1/announcements/read', async (route) => {
+    marks++;
+    await mark.pending;
+    await route.fulfill({ status: 204 });
+  });
+  await login(page);
+  const popup = page.getByRole('dialog', { name: notice.title });
+  await expect(popup).toBeVisible();
+  await page.clock.fastForward(16_000);
+  await foreground(page);
+  await expect.poll(() => reads).toBe(2);
+  await popup.getByRole('button', { name: '知道了' }).click();
+  refresh.release();
+  await expect(popup.getByText('新收到的列表显示旧未读')).toBeVisible();
+  await expect(popup.getByRole('button', { name: '知道了' })).toBeDisabled();
+  expect(marks).toBe(1);
+  mark.release();
+  await expect(popup).toHaveCount(0);
+  await openAbout(page);
+  const entry = page.getByRole('link', { name: '公告' });
+  await expect(entry).toBeVisible();
+  await expect(entry.locator('[aria-label="有新内容"]')).toHaveCount(0);
+});
+
+for (const stateAtExpiry of ['可见且在线', '隐藏', '离线'] as const) {
+  test(`冷却内的恢复信号只合并一次，到期页面${stateAtExpiry}`, async ({ page }) => {
+    await page.clock.install();
+    let consumes = 0;
+    const firstFailure = page.waitForEvent('requestfailed', {
+      predicate: (request) => request.url().endsWith('/ecology-insufficient-notice/consume'),
+    });
+    await page.route('**/api/v1/billing/ecology-insufficient-notice/consume', (route) => {
+      if (++consumes === 1) return route.abort('failed');
+      return route.fulfill({
+        json: { notice: { message: '合成额度提醒已恢复', insufficientSince: notice.updatedAt } },
+      });
+    });
+    await login(page);
+    await firstFailure;
+    await page.clock.fastForward(10_000);
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('online'));
+      for (let i = 0; i < 5; i++) window.dispatchEvent(new Event('focus'));
+    });
+    expect(consumes).toBe(1);
+    await page.evaluate((state) => {
+      if (state === '隐藏')
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+      if (state === '离线')
+        Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    }, stateAtExpiry);
+    await page.clock.fastForward(51_000);
+    if (stateAtExpiry !== '可见且在线') {
+      expect(consumes).toBe(1);
+      await page.evaluate(() => {
+        Reflect.deleteProperty(document, 'visibilityState');
+        Reflect.deleteProperty(navigator, 'onLine');
+      });
+      await foreground(page);
+    }
+    await expect(page.getByText('合成额度提醒已恢复')).toBeVisible();
+    expect(consumes).toBe(2);
+    await page.clock.fastForward(120_000);
+    await expect(page.getByText('合成额度提醒已恢复')).toHaveCount(0);
+    expect(consumes).toBe(2);
+  });
+}
+
+test('退出旧会话会取消额度恢复定时和迟到的公告已读错误', async ({ page }) => {
+  await page.clock.install();
+  const posted = holdResponse();
+  let marks = 0;
+  let consumes = 0;
+  const firstFailure = page.waitForEvent('requestfailed', {
+    predicate: (request) => request.url().endsWith('/ecology-insufficient-notice/consume'),
+  });
+  await page.route('**/api/v1/billing/ecology-insufficient-notice/consume', (route) => {
+    if (++consumes === 1) return route.abort('failed');
+    return route.fulfill({ json: { notice: null } });
+  });
+  await page.route('**/api/v1/announcements?*', (route) =>
+    route.fulfill({ json: { unreadCount: 1, items: [notice] } }),
+  );
+  await page.route('**/api/v1/announcements/read', async (route) => {
+    if (++marks > 1) return route.fulfill({ status: 204 });
+    await posted.pending;
+    await route.fulfill({ status: 403, json: { error: { code: 'forbidden', message: 'old' } } });
+  });
+  await login(page);
+  await firstFailure;
+  await page.clock.fastForward(10_000);
+  await foreground(page);
+  await openAbout(page);
+  await page.getByRole('link', { name: '公告' }).click();
+  await expect.poll(() => marks).toBe(1);
+  await page.getByRole('button', { name: '返回' }).click();
+  await page.getByRole('button', { name: '返回' }).click();
+  await page.getByRole('button', { name: '退出登录', exact: true }).click();
+  await page
+    .getByRole('dialog', { name: '退出登录？' })
+    .getByRole('button', { name: '退出登录', exact: true })
+    .click();
+  await login(page, 'browser_other');
+  await openAbout(page);
+  await page.getByRole('link', { name: '公告' }).click();
+  await expect.poll(() => marks).toBe(2);
+  const late = page.waitForResponse(
+    (resp) => resp.url().endsWith('/announcements/read') && resp.status() === 403,
+  );
+  posted.release();
+  await late;
+  await page.clock.fastForward(51_000);
+  expect(consumes).toBe(2);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('已读接口明确未登录时退出当前会话，匿名页面不再提交', async ({ page }) => {
+  let marks = 0;
+  await page.route('**/api/v1/announcements?*', (route) =>
+    route.fulfill({ json: { unreadCount: 1, items: [{ ...notice, popup: true }] } }),
+  );
+  await page.route('**/api/v1/announcements/read', (route) => {
+    marks++;
+    return route.fulfill({
+      status: 401,
+      json: { error: { code: 'unauthenticated', message: 'SYNTHETIC_SESSION_CANARY' } },
+    });
+  });
+  await login(page);
+  await page
+    .getByRole('dialog', { name: notice.title })
+    .getByRole('button', { name: '知道了' })
+    .click();
+  await expect(page.getByRole('button', { name: '登录', exact: true })).toBeVisible();
+  await foreground(page);
+  await expect(page.getByRole('dialog', { name: notice.title })).toHaveCount(0);
+  await expect(page.getByText('SYNTHETIC_SESSION_CANARY')).toHaveCount(0);
+  expect(marks).toBe(1);
 });
 
 test('会话切换后忽略旧公告和额度提醒的迟到回包', async ({ page }) => {

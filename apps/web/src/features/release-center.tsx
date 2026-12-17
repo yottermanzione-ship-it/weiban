@@ -4,6 +4,7 @@
  */
 import { useEffect, useSyncExternalStore } from 'react';
 import { AnnouncementEndpoints, type Announcement } from '@weiban/contracts';
+import { ApiFailure } from '@weiban/client-core';
 import { useAuth } from '../app/auth.js';
 import { api } from '../data/client.js';
 import { Dialog } from './toast.js';
@@ -12,18 +13,25 @@ export const WEB_BUILD = __WEB_BUILD__;
 export const WEB_VERSION = __WEB_VERSION__;
 export const releasePlatform = 'web' as const;
 
+type ReadAttempt = { revision: string; readAt?: string };
+type ReadState = {
+  status: 'sending' | 'rejected' | 'unknown' | 'unread';
+  revision: string;
+  dismissed?: boolean;
+};
 type AnnouncementState = {
   items: Announcement[];
   unread: number;
   status: 'idle' | 'loading' | 'ready' | 'error';
+  reads: ReadonlyMap<string, ReadState>;
 };
-const empty: AnnouncementState = { items: [], unread: 0, status: 'idle' };
+const empty: AnnouncementState = { items: [], unread: 0, status: 'idle', reads: new Map() };
 const refreshIntervalMs = 15_000;
 let state = empty;
 let ownerKey = '';
 let nextCheck = 0;
-let submittingReads = new Map<string, string>();
-let refreshReads: Map<string, string> | undefined;
+let submittingReads = new Map<string, ReadAttempt>();
+let refreshReads: Map<string, ReadAttempt> | undefined;
 const listeners = new Set<() => void>();
 function emit() {
   for (const listener of listeners) listener();
@@ -41,7 +49,7 @@ export async function loadAnnouncements(retry = false) {
   }
   if (state.status === 'loading') return;
   if (!navigator.onLine) {
-    if (state.status === 'idle') {
+    if (state.status === 'idle' || retry) {
       state = { ...state, status: 'error' };
       emit();
     }
@@ -49,6 +57,7 @@ export async function loadAnnouncements(retry = false) {
   }
   if (!retry && performance.now() < nextCheck) return;
   const overlappingReads = new Map(submittingReads);
+  const readsAtStart = state.reads;
   refreshReads = overlappingReads;
   state = { ...state, status: 'loading' };
   emit();
@@ -58,15 +67,29 @@ export async function loadAnnouncements(retry = false) {
       networkOnly: true,
     });
     if (ownerKey !== owner || api.ownerKey() !== owner) return;
-    // A list response can predate a read that was sent while it was in flight.
+    // An overlapping list can predate a successful write. Keep the server's state
+    // for pending or failed writes and when the announcement revision has changed.
     let unread = result.unreadCount;
     const items = result.items.map((item) => {
-      const readAt = overlappingReads.get(item.announcementId);
+      const attempt = overlappingReads.get(item.announcementId);
+      const readAt = attempt?.revision === item.updatedAt ? attempt.readAt : undefined;
       if (item.readAt || !readAt) return item;
       unread--;
       return { ...item, readAt };
     });
-    state = { items, unread: Math.max(0, unread), status: 'ready' };
+    const reads = new Map<string, ReadState>();
+    for (const item of items) {
+      const id = item.announcementId;
+      const current = state.reads.get(id);
+      if (!current || current.revision !== item.updatedAt || item.readAt) continue;
+      reads.set(
+        id,
+        current.status === 'unknown' && readsAtStart.get(id)?.status === 'unknown'
+          ? { ...current, status: 'unread' }
+          : current,
+      );
+    }
+    state = { items, unread: Math.max(0, unread), status: 'ready', reads };
   } catch {
     if (ownerKey !== owner || api.ownerKey() !== owner) return;
     state = { ...state, status: 'error' };
@@ -77,28 +100,69 @@ export async function loadAnnouncements(retry = false) {
   emit();
 }
 
-export async function markAnnouncementsRead(ids: string[]) {
-  if (ownerKey !== api.ownerKey()) return;
-  const pending = ids.filter((id) => state.items.some((a) => a.announcementId === id && !a.readAt));
-  if (pending.length === 0) return;
-  const now = new Date().toISOString();
+export async function markAnnouncementsRead(ids: string[], retry = false) {
+  const owner = ownerKey;
+  if (owner !== api.ownerKey()) return;
+  const selected = new Set(ids);
+  const pending = state.items.filter((item) => {
+    const id = item.announcementId;
+    if (item.readAt || !selected.has(id) || submittingReads.has(id)) return false;
+    const read = state.reads.get(id);
+    return !read || (retry && (read.status === 'rejected' || read.status === 'unread'));
+  });
+  if (!pending.length) return;
   const submitted = submittingReads;
-  for (const id of pending) {
-    submitted.set(id, now);
-    refreshReads?.set(id, now);
+  const pendingIds = new Set(pending.map((item) => item.announcementId));
+  const reads = new Map(state.reads);
+  for (const { announcementId: id, updatedAt: revision } of pending) {
+    const attempt: ReadAttempt = { revision };
+    submitted.set(id, attempt);
+    refreshReads?.set(id, attempt);
+    reads.set(id, { status: 'sending', revision, dismissed: reads.get(id)?.dismissed });
   }
-  state = {
-    ...state,
-    items: state.items.map((a) => (pending.includes(a.announcementId) ? { ...a, readAt: now } : a)),
-    unread: Math.max(0, state.unread - pending.length),
-  };
+  state = { ...state, reads };
   emit();
-  await api
-    .call(AnnouncementEndpoints.markAnnouncementsRead, { body: { announcementIds: pending } })
-    .catch(() => {})
-    .finally(() => {
-      for (const id of pending) submitted.delete(id);
+  let failure: 'rejected' | 'unknown' | undefined;
+  try {
+    await api.call(AnnouncementEndpoints.markAnnouncementsRead, {
+      body: { announcementIds: pending.map((item) => item.announcementId) },
     });
+  } catch (error) {
+    failure =
+      error instanceof ApiFailure &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408
+        ? 'rejected'
+        : 'unknown';
+  }
+  if (submittingReads !== submitted || api.ownerKey() !== owner) return;
+  const settled = new Map(state.reads);
+  const now = new Date().toISOString();
+  let unread = state.unread;
+  const items = state.items.map((item) => {
+    const id = item.announcementId;
+    const attempt = submitted.get(id);
+    if (!pendingIds.has(id) || !attempt || attempt.revision !== item.updatedAt) return item;
+    if (item.readAt) return item;
+    if (failure) {
+      settled.set(id, {
+        status: failure,
+        revision: attempt.revision,
+        dismissed: settled.get(id)?.dismissed,
+      });
+      return item;
+    }
+    settled.delete(id);
+    unread--;
+    return { ...item, readAt: now };
+  });
+  for (const { announcementId: id } of pending) {
+    if (!failure) submitted.get(id)!.readAt = now;
+    submitted.delete(id);
+  }
+  state = { ...state, items, unread: Math.max(0, unread), reads: settled };
+  emit();
 }
 
 const subscribe = (listener: () => void) => {
@@ -118,7 +182,7 @@ export function useAnnouncementState() {
 export function ReleaseCenter() {
   const { session } = useAuth();
   const sessionId = session?.session.sessionId;
-  const { items } = useAnnouncementState();
+  const { items, reads, status } = useAnnouncementState();
   useEffect(() => {
     if (!sessionId) return;
     const refresh = () => void loadAnnouncements();
@@ -131,23 +195,50 @@ export function ReleaseCenter() {
     };
   }, [sessionId]);
   const [popup] = items
-    .filter((a) => a.popup && !a.readAt)
+    .filter((a) => a.popup && !a.readAt && !reads.get(a.announcementId)?.dismissed)
     .sort((a, b) => a.publishedAt.localeCompare(b.publishedAt));
   if (!popup) return null;
+  const id = popup.announcementId;
+  const read = reads.get(id);
+  const unknown = read?.status === 'unknown';
+  const failed = read && read.status !== 'sending';
   return (
     <Dialog
       title={popup.title}
       actions={[
         {
-          label: '知道了',
+          label: unknown ? '检查已读状态' : failed ? '重试标记已读' : '知道了',
           tone: 'primary',
+          busy: read?.status === 'sending' || (unknown && status === 'loading'),
           onClick: () => {
-            void markAnnouncementsRead([popup.announcementId]);
+            if (unknown) void loadAnnouncements(true);
+            else void markAnnouncementsRead([id], true);
           },
         },
+        ...(failed
+          ? [
+              {
+                label: '稍后',
+                onClick: () => {
+                  if (ownerKey !== api.ownerKey() || state.reads.get(id) !== read) return;
+                  state = {
+                    ...state,
+                    reads: new Map(state.reads).set(id, { ...read, dismissed: true }),
+                  };
+                  emit();
+                },
+              },
+            ]
+          : []),
       ]}
     >
       <p className="announcement-body">{popup.body}</p>
+      {failed && (
+        <p role="alert">
+          {unknown ? '已读结果未知，请先检查。' : '公告仍未读，可重试或稍后处理。'}
+        </p>
+      )}
+      {unknown && status === 'error' && <p role="alert">暂时无法检查已读状态</p>}
     </Dialog>
   );
 }

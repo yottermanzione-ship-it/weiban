@@ -820,6 +820,7 @@ export class ModelGateway implements ModelGatewayPort {
     let priceVersionId = internal?.priceVersionId;
     let answer: TextResult;
     let unavailableReason: string | undefined;
+    let lastWakeFailure: string | undefined;
     const maximumAttempts = 3 + candidates.length;
     const completeFailure = async (
       error:
@@ -1312,9 +1313,8 @@ export class ModelGateway implements ModelGatewayPort {
             answer.diagnostic ?? 'non_retryable_response',
           );
         const empty = answer.category === 'empty_output' || answer.category === 'truncated';
-        // Keep the terminal cause if the existing bounded retry also returns only reasoning.
-        if (input.roleWakeDecision && errorCode === 'truncated_reasoning')
-          unavailableReason = errorCode;
+        // Admission failures for unused candidates cannot replace the last sent attempt.
+        if (input.roleWakeDecision) lastWakeFailure = errorCode ?? answer.category;
         // Preserve the recorded output failure so a memory worker can retry with less input.
         if (empty && input.purpose === 'memory') unavailableReason = errorCode ?? answer.category;
         // 3.26：缺用量不再等于「线路暂停、必须换线路」；只按错误类别决定是否切换线路。
@@ -1402,7 +1402,7 @@ export class ModelGateway implements ModelGatewayPort {
         this.scheduler.releaseAccount(route.upstreamId);
       }
     }
-    return completeFailure('provider_unavailable', unavailableReason);
+    return completeFailure('provider_unavailable', lastWakeFailure ?? unavailableReason);
   }
   /**
    * 3.26（G3-2）：失败调用交给计费的用量。

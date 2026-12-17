@@ -57,7 +57,11 @@ export function AboutPage() {
 }
 
 export function AnnouncementsPage() {
-  const { items, status } = useAnnouncementState();
+  const { items, status, reads } = useAnnouncementState();
+  const needsCheck = [...reads.values()].some((read) => read.status === 'unknown');
+  const canRetry = [...reads.entries()]
+    .filter(([, read]) => read.status === 'rejected' || read.status === 'unread')
+    .map(([id]) => id);
   useEffect(() => {
     void loadAnnouncements();
   }, []);
@@ -80,6 +84,35 @@ export function AnnouncementsPage() {
         <div className="skeleton-row" role="status" />
       )}
       {status === 'ready' && items.length === 0 && <p className="empty">暂时没有公告</p>}
+      {(needsCheck || canRetry.length > 0) && (
+        <div className="empty">
+          {needsCheck && (
+            <>
+              <p role="alert">已读结果未知，请先检查。</p>
+              <button
+                type="button"
+                className="btn"
+                disabled={status === 'loading'}
+                onClick={() => void loadAnnouncements(true)}
+              >
+                检查已读状态
+              </button>
+            </>
+          )}
+          {canRetry.length > 0 && (
+            <>
+              <p role="alert">有公告仍未读。</p>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void markAnnouncementsRead(canRetry, true)}
+              >
+                重试标记已读
+              </button>
+            </>
+          )}
+        </div>
+      )}
       <div className="menu-group">
         {items.map((item) => (
           <article key={item.announcementId} className="announcement-item">

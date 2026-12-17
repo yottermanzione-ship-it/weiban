@@ -16,6 +16,8 @@ export function EcologyInsufficientNotice({
     let active = true;
     let inFlight = false;
     let nextCheck = 0;
+    let recoveryTimer: number | undefined;
+    let retryAfterFailure = false;
     let pendingMessage: string | null = null;
     const ready = () =>
       active && api.owns(owner) && document.visibilityState === 'visible' && navigator.onLine;
@@ -26,9 +28,21 @@ export function EcologyInsufficientNotice({
         pendingMessage = null;
         return;
       }
-      if (inFlight || performance.now() < nextCheck) return;
+      if (inFlight) return;
+      const delay = nextCheck - performance.now();
+      if (delay > 0) {
+        // Remember one eligible recovery signal during failure cooldown.
+        if (retryAfterFailure && recoveryTimer === undefined)
+          recoveryTimer = window.setTimeout(() => {
+            recoveryTimer = undefined;
+            void check();
+          }, Math.ceil(delay));
+        return;
+      }
+      window.clearTimeout(recoveryTimer);
+      recoveryTimer = undefined;
       inFlight = true;
-      let cooldownMs = 5000;
+      retryAfterFailure = false;
       try {
         const { notice } = await api.call(BillingEndpoints.consumeEcologyInsufficientNotice, {
           networkOnly: true,
@@ -38,11 +52,11 @@ export function EcologyInsufficientNotice({
         else pendingMessage = notice.message;
       } catch {
         // 离线/失效不额外弹错。响应丢失可能漏提醒，采用服务器至多一次语义。
-        cooldownMs = 60_000;
+        retryAfterFailure = true;
       } finally {
         // Count the cooldown from the receipt or failure. A long timeout must not make
         // another foreground event immediately send another consumption request.
-        nextCheck = performance.now() + cooldownMs;
+        nextCheck = performance.now() + (retryAfterFailure ? 60_000 : 5000);
         inFlight = false;
       }
     };
@@ -54,6 +68,7 @@ export function EcologyInsufficientNotice({
     void Promise.resolve().then(check);
     return () => {
       active = false;
+      window.clearTimeout(recoveryTimer);
       window.removeEventListener('focus', resume);
       window.removeEventListener('online', resume);
       document.removeEventListener('visibilitychange', resume);

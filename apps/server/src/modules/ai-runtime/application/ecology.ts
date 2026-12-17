@@ -855,7 +855,7 @@ export class EcologyService {
       // The outer timer cannot prove the provider call settled.
       return this.wakeFailure(
         run,
-        asked.error === 'timeout' ? 'interrupted' : modelFailureReason(asked),
+        asked.error === 'timeout' ? 'interrupted' : modelFailureReason(asked, true),
       );
     }
     let charged = asked.chargedMicros;
