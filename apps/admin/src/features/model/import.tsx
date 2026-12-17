@@ -428,7 +428,8 @@ function ImportPreview({
         current.map((r) => {
           const hit = results.get(r.id);
           if (!hit || r.result) return r;
-          return r.upstreamModelId === hit.row.upstreamModelId && r.vendorName === hit.row.vendorName
+          return r.upstreamModelId === hit.row.upstreamModelId &&
+            r.vendorName === hit.row.vendorName
             ? withModelsDev(r, hit.match, hit.noData)
             : withModelsDev(r, null, false);
         }),
