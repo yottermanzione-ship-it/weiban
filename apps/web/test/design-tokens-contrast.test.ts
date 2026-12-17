@@ -110,10 +110,9 @@ it('W-P1-8 / W-P1-14 / W-P0-4 / W-P2-4: 扫码金额样式优先级、桌面细�
     'utf8',
   ).replace(/\/\*[\s\S]*?\*\//g, '');
   const dialogRule = guideCss.match(/^\.home-screen-guide\s*\{([^}]+)\}/m)?.[1];
-  expect(dialogRule).toMatch(/\bbackground:\s*var\(--wb-color-bg-page\);/);
-  expect(dialogRule).toMatch(/\bcolor:\s*var\(--wb-color-text-primary\);/);
-  expect(guideCss).toMatch(
-    /^\.home-screen-share-grip\s*\{[^}]*\bbackground:\s*var\(--wb-color-border-strong\);/m,
-  );
+  expect(dialogRule).toMatch(/^\s*background:\s*var\(--wb-color-bg-page\);/m);
+  expect(dialogRule).toMatch(/^\s*color:\s*var\(--wb-color-text-primary\);/m);
+  const gripRule = guideCss.match(/^\.home-screen-share-grip\s*\{([^}]+)\}/m)?.[1];
+  expect(gripRule).toMatch(/^\s*background:\s*var\(--wb-color-border-strong\);/m);
   expect(guideCss + guideTsx).not.toMatch(/var\(\s*--(?:bg-page|line|ink)/);
 });
