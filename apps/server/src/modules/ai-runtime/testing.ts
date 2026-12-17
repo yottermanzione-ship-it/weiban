@@ -4,7 +4,8 @@ export { ReplyEngine } from './application/reply-engine.js';
 export { AdultBoundaryService } from './application/adult-boundary.js';
 export { adultBoundaryStates } from './infra/db/schema.js';
 export { groupReplyPlans } from './infra/db/schema.js';
-export { GroupReplyStore } from './application/group-reply-store.js';
+export { GroupReplyStore, type GroupReplyPlan } from './application/group-reply-store.js';
+export { GroupChatService } from './application/group-chat.js';
 export { AiRuntimeLifecycle } from './application/lifecycle.js';
 export { companionSettings, replyPlans } from './infra/db/schema.js';
 

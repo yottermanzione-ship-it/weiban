@@ -1778,6 +1778,7 @@ describeDb('model-access 模块（真实 PostgreSQL）', () => {
         template?: string;
         hasConversation?: boolean;
         media?: boolean;
+        requiresDeliveryReceipt?: boolean;
       } = {},
     ) {
       const id = options.id ?? newId();
@@ -1787,9 +1788,9 @@ describeDb('model-access 模块（真实 PostgreSQL）', () => {
          purpose, billing_owner, model_role, model_key, upstream_id, upstream_model_id,
          idempotency_key, status, retry_count, input_tokens, cached_input_tokens, output_tokens,
          estimated, latency_ms, safety_priority, counts_as_background, charged_micros, cost_micros,
-         absorbed_cost_micros, safety_overdraft, prompt_template_version, media_units)
+         absorbed_cost_micros, safety_overdraft, prompt_template_version, media_units, requires_delivery_receipt)
         VALUES ($1,$2,$3,$3,$4,$5,$6,$7,$8,$9,$10,$11,'private-fixture-upstream-id',
-          $1::uuid::text || ':ranking',$12,0,0,0,1,false,1,false,$13,987654,456789,0,false,$14,$15)`,
+          $1::uuid::text || ':ranking',$12,0,0,0,1,false,1,false,$13,987654,456789,0,false,$14,$15,$16)`,
         [
           id,
           options.taskKey ?? null,
@@ -1806,6 +1807,7 @@ describeDb('model-access 模块（真实 PostgreSQL）', () => {
           options.background ?? false,
           options.template ?? null,
           options.media ? { images: 1 } : null,
+          options.requiresDeliveryReceipt ?? false,
         ],
       );
       return id;
@@ -1835,6 +1837,9 @@ describeDb('model-access 模块（真实 PostgreSQL）', () => {
       group: true,
       at: new Date(recent.getTime() + 1),
     });
+    const mixedTask = newId();
+    await usage(keys.zero, { taskKey: mixedTask, group: true });
+    await usage(keys.zero, { taskKey: mixedTask, group: true, requiresDeliveryReceipt: true });
     await usage(keys.tiedA, { at: start }); // 左边界纳入，缺旧 task_key 仍能独立计数
     await usage(keys.tiedB);
     const cancelled = newId();
@@ -1956,6 +1961,22 @@ describeDb('model-access 模块（真实 PostgreSQL）', () => {
     const snapshot = {
       providers: { openai: 'OpenAI', one: 'One', two: 'Two' },
       models: [
+        ...[
+          ['one', 'named-pdz', 1],
+          ['two', 'named-pdz', 9],
+          ['one', 'sample-4.1', 1],
+          ['one', 'sample-4-1', 9],
+          ['one', 'vendor/openai/shared', 1],
+          ['two', 'other/shared', 9],
+        ].map(([p, id, price]) => ({
+          p,
+          id,
+          n: id,
+          c: [price, price, null, null],
+          ctx: null,
+          out: null,
+          img: null,
+        })),
         {
           p: 'openai',
           id: 'demo-4.1',
@@ -2009,23 +2030,31 @@ describeDb('model-access 模块（真实 PostgreSQL）', () => {
     }
     const before = await catalogState();
     const path = '/api/v1/admin/model/models-dev/lookup';
-    const names = [
+    const inputs = [
       'openai/demo-4.1-P-D-Z:free',
       'demo-4.1-PDZ',
       'conflict-pdz',
       'demo-4.1-mini-PDZ',
-    ];
-    const single = await http()
-      .post(path, adminToken)
-      .send({ items: [{ name: names[0] }] })
-      .expect(200);
-    const batch = await http()
-      .post(path, adminToken)
-      .send({ items: names.map((name) => ({ name })) })
-      .expect(200);
+    ].map((name) => ({ name, vendor: undefined as string | undefined }));
+    inputs.push(
+      { name: 'named-PDZ', vendor: undefined },
+      { name: 'named-PDZ', vendor: 'two' },
+      { name: 'sample-4.1-PDZ', vendor: undefined },
+      { name: 'sample_4_1', vendor: undefined },
+      { name: 'vendor/openai/shared-PDZ', vendor: 'two' },
+    );
+    const batch = await http().post(path, adminToken).send({ items: inputs }).expect(200);
     const { items } = ModelsDevLookupResponse.parse(batch.body);
-    expect(items.map((item) => item.name)).toEqual(names);
-    expect(ModelsDevLookupResponse.parse(single.body).items).toEqual(items.slice(0, 1));
+    expect(items.map((item) => item.name)).toEqual(inputs.map((item) => item.name));
+    for (const [index, item] of inputs.entries()) {
+      const single = await http()
+        .post(path, adminToken)
+        .send({ items: [item] })
+        .expect(200);
+      expect(ModelsDevLookupResponse.parse(single.body).items).toEqual(
+        items.slice(index, index + 1),
+      );
+    }
     expect(items[0]?.match).toMatchObject({
       modelId: 'demo-4.1',
       exact: false,
@@ -2036,7 +2065,15 @@ describeDb('model-access 模块（真实 PostgreSQL）', () => {
       exact: true,
       priceUsd: { input: 3 },
     });
-    expect(items.slice(2).map((item) => item.match)).toEqual([null, null]);
+    expect(items.slice(2).map((item) => item.match?.priceUsd.input ?? null)).toEqual([
+      null,
+      null,
+      null,
+      9,
+      1,
+      null,
+      null,
+    ]);
     expect(await catalogState()).toBe(before);
   });
 

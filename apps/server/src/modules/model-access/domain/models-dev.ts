@@ -185,29 +185,54 @@ function pickBest(candidates: CompactModel[], preferred: string[]): CompactModel
 
 const round4 = (v: number) => Math.round(v * 10_000) / 10_000;
 
-function relayPriceCandidates(
+function matchCandidates(
   index: ModelsDevLookupIndex,
-  baseName: string,
-  explicitProviders: string[],
-  inferredProviders: string[],
-): CompactModel[] {
-  const candidates = index.exact.get(normalizeModelName(baseName)) ?? [];
-  const explicit = candidates.filter((model) => explicitProviders.includes(model.p));
-  const base = baseName.toLowerCase();
-  const fullName = base.includes('/')
-    ? candidates.filter((model) => model.id.toLowerCase() === base)
-    : [];
-  const official = candidates.filter((model) => inferredProviders.includes(model.p));
-  const matches = explicit.length
-    ? explicit
-    : fullName.length
-      ? fullName
-      : official.length
-        ? official
-        : candidates;
-  const priced = matches.filter((model) => model.c !== null);
-  // 只有同一可信层的价格一致时才预填。原始型号、版本和量化规格始终完整保留。
-  return new Set(priced.map((model) => JSON.stringify(model.c))).size > 1 ? [] : matches;
+  input: string,
+  vendor: string | undefined,
+  allowLoose: boolean,
+  relayBase = false,
+): { candidates: CompactModel[]; exact: boolean } | null {
+  const normalized = normalizeModelName(input);
+  const exact = index.exact.get(normalized) ?? [];
+  const original = index.original.get(input.toLowerCase()) ?? [];
+  const sameCase = original.filter((model) => model.id === input);
+  const loose =
+    !exact.length && allowLoose ? (index.loose.get(looseModelName(normalized)) ?? []) : [];
+  const all = [...new Set([...original, ...exact, ...loose])];
+  if (!all.length) return null;
+
+  const prefix = input.split('/').at(-2);
+  const prefixIds = [prefix?.toLowerCase(), ...vendorProviders(prefix)];
+  const vendorIds = [vendor?.trim().toLowerCase(), ...vendorProviders(vendor)];
+  const namespace = prefix ? input.slice(0, input.lastIndexOf('/') + 1).toLowerCase() : null;
+  const byNamespace = all.filter(
+    (model) => namespace && model.id.toLowerCase().startsWith(namespace),
+  );
+  const byProvider = all.filter((model) => prefixIds.includes(model.p));
+  // 中转前缀可指向已识别的原厂；显式厂商与该命名空间冲突时仍应留空。
+  const byPrefix =
+    relayBase && byProvider.length ? byProvider : byNamespace.length ? byNamespace : byProvider;
+  const byVendor = all.filter((model) => vendorIds.includes(model.p));
+  const preferred =
+    byPrefix.length && byVendor.length
+      ? byPrefix.filter((model) => byVendor.includes(model))
+      : byPrefix.length
+        ? byPrefix
+        : byVendor;
+  const bareName = input.split('/').at(-1)?.toLowerCase();
+  const bareOriginal = all.filter((model) => model.id.toLowerCase() === bareName);
+  const originalTiers =
+    relayBase && byProvider.length
+      ? [bareOriginal, sameCase, original]
+      : [sameCase, original, bareOriginal];
+  const tier = [...originalTiers, exact, loose].find((models) => models.length)!;
+  // 先锁定原名层次。若有可靠厂商线索，只能在同一层内消歧；互相矛盾时留空。
+  const candidates =
+    byPrefix.length || byVendor.length ? tier.filter((model) => preferred.includes(model)) : tier;
+  const prices = candidates
+    .filter((model) => model.c !== null)
+    .map((model) => JSON.stringify(model.c));
+  return { candidates: new Set(prices).size > 1 ? [] : candidates, exact: tier !== loose };
 }
 
 export function toCny(price: ModelsDevPrice, rate: number): ModelsDevPrice {
@@ -228,34 +253,14 @@ export function lookupModel(
   rate: number,
 ): ModelsDevMatch | null {
   const input = name.trim();
-  const normalized = normalizeModelName(input);
-  if (!normalized) return null;
-  const prefix = input.includes('/')
-    ? input.slice(0, input.lastIndexOf('/')).split('/').at(-1)
-    : undefined;
-  const explicitProviders = [
-    prefix?.toLowerCase(),
-    vendor?.trim().toLowerCase(),
-    ...vendorProviders(vendor, prefix),
-  ].filter((id): id is string => Boolean(id));
-  const inferredProviders = vendorProviders(normalized);
-  const preferred = [...explicitProviders, ...inferredProviders];
-  let exact = true;
-  const original = index.original.get(input.toLowerCase()) ?? [];
-  const sameCase = original.filter((model) => model.id === input);
-  const candidatesByName = sameCase.length ? sameCase : original;
-  let candidates = candidatesByName.length ? candidatesByName : (index.exact.get(normalized) ?? []);
-  if (!candidates.length) {
-    exact = false;
-    const beforeFree = input.replace(/:free$/i, '');
-    const base = beforeFree.replace(/-(?:pdz|p-d-z)$/i, '');
-    candidates =
-      base !== beforeFree
-        ? relayPriceCandidates(index, base, explicitProviders, inferredProviders)
-        : (index.loose.get(looseModelName(normalized)) ?? []);
-  }
+  const beforeFree = input.replace(/:free$/i, '');
+  const base = beforeFree.replace(/-(?:pdz|p-d-z)$/i, '');
+  const relay = base !== beforeFree;
+  const direct = matchCandidates(index, input, vendor, !relay);
+  const match = direct ?? (relay ? matchCandidates(index, base, vendor, false, true) : null);
+  const candidates = match?.candidates ?? [];
   if (!candidates.length) return null;
-  const best = pickBest(candidates, preferred);
+  const best = pickBest(candidates, vendorProviders(vendor, input.split('/').at(-2), input));
   const priceUsd: ModelsDevPrice = {
     input: best.c?.[0] ?? null,
     output: best.c?.[1] ?? null,
@@ -267,7 +272,7 @@ export function lookupModel(
     providerName: index.providers[best.p] ?? best.p,
     modelId: best.id,
     name: best.n,
-    exact,
+    exact: direct?.exact === true,
     alternatives: candidates.length - 1,
     priceUsd,
     priceCny: toCny(priceUsd, rate),

@@ -18,7 +18,13 @@ export const hotUsageOrderSql = `
       -- 小程序、宠物任务复用 chat_reply 和会话 ID，但并非用户在聊天页的文字对话。
       AND coalesce(u.prompt_template_version, '') !~ '^(play|pet)-v[0-9]+'
       -- 回执存在时，仅按明确被采用的成功记录归属。旧计费用量关联可能只对应本地兜底。
-      AND (t.task_key IS NULL OR (t.state = 'delivered' AND u.id = t.usage_record_id))
+      AND ((t.task_key IS NULL AND NOT u.requires_delivery_receipt
+        AND (u.conversation_kind <> 'group' OR u.task_key IS NULL OR NOT EXISTS (
+          SELECT 1 FROM model_access.usage_records later
+          WHERE later.task_key = u.task_key AND later.user_id = u.user_id
+            AND later.purpose = u.purpose AND later.requires_delivery_receipt
+        )))
+        OR (t.state = 'delivered' AND u.id = t.usage_record_id))
     ORDER BY u.user_id, coalesce(u.task_key, u.id), u.completed_at DESC NULLS LAST, u.created_at DESC, u.id DESC
   )
   SELECT model_key AS "modelKey" FROM winners GROUP BY model_key

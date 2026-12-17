@@ -3,6 +3,8 @@ import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { App, ConfigProvider } from 'antd';
+import '@fontsource-variable/inter/wght.css';
+import '@fontsource-variable/jetbrains-mono/wght.css';
 import {
   AdminModelWrite,
   ModelAccessAdminEndpoints,
@@ -13,6 +15,7 @@ import {
 import '../../../../docs/design/tokens.css';
 import '../../src/app/weiban-os.css';
 import { ModelWizard } from '../../src/features/model/models.js';
+import { AppearanceProvider } from '../../src/app/appearance.js';
 import { ImportModelsButton } from '../../src/features/model/import.js';
 import { api } from '../../src/data/client.js';
 const saved: unknown[] = [];
@@ -20,8 +23,9 @@ Object.assign(window, { serviceSaved: saved });
 const params = new URLSearchParams(window.location.search);
 const modelsDevEdit = params.has('models-dev-edit');
 const modelsDevImport = params.has('models-dev-import');
+if (modelsDevEdit || modelsDevImport) await import('@ant-design/v5-patch-for-react-19');
 const routeName = 'openai/demo-4.1-P-D-Z:free';
-const matchedPrice = { input: 1, output: 2, cacheRead: 0.25, cacheWrite: null };
+const matchedPrice = { input: 1, output: 2, cacheRead: 0.25, cacheWrite: 0.5 };
 Object.assign(api, {
   cached: async () => undefined,
   call: async (endpoint: unknown, options: { body?: unknown }) => {
@@ -38,10 +42,10 @@ Object.assign(api, {
       return {
         fetchedAt: '2026-12-17T01:00:00.000Z',
         usdCnyRate: 7.2,
-        items: items.map(({ name }) => ({
+        items: items.map(({ name, vendor }) => ({
           name,
           match:
-            name === routeName
+            name === routeName && vendor !== 'unknown'
               ? {
                   providerId: 'openai',
                   providerName: 'OpenAI',
@@ -50,7 +54,7 @@ Object.assign(api, {
                   exact: false,
                   alternatives: 0,
                   priceUsd: matchedPrice,
-                  priceCny: { input: 7.2, output: 14.4, cacheRead: 1.8, cacheWrite: null },
+                  priceCny: { input: 7.2, output: 14.4, cacheRead: 1.8, cacheWrite: 3.6 },
                   contextTokens: 128000,
                   maxOutputTokens: 8000,
                   supportsImage: true,
@@ -127,10 +131,18 @@ function Fixture() {
 }
 createRoot(document.getElementById('root')!).render(
   <MemoryRouter>
-    <ConfigProvider>
-      <App>
-        <Fixture />
-      </App>
-    </ConfigProvider>
+    {modelsDevEdit || modelsDevImport ? (
+      <AppearanceProvider>
+        <App className="admin-app">
+          <Fixture />
+        </App>
+      </AppearanceProvider>
+    ) : (
+      <ConfigProvider>
+        <App>
+          <Fixture />
+        </App>
+      </ConfigProvider>
+    )}
   </MemoryRouter>,
 );
