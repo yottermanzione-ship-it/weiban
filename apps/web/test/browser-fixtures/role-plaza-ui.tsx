@@ -54,20 +54,26 @@ const officialCard = (i: number) => ({
   likedByMe: false,
 });
 
+const longSample = new URLSearchParams(location.search).get('longName') === '1';
 const workCard = (i: number) => ({
   workId: `work-${i}`,
   kind: 'custom_character',
-  name: i === 1 && location.search.includes('longName=1') ? '纸飞机的故事' : `作品${i}`,
+  name: i === 1 && longSample ? '纸飞机的故事' : `作品${i}`,
   tagline: `第 ${i} 个作品`,
-  basis: 'original',
+  basis: longSample && i === 3 ? 'fictional' : 'original',
   basedOnPresetId: null,
   basedOnPresetName: null,
   avatarUrl: null,
-  author: { authorId: 'author-1', nickname: '作者甲', avatarUrl: null, deleted: false },
+  author: {
+    authorId: 'author-1',
+    nickname: longSample ? '一二三四五六七八九十甲乙' : '作者甲',
+    avatarUrl: null,
+    deleted: false,
+  },
   likeCount: i % 3,
-  adoptCount: i === TOTAL ? 0 : TOTAL + 1 - i,
+  adoptCount: longSample && i === 2 ? 12345 : i === TOTAL ? 0 : TOTAL + 1 - i,
   commentCount: 0,
-  adoptedByMe: false,
+  adoptedByMe: longSample && i === 2,
   likedByMe: false,
   currentVersion: 1,
   publishedAt: '2026-10-20T00:00:00Z',

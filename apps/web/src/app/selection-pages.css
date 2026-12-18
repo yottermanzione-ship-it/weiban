@@ -20,7 +20,9 @@
 .model-ranking > .nav-bar,
 .ecology-page > .nav-bar {
   grid-template-columns: 48px minmax(0, 1fr) 48px;
-  padding: 0;
+  /* 这三页没有底栏，外层不会代为避让状态栏。操作区仍保留完整的 48px。 */
+  height: calc(var(--wb-size-nav-bar) + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) 0 0;
 }
 .role-plaza-hub .nav-bar-back,
 .model-ranking .nav-bar-back,
@@ -196,6 +198,19 @@
 .role-plaza-hub .plaza-card-tags .tag.neutral {
   background: var(--selection-fill);
 }
+/* 先省略作者名。长的预设来源可以独占一行，短类型词不能只剩半个。 */
+.role-plaza-hub .plaza-work-meta {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.role-plaza-hub .plaza-work-meta .tag {
+  display: block;
+  flex: none;
+}
+.role-plaza-hub .plaza-work-meta .plaza-card-author {
+  flex: 1 1 3em;
+  min-width: 0;
+}
 .role-plaza-hub .plaza-card-author,
 .role-plaza-hub .plaza-card-side {
   color: var(--selection-quiet);
@@ -274,6 +289,7 @@
   color: var(--selection-muted);
   font-size: min(var(--wb-font-size-subhead), 16px);
   line-height: 1.4;
+  word-break: keep-all;
 }
 .model-ranking .rank-summary[role='alert'] {
   color: var(--wb-color-text-danger);

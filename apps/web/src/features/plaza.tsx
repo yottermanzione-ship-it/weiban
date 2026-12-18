@@ -501,7 +501,7 @@ function WorkRow({ work, search }: { work: PlazaWorkCard; search?: string }) {
       <span className="plaza-card-main">
         <span className="plaza-card-name">{work.name}</span>
         {work.tagline && <small className="plaza-card-tagline">{work.tagline}</small>}
-        <span className="plaza-card-tags">
+        <span className="plaza-card-tags plaza-work-meta">
           <KindTag work={work} highlight={hit} />
           <span className="plaza-card-author">{authorName(work.author)}</span>
         </span>

@@ -144,6 +144,16 @@ test('320px 大字号分栏保持单行，热度不挤占作品名，搜索随�
   expect((await box(card.locator('.plaza-card-side'))).y).toBeGreaterThan(
     (await box(name)).y + (await box(name)).height,
   );
+  const items = page.locator('.plaza-card');
+  await expect(items.nth(1).locator('.plaza-heat')).toContainText('12,345');
+  for (const [i, text] of ['原创', '原创', '作品角色'].entries()) {
+    const tag = items.nth(i).locator('.tag');
+    await expect(tag).toHaveText(text);
+    expect(await tag.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    const author = items.nth(i).locator('.plaza-card-author');
+    await expect(author).toHaveCSS('text-overflow', 'ellipsis');
+    expect((await box(author)).width).toBeGreaterThanOrEqual(30);
+  }
   const input = page.getByLabel('搜索自定义角色', { exact: true });
   const submit = page.locator('.search-strip-submit');
   await expect(submit).toBeHidden();
@@ -152,6 +162,29 @@ test('320px 大字号分栏保持单行，热度不挤占作品名，搜索随�
   await input.fill('');
   await expect(submit).toBeHidden();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+});
+
+test('顶部安全区留在广场操作区上方，列表底部避开手势条', async ({ page }) => {
+  const cdp = await page.context().newCDPSession(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 47, bottom: 34 } });
+  await page.goto(fixture('custom'));
+  const bar = page.locator('.nav-bar');
+  await expect(bar).toHaveCSS('padding-top', '47px');
+  for (const control of [
+    bar.locator('.nav-bar-back'),
+    bar.getByRole('tab').last(),
+    bar.getByRole('link'),
+  ]) {
+    const rect = await box(control);
+    expect(rect.y).toBeGreaterThanOrEqual(47);
+    expect(rect.height).toBeGreaterThanOrEqual(44);
+  }
+  const list = await box(page.locator('.virtual-list'));
+  expect(list.y + list.height).toBeCloseTo(844 - 34, 0);
+  await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: {} });
+  await expect(bar).toHaveCSS('height', '48px');
+  await cdp.detach();
 });
 
 test('键盘切换保留滚动和消息标记，旧选择仍有效且显式链接优先', async ({ page }) => {
