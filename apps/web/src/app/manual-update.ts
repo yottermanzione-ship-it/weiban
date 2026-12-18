@@ -65,13 +65,50 @@ function deadline<T>(work: Promise<T>, message: string, ms = 30_000): Promise<T>
     }),
   ]).finally(() => clearTimeout(timer));
 }
-/** 相同构建号也可能有新的 SW 在等接管，例如同一分钟内重新构建。 */
-export async function hasWaitingWebUpdate(): Promise<boolean> {
-  if (!navigator.serviceWorker?.controller) return false;
-  const registration = await deadline(navigator.serviceWorker.getRegistration(), '', 1000).catch(
+/** 同一分钟内重新构建时版本号可能相同。主动查找并等待下载，接管仍需用户确认。 */
+export async function checkForWaitingWebUpdate(): Promise<boolean> {
+  const container = navigator.serviceWorker;
+  if (!container?.controller || new URL(container.controller.scriptURL).pathname !== '/sw.js')
+    return false;
+  const unavailable = '网页更新检查暂不可用，请稍后重试';
+  const registration = await deadline(container.getRegistration(), unavailable, 1_000).catch(
     () => undefined,
   );
-  return registration?.waiting?.state === 'installed';
+  if (!registration) throw new Error(unavailable);
+  const hasInstalledWorker = () => registration.waiting?.state === 'installed';
+  if (hasInstalledWorker()) return true;
+
+  const timeout = '检查网页更新超时，请检查网络后重试';
+  const limit = 15_000;
+  const started = performance.now();
+  let worker = registration.installing;
+  if (!worker) {
+    // update() 可能在安装结束前返回。记下安装对象，才能识别很快失败并被移除的 worker。
+    const found = () => {
+      worker = registration.installing ?? worker;
+    };
+    registration.addEventListener('updatefound', found);
+    try {
+      await deadline(
+        registration.update().catch((cause: unknown) => {
+          throw new Error('检查网页更新失败，请联网后重试', { cause });
+        }),
+        timeout,
+        limit,
+      );
+      found();
+    } finally {
+      registration.removeEventListener('updatefound', found);
+    }
+  }
+  if (hasInstalledWorker()) return true;
+  if (!worker) return false;
+  await waitForWorkerInstallation(
+    worker,
+    timeout,
+    Math.max(0, limit - (performance.now() - started)),
+  );
+  return true;
 }
 
 async function prepareWorker() {
@@ -82,8 +119,12 @@ async function prepareWorker() {
   );
   await deadline(registration.update(), '新版下载没有完成，请稍后重试');
   const worker = registration.installing;
-  if (!worker) return registration;
-  await new Promise<void>((resolve, reject) => {
+  if (worker) await waitForWorkerInstallation(worker, '新版下载没有完成，请稍后重试', 30_000);
+  return registration;
+}
+
+function waitForWorkerInstallation(worker: ServiceWorker, timeout: string, ms: number) {
+  return new Promise<void>((resolve, reject) => {
     const finish = (error?: Error) => {
       clearTimeout(timer);
       worker.removeEventListener('statechange', changed);
@@ -94,11 +135,10 @@ async function prepareWorker() {
       if (worker.state === 'installed' || worker.state === 'activated') finish();
       else if (worker.state === 'redundant') finish(new Error('新版下载失败，请重新检查更新'));
     };
-    const timer = setTimeout(() => finish(new Error('新版下载没有完成，请稍后重试')), 30_000);
+    const timer = setTimeout(() => finish(new Error(timeout)), ms);
     worker.addEventListener('statechange', changed);
     changed();
   });
-  return registration;
 }
 /** 等实际激活后再导航，不依赖 WebView 将下一次加载标记成 reload。 */
 async function activatePreparedWorker(registration: ServiceWorkerRegistration | null) {

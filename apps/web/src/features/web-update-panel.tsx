@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   assertCanRefresh,
+  checkForWaitingWebUpdate,
   consumeWebRefreshResult,
-  hasWaitingWebUpdate,
   readDeployedWebBuild,
   refreshToLatestWeb,
 } from '../app/manual-update.js';
@@ -24,6 +24,12 @@ interface CheckedUpdates {
 }
 
 type Phase = 'closed' | 'checking' | 'results' | 'confirm' | 'refreshing' | 'downloading';
+
+async function checkWebUpdate() {
+  const build = await readDeployedWebBuild();
+  const available = build.versionCode !== __WEB_BUILD__ || (await checkForWaitingWebUpdate());
+  return { build, available };
+}
 
 export function WebUpdatePanel() {
   const [phase, setPhase] = useState<Phase>('closed');
@@ -63,12 +69,10 @@ export function WebUpdatePanel() {
     setPhase('checking');
     setStatus('正在检查更新…');
     const [web, android] = await Promise.allSettled([
-      readDeployedWebBuild(),
+      checkWebUpdate(),
       androidBuild ? checkAndroidUpdate(androidBuild) : Promise.resolve(null),
     ]);
-    const webAvailable =
-      web.status === 'fulfilled' &&
-      (web.value.versionCode !== __WEB_BUILD__ || (await hasWaitingWebUpdate()));
+    const webAvailable = web.status === 'fulfilled' && web.value.available;
     const webMessage =
       web.status === 'rejected'
         ? web.reason instanceof Error
@@ -76,9 +80,9 @@ export function WebUpdatePanel() {
           : '检查更新失败，请重试'
         : !webAvailable
           ? '当前网页已是最新版本'
-          : web.value.versionCode === __WEB_BUILD__
+          : web.value.build.versionCode === __WEB_BUILD__
             ? '网页新版已准备好'
-            : `发现可用网页版本 ${web.value.version}（${web.value.versionCode}），可刷新使用`;
+            : `发现可用网页版本 ${web.value.build.version}（${web.value.build.versionCode}），可刷新使用`;
     setChecked({
       webMessage,
       webAvailable,

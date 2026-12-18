@@ -79,6 +79,42 @@ test.describe('首次从现有微伴获取正式安装包', () => {
     expect((await file).url()).toBe(browserUrl);
     expect(queries).toEqual(['127']);
   });
+
+  test('网页 SW 检查失败时，旧包仍可从独立地址下载安装包', async ({ page }) => {
+    await page.addInitScript(() => {
+      // 模拟旧壳的 SW 更新请求异常。实际的 SW 安装和接管在 account.spec.ts 验证。
+      const update = async () => {
+        throw new TypeError('offline service worker script');
+      };
+      Object.defineProperty(navigator, 'serviceWorker', {
+        value: {
+          controller: { scriptURL: new URL('/sw.js', location.href).href },
+          getRegistration: async () => Object.assign(new EventTarget(), { update }),
+          register: async () => ({}),
+          addEventListener() {},
+          removeEventListener() {},
+        },
+      });
+    });
+    const queries: string[] = [];
+    await androidRelease(page, 129, queries);
+    await page.route(browserUrl, (route) =>
+      route.fulfill({
+        contentType: 'application/vnd.android.package-archive',
+        headers: { 'Content-Disposition': `attachment; filename="${filename}"` },
+        body: 'synthetic package download fixture',
+      }),
+    );
+    await settings(page);
+    const dialog = page.getByRole('dialog', { name: '版本更新', exact: true });
+    await expect(dialog.getByText('检查网页更新失败，请联网后重试')).toBeVisible();
+    await expect(dialog.getByRole('button', { name: '重新检查', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: '更新网页', exact: true })).toHaveCount(0);
+    const file = page.waitForEvent('download');
+    await dialog.getByRole('button', { name: '下载安卓新版', exact: true }).click();
+    expect((await file).url()).toBe(browserUrl);
+    expect(queries).toEqual(['127']);
+  });
 });
 
 test.describe('支持应用内下载的微伴', () => {

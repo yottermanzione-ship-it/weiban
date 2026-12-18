@@ -158,12 +158,19 @@ test('服务器失效会话后刷新，不能重新恢复旧令牌或显示资�
   await expect(page.getByRole('navigation', { name: '主导航' })).toHaveCount(0);
 });
 
-for (const method of ['reload', 'button', 'legacy'] as const) {
-  const manualButton = method === 'button';
-  test(`真实Service Worker升级不打断使用，${manualButton ? '用户更新按钮' : method === 'legacy' ? '旧客户端更新请求' : '明确刷新'}后接续新版且保持登录`, async ({
+for (const method of ['reload', 'button', 'legacy', 'same-build'] as const) {
+  const sameBuild = method === 'same-build';
+  const manualButton = method === 'button' || sameBuild;
+  const trigger = {
+    reload: '明确刷新',
+    button: '用户更新按钮',
+    legacy: '旧客户端更新请求',
+    'same-build': '主动检查发现同构建号新版',
+  }[method];
+  test(`真实Service Worker升级不打断使用，${trigger}后接续新版且保持登录`, async ({
     page,
     context,
-  }) => {
+  }, testInfo) => {
     // 保留真实聊天连接：更新必须能关闭旧连接，并在失败时恢复。
     await page.addInitScript(() => {
       const events: string[] = [];
@@ -212,7 +219,28 @@ for (const method of ['reload', 'button', 'legacy'] as const) {
     const original = await readFile(file, 'utf8');
     const htmlFile = new URL('../../dist/index.html', import.meta.url);
     const originalHtml = await readFile(htmlFile, 'utf8');
+    const registrationState = () =>
+      page.evaluate(async () => {
+        const registration = await navigator.serviceWorker.ready;
+        return {
+          installing: registration.installing?.state ?? null,
+          waiting: registration.waiting?.state ?? null,
+        };
+      });
+    const updateMenu = page.getByRole('button', { name: '版本更新', exact: true });
+    const updateDialog = page.getByRole('dialog', { name: '版本更新', exact: true });
+    const build = sameBuild ? await (await page.request.get('/build-info.json')).json() : null;
     try {
+      if (sameBuild) {
+        expect(await registrationState()).toEqual({ installing: null, waiting: null });
+        // 浏览器能下载脚本，但脚本无法求值。build-info 仍正常且构建号不变。
+        await writeFile(file, original + '\nconst = ;\n');
+        await updateMenu.click();
+        await expect(updateDialog.getByText('检查网页更新失败，请联网后重试')).toBeVisible();
+        await expect(updateDialog.getByText('当前网页已是最新版本')).toHaveCount(0);
+        await expect(updateDialog.getByRole('button', { name: '更新网页' })).toHaveCount(0);
+        await page.screenshot({ path: testInfo.outputPath('same-build-error.png') });
+      }
       // 从当前页面的 controller 询问版本；不要在等待中的 worker 内执行调试代码。
       // 那既不能证明它已接管页面，也可能改变浏览器的 worker 生命周期。
       await writeFile(
@@ -235,14 +263,39 @@ for (const method of ['reload', 'button', 'legacy'] as const) {
             event.ports[0]?.postMessage('browser-upgrade-fixture');
         });\n`,
       );
-      await page.evaluate(async () => {
-        await (await navigator.serviceWorker.ready).update();
-      });
+      if (sameBuild) {
+        const published = await page.request.get('/sw.js?same-build=published');
+        expect(published.ok()).toBe(true);
+        expect(await published.text()).toContain('next-html-fixture');
+        expect(await (await page.request.get('/build-info.json')).json()).toEqual(build);
+        expect(await registrationState()).toEqual({ installing: null, waiting: null });
+        await updateDialog.getByRole('button', { name: '重新检查', exact: true }).click();
+        await expect(updateDialog.getByText('网页新版已准备好')).toBeVisible();
+      } else {
+        await page.evaluate(async () => {
+          await (await navigator.serviceWorker.ready).update();
+        });
+      }
       await expect
         .poll(() => page.evaluate(async () => (await navigator.serviceWorker.ready).waiting?.state))
         .toBe('installed');
       await expect(page.getByText('新版本已准备好')).toHaveCount(0);
       if (manualButton) {
+        if (sameBuild) {
+          await page.screenshot({ path: testInfo.outputPath('same-build-ready.png') });
+          // 取消确认，再关闭结果。当前页面、控制器和本机保存流程都不受影响。
+          await updateDialog.getByRole('button', { name: '更新网页', exact: true }).click();
+          await updateDialog.getByRole('button', { name: '取消', exact: true }).click();
+          await updateDialog.getByRole('button', { name: '知道了', exact: true }).click();
+          await expect(page).toHaveURL(/\/settings$/);
+          await expect(page.locator('meta[name="weiban-upgrade-fixture"]')).toHaveCount(0);
+          expect(await registrationState()).toEqual({ installing: null, waiting: 'installed' });
+          expect(
+            await page.evaluate(
+              () => (window as Window & { weibanSwEvents?: string[] }).weibanSwEvents,
+            ),
+          ).toEqual([]);
+        }
         const saved = await page.evaluateHandle(() => {
           let release!: () => void;
           const pending = new Promise<void>((resolve) => {
@@ -255,11 +308,10 @@ for (const method of ['reload', 'button', 'legacy'] as const) {
           );
           return release;
         });
-        await page.getByRole('button', { name: '版本更新', exact: true }).click();
-        const dialog = page.getByRole('dialog', { name: '版本更新', exact: true });
-        await expect(dialog.getByText('网页新版已准备好')).toBeVisible();
-        await dialog.getByRole('button', { name: '更新网页', exact: true }).click();
-        await dialog.getByRole('button', { name: '立即更新', exact: true }).click();
+        await updateMenu.click();
+        await expect(updateDialog.getByText('网页新版已准备好')).toBeVisible();
+        await updateDialog.getByRole('button', { name: '更新网页', exact: true }).click();
+        await updateDialog.getByRole('button', { name: '立即更新', exact: true }).click();
         await page.waitForFunction(() => {
           const events = (window as unknown as { weibanSwEvents: string[] }).weibanSwEvents;
           return events.some((event) => event.startsWith('weiban:before-update'));
@@ -267,6 +319,8 @@ for (const method of ['reload', 'button', 'legacy'] as const) {
         expect(
           await page.evaluate(async () => (await navigator.serviceWorker.ready).waiting?.state),
         ).toBe('installed');
+        if (sameBuild)
+          await page.screenshot({ path: testInfo.outputPath('same-build-saving.png') });
         await saved.evaluate((resolve) => resolve());
       } else if (method === 'legacy') {
         // 已安装旧网页只发消息，未等待真正激活后重新加载。新版SW补做仅该页面的导航。
@@ -337,6 +391,8 @@ for (const method of ['reload', 'button', 'legacy'] as const) {
         .toBe('browser-upgrade-fixture');
       if (manualButton) {
         await expect(page.getByText('已更新到刚才检查到的版本', { exact: true })).toBeVisible();
+        if (sameBuild)
+          await page.screenshot({ path: testInfo.outputPath('same-build-updated.png') });
         await page.getByRole('dialog').getByRole('button', { name: '知道了' }).click();
         await page.goto('/chat');
       }
