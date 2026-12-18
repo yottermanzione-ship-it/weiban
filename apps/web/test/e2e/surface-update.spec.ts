@@ -1,5 +1,10 @@
 import { devices, type Page } from '@playwright/test';
-import { AuthResponse, ChatEndpoints, EcologyEndpoints } from '@weiban/contracts';
+import {
+  AuthResponse,
+  ChatEndpoints,
+  ClientLogEndpoints,
+  EcologyEndpoints,
+} from '@weiban/contracts';
 import sharp from 'sharp';
 import { expect, test } from './fixtures.js';
 
@@ -180,7 +185,9 @@ test('免费用户从我页完成生态引导，期间不改开关、不扣积�
   const backgroundRequests = new Set([
     'PATCH /api/v1/me/session/device',
     'POST /api/v1/me/onboarding-guides',
-    'POST /api/v1/client-logs',
+    ...[ClientLogEndpoints.reportAnonymous, ClientLogEndpoints.report].map(
+      ({ method, path }) => `${method} ${path}`,
+    ),
     'POST /api/v1/billing/ecology-insufficient-notice/consume',
   ]);
   const businessWrites: string[] = [];
