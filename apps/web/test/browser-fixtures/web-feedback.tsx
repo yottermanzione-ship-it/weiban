@@ -54,7 +54,18 @@ const models = [
     tags: [],
   },
 ];
-const saveCase = new URLSearchParams(location.search).get('saveCase');
+const params = new URLSearchParams(location.search);
+if (params.has('longRanking')) {
+  for (let rank = 3; rank <= 14; rank++) {
+    models.push({
+      ...models[1]!,
+      modelKey: `test/rank-${rank}`,
+      displayName: `文本模型 ${rank}`,
+      leaderboardRank: rank,
+    });
+  }
+}
+const saveCase = params.get('saveCase');
 let chosen = 'test/known';
 const calls: string[] = [];
 const saves: string[] = [];

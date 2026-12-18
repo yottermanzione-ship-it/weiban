@@ -5,6 +5,7 @@
   --page-edge: clamp(14px, calc(8vw - 12px), 19px);
   --tab-size: min(var(--wb-font-size-headline), 19.5px);
   --wb-size-nav-bar: 48px;
+  --selection-header-height: calc(var(--wb-size-nav-bar) + env(safe-area-inset-top, 0px));
   --wb-color-bg-surface: var(--selection-surface);
   --wb-color-text-primary: var(--selection-ink);
   min-height: 100dvh;
@@ -21,7 +22,7 @@
 .ecology-page > .nav-bar {
   grid-template-columns: 48px minmax(0, 1fr) 48px;
   /* 这三页没有底栏，外层不会代为避让状态栏。操作区仍保留完整的 48px。 */
-  height: calc(var(--wb-size-nav-bar) + env(safe-area-inset-top, 0px));
+  height: var(--selection-header-height);
   padding: env(safe-area-inset-top, 0px) 0 0;
 }
 .role-plaza-hub .nav-bar-back,
@@ -242,6 +243,9 @@
   margin: 0 calc(-1 * var(--wb-space-5));
   height: 48px;
   padding-inline: clamp(20px, calc(50vw - 145px), 56px);
+}
+.model-ranking .text-tabs {
+  top: var(--selection-header-height);
 }
 .model-ranking .text-tabs > button[aria-selected='true']::after {
   bottom: 4px;

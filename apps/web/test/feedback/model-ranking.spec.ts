@@ -44,6 +44,57 @@ for (const width of [320, 390]) {
   });
 }
 
+for (const width of [320, 390]) {
+  test(`${width}px 长榜单滚到底后，分栏仍在顶栏下方，帮助和返回均可点`, async ({ page }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await page.setViewportSize({ width, height: width === 320 ? 700 : 844 });
+    await page.goto('/test/browser-fixtures/web-feedback.html?page=rank&longRanking=1');
+    await expect(page.locator('.rank-row')).toHaveCount(14);
+    if (width === 320)
+      await page.evaluate(() =>
+        document.documentElement.style.setProperty('--wb-font-scale', '1.35'),
+      );
+    const bar = page.locator('.model-ranking .nav-bar');
+    const tabs = page.getByRole('tablist');
+    const help = bar.getByRole('button', { name: '榜单说明' });
+    const back = bar.getByRole('button', { name: '返回' });
+    for (const top of [0, 47]) {
+      await cdp.send('Emulation.setSafeAreaInsetsOverride', {
+        insets: { top, bottom: top ? 34 : 0 },
+      });
+      await expect(bar).toHaveCSS('height', `${48 + top}px`);
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(100);
+      const bottom = await bar.evaluate((el) => el.getBoundingClientRect().bottom);
+      expect(await tabs.evaluate((el) => el.getBoundingClientRect().top)).toBeCloseTo(bottom, 0);
+      for (const control of [help, back]) {
+        expect(
+          await control.evaluate((el) => {
+            const { x, y, width, height } = el.getBoundingClientRect();
+            return el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+          }),
+        ).toBe(true);
+      }
+      await help.click();
+      await expect(page.getByRole('dialog', { name: '榜单说明' })).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(help).toBeFocused();
+      await expect(page.getByRole('tab', { name: '模型排行榜' })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      );
+    }
+    await page.getByRole('tab', { name: '热门榜' }).click();
+    await expect(page.getByRole('tab', { name: '热门榜' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await back.click();
+    await expect(page.getByRole('heading', { name: '模型配置' })).toBeVisible();
+    await cdp.detach();
+  });
+}
+
 test('保存成功后回读断网仍按回执勾选，不会重复保存', async ({ page }) => {
   await page.goto('/test/browser-fixtures/web-feedback.html?page=rank&saveCase=offlineAfterSave');
   const next = page.getByRole('button', { name: /无数据模型/ });
