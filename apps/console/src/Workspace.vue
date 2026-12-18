@@ -664,7 +664,7 @@ onBeforeUnmount(() => {
       </div>
       <div v-if="id === 'getModelsDevStatus' && pending" class="panel empty">正在读取来源…</div>
       <section v-if="!blockMain" id="records" class="panel grid-card">
-        <div v-if="tabMode || special" class="tabs">
+        <div v-if="tabMode || special" class="tabs" :class="{ 'user-segments': id === 'userPage' }">
           <template v-if="id === 'userPage'"
             ><button
               v-for="k of ['all', 'pro', 'expiring', 'banned']"

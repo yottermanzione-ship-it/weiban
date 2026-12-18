@@ -1031,3 +1031,19 @@
 .sheet .record-secondary.safety > summary {
   justify-content: flex-start;
 }
+@media (max-width: 460px) {
+  .tabs.user-segments {
+    justify-content: space-between;
+    gap: 4px;
+    padding-inline: 12px;
+  }
+  .tabs.user-segments button {
+    justify-content: center;
+    padding-inline: 3px;
+    min-width: 44px;
+    white-space: nowrap;
+  }
+  .tabs.user-segments button small {
+    display: none;
+  }
+}

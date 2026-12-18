@@ -106,6 +106,12 @@ test('窄屏导航可用，键盘搜索进入限额页后退出编辑不横向�
   await button(page, '打开导航').click();
   await dialog(page).getByText('用户列表', { exact: true }).click();
   await expect(page.locator('h1')).toHaveText('用户列表');
+  await page.setViewportSize({ width: 320, height: 680 });
+  const groups = page.locator('.tabs.user-segments');
+  await expect(groups.getByRole('button')).toHaveCount(4);
+  await expect(groups.getByRole('button', { name: '已封禁' })).toBeInViewport({ ratio: 1 });
+  expect(await groups.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.setViewportSize({ width: 360, height: 780 });
   await page.keyboard.press('Control+k');
   await page.getByRole('textbox', { name: '搜索功能' }).fill('网关限额');
   await page.keyboard.press('Enter');
