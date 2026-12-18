@@ -391,8 +391,10 @@ for (const method of ['reload', 'button', 'legacy', 'same-build'] as const) {
         .toBe('browser-upgrade-fixture');
       if (manualButton) {
         await expect(page.getByText('已更新到刚才检查到的版本', { exact: true })).toBeVisible();
-        if (sameBuild)
+        if (sameBuild) {
+          await expect(page.locator('#boot-splash')).toHaveCount(0);
           await page.screenshot({ path: testInfo.outputPath('same-build-updated.png') });
+        }
         await page.getByRole('dialog').getByRole('button', { name: '知道了' }).click();
         await page.goto('/chat');
       }
