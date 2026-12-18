@@ -131,7 +131,9 @@ test('窄屏角色生态直接说明模型与费用，键盘可展开，放大�
   await title.press('Enter');
   await expect(explanation).toBeVisible();
   const estimate = page.locator('.ecology-page .menu-subtitle').first();
-  await expect(estimate.getByText('/角色', { exact: true })).toHaveCSS('white-space', 'nowrap');
+  const unit = estimate.locator('.ecology-unit');
+  await expect(unit).toContainText('/角色');
+  await expect(unit).toHaveCSS('display', 'inline-block');
   await expect(estimate).toHaveCSS('white-space', 'normal');
   expect(await estimate.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);

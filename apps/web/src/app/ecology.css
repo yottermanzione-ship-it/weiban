@@ -103,7 +103,8 @@
 }
 
 .ecology-unit {
-  white-space: nowrap;
+  display: inline-block;
+  max-width: 100%;
 }
 
 .ecology-details {

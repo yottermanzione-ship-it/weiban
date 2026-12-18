@@ -174,8 +174,9 @@ export function EcologyPage() {
                           ? l.minPerDay
                           : `${l.minPerDay}～${l.maxPerDay}`}{' '}
                         次{' · '}
-                        {points(l.pointsPerCharacterPerDay)}
-                        <span className="ecology-unit">/角色</span>
+                        <span className="ecology-unit">
+                          {points(l.pointsPerCharacterPerDay)}/角色
+                        </span>
                       </>
                     }
                     chevron={false}
