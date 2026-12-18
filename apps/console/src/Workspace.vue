@@ -1,0 +1,925 @@
+<script setup lang="ts">
+import { computed, defineAsyncComponent, ref, shallowRef, onMounted, onBeforeUnmount } from 'vue';
+import {
+  names,
+  asText,
+  at,
+  entity,
+  textOf,
+  listOf,
+  one,
+  type Op,
+  type Row,
+  type RequestData,
+} from './ops';
+import { type Screen } from './sections';
+import { mandatory, collection, queryParts, usagemenu } from './details';
+import {
+  fieldValue,
+  explain,
+  choice,
+  format,
+  label,
+  num,
+  actor,
+  downloadTable,
+  formatTime,
+} from './presentation';
+import { parts, shape, textOptions, baseFilter, validate } from './schema';
+import { whenVisible } from './freshness';
+import { useRuntime } from './runtime';
+import { range } from './time';
+import Glyph from './Glyph.vue';
+import Layer from './Layer.vue';
+import Facts from './Facts.vue';
+import SettingsReadout from './SettingsReadout.vue';
+import Field from './Field.vue';
+import Filters from './Filters.vue';
+import RecordPane from './RecordPane.vue';
+import Editor from './Editor.vue';
+import Grid from './Grid.vue';
+import { bulk, rowKey, selectable, type BatchChoice } from './bulk';
+const Batch = defineAsyncComponent(() => import('./Batch.vue'));
+const ImportModels = defineAsyncComponent(() => import('./ImportModels.vue'));
+const PriceCheck = defineAsyncComponent(() => import('./PriceCheck.vue'));
+const compare = shallowRef<Row | null>(null);
+
+const props = defineProps<{ page: Screen; filters: Row; params: Row }>();
+const emit = defineEmits<{ dirty: [v: boolean] }>();
+const { backend, jump, flash } = useRuntime();
+const id = props.page.id,
+  definition = queryParts(id),
+  pathSpec = shape(id, 'params'),
+  inputs = definition.schema.properties || {};
+const f = ref({ ...baseFilter(id), ...one(props.filters) }),
+  path = ref(one(props.params)),
+  phrase = ref(asText(f.value, 'q')),
+  localSearch = ref(''),
+  highlight = ref(''),
+  columnNames = ref([...props.page.columns]);
+const result = shallowRef<unknown>(null),
+  pending = ref(false),
+  issue = ref(''),
+  labelMap = shallowRef<Record<string, string>>({}),
+  atTime = ref(''),
+  exporting = ref(false),
+  exportError = ref(''),
+  extra = shallowRef<Row>({});
+const selected = ref<string[]>([]),
+  pane = ref<'filter' | 'columns' | 'import' | ''>(''),
+  dialog = shallowRef<{
+    mode: 'read' | 'edit';
+    row: Row;
+    op?: Op;
+    create?: boolean;
+    seed?: Row;
+  } | null>(null);
+const p = ref(1),
+  cursors = ref<string[]>(['']),
+  partSize = ref(Math.min(Number(inputs.pageSize?.maximum ?? inputs.limit?.maximum ?? 25), 25));
+const previousRead = shallowRef<typeof dialog.value>(null);
+const routeKeys = parts(pathSpec);
+const canQuery = computed(() => !mandatory(id, path.value));
+const resultObject = computed(() => entity(result.value));
+const rows = computed(() =>
+  collection(
+    result.value,
+    id === 'getLeaderboardStatus' && highlight.value === 'unmatched'
+      ? 'unmatched'
+      : props.page.collection,
+  ),
+);
+const nativePage = 'page' in inputs,
+  byCursor = 'cursor' in inputs;
+const isSettings = props.page.mode === 'config';
+const operations = computed(() => props.page.commands);
+const hasSearch = 'q' in inputs;
+const choices = bulk[id] || [];
+const canSelect = choices.length > 0;
+const selectedItems = shallowRef(new Map<string, Row>());
+const batchState = shallowRef<{ choice: BatchChoice; rows: Row[] } | null>(null);
+const loadingIndex = ref(false);
+const columnKey = 'wb-console-columns-v1-' + id;
+try {
+  const cols = JSON.parse(localStorage.getItem(columnKey) || 'null');
+  if (
+    Array.isArray(cols) &&
+    cols[0] === props.page.columns[0] &&
+    cols.every((s) => props.page.columns.includes(s))
+  )
+    columnNames.value = cols;
+} catch {
+  /* 浏览器可能不支持保存偏好 */
+}
+const filtered = computed(() => {
+  const keyword = localSearch.value.trim().toLowerCase();
+  if (!keyword) return rows.value;
+  return rows.value.filter((row) =>
+    props.page.columns.some((k) =>
+      [format(k, at(row, k), true), textOf(at(row, k)), labelMap.value[textOf(at(row, k))]]
+        .join(' ')
+        .toLowerCase()
+        .includes(keyword),
+    ),
+  );
+});
+const visible = computed(() =>
+  nativePage || byCursor
+    ? filtered.value
+    : filtered.value.slice((p.value - 1) * partSize.value, p.value * partSize.value),
+);
+const number = computed(() =>
+  nativePage ? Number(resultObject.value.total ?? 0) : filtered.value.length,
+);
+const next = computed(() => asText(resultObject.value, 'nextCursor'));
+const multiple = computed(() =>
+  byCursor ? Boolean(next.value) || p.value > 1 : number.value > partSize.value,
+);
+const totalLabel = computed(() =>
+  byCursor ? '本页 ' + num(visible.value.length) + ' 条' : num(number.value) + ' 条记录',
+);
+const sectionFields = computed(() =>
+  definition.filters
+    .filter(([key, s]) => !['q', 'sort', 'view'].includes(key) && textOptions(s).length > 1)
+    .slice(0, 2),
+);
+const selections = computed(() =>
+  [...Object.entries(f.value)].filter(
+    ([k, v]) =>
+      !['q', 'cursor', 'sort', 'page', 'pageSize', 'limit', 'includeCacheReceipts'].includes(k) &&
+      v !== undefined &&
+      v !== '' &&
+      v !== null &&
+      !(id === 'userPage' && k === 'group') &&
+      !(id === 'listAdminAlerts' && k === 'view'),
+  ),
+);
+const special = usagemenu.includes(id);
+const controls = computed(() => routeKeys.length > 0 || definition.filters.length > 0);
+const blockMain = computed(() => id === 'getModelsDevStatus' || isSettings);
+const configValues = computed(() =>
+  id === 'ecosystem' ? entity(resultObject.value.config) : resultObject.value,
+);
+let ctrl: AbortController | undefined,
+  pickAbort: AbortController | undefined,
+  exportAbort: AbortController | undefined,
+  serial = 0;
+async function mapLabels(rows: Row[], signal: AbortSignal) {
+  const labels: Record<string, string> = {};
+  const ids = (keys: string[]) =>
+    Array.from(
+      new Set(
+        rows
+          .flatMap((item) => keys.map((k) => asText(item, k)))
+          .filter((k) => k && k.length === 36),
+      ),
+    );
+  const query = async (op: Op, ids: string[], key: string) => {
+    for (let start = 0; start < ids.length; start += 60) {
+      const result = entity(
+        await backend.send(op, { signal, query: { ids: ids.slice(start, start + 60).join(',') } }),
+      );
+      for (const item of listOf(result.items)) labels[asText(item, key)] = actor(item);
+    }
+  };
+  const extraIds = Object.keys(entity(resultObject.value.userLabels));
+  for (const i of extraIds) labels[i] = actor(entity(resultObject.value.userLabels)[i]);
+  const jobs: Promise<unknown>[] = [];
+  if (!['userPage', 'connections', 'listPendingDeletions'].includes(id))
+    jobs.push(
+      query(
+        'lookupLabels',
+        ids(['userId', 'reporterUserId', 'operatorUserId', 'authorUserId']),
+        'userId',
+      ),
+    );
+  jobs.push(
+    query('pickCharacter', ids(['characterAId', 'characterBId', 'characterId']), 'characterId'),
+  );
+  if (props.page.columns.includes('upstreamId'))
+    jobs.push(
+      backend.send('listUpstreams', { signal }).then((x) => {
+        for (const o of listOf(entity(x).items))
+          labels[asText(o, 'upstreamId')] = asText(o, 'name');
+      }),
+    );
+  await Promise.allSettled(jobs);
+  if (!signal.aborted) labelMap.value = labels;
+}
+function inputData(): RequestData {
+  const v = one(f.value);
+  if (nativePage) {
+    v.page = p.value;
+    v.pageSize = partSize.value;
+  }
+  if (byCursor) {
+    if (p.value > 1) v.cursor = cursors.value[p.value - 1];
+    if ('limit' in inputs) v.limit = partSize.value;
+  }
+  return { [definition.side]: v, params: one(path.value) };
+}
+const blocked = () =>
+  pending.value ||
+  !!dialog.value ||
+  !!batchState.value ||
+  !!pane.value ||
+  !!compare.value ||
+  !!selected.value.length ||
+  loadingIndex.value ||
+  exporting.value;
+const refreshIssue = ref('');
+async function load(background = false) {
+  ctrl?.abort();
+  const c = new AbortController();
+  ctrl = c;
+  const tag = ++serial;
+  const quiet = background && result.value != null;
+  if (!quiet) {
+    issue.value = '';
+    exportError.value = '';
+    result.value = null;
+    extra.value = {};
+    labelMap.value = {};
+  }
+  refreshIssue.value = '';
+  if (!canQuery.value) {
+    pending.value = false;
+    return;
+  }
+  const input = inputData(),
+    validateErrors = Object.values(validate(id, input));
+  if (validateErrors.length) {
+    issue.value = validateErrors[0] || '请检查查询条件';
+    pending.value = false;
+    return;
+  }
+  pending.value = !quiet;
+  try {
+    const response = await backend.send(id, { ...input, signal: c.signal });
+    if (c.signal.aborted || tag !== serial || (quiet && blocked())) return;
+    result.value = response;
+    atTime.value = new Date().toISOString();
+    if (!byCursor && !nativePage && p.value > 1 && visible.value.length === 0) p.value = 1;
+    pending.value = false;
+    const lines = collection(response, props.page.collection);
+    void mapLabels(lines, c.signal);
+    let extraOp: Op | undefined;
+    if (id === 'listModelTasks') extraOp = 'modelTaskOverview';
+    if (id === 'getLeaderboardStatus') extraOp = 'getLeaderboardSource';
+    if (id === 'userPage') extraOp = 'overview';
+    if (extraOp) {
+      const args =
+        extraOp === 'modelTaskOverview'
+          ? { body: { filter: entity(f.value.filter) } }
+          : extraOp === 'overview'
+            ? { query: { view: 'counts' } }
+            : {};
+      const header = await backend.send(extraOp, { ...args, signal: c.signal }).catch(() => null);
+      if (!c.signal.aborted) extra.value = entity(header);
+    }
+  } catch (e) {
+    if (!c.signal.aborted) {
+      if (quiet) refreshIssue.value = explain(e);
+      else issue.value = explain(e);
+    }
+  } finally {
+    if (!c.signal.aborted) pending.value = false;
+  }
+}
+function resetPage() {
+  p.value = 1;
+  cursors.value = [''];
+  remember(new Map());
+  localSearch.value = '';
+}
+function apply(filters: Row, args: Row) {
+  pane.value = '';
+  f.value = one(filters);
+  path.value = one(args);
+  phrase.value = asText(f.value, 'q');
+  resetPage();
+  void load();
+}
+function clearAll() {
+  apply(baseFilter(id), {});
+}
+function refine(key: string, value: unknown) {
+  apply({ ...f.value, [key]: value === '' ? undefined : value }, path.value);
+}
+function search() {
+  refine('q', phrase.value.trim());
+}
+function toPage(delta: number) {
+  if (byCursor && delta > 0) {
+    cursors.value = cursors.value.slice(0, p.value);
+    cursors.value.push(next.value);
+  }
+  p.value += delta;
+  if (nativePage || byCursor) void load();
+  document.getElementById('records')?.scrollIntoView({ block: 'start' });
+}
+function period(days: number) {
+  refine('filter', { ...entity(f.value.filter), ...range(days) });
+}
+function remember(map: Map<string, Row>) {
+  selectedItems.value = map;
+  selected.value = [...map.keys()];
+}
+function toggleRows(items: Row[]) {
+  const data = items.filter((r) => selectable(id, r));
+  const map = new Map(selectedItems.value);
+  const remove = data.every((r) => map.has(rowKey(id, r)));
+  for (const row of data) {
+    const key = rowKey(id, row);
+    if (remove) map.delete(key);
+    else map.set(key, row);
+  }
+  remember(map);
+}
+async function selectAll() {
+  loadingIndex.value = true;
+  pickAbort?.abort();
+  const c = new AbortController();
+  pickAbort = c;
+  const start = serial;
+  try {
+    let options: Row[] = filtered.value;
+    if (id === 'modelPage' || id === 'userPage' || id === 'directory') {
+      const op =
+        id === 'modelPage'
+          ? 'modelSelection'
+          : id === 'userPage'
+            ? 'selectableUsers'
+            : 'pickCharacter';
+      const query: Row = Object.fromEntries(
+        parts(shape(op, 'query'))
+          .filter(([k]) => f.value[k] !== undefined)
+          .map(([k]) => [k, f.value[k]]),
+      );
+      const data = entity(await backend.send(op, { query: one(query), signal: c.signal }));
+      options = listOf(data.items).map((x) =>
+        op === 'selectableUsers' ? { user: x, userId: x.userId } : x,
+      );
+    }
+    if (serial === start && !c.signal.aborted)
+      remember(
+        new Map(options.filter((r) => selectable(id, r)).map((item) => [rowKey(id, item), item])),
+      );
+  } catch (e) {
+    if (!c.signal.aborted) flash(explain(e), 'warn');
+  } finally {
+    if (!c.signal.aborted) loadingIndex.value = false;
+  }
+}
+function batch(choice: BatchChoice) {
+  if (choice.op === 'previewDeleteModels' || choice.op === 'batchUpstreams') {
+    if (selected.value.length > 100) {
+      flash('每批最多处理 100 条，请减少所选项。', 'warn');
+      return;
+    }
+    action(
+      choice.op,
+      choice.op === 'previewDeleteModels'
+        ? { modelKeys: [...selected.value] }
+        : { upstreamIds: [...selected.value] },
+    );
+  } else batchState.value = { choice, rows: [...selectedItems.value.values()] };
+}
+function inspect(row: Row) {
+  dialog.value = { mode: 'read', row: { ...path.value, ...row } };
+}
+function action(op: Op, src: Row = {}, create = false, seed?: Row) {
+  const row = { ...path.value, ...src };
+  if (op === 'legacyRestore' && src.restoreRevision) seed = { revision: src.restoreRevision };
+  const direct =
+    ['getEntity', 'searchCard', 'getDefaultVoice', 'legacyRevision'].includes(op) &&
+    mandatory(op, row);
+  if (op === 'deleteSticker' && !row.stickerId) {
+    inspect(row);
+    return;
+  }
+  if (op === 'listTaskAttempts' && !row.taskKey) {
+    flash('当前记录没有可查询的任务编号', 'warn');
+    return;
+  }
+  if (op === 'createPriceVersion' && src.priceVersionId) create = true;
+  const query =
+    !direct &&
+    (!mandatory(op, row) || (op === 'legacyRevision' && src.restoreRevision)) &&
+    [
+      'listAccountLedger',
+      'userLogs',
+      'getOffer',
+      'getDefaultVoice',
+      'ticketLogs',
+      'getEligibility',
+      'getWorkVersion',
+      'legacyDetail',
+      'purgeImpact',
+      'upstreamModelReferences',
+      'searchCard',
+      'legacyRevision',
+      'listTaskAttempts',
+      'listUpstreamModels',
+    ].includes(op);
+  if (dialog.value?.mode === 'read' && !query) previousRead.value = dialog.value;
+  dialog.value = { mode: query ? 'read' : 'edit', row, op, create, seed };
+}
+function back() {
+  dialog.value = previousRead.value;
+  previousRead.value = null;
+  emit('dirty', false);
+}
+function done() {
+  previousRead.value = null;
+  emit('dirty', false);
+  remember(new Map());
+  void load();
+}
+function command(op: Op) {
+  if (op === 'putSymptomTags' || op === 'updateModelsDevSettings')
+    return action(op, resultObject.value);
+  action(op, {}, true);
+}
+function setColumns(key: string) {
+  const s = new Set(columnNames.value);
+  if (s.has(key)) s.delete(key);
+  else s.add(key);
+  columnNames.value = props.page.columns.filter((c) => s.has(c));
+  try {
+    localStorage.setItem(columnKey, JSON.stringify(columnNames.value));
+  } catch {
+    /* 本次有效 */
+  }
+}
+function downloadSelection() {
+  const rows = [...selectedItems.value.values()];
+  // 按条件全选时，服务端可能仅返回编号和名称，不能把未加载的余额写成零。
+  const keys = columnNames.value.filter((k) => rows.some((r) => fieldValue(r, k) != null));
+  if (id === 'userPage' || id === 'modelPage' || id === 'directory') {
+    const k = id === 'userPage' ? 'userId' : id === 'modelPage' ? 'modelKey' : 'characterId';
+    if (!keys.includes(k)) keys.unshift(k);
+  }
+  if (!rows.length || !keys.length) return;
+  downloadTable(props.page.title + '-已选', keys, rows);
+}
+async function exportData() {
+  exporting.value = true;
+  exportError.value = '';
+  const c = new AbortController();
+  exportAbort = c;
+  try {
+    const op = operations.value.find((x) => x === 'exportUsageRecords' || x === 'exportModelTasks');
+    let data = filtered.value,
+      allCols = columnNames.value;
+    if (op) {
+      const v = entity(
+        await backend.send(op, { body: { filter: f.value.filter }, signal: c.signal }),
+      );
+      data = listOf(v.items);
+      if (v.truncated)
+        exportError.value = '本次结果达到上限，文件只包含部分记录。请缩小时间范围后再导出。';
+      allCols = Array.from(new Set(data.flatMap((row) => Object.keys(row)))).filter(
+        (k) => !/(token$|password|keyHash|^apiKey$|^secret$|raw|secret|credentials)/i.test(k),
+      );
+    }
+    if (!data.length) {
+      exportError.value = '没有可导出的记录';
+      return;
+    }
+    if (!c.signal.aborted) downloadTable(props.page.title, allCols, data);
+  } catch (e) {
+    if (!c.signal.aborted) exportError.value = explain(e);
+  } finally {
+    exporting.value = false;
+  }
+}
+const showReport = computed(() =>
+  ['getPlatformSummary', 'getLeaderboardStatus', 'getModelsDevStatus'].includes(id),
+);
+const summaryOmit = [
+  'items',
+  'rows',
+  'nextCursor',
+  'matched',
+  'unmatched',
+  'last30DaysCostByUpstream',
+  'userLabels',
+];
+const tabMode = computed(() =>
+  ['listAdminAlerts', 'getLeaderboardStatus', 'userPage'].includes(id),
+);
+function querySummary(k: string, x: unknown) {
+  if (k !== 'filter') return format(k, x);
+  const dates = [asText(x, 'from'), asText(x, 'to')]
+    .filter(Boolean)
+    .map((v) => formatTime(v, true).split(' ')[0])
+    .join(' 至 ');
+  const subset = Object.entries(entity(x))
+    .filter(([id, v]) => !['from', 'to'].includes(id) && v != null && v !== '')
+    .map(([id, v]) => label(id) + ' ' + (Array.isArray(v) ? v.length + ' 项' : format(id, v)));
+  return [dates, ...subset].filter(Boolean).join(' · ');
+}
+if (!backend.sample) {
+  const poll = ['receipts', 'scanOrders', 'devices'].includes(id) ? 5000 : 0;
+  whenVisible(() => load(true), blocked, poll);
+}
+onMounted(() => void load());
+onBeforeUnmount(() => {
+  ctrl?.abort();
+  pickAbort?.abort();
+  exportAbort?.abort();
+});
+</script>
+<template>
+  <div class="workspace">
+    <div class="titleline">
+      <div>
+        <h1>{{ page.title }}</h1>
+        <span v-if="atTime" class="subline">更新于 {{ formatTime(atTime).split(' ').at(-1) }}</span>
+      </div>
+      <div class="toolgroup">
+        <button
+          v-if="id === 'listPriceVersions'"
+          class="btn"
+          :disabled="!rows.length"
+          @click="compare = rows.find((x) => x.status === 'active') || rows[0] || null"
+        >
+          <Glyph name="Scale" />售价与成本</button
+        ><button v-if="id === 'modelPage'" class="btn" @click="pane = 'import'">
+          <Glyph name="Upload" />批量导入
+        </button>
+        <button
+          class="btn"
+          aria-label="刷新数据"
+          title="刷新数据"
+          :disabled="pending"
+          @click="
+            remember(new Map());
+            load();
+          "
+        >
+          <Glyph name="RefreshCw" :size="15" :class="{ spin: pending }" />
+        </button>
+        <button
+          v-for="(op, i) in operations"
+          :key="op"
+          :class="{
+            btn: i > 0 || op.startsWith('export'),
+            primary: !i && !op.startsWith('export'),
+          }"
+          :disabled="
+            pending ||
+            exporting ||
+            (!canQuery && id === 'listWorkLinks') ||
+            (!!issue && (op === 'putSymptomTags' || op === 'updateModelsDevSettings'))
+          "
+          @click="op.startsWith('export') ? exportData() : command(op)"
+        >
+          <Glyph
+            :name="
+              op.startsWith('export')
+                ? 'Download'
+                : op.startsWith('get') || op.startsWith('lookup')
+                  ? 'Search'
+                  : op.startsWith('refresh')
+                    ? 'RefreshCw'
+                    : op.startsWith('update') || op.startsWith('put')
+                      ? 'Pencil'
+                      : 'Plus'
+            "
+            :size="15"
+          />{{ op === 'upsertModel' ? '添加模型' : names[op] }}
+        </button>
+        <button
+          v-if="page.edit"
+          class="primary"
+          :disabled="pending || !result"
+          @click="action(page.edit, resultObject)"
+        >
+          <Glyph name="Pencil" :size="15" />编辑配置
+        </button>
+      </div>
+    </div>
+    <div v-if="refreshIssue" class="notice warn" role="status">
+      未能刷新，仍显示上次结果。{{ refreshIssue
+      }}<button type="button" class="tlink" @click="load(true)">重试</button>
+    </div>
+    <p v-if="issue" class="notice bad" role="alert">
+      <Glyph name="CircleAlert" />{{ issue }}<button class="tlink" @click="load()">重试</button>
+    </p>
+    <div v-if="listOf(resultObject.issues).length" class="notice warn" role="alert">
+      <Glyph name="TriangleAlert" />
+      <div>
+        {{ listOf(resultObject.issues).length }} 条模型记录格式异常，已隔离。
+        <p v-for="item in listOf(resultObject.issues)" :key="String(item.modelKey)">
+          {{ item.modelKey }} · {{ item.field }}
+        </p>
+      </div>
+    </div>
+    <p v-if="exportError" class="notice warn" role="status">{{ exportError }}</p>
+    <div v-if="routeKeys.length" class="panel path-chooser">
+      <Field
+        v-for="[key, s] of routeKeys"
+        :key="key"
+        :name="key"
+        :spec="s"
+        :path="'params.' + key"
+        :op="id"
+        :model-value="path[key]"
+        required
+        :errors="{}"
+        @update:model-value="apply(f, { ...path, [key]: $event })"
+      />
+    </div>
+    <template v-if="isSettings">
+      <div v-if="pending" class="empty panel">
+        <Glyph class="spin" name="Loader" />正在读取配置…
+      </div>
+      <div v-else-if="result" class="config-grid">
+        <section class="panel setting-card">
+          <SettingsReadout :id="id" :data="configValues" />
+        </section>
+        <aside v-if="id === 'ecosystem'" class="panel setting-card">
+          <header><h2>近 24 小时</h2></header>
+          <Facts :data="resultObject.last24h" />
+          <div v-if="listOf(resultObject.warnings).length" class="notice warn">
+            {{ format('warnings', resultObject.warnings) }}
+          </div>
+          <button class="btn" @click="jump('listRuns')">查看互动记录</button>
+        </aside>
+      </div>
+    </template>
+    <template v-else>
+      <section v-if="showReport && result" class="panel setting-card source-info">
+        <header>
+          <h2>
+            {{
+              id === 'getLeaderboardStatus'
+                ? '自动同步概况'
+                : id === 'getPlatformSummary'
+                  ? '当前预算'
+                  : '数据来源与更新'
+            }}
+          </h2>
+          <span
+            v-if="id === 'getLeaderboardStatus'"
+            class="tag"
+            :class="resultObject.lastError ? 'bad' : 'quiet'"
+            >{{
+              resultObject.lastError
+                ? '最近一次同步失败'
+                : choice('lastOutcome', resultObject.lastOutcome) || '最近记录'
+            }}</span
+          >
+        </header>
+        <Facts :data="resultObject" :omit="summaryOmit" />
+        <Facts v-if="id === 'getLeaderboardStatus' && !resultObject.source" :data="extra" />
+      </section>
+      <div v-if="id === 'usageSummary' && result" class="metrics panel compact">
+        <div v-for="k in ['calls', 'failedCalls', 'chargedPoints', 'costMicros']" :key="k">
+          <small>{{ label(k) }}</small
+          ><b>{{ format(k, fieldValue(entity(resultObject.totals), k)) }}</b>
+        </div>
+      </div>
+      <div v-if="id === 'listModelTasks' && extra.total != null" class="notice neutral">
+        任务 {{ num(extra.total) }} 项 · 备用成功 {{ num(extra.rescued) }} 项
+      </div>
+      <div v-if="id === 'getModelsDevStatus' && pending" class="panel empty">正在读取来源…</div>
+      <section v-if="!blockMain" id="records" class="panel grid-card">
+        <div v-if="tabMode || special" class="tabs">
+          <template v-if="id === 'userPage'"
+            ><button
+              v-for="k of ['all', 'pro', 'expiring', 'banned']"
+              :key="k"
+              :aria-selected="(f.group || 'all') === k"
+              @click="refine('group', k)"
+            >
+              {{ choice('group', k)
+              }}<small v-if="extra.totalUsers != null && k !== 'banned'">{{
+                num(
+                  extra[
+                    k === 'all' ? 'totalUsers' : k === 'pro' ? 'proPlusUsers' : 'expiringSoonCount'
+                  ],
+                )
+              }}</small>
+            </button></template
+          >
+          <template v-if="id === 'listAdminAlerts'"
+            ><button
+              v-for="k in ['actionable', 'info']"
+              :key="k"
+              :aria-selected="f.view === k"
+              @click="refine('view', k)"
+            >
+              {{ choice('view', k) }}
+            </button></template
+          >
+          <template v-if="id === 'getLeaderboardStatus'"
+            ><button
+              v-for="k in ['matched', 'unmatched']"
+              :key="k"
+              :aria-selected="(highlight || 'matched') === k"
+              @click="
+                highlight = k;
+                resetPage();
+              "
+            >
+              {{ choice('source', k) }}<small>{{ listOf(resultObject[k]).length }}</small>
+            </button></template
+          >
+          <template v-if="special"
+            ><button v-for="d in [1, 7, 30]" :key="d" @click="period(d)">
+              {{ d === 1 ? '今天' : '近 ' + d + ' 天' }}
+            </button></template
+          >
+        </div>
+        <div v-if="selected.length" class="grid-tools bulk">
+          <strong>已选 {{ selected.length }} 条</strong
+          ><button class="tlink" :disabled="loadingIndex || pending" @click="downloadSelection">
+            <Glyph name="Download" :size="15" />导出已选</button
+          ><button
+            v-if="nativePage || !byCursor"
+            class="tlink"
+            :disabled="loadingIndex"
+            @click="selectAll"
+          >
+            选中全部匹配项
+          </button>
+          <div class="flex-space" />
+          <button class="btn" @click="remember(new Map())">清空</button
+          ><button
+            v-for="(opt, i) of choices"
+            :key="opt.label"
+            :class="i ? 'btn' : 'primary'"
+            :disabled="loadingIndex || pending"
+            @click="batch(opt)"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+        <div v-else class="grid-tools list-controls">
+          <form v-if="hasSearch" class="search-input" @submit.prevent="search">
+            <Glyph name="Search" :size="16" /><input
+              type="search"
+              aria-label="搜索"
+              v-model="phrase"
+              :placeholder="id === 'userPage' ? '昵称、登录名或用户编号' : '搜索' + page.title"
+              @search="search"
+            /><button v-if="phrase" type="submit" aria-label="提交搜索">
+              <Glyph name="ArrowRight" :size="15" />
+            </button>
+          </form>
+          <label v-else class="search-input"
+            ><Glyph name="Search" :size="16" /><input
+              type="search"
+              aria-label="筛选显示的记录"
+              v-model="localSearch"
+              :placeholder="byCursor || nativePage ? '在本页查找' : '查找记录'"
+              @input="!byCursor && !nativePage && (p = 1)"
+          /></label>
+          <template v-for="[k, s] of sectionFields" :key="k">
+            <select
+              v-if="!(id === 'userPage' && k === 'group')"
+              :aria-label="label(k)"
+              :value="textOf(f[k])"
+              @change="refine(k, ($event.target as HTMLSelectElement).value)"
+            >
+              <option value="">全部{{ label(k) }}</option>
+              <option v-for="x in textOptions(s)" :key="String(x)" :value="String(x)">
+                {{ choice(k, x) }}
+              </option>
+            </select></template
+          >
+          <button v-if="controls" class="btn" @click="pane = 'filter'">
+            <Glyph name="ListFilter" />筛选
+          </button>
+          <div class="flex-space" />
+          <div class="list-tools">
+            <button class="icon" title="显示列" aria-label="显示列" @click="pane = 'columns'">
+              <Glyph name="Columns3" /><span>显示列</span>
+            </button>
+            <button
+              v-if="!operations.some((x) => x.startsWith('export'))"
+              class="icon"
+              title="导出当前筛选页"
+              aria-label="导出当前筛选页"
+              :disabled="!visible.length"
+              @click="exportData"
+            >
+              <Glyph name="Download" /><span>导出</span>
+            </button>
+          </div>
+        </div>
+        <div v-if="selections.length || f.q || f.sort" class="tokens">
+          <span v-for="[k, x] in selections" :key="k"
+            >{{ label(k) }} · {{ querySummary(k, x) }}</span
+          ><span v-if="f.q">搜索 · {{ f.q }}</span
+          ><span v-if="f.sort">{{ choice('sort', f.sort) }}</span
+          ><button class="tlink" @click="clearAll">重置</button>
+        </div>
+        <div v-if="!canQuery" class="empty">
+          <Glyph name="Search" />请选择{{ routeKeys.map(([k]) => label(k)).join('和') }}后查看
+        </div>
+        <div v-else-if="pending" class="empty"><Glyph class="spin" name="Loader" />正在读取…</div>
+        <div v-else-if="issue" class="empty"><Glyph name="CloudOff" />数据尚未读取</div>
+        <div v-else-if="!visible.length" class="empty">
+          <Glyph name="Inbox" :size="28" />暂时没有符合条件的记录<button
+            v-if="localSearch || selections.length || f.q"
+            class="tlink"
+            @click="clearAll"
+          >
+            清空筛选
+          </button>
+        </div>
+        <Grid
+          v-else
+          :key="id"
+          :page="page"
+          :rows="visible"
+          :cols="columnNames"
+          :labels="labelMap"
+          :selection="selected"
+          :selectable="canSelect"
+          @select="toggleRows"
+          @open="inspect"
+          @action="action"
+          @sort="(v) => refine('sort', v)"
+        />
+        <footer class="pager" v-if="canQuery && !issue && !pending">
+          <span>{{ totalLabel }}</span
+          ><span v-if="resultObject.truncated" class="ink">结果已截断</span
+          ><template v-if="multiple"
+            ><div class="flex-space" />
+            <button class="icon" aria-label="上一页" :disabled="p <= 1" @click="toPage(-1)">
+              <Glyph name="ChevronLeft" /></button
+            ><span>第 {{ p }} 页</span
+            ><button
+              aria-label="下一页"
+              class="icon"
+              :disabled="byCursor ? !next : p * partSize >= number"
+              @click="toPage(1)"
+            >
+              <Glyph name="ChevronRight" /></button
+          ></template>
+        </footer>
+      </section>
+    </template>
+    <Layer v-if="pane === 'columns'" title="显示列" size="xs" @close="pane = ''"
+      ><label v-for="(k, i) in page.columns" :key="k" class="checkline"
+        ><input
+          type="checkbox"
+          :checked="columnNames.includes(k)"
+          :disabled="!i"
+          @change="setColumns(k)"
+        />{{ label(k) }}</label
+      ><template #footer><button class="primary" @click="pane = ''">完成</button></template></Layer
+    >
+    <Filters
+      v-if="pane === 'filter'"
+      :page="page"
+      :params="path"
+      :filters="f"
+      @apply="apply"
+      @close="pane = ''"
+    />
+    <Batch
+      v-if="batchState"
+      :id="id"
+      :rows="batchState.rows"
+      :choice="batchState.choice"
+      @done="done"
+      @close="batchState = null"
+      @dirty="emit('dirty', $event)"
+    />
+    <PriceCheck v-if="compare" :price="compare" @close="compare = null" />
+    <ImportModels
+      v-if="pane === 'import'"
+      @dirty="emit('dirty', $event)"
+      @close="pane = ''"
+      @done="done"
+    />
+    <RecordPane
+      v-if="dialog?.mode === 'read'"
+      :key="dialog.op || 'record'"
+      :row="dialog.row"
+      :op="dialog.op"
+      :page="page"
+      @close="back"
+      @action="action"
+      @pricing="compare = dialog?.row ?? null"
+    />
+    <Editor
+      v-if="dialog?.mode === 'edit' && dialog.op"
+      :key="dialog.op"
+      :op="dialog.op"
+      :source="dialog.row"
+      :create="dialog.create"
+      :seed="dialog.seed"
+      @close="back"
+      @done="done"
+      @dirty="(v) => emit('dirty', v)"
+      @action="action"
+    />
+  </div>
+</template>

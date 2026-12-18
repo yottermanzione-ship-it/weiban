@@ -1,0 +1,31 @@
+{
+  "name": "@weiban/console",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build:sample": "vite build --config sample.config.ts && node sample/pack.mjs",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.json",
+    "test:browser": "playwright test --config playwright.config.ts"
+  },
+  "dependencies": {
+    "@fontsource-variable/dm-sans": "5.3.1",
+    "@lucide/vue": "1.94.0",
+    "@weiban/client-core": "workspace:*",
+    "@weiban/contracts": "workspace:*",
+    "vue": "3.5.47",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@vitejs/plugin-vue": "6.1.1",
+    "@weiban/tsconfig": "workspace:*",
+    "typescript": "^5.9.3",
+    "vite": "^8.3.2",
+    "vitest": "^5.0.3",
+    "vue-tsc": "3.4.3"
+  }
+}
