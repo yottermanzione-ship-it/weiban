@@ -103,22 +103,33 @@ test('窄屏角色生态直接说明模型与费用，键盘可展开，放大�
   await login(page);
   await page.route('**/api/v1/me/ecology', async (route) => {
     const response = await route.fetch();
+    const settings = EcologyEndpoints.get.response.parse(await response.json());
     await route.fulfill({
       response,
-      json: { ...(await response.json()), eligible: true, runnable: true, enabled: true },
+      json: {
+        ...settings,
+        eligible: true,
+        runnable: true,
+        enabled: true,
+        levels: settings.levels.map((level, i) => ({
+          ...level,
+          pointsPerCharacterPerDay: i === 0 ? null : i * 4.2,
+        })),
+      },
     });
   });
   await page.goto('/services/ecology');
-  const master = page.getByRole('switch', { name: '角色生态', exact: true });
+  const master = page.getByRole('switch', { name: '允许角色主动互动', exact: true });
   await expect(master).toHaveAccessibleDescription('使用当前聊天模型，按用量扣积分');
   const cost = page.getByText('使用当前聊天模型，按用量扣积分', { exact: true });
   const costLines = () =>
     cost.evaluate((el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight));
   expect(await costLines()).toBeCloseTo(1, 1);
-  const title = page.getByText('生态如何运作', { exact: true });
+  const title = page.getByRole('button', { name: '生态如何运作', exact: true });
   const explanation = page.getByText(/判断和碎碎念也可能扣积分/);
   await expect(explanation).toBeHidden();
-  await expect(page.getByText('参考近 7 天唤醒费用，未行动也可能扣积分。')).toBeVisible();
+  await expect(page.getByText('未行动也可能扣积分', { exact: true })).toBeVisible();
+  await expect(page.locator('.ecology-level[aria-pressed=true]')).toHaveCount(1);
   await title.press('Enter');
   await expect(explanation).toBeVisible();
   await page.evaluate(() => {
@@ -135,12 +146,33 @@ test('窄屏角色生态直接说明模型与费用，键盘可展开，放大�
     .toBe('1.35');
   await title.press('Enter');
   await expect(explanation).toBeVisible();
-  const estimate = page.locator('.ecology-page .menu-subtitle').first();
-  const unit = estimate.locator('.ecology-unit');
-  await expect(unit).toContainText('/角色');
-  await expect(unit).toHaveCSS('display', 'inline-block');
-  await expect(estimate).toHaveCSS('white-space', 'normal');
-  expect(await estimate.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+  await page.keyboard.press('Escape');
+  await expect(title).toBeFocused();
+  expect(await costLines()).toBeCloseTo(1, 1);
+  const costs = page.getByRole('button', { name: '计费说明', exact: true });
+  await costs.press('Enter');
+  const panel = page.getByRole('dialog', { name: '计费说明' });
+  await expect(panel.getByText('参考近 7 天唤醒费用，未行动也可能扣积分。')).toBeVisible();
+  const units = panel.locator('.ecology-unit');
+  await expect(units).toHaveCount(4);
+  await expect(units).toHaveText([
+    '暂无法估算',
+    '约 4.2 积分/角色',
+    '约 8.4 积分/角色',
+    '约 13 积分/角色',
+  ]);
+  for (const unit of await units.all()) {
+    await expect(unit).toBeVisible();
+    expect(
+      await unit.evaluate(
+        (el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth,
+      ),
+    ).toBe(true);
+  }
+  await page.keyboard.press('Escape');
+  await expect(costs).toBeFocused();
+  await page.getByRole('tab', { name: '按动作' }).click();
+  await expect(page.getByRole('tabpanel', { name: '按动作' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 });
 
@@ -208,7 +240,7 @@ test('免费用户从我页完成生态引导，期间不改开关、不扣积�
   await page.getByRole('link', { name: '我', exact: true }).click();
   await page.getByRole('link', { name: '服务', exact: true }).click();
   await page.getByRole('link', { name: '角色生态', exact: true }).click();
-  const master = page.getByRole('switch', { name: '角色生态', exact: true });
+  const master = page.getByRole('switch', { name: '允许角色主动互动', exact: true });
   await expect(master).toBeDisabled();
   await expect(master).not.toBeChecked();
   await page.getByRole('button', { name: '继续', exact: true }).click();

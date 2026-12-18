@@ -7,6 +7,7 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { PlazaEndpoints, PlazaOfficialEndpoints } from '@weiban/contracts';
 import '../../../../docs/design/tokens.css';
+import '../../src/app/tokens.css';
 import '../../src/app/styles.css';
 import '../../src/app/l6.css';
 import '../../src/app/plaza.css';
@@ -14,7 +15,10 @@ import '../../src/app/shell.css';
 import '../../src/app/old-ui.css';
 import '../../src/app/chat-old.css';
 import '../../src/app/pages-old.css';
+import '../../src/app/common-fixes.css';
+import '../../src/app/ui-components.css';
 import '../../src/app/persona-card.css';
+import '../../src/app/selection-pages.css';
 import { AuthProvider } from '../../src/app/auth.js';
 import { ChatProvider } from '../../src/app/chat.js';
 import { api } from '../../src/data/client.js';
@@ -53,7 +57,7 @@ const officialCard = (i: number) => ({
 const workCard = (i: number) => ({
   workId: `work-${i}`,
   kind: 'custom_character',
-  name: `作品${i}`,
+  name: i === 1 && location.search.includes('longName=1') ? '纸飞机的故事' : `作品${i}`,
   tagline: `第 ${i} 个作品`,
   basis: 'original',
   basedOnPresetId: null,

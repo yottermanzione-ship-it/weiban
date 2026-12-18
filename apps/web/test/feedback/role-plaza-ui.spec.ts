@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 
 /**
  * 角色广场窄屏布局与手动分页的开发自测（真实组件 + 假数据夹具；启动的真实服务只有 Vite，没有后端）。
- * 覆盖：335 / 356 宽下两个 tab 等宽铺满、下划线贴着文字、无横向溢出、切 tab 不位移；
+ * 覆盖：窄屏到桌面两个 tab 等宽铺满、选中短线居中、无横向溢出、切 tab 不位移；
  * 筛选已删除；列表铺满剩余高度；加载行在列表内部；滚到底不自动加载；点一次只取一批、在途再点不会多拉。
  */
 
@@ -52,45 +52,45 @@ for (const width of [320, 335, 356, 390, 1280]) {
     // 两颗紧接着铺满「返回箭头到个人入口」之间的整段
     expect(Math.abs(first.x + first.width - second.x)).toBeLessThanOrEqual(1);
     expect(Math.abs(second.x + second.width - right.x)).toBeLessThanOrEqual(1);
-    expect(first.x).toBeGreaterThan(56 - 1);
-    // 点击区够大
+    expect(first.x - nav.x).toBeCloseTo(48, 0);
+    expect(right.width).toBeCloseTo(48, 0);
     expect(first.height).toBeGreaterThanOrEqual(44);
-
-    // 下划线：跟文字同宽、离文字 4px、不贴顶栏底边
     const label = page.locator(
       '.role-plaza-tabs > button[aria-selected="true"] .role-plaza-tab-label',
     );
     const labelBox = await box(label);
-    expect(labelBox.x + labelBox.width / 2).toBeCloseTo(first.x + first.width / 2, 0);
     const customLabel = await box(tabs.nth(1).locator('.role-plaza-tab-label'));
+    expect(labelBox.x + labelBox.width / 2).toBeCloseTo(first.x + first.width / 2, 0);
     expect(customLabel.x + customLabel.width / 2).toBeCloseTo(second.x + second.width / 2, 0);
-    const underline = await label.evaluate((element) => {
-      const style = getComputedStyle(element, '::after');
-      return {
-        position: style.position,
-        left: style.left,
-        right: style.right,
-        bottom: style.bottom,
-        height: style.height,
-      };
-    });
-    expect(underline).toEqual({
-      position: 'absolute',
-      left: '0px',
-      right: '0px',
-      bottom: '0px',
-      height: '2px',
-    });
-    expect(await label.evaluate((element) => getComputedStyle(element).paddingBottom)).toBe('4px');
+    expect(labelBox.y).toBeCloseTo(customLabel.y, 0);
     expect(labelBox.width).toBeLessThan(first.width - 8);
-    const navBottom = nav.y + nav.height;
-    expect(navBottom - (labelBox.y + labelBox.height)).toBeGreaterThanOrEqual(8);
-    // 选中态只变近黑 + 下划线，字重不变（U7）：两颗都继承标题外层 h1 的 500，切换时文字宽度不跳
-    expect(await label.evaluate((element) => getComputedStyle(element).fontWeight)).toBe('500');
-    const other = page.locator(
-      '.role-plaza-tabs > button[aria-selected="false"] .role-plaza-tab-label',
-    );
-    expect(await other.evaluate((element) => getComputedStyle(element).fontWeight)).toBe('500');
+    expect(nav.y + nav.height - (labelBox.y + labelBox.height)).toBeGreaterThanOrEqual(8);
+    const checkIndicator = async (selected: Locator, other: Locator) => {
+      await expect(selected).toHaveCSS('font-weight', '600');
+      await expect(other).toHaveCSS('font-weight', '400');
+      const underline = await selected.evaluate((element) => {
+        const style = getComputedStyle(element, '::after');
+        return {
+          center:
+            parseFloat(style.left) + parseFloat(style.marginLeft) + parseFloat(style.width) / 2,
+          bottom: style.bottom,
+          width: style.width,
+          height: style.height,
+          visible:
+            style.backgroundColor !== 'rgba(0, 0, 0, 0)' &&
+            style.backgroundColor !== getComputedStyle(element).color,
+        };
+      });
+      expect(underline.center).toBeCloseTo((await box(selected)).width / 2, 0);
+      expect(underline).toMatchObject({
+        bottom: '1px',
+        width: '26px',
+        height: '3px',
+        visible: true,
+      });
+      expect(await other.evaluate((el) => getComputedStyle(el, '::after').content)).toBe('none');
+    };
+    await checkIndicator(tabs.nth(0), tabs.nth(1));
 
     // 切到自定义角色：个人入口出现，两颗 tab 的位置与宽度不变
     await page.getByRole('tab', { name: '自定义角色' }).click();
@@ -100,8 +100,7 @@ for (const width of [320, 335, 356, 390, 1280]) {
       second.x + second.width / 2,
       0,
     );
-    await expect(label).toHaveCSS('padding-bottom', '4px');
-    expect(await label.evaluate((el) => getComputedStyle(el, '::after').height)).toBe('2px');
+    await checkIndicator(tabs.nth(1), tabs.nth(0));
     const customFirst = await box(tabs.nth(0));
     const customSecond = await box(tabs.nth(1));
     expect(customFirst.x).toBeCloseTo(first.x, 0);
@@ -119,24 +118,39 @@ for (const width of [320, 335, 356, 390, 1280]) {
   });
 }
 
-test('320px 大字号时自定义角色按词换行，完整标签和选中线留在顶栏内', async ({ page }) => {
+test('320px 大字号分栏保持单行，热度不挤占作品名，搜索随输入显示', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });
-  await page.goto(fixture('custom'));
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.goto(fixture('custom') + '&longName=1');
   const custom = page.getByRole('tab', { name: '自定义角色' });
   await expect(custom).toHaveAttribute('aria-selected', 'true');
   await page.evaluate(() => document.documentElement.style.setProperty('--wb-font-scale', '1.35'));
-  const label = custom.locator('.role-plaza-tab-label');
-  const words = await label.locator('span').all();
-  const [first, second] = await Promise.all(words.map(box));
-  const tab = await box(custom);
+  const tabs = page.getByRole('tablist', { name: '角色广场分类' }).getByRole('tab');
   const nav = await box(page.locator('.nav-bar'));
-  const wholeLabel = await box(label);
-  expect(first!.y).toBeLessThan(second!.y);
-  expect(first!.height).toBeCloseTo(second!.height, 0);
-  expect(second!.y + second!.height).toBeLessThan(wholeLabel.y + wholeLabel.height);
-  expect(wholeLabel.y).toBeGreaterThanOrEqual(nav.y);
-  expect(wholeLabel.y + wholeLabel.height).toBeLessThan(nav.y + nav.height);
-  expect(wholeLabel.width).toBeLessThanOrEqual(tab.width);
+  for (const button of await tabs.all()) {
+    const label = button.locator('.role-plaza-tab-label');
+    const line = await box(label);
+    const tab = await box(button);
+    expect(line.height).toBeLessThanOrEqual(25);
+    expect(line.y).toBeGreaterThanOrEqual(nav.y);
+    expect(line.y + line.height).toBeLessThan(nav.y + nav.height - 4);
+    expect(line.width).toBeLessThanOrEqual(tab.width);
+    expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+  const card = page.locator('.plaza-card').filter({ hasText: '纸飞机的故事' });
+  const name = card.locator('.plaza-card-name');
+  await expect(name).toBeVisible();
+  expect(await name.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect((await box(card.locator('.plaza-card-side'))).y).toBeGreaterThan(
+    (await box(name)).y + (await box(name)).height,
+  );
+  const input = page.getByLabel('搜索自定义角色', { exact: true });
+  const submit = page.locator('.search-strip-submit');
+  await expect(submit).toBeHidden();
+  await input.fill('故事');
+  await expect(submit).toBeVisible();
+  await input.fill('');
+  await expect(submit).toBeHidden();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 });
 

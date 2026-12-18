@@ -178,16 +178,12 @@ export function RolePlazaHubPage() {
               type="button"
               role="tab"
               id="role-plaza-tab-custom"
-              aria-label="自定义角色"
               aria-selected={tab === 'custom'}
               aria-controls={customMounted ? 'role-plaza-panel-custom' : undefined}
               tabIndex={tab === 'custom' ? 0 : -1}
               onClick={() => choose('custom')}
             >
-              <span className="role-plaza-tab-label">
-                <span>自定义</span>
-                <span>角色</span>
-              </span>
+              <span className="role-plaza-tab-label">自定义角色</span>
             </button>
           </span>
         }
@@ -367,7 +363,7 @@ function OfficialList() {
         <PagedVirtualList
           items={items}
           itemKey={(card) => card.character.characterId}
-          estimate={88}
+          estimate={93}
           label="微伴角色列表"
           render={(card) => <OfficialRow card={card} />}
           more={more}
@@ -390,7 +386,7 @@ function OfficialRow({ card }: { card: PlazaOfficialCard }) {
   const tags = role.tags.slice(0, 3);
   return (
     <Link to={`/plaza/official/${role.characterId}`} className="plaza-card">
-      <CharacterAvatar id={role.characterId} profile={role} size={52} />
+      <CharacterAvatar id={role.characterId} profile={role} size={52} radius={8} />
       <span className="plaza-card-main">
         <span className="plaza-card-name">{role.name}</span>
         {role.tagline && <small className="plaza-card-tagline">{role.tagline}</small>}

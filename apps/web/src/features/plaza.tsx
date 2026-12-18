@@ -244,7 +244,7 @@ export function PlazaTab({ embedded = false }: { embedded?: boolean } = {}) {
       >
         <SearchField
           aria-label="搜索自定义角色"
-          placeholder="搜索角色、标签、作者、基于的角色"
+          placeholder="搜索角色、标签或作者"
           value={query}
           onClear={() => {
             setQuery('');
@@ -477,7 +477,7 @@ function WorkList({
     <PagedVirtualList
       items={items}
       itemKey={(w) => w.workId}
-      estimate={88}
+      estimate={authorId ? 88 : 93}
       label="人设广场作品"
       render={(work) => <WorkRow work={work} search={search} />}
       more={more}
@@ -532,7 +532,7 @@ export function PlazaHeat({
       {count > 0 && (
         <span className="plaza-heat">
           {icon}
-          <b>{count}</b>
+          <b>{count.toLocaleString('en-US')}</b>
           {label}
         </span>
       )}
