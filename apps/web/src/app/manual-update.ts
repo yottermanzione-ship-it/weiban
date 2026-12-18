@@ -65,6 +65,15 @@ function deadline<T>(work: Promise<T>, message: string, ms = 30_000): Promise<T>
     }),
   ]).finally(() => clearTimeout(timer));
 }
+/** 相同构建号也可能有新的 SW 在等接管，例如同一分钟内重新构建。 */
+export async function hasWaitingWebUpdate(): Promise<boolean> {
+  if (!navigator.serviceWorker?.controller) return false;
+  const registration = await deadline(navigator.serviceWorker.getRegistration(), '', 1000).catch(
+    () => undefined,
+  );
+  return registration?.waiting?.state === 'installed';
+}
+
 async function prepareWorker() {
   if (!('serviceWorker' in navigator)) return null;
   const registration = await deadline(
@@ -171,8 +180,8 @@ export function consumeWebRefreshResult(currentBuild: number): string | null {
     const value = JSON.parse(raw) as Partial<WebBuild>;
     return value.versionCode === currentBuild
       ? '已更新到刚才检查到的版本'
-      : '尚未切换到目标版本，请再次点击更新版本';
+      : '尚未切换到目标版本，请重新检查';
   } catch {
-    return '无法确认更新结果，请再次检查更新';
+    return '无法确认更新结果，请重新检查';
   }
 }

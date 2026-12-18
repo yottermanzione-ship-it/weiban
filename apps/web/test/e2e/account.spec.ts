@@ -195,14 +195,18 @@ for (const method of ['reload', 'button', 'legacy'] as const) {
     await page.evaluate(() => document.fonts.ready.then(() => true));
     if (manualButton) {
       await page.goto('/settings');
-      await page.getByRole('button', { name: '检查更新', exact: true }).click();
+      const update = page.getByRole('button', { name: '版本更新', exact: true });
+      await update.click();
       await expect(page.getByText('当前网页已是最新版本', { exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: '更新网页', exact: true })).toHaveCount(0);
       await page.getByRole('dialog').getByRole('button', { name: '知道了' }).click();
       await context.setOffline(true);
-      await page.getByRole('button', { name: '检查更新', exact: true }).click();
+      await update.click();
       await expect(page.getByText('检查更新失败，请联网后重试', { exact: true })).toBeVisible();
-      await page.getByRole('dialog').getByRole('button', { name: '知道了' }).click();
       await context.setOffline(false);
+      await page.getByRole('button', { name: '重新检查', exact: true }).click();
+      await expect(page.getByText('当前网页已是最新版本', { exact: true })).toBeVisible();
+      await page.getByRole('dialog').getByRole('button', { name: '知道了' }).click();
     }
     const file = new URL('../../dist/sw.js', import.meta.url);
     const original = await readFile(file, 'utf8');
@@ -239,11 +243,31 @@ for (const method of ['reload', 'button', 'legacy'] as const) {
         .toBe('installed');
       await expect(page.getByText('新版本已准备好')).toHaveCount(0);
       if (manualButton) {
-        await page.getByRole('button', { name: '更新版本', exact: true }).click();
-        await page
-          .getByRole('dialog', { name: '更新版本' })
-          .getByRole('button', { name: '立即更新', exact: true })
-          .click();
+        const saved = await page.evaluateHandle(() => {
+          let release!: () => void;
+          const pending = new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          window.addEventListener(
+            'weiban:before-update',
+            (event) => (event as CustomEvent).detail.waitUntil(pending),
+            { once: true },
+          );
+          return release;
+        });
+        await page.getByRole('button', { name: '版本更新', exact: true }).click();
+        const dialog = page.getByRole('dialog', { name: '版本更新', exact: true });
+        await expect(dialog.getByText('网页新版已准备好')).toBeVisible();
+        await dialog.getByRole('button', { name: '更新网页', exact: true }).click();
+        await dialog.getByRole('button', { name: '立即更新', exact: true }).click();
+        await page.waitForFunction(() => {
+          const events = (window as unknown as { weibanSwEvents: string[] }).weibanSwEvents;
+          return events.some((event) => event.startsWith('weiban:before-update'));
+        });
+        expect(
+          await page.evaluate(async () => (await navigator.serviceWorker.ready).waiting?.state),
+        ).toBe('installed');
+        await saved.evaluate((resolve) => resolve());
       } else if (method === 'legacy') {
         // 已安装旧网页只发消息，未等待真正激活后重新加载。新版SW补做仅该页面的导航。
         await page.evaluate(async () => {

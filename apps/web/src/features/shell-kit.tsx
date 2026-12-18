@@ -6,6 +6,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -304,11 +305,13 @@ export function Switch({
   onChange,
   disabled,
   label,
+  describedBy,
 }: {
   checked: boolean;
   onChange(value: boolean): void;
   disabled?: boolean;
   label?: string;
+  describedBy?: string;
 }) {
   return (
     <button
@@ -316,6 +319,7 @@ export function Switch({
       role="switch"
       aria-checked={checked}
       aria-label={label}
+      aria-describedby={describedBy}
       disabled={disabled}
       className="ios-switch"
       onClick={(event) => {
@@ -347,17 +351,19 @@ export function SwitchRow({
   disabled?: boolean;
   onChange(value: boolean): void;
 }) {
+  const subtitleId = useId();
   return (
     <div className={`switch-row ${subtitle ? 'with-subtitle' : ''}`} data-guide={guideId}>
       <span className="switch-text">
         <span>{label}</span>
-        {subtitle && <small>{subtitle}</small>}
+        {subtitle && <small id={subtitleId}>{subtitle}</small>}
       </span>
       <Switch
         checked={checked}
         disabled={disabled}
         onChange={onChange}
         label={ariaLabel ?? (typeof label === 'string' ? label : undefined)}
+        describedBy={subtitle ? subtitleId : undefined}
       />
     </div>
   );

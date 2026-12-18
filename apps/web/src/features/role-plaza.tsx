@@ -8,7 +8,7 @@ import { webPrefillDescription } from './site-search-logic.js';
 import { SiteSearchResults, SiteSuggestions } from './site-search.js';
 /*
  * 总经理 2026-10-14 裁定 2.3：通讯录右上「添加朋友」下的两个入口。
- * - 角色广场（/plaza）：一个页面两个 tab ——「自定义角色」（用户分享，原人设广场）与「微伴角色」（官方制作）；
+ * - 角色广场（/plaza）：一个页面两个 tab ——「微伴角色」（官方制作）与「自定义角色」（用户分享，原人设广场）；
  *   两边都能点赞、评论、添加、查看基本人设。其他所有角色广场入口统一到这一页。
  * - 角色创建（/roles/create）：自定义人设 / 聊天导入 / 申请制作。
  *   申请制作（/role-requests/new）：提交表单 → 我的申请（/role-requests）→ 申请详情（/role-requests/:id，推送会打开它）。
@@ -117,6 +117,8 @@ export function RolePlazaHubPage() {
     official: null,
   });
   const savedScroll = useRef<Record<PlazaTabKey, number>>({ custom: 0, official: 0 });
+  const officialTab = useRef<HTMLButtonElement>(null);
+  const customTab = useRef<HTMLButtonElement>(null);
   const badge = usePlazaBadge();
   useLayoutEffect(() => {
     const activePanel = panelRefs.current[tab];
@@ -138,22 +140,54 @@ export function RolePlazaHubPage() {
     <main className="role-plaza-hub">
       <NavBar
         title={
-          <span className="role-plaza-tabs" role="tablist" aria-label="角色广场分类">
+          <span
+            className="role-plaza-tabs"
+            role="tablist"
+            aria-label="角色广场分类"
+            onKeyDown={(event) => {
+              const next =
+                event.key === 'Home'
+                  ? 'official'
+                  : event.key === 'End'
+                    ? 'custom'
+                    : event.key === 'ArrowLeft' || event.key === 'ArrowRight'
+                      ? tab === 'official'
+                        ? 'custom'
+                        : 'official'
+                      : null;
+              if (!next) return;
+              event.preventDefault();
+              (next === 'official' ? officialTab : customTab).current?.focus();
+              choose(next);
+            }}
+          >
             <button
+              ref={officialTab}
               type="button"
               role="tab"
-              aria-selected={tab === 'custom'}
-              onClick={() => choose('custom')}
-            >
-              <span className="role-plaza-tab-label">自定义角色</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
+              id="role-plaza-tab-official"
               aria-selected={tab === 'official'}
+              aria-controls={officialMounted ? 'role-plaza-panel-official' : undefined}
+              tabIndex={tab === 'official' ? 0 : -1}
               onClick={() => choose('official')}
             >
               <span className="role-plaza-tab-label">微伴角色</span>
+            </button>
+            <button
+              ref={customTab}
+              type="button"
+              role="tab"
+              id="role-plaza-tab-custom"
+              aria-label="自定义角色"
+              aria-selected={tab === 'custom'}
+              aria-controls={customMounted ? 'role-plaza-panel-custom' : undefined}
+              tabIndex={tab === 'custom' ? 0 : -1}
+              onClick={() => choose('custom')}
+            >
+              <span className="role-plaza-tab-label">
+                <span>自定义</span>
+                <span>角色</span>
+              </span>
             </button>
           </span>
         }
@@ -176,7 +210,8 @@ export function RolePlazaHubPage() {
           }}
           className="plaza-tab-panel"
           role="tabpanel"
-          aria-label="自定义角色"
+          id="role-plaza-panel-custom"
+          aria-labelledby="role-plaza-tab-custom"
           hidden={tab !== 'custom'}
         >
           <PlazaTab embedded />
@@ -189,7 +224,8 @@ export function RolePlazaHubPage() {
           }}
           className="plaza-tab-panel"
           role="tabpanel"
-          aria-label="微伴角色"
+          id="role-plaza-panel-official"
+          aria-labelledby="role-plaza-tab-official"
           hidden={tab !== 'official'}
         >
           <OfficialList />

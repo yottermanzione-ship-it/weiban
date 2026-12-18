@@ -14,6 +14,7 @@ import '../../src/app/shell.css';
 import '../../src/app/old-ui.css';
 import '../../src/app/chat-old.css';
 import '../../src/app/pages-old.css';
+import '../../src/app/persona-card.css';
 import { AuthProvider } from '../../src/app/auth.js';
 import { ChatProvider } from '../../src/app/chat.js';
 import { api } from '../../src/data/client.js';
@@ -60,7 +61,7 @@ const workCard = (i: number) => ({
   avatarUrl: null,
   author: { authorId: 'author-1', nickname: '作者甲', avatarUrl: null, deleted: false },
   likeCount: i % 3,
-  adoptCount: TOTAL + 1 - i,
+  adoptCount: i === TOTAL ? 0 : TOTAL + 1 - i,
   commentCount: 0,
   adoptedByMe: false,
   likedByMe: false,
@@ -99,14 +100,15 @@ Object.assign(api, {
       if (query.cursor) await slow();
       return pageOf(query.cursor, workCard);
     }
-    if (endpoint === PlazaEndpoints.getBadge) return { myWorksUnseen: 0, reportResultsUnseen: 0 };
+    if (endpoint === PlazaEndpoints.getBadge)
+      return { myWorksUnseen: Number(params.has('badge')), reportResultsUnseen: 0 };
     return {};
   },
 });
 
-const search = location.search || '?tab=official';
+const params = new URLSearchParams(location.search);
 createRoot(document.getElementById('root')!).render(
-  <MemoryRouter initialEntries={[`/plaza${search}`]}>
+  <MemoryRouter initialEntries={[`/plaza${location.search}`]}>
     <AuthProvider>
       <ChatProvider>
         <RolePlazaHubPage />

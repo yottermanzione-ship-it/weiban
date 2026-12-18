@@ -21,7 +21,7 @@ async function settings(page: Page, webVersionCode?: number) {
   await page.getByRole('button', { name: '同意并登录', exact: true }).click();
   await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible();
   await page.goto('/settings');
-  await page.getByRole('button', { name: '检查更新', exact: true }).click();
+  await page.getByRole('button', { name: '版本更新', exact: true }).click();
 }
 
 function androidRelease(page: Page, latestVersionCode: number, downloads: string[] = []) {
@@ -47,11 +47,11 @@ function androidRelease(page: Page, latestVersionCode: number, downloads: string
 
 test.describe('安卓手机上的普通浏览器', () => {
   test.use({ userAgent: mobile });
-  test('检查更新只提供网页更新', async ({ page }) => {
+  test('版本更新只提供网页更新', async ({ page }) => {
     const queries: string[] = [];
     await androidRelease(page, 129, queries);
     await settings(page, 999_999);
-    const dialog = page.getByRole('dialog', { name: '更新提示' });
+    const dialog = page.getByRole('dialog', { name: '版本更新', exact: true });
     await expect(dialog.getByRole('button', { name: '更新网页', exact: true })).toBeVisible();
     await expect(dialog.getByRole('button', { name: '下载安卓新版', exact: true })).toHaveCount(0);
     expect(queries).toEqual([]);
@@ -71,7 +71,7 @@ test.describe('首次从现有微伴获取正式安装包', () => {
       }),
     );
     await settings(page);
-    const dialog = page.getByRole('dialog', { name: '更新提示' });
+    const dialog = page.getByRole('dialog', { name: '版本更新', exact: true });
     await expect(dialog.getByText('当前网页已是最新版本', { exact: true })).toBeVisible();
     await expect(dialog.getByText('将用手机浏览器直接下载安装包。')).toBeVisible();
     const file = page.waitForEvent('download');
@@ -83,15 +83,12 @@ test.describe('首次从现有微伴获取正式安装包', () => {
 
 test.describe('支持应用内下载的微伴', () => {
   test.use({ userAgent: `${mobile} WeibanShell/3.0.0 WeibanBuild/128` });
-  test('用安装包构建号检查，在同一弹窗提供两种更新', async ({ page }) => {
+  test('同一弹窗提供两种更新，安卓下载显示权限与进度，失败后可重试', async ({ page }) => {
     await page.addInitScript(() => {
       const bridge = {
         onmessage: null as ((event: { data: string }) => void) | null,
         postMessage(raw: string) {
-          const input = JSON.parse(raw) as { id: string };
           window.sessionStorage.setItem('test-native-update', raw);
-          this.onmessage?.({ data: JSON.stringify({ id: input.id, status: 'downloading' }) });
-          this.onmessage?.({ data: JSON.stringify({ id: input.id, status: 'installer_opened' }) });
         },
       };
       Object.assign(window, { weibanAppUpdate: bridge });
@@ -99,14 +96,40 @@ test.describe('支持应用内下载的微伴', () => {
     const queries: string[] = [];
     await androidRelease(page, 129, queries);
     await settings(page, 999_999);
-    const dialog = page.getByRole('dialog', { name: '更新提示' });
+    const dialog = page.getByRole('dialog', { name: '版本更新', exact: true });
     await expect(dialog.getByRole('button', { name: '更新网页', exact: true })).toBeVisible();
-    await dialog.getByRole('button', { name: '下载安卓新版', exact: true }).click();
-    await expect(dialog.getByText('安卓安装包已下载，请在系统界面确认安装')).toBeVisible();
-    const nativeRequest = await page.evaluate(() =>
-      JSON.parse(window.sessionStorage.getItem('test-native-update') ?? '{}'),
+    const download = dialog.getByRole('button', { name: '下载安卓新版', exact: true });
+    const nativeStatus = (status: string, progress?: number) =>
+      page.evaluate(
+        ({ status, progress }) => {
+          const input = JSON.parse(sessionStorage.getItem('test-native-update') ?? '{}') as {
+            id: string;
+          };
+          window.weibanAppUpdate?.onmessage?.({
+            data: JSON.stringify({ id: input.id, status, progress }),
+          });
+          return input;
+        },
+        { status, progress },
+      );
+    await download.click();
+    const firstRequest = await nativeStatus('permission');
+    await expect(dialog.getByText('请在系统设置允许微伴安装应用，然后返回微伴')).toBeVisible();
+    await nativeStatus('permission_denied');
+    await expect(dialog.getByText('系统尚未允许微伴安装应用，请重试并开启安装权限')).toBeVisible();
+    await expect(dialog.getByRole('button', { name: '更新网页', exact: true })).toBeVisible();
+    await download.click();
+    const retryRequest = await nativeStatus('downloading', 45);
+    expect(retryRequest).toMatchObject({ url: appUrl, versionCode: 129 });
+    expect(retryRequest.id).not.toBe(firstRequest.id);
+    await expect(dialog.getByRole('progressbar', { name: '安卓安装包下载进度' })).toHaveAttribute(
+      'value',
+      '45',
     );
-    expect(nativeRequest).toMatchObject({ url: appUrl, versionCode: 129 });
+    await expect(dialog.getByRole('button', { name: '更新网页', exact: true })).toHaveCount(0);
+    await nativeStatus('installer_opened');
+    await expect(dialog.getByText('安卓安装包已下载，请在系统界面确认安装')).toBeVisible();
+    await expect(dialog.getByRole('button', { name: '更新网页', exact: true })).toBeVisible();
     expect(queries).toEqual(['128']);
   });
 });

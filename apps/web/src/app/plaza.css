@@ -26,6 +26,8 @@
 /* 顶栏三段：「返回 / 两个 tab / 个人入口」。右侧入口位常驻同宽，切 tab 时 tab 与下划线都不移位。 */
 .role-plaza-hub .nav-bar {
   grid-template-columns: auto minmax(0, 1fr) auto;
+  height: auto;
+  min-height: var(--wb-size-nav-bar);
 }
 .role-plaza-hub .nav-bar-title {
   justify-items: stretch;
@@ -42,7 +44,7 @@
   display: flex;
   align-items: stretch;
   width: 100%;
-  height: var(--wb-size-nav-bar);
+  min-height: var(--wb-size-nav-bar);
 }
 .role-plaza-hub .role-plaza-tabs > button {
   position: relative;
@@ -52,7 +54,7 @@
   justify-content: center;
   min-width: 0;
   min-height: 0;
-  padding: 0;
+  padding: var(--wb-space-2) 0;
   appearance: none;
   border: 0;
   border-radius: 0;
@@ -65,18 +67,24 @@
 .role-plaza-hub .role-plaza-tabs > button[aria-selected='true'] {
   color: var(--wb-color-text-primary);
 }
-/* Only move the official label and its underline; preserve both full-width hit areas and the list below. */
-.role-plaza-hub .role-plaza-tabs > button:nth-child(2) .role-plaza-tab-label {
-  transform: translateX(calc(-1 * var(--wb-space-3)));
+.role-plaza-hub .role-plaza-tabs > button:active {
+  background: var(--wb-color-bg-page);
+}
+.role-plaza-hub .role-plaza-tabs > button:focus-visible {
+  outline-offset: -2px;
 }
 /* 下划线跟文字同宽、离文字 4px，不再贴着顶栏底边 */
 .role-plaza-tab-label {
   position: relative;
   display: block;
   padding-bottom: var(--wb-space-2);
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+.role-plaza-tab-label > span {
+  display: inline-block;
+  max-width: 100%;
 }
 .role-plaza-tabs > button[aria-selected='true'] .role-plaza-tab-label::after {
   position: absolute;

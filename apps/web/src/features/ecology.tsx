@@ -134,9 +134,6 @@ export function EcologyPage() {
       )}
       {data && (
         <>
-          <p className="ecology-lead">
-            打开后，角色会像真人一样隔一阵子「想一想」：根据最近多久聊过天、有没有未回复的消息和今天的时段，自己决定要不要找你、发私人朋友圈、更新状态，或者什么也不做。
-          </p>
           <MenuGroup>
             <SwitchRow
               label="角色生态"
@@ -146,7 +143,7 @@ export function EcologyPage() {
                   ? 'PRO+ 会员专属'
                   : !data.runnable
                     ? '平台暂未开放，开启后会在开放时自动生效'
-                    : '角色用当前聊天模型判断，按实际用量消耗积分'
+                    : '使用当前聊天模型，按用量扣积分'
               }
               checked={data.enabled}
               disabled={busy || (!data.eligible && !data.enabled)}
@@ -156,6 +153,12 @@ export function EcologyPage() {
           {data.enabled && data.pausedReason === 'insufficient_balance' && (
             <p className="ecology-note warn">积分不足，角色们暂时安静了。充值后会自动恢复。</p>
           )}
+          <details className="ecology-details">
+            <summary>生态如何运作</summary>
+            <p>角色会参考聊天间隔、未回复的消息和时段，决定是否找你、发私人朋友圈或更新状态。</p>
+            <p>判断和碎碎念也可能扣积分。到角色资料页的「TA 的碎碎念」可以查看本次行动和花费。</p>
+            <p>你在聊天里让角色做的事，例如发朋友圈，不受这里的开关限制。</p>
+          </details>
           {data.enabled && (
             <>
               <GroupHeader>活跃程度</GroupHeader>
@@ -164,7 +167,17 @@ export function EcologyPage() {
                   <MenuRow
                     key={l.level}
                     label={l.label}
-                    subtitle={`约每天 ${l.minPerDay === l.maxPerDay ? l.minPerDay : `${l.minPerDay}～${l.maxPerDay}`} 次 · ${points(l.pointsPerCharacterPerDay)}/角色`}
+                    subtitle={
+                      <>
+                        约每天{' '}
+                        {l.minPerDay === l.maxPerDay
+                          ? l.minPerDay
+                          : `${l.minPerDay}～${l.maxPerDay}`}{' '}
+                        次{' · '}
+                        {points(l.pointsPerCharacterPerDay)}
+                        <span className="ecology-unit">/角色</span>
+                      </>
+                    }
                     chevron={false}
                     right={<CheckCircle checked={data.activityLevel === l.level} />}
                     onClick={() =>
@@ -178,9 +191,7 @@ export function EcologyPage() {
               <MenuGroup className="ecology-total">
                 <span>按现在的设置，预计每天</span>
                 <strong>{points(data.estimatedPointsPerDay)}</strong>
-                <small>
-                  参考你最近七天的实际唤醒费用。判断按角色当前模型的价目扣积分，最后没有行动也可能产生判断和碎碎念费用。
-                </small>
+                <small>参考近 7 天唤醒费用，未行动也可能扣积分。</small>
               </MenuGroup>
 
               <SegmentedTabs
@@ -249,11 +260,6 @@ export function EcologyPage() {
                   })}
                 </section>
               )}
-              <p className="ecology-footnote">
-                每次角色「想一想」都会写一两句碎碎念，在角色资料页「TA
-                的碎碎念」里能看到，附带这次做了什么、花了多少积分。 你在聊天里让 TA
-                去做的事（比如「去发个朋友圈」）不受这里的开关限制。
-              </p>
             </>
           )}
         </>

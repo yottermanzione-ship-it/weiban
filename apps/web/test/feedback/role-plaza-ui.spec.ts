@@ -16,6 +16,10 @@ const recorded = (page: Page): Promise<Recorded[]> =>
 
 const callsOf = (calls: Recorded[], suffix: string) =>
   calls.filter((call) => call.path.endsWith(suffix));
+const scrollToBottom = (list: Locator) =>
+  list.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
 
 const box = async (locator: Locator) => {
   const rect = await locator.boundingBox();
@@ -23,12 +27,15 @@ const box = async (locator: Locator) => {
   return rect!;
 };
 
-test('两个 tab 在 335 / 356 宽都等宽铺满顶栏、下划线贴着文字，切换不位移', async ({ page }) => {
-  const tabs = page.locator('.role-plaza-tabs > button');
-  for (const width of [335, 356]) {
+for (const width of [320, 335, 356, 390, 1280]) {
+  test(`${width}px 的广场标签等宽居中，切换不位移`, async ({ page }) => {
     await page.setViewportSize({ width, height: 756 });
-    await page.goto(fixture('official'));
+    await page.goto('/test/browser-fixtures/role-plaza-ui.html');
+    const tabs = page.getByRole('tablist', { name: '角色广场分类' }).getByRole('tab');
     await expect(tabs).toHaveCount(2);
+    await expect(tabs.nth(0)).toHaveAccessibleName('微伴角色');
+    await expect(tabs.nth(0)).toHaveAttribute('aria-selected', 'true');
+    await expect(tabs.nth(1)).toHaveAccessibleName('自定义角色');
 
     // 不横向溢出（窄屏要求）
     const overflow = await page.evaluate(
@@ -54,10 +61,9 @@ test('两个 tab 在 335 / 356 宽都等宽铺满顶栏、下划线贴着文字�
       '.role-plaza-tabs > button[aria-selected="true"] .role-plaza-tab-label',
     );
     const labelBox = await box(label);
-    // The official label/underline move left by one 8px spacing token, without changing either tab's hit area.
-    expect(labelBox.x + labelBox.width / 2 - (second.x + second.width / 2)).toBeCloseTo(-8, 0);
-    const customLabel = await box(tabs.nth(0).locator('.role-plaza-tab-label'));
-    expect(customLabel.x + customLabel.width / 2).toBeCloseTo(first.x + first.width / 2, 0);
+    expect(labelBox.x + labelBox.width / 2).toBeCloseTo(first.x + first.width / 2, 0);
+    const customLabel = await box(tabs.nth(1).locator('.role-plaza-tab-label'));
+    expect(customLabel.x + customLabel.width / 2).toBeCloseTo(second.x + second.width / 2, 0);
     const underline = await label.evaluate((element) => {
       const style = getComputedStyle(element, '::after');
       return {
@@ -89,6 +95,13 @@ test('两个 tab 在 335 / 356 宽都等宽铺满顶栏、下划线贴着文字�
     // 切到自定义角色：个人入口出现，两颗 tab 的位置与宽度不变
     await page.getByRole('tab', { name: '自定义角色' }).click();
     await expect(page.getByRole('link', { name: '我发布的' })).toBeVisible();
+    const selectedCustomLabel = await box(label);
+    expect(selectedCustomLabel.x + selectedCustomLabel.width / 2).toBeCloseTo(
+      second.x + second.width / 2,
+      0,
+    );
+    await expect(label).toHaveCSS('padding-bottom', '4px');
+    expect(await label.evaluate((el) => getComputedStyle(el, '::after').height)).toBe('2px');
     const customFirst = await box(tabs.nth(0));
     const customSecond = await box(tabs.nth(1));
     expect(customFirst.x).toBeCloseTo(first.x, 0);
@@ -103,7 +116,58 @@ test('两个 tab 在 335 / 356 宽都等宽铺满顶栏、下划线贴着文字�
     expect(backFirst.x).toBeCloseTo(first.x, 0);
     expect(backSecond.x).toBeCloseTo(second.x, 0);
     expect(backSecond.width).toBeCloseTo(second.width, 0);
-  }
+  });
+}
+
+test('320px 大字号时自定义角色按词换行，完整标签和选中线留在顶栏内', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.goto(fixture('custom'));
+  const custom = page.getByRole('tab', { name: '自定义角色' });
+  await expect(custom).toHaveAttribute('aria-selected', 'true');
+  await page.evaluate(() => document.documentElement.style.setProperty('--wb-font-scale', '1.35'));
+  const label = custom.locator('.role-plaza-tab-label');
+  const words = await label.locator('span').all();
+  const [first, second] = await Promise.all(words.map(box));
+  const tab = await box(custom);
+  const nav = await box(page.locator('.nav-bar'));
+  const wholeLabel = await box(label);
+  expect(first!.y).toBeLessThan(second!.y);
+  expect(first!.height).toBeCloseTo(second!.height, 0);
+  expect(second!.y + second!.height).toBeLessThan(wholeLabel.y + wholeLabel.height);
+  expect(wholeLabel.y).toBeGreaterThanOrEqual(nav.y);
+  expect(wholeLabel.y + wholeLabel.height).toBeLessThan(nav.y + nav.height);
+  expect(wholeLabel.width).toBeLessThanOrEqual(tab.width);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+});
+
+test('键盘切换保留滚动和消息标记，旧选择仍有效且显式链接优先', async ({ page }) => {
+  await page.goto('/test/browser-fixtures/role-plaza-ui.html?badge=1');
+  const official = page.getByRole('tab', { name: '微伴角色' });
+  const custom = page.getByRole('tab', { name: '自定义角色' });
+  const officialPanel = page.getByRole('tabpanel', { name: '微伴角色' });
+  const list = officialPanel.locator('.virtual-list');
+  await list.evaluate((element) => {
+    element.scrollTop = 625;
+  });
+  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(625);
+  await official.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(custom).toBeFocused();
+  await expect(custom).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('tabpanel', { name: '自定义角色' })).toBeVisible();
+  await expect(page.locator('.nav-icon-dot [aria-label="有新消息"]')).toBeVisible();
+  await page.keyboard.press('Home');
+  await expect(official).toBeFocused();
+  await expect(official).toHaveAttribute('aria-selected', 'true');
+  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(625);
+  await expect(page.locator('.nav-icon-dot')).toHaveCount(0);
+  await page.keyboard.press('End');
+  await expect(custom).toBeFocused();
+  await expect(custom).toHaveAttribute('aria-selected', 'true');
+  await page.reload();
+  await expect(custom).toHaveAttribute('aria-selected', 'true');
+  await page.goto(fixture('official'));
+  await expect(official).toHaveAttribute('aria-selected', 'true');
 });
 
 test('微伴角色：筛选已删除、列表铺满、加载行在列表内部；滚到底不自动加载，点一次只取一批', async ({
@@ -111,7 +175,8 @@ test('微伴角色：筛选已删除、列表铺满、加载行在列表内部�
 }) => {
   await page.setViewportSize({ width: 335, height: 756 });
   await page.goto(fixture('official'));
-  await expect(page.locator('.official-row').first()).toBeVisible();
+  const officialCards = page.getByRole('list', { name: '微伴角色列表' });
+  await expect(officialCards.getByText('微伴1', { exact: true })).toBeVisible();
 
   // 排序 / 类型 / 分类的筛选控件全部消失；搜索框还在
   await expect(page.locator('.plaza-filter')).toHaveCount(0);
@@ -136,22 +201,23 @@ test('微伴角色：筛选已删除、列表铺满、加载行在列表内部�
   await expect(page.locator('.plaza-tab-body')).toHaveCount(0);
 
   // 行的计数不再堆 0：有值才显示
-  const metas = await page.locator('.official-row-meta').allInnerTexts();
-  expect(metas.length).toBeGreaterThan(0);
-  expect(metas.every((text) => !/赞 0(?:$| ·)|评论 0(?:$| ·)/.test(text))).toBe(true);
+  await expect(
+    officialCards.getByRole('link', { name: /第 1 个官方角色/ }).locator('.plaza-heat'),
+  ).toHaveText('1');
+  await expect(
+    officialCards.getByRole('link', { name: /第 3 个官方角色/ }).locator('.plaza-heat'),
+  ).toHaveCount(0);
 
   // 加载行是列表内部最后一项，而不是列表外面另起的一个按钮
   const endRow = page.locator('.virtual-list [data-row-key="plaza-list-end-row"]');
-  await endRow.scrollIntoViewIfNeeded();
+  await scrollToBottom(officialCards);
   await expect(endRow.locator('.plaza-list-end')).toBeVisible();
   const more = endRow.getByRole('button', { name: '加载更多' });
   await expect(more).toBeVisible();
 
   // 触底（滚动）不自动加载
   const before = (await recorded(page)).length;
-  await page.locator('.virtual-list').evaluate((element) => {
-    element.scrollTop = element.scrollHeight;
-  });
+  await scrollToBottom(officialCards);
   await page.waitForTimeout(700);
   expect((await recorded(page)).length).toBe(before);
 
@@ -176,11 +242,9 @@ test('微伴角色：筛选已删除、列表铺满、加载行在列表内部�
       timeout: 5000,
     })
     .toBeGreaterThan(heightBefore + 1400);
-  await page.locator('.virtual-list').evaluate((element) => {
-    element.scrollTop = element.scrollHeight;
-  });
+  await scrollToBottom(officialCards);
   await expect(endRow.locator('.plaza-list-end-done')).toHaveText('没有更多了');
-  await expect(page.locator('.official-row-name', { hasText: '微伴40' })).toBeVisible();
+  await expect(officialCards.getByText('微伴40', { exact: true })).toBeVisible();
   const heightAfter = await page
     .locator('.virtual-list')
     .evaluate((element) => element.scrollHeight);
@@ -196,7 +260,8 @@ test('自定义角色：同样没有筛选、列表铺满，加载行也在列�
     'aria-selected',
     'true',
   );
-  await expect(page.locator('.work-row').first()).toBeVisible();
+  const workCards = page.getByRole('list', { name: '人设广场作品' });
+  await expect(workCards.getByText('作品1', { exact: true })).toBeVisible();
   await expect(page.locator('.plaza-filter')).toHaveCount(0);
   await expect(page.locator('.pager-row')).toHaveCount(0);
 
@@ -209,19 +274,17 @@ test('自定义角色：同样没有筛选、列表铺满，加载行也在列�
   expect(list.height).toBeGreaterThan(520);
 
   // 行里不堆「赞 0 / 添加 0」
-  const metas = await page.locator('.work-row-meta').allInnerTexts();
-  expect(metas.length).toBeGreaterThan(0);
-  expect(metas.every((text) => !/赞 0(?:$| ·)|添加 0(?:$| ·)/.test(text))).toBe(true);
+  await expect(
+    workCards.getByRole('link', { name: /第 1 个作品/ }).locator('.plaza-heat'),
+  ).toHaveText('40人添加');
 
   const before = (await recorded(page)).length;
-  await page.locator('.virtual-list').evaluate((element) => {
-    element.scrollTop = element.scrollHeight;
-  });
+  await scrollToBottom(workCards);
   await page.waitForTimeout(700);
   expect((await recorded(page)).length).toBe(before);
 
   const endRow = page.locator('.virtual-list [data-row-key="plaza-list-end-row"]');
-  await endRow.scrollIntoViewIfNeeded();
+  await scrollToBottom(workCards);
   await endRow.getByRole('button', { name: '加载更多' }).click();
   await expect.poll(async () => callsOf(await recorded(page), '/plaza/works').length).toBe(2);
   const page2 = callsOf(await recorded(page), '/plaza/works')[1];
@@ -234,4 +297,8 @@ test('自定义角色：同样没有筛选、列表铺满，加载行也在列�
         .then((height) => height > 2400),
     )
     .toBe(true);
+  await scrollToBottom(workCards);
+  const finalWork = workCards.getByRole('link', { name: /第 40 个作品/ });
+  await expect(finalWork).toBeVisible();
+  await expect(finalWork.locator('.plaza-heat')).toHaveCount(0);
 });
