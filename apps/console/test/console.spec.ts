@@ -385,3 +385,54 @@ test('批量导出仅包含所选合成用户，账户安全折叠且注销须�
   await expect(details.getByRole('alert')).toContainText('输入的登录名与用户不符');
   expect(writes).toHaveLength(0);
 });
+test('模拟榜单同步失败时保留有效榜单，选择候选只填表且不触发手动抓取', async ({ page }) => {
+  await login(page);
+  const requests: string[] = [];
+  page.on('request', (r) => {
+    if (r.url().includes('leaderboard') && r.method() !== 'GET') requests.push(r.method());
+  });
+  await page.route('**/admin/model/leaderboard-status', (r) =>
+    r.fulfill({
+      json: {
+        source: { label: 'Arena', url: 'https://arena.ai/leaderboard/text', asOf: '2026-12-16' },
+        snapshot: { fetchedAt: '2026-12-17T02:00:00.000Z', method: 'fetch', entries: 120 },
+        lastAttemptAt: '2026-12-18T00:00:00.000Z',
+        lastOutcome: 'failed',
+        lastError: '测试超时',
+        matched: [
+          {
+            modelKey: 'example/a',
+            displayName: 'A',
+            arenaModelName: 'Alpha',
+            rank: 1,
+            relativeRank: 1,
+          },
+        ],
+        unmatched: [
+          {
+            modelKey: 'example/b',
+            displayName: 'B',
+            arenaModelName: null,
+            suggestions: [{ name: 'Beta v2', rank: 2, score: 0.89 }],
+          },
+        ],
+      },
+    }),
+  );
+  await open(page, 'getLeaderboardStatus');
+  const summary = page.locator('.source-info');
+  await expect(summary).toContainText('仍在使用上次成功的数据');
+  await expect(summary).toContainText('2026-12-17');
+  await expect(summary).toContainText('2026-12-18');
+  await expect(page.locator('tbody')).toContainText('Alpha');
+  await page.getByRole('button', { name: /^未匹配/ }).click();
+  await expect(page.locator('tbody')).toContainText('Beta v2');
+  await button(page, '修正榜单名称').click();
+  await dialog(page).locator('.suggestions button').click();
+  await expect(dialog(page).locator('[data-field="body.arenaModelName"] input')).toHaveValue(
+    'Beta v2',
+  );
+  await formButton(page, '下一步，核对').click();
+  await expect(dialog(page).locator('.review')).toContainText('Beta v2');
+  expect(requests).toHaveLength(0);
+});

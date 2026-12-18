@@ -805,7 +805,12 @@ export const sourceData = {
       lastAttemptAt: stamp(180),
       lastOutcome: 'updated',
       matched: catalog.slice(0, 6).map((m, i) => ({ ...m, rank: i + 4, relativeRank: i + 1 })),
-      unmatched: catalog.slice(6),
+      unmatched: catalog.slice(6).map((m, i) => ({
+        ...m,
+        arenaModelName: null,
+        suggestions:
+          i < 4 ? [{ name: String(m.displayName) + ' v2', rank: 17 + i, score: 0.9 }] : [],
+      })),
     },
     getLeaderboardSource: source,
     getDisplayMultiplierSettings: { baseModelKey: catalog[0]?.modelKey },

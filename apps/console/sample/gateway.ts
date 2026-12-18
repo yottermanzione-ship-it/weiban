@@ -355,6 +355,25 @@ export function demo(): Gateway {
       pages.find((p) => p.edit === op || p.commands.includes(op) || p.actions.includes(op))?.id;
     const now = stamp(),
       newId = crypto.randomUUID();
+    if (op === 'updateArenaName') {
+      const board = entity(db.configs.getLeaderboardStatus);
+      const unmatched = listOf(board.unmatched);
+      const matched = listOf(board.matched);
+      const entry = [...matched, ...unmatched].find((x) => x.modelKey === params.modelKey);
+      if (!entry) return { 说明: '本地示例未包含这条模型。' };
+      const previous = entry.arenaModelName === v.arenaModelName ? entry.rank : undefined;
+      const hit = listOf(entry.suggestions).find((x) => x.name === v.arenaModelName);
+      entry.arenaModelName = v.arenaModelName;
+      entry.rank = hit?.rank ?? previous;
+      const model = list('modelPage').find((x) => x.modelKey === entry.modelKey);
+      if (model) model.arenaModelName = entry.arenaModelName;
+      board.matched = [...matched, ...unmatched]
+        .filter((x) => x.rank)
+        .sort((a, b) => Number(a.rank) - Number(b.rank))
+        .map((x, i) => ({ ...x, relativeRank: i + 1 }));
+      board.unmatched = [...matched, ...unmatched].filter((x) => !x.rank);
+      return { 说明: '已更新本地示例的榜单名称。' };
+    }
     if (op === 'adjustBalance' && user) {
       const wallet = entity(user.account),
         delta = Number(v.points) * (v.direction === 'grant' ? 1 : -1);

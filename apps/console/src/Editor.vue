@@ -798,6 +798,26 @@ onBeforeUnmount(() => {
           <b>{{ subject.title }} · {{ fen(subject.amountFen) }}</b
           ><small>订单 {{ draft.orderId }}</small>
         </div>
+        <div
+          v-if="op === 'updateArenaName' && listOf(subject.suggestions).length"
+          class="suggestions"
+        >
+          <h3>选择候选名称</h3>
+          <button
+            type="button"
+            v-for="item in listOf(subject.suggestions)"
+            :key="String(item.name)"
+            :aria-pressed="item.name === draft.arenaModelName"
+            @click="change('arenaModelName', item.name)"
+          >
+            <Glyph
+              :name="item.name === draft.arenaModelName ? 'CircleCheck' : 'CircleDot'"
+              :size="17"
+            />
+            <strong>{{ item.name }}</strong
+            ><span>第 {{ item.rank }} 名</span>
+          </button>
+        </div>
         <div v-if="missing.length" class="notice warn missing">
           <b>有 {{ missing.length }} 个已启用的模型没有价格</b>
           <p>{{ missing.join('、') }}</p>
@@ -1087,3 +1107,41 @@ onBeforeUnmount(() => {
     </template>
   </Layer>
 </template>
+<style scoped>
+.suggestions {
+  display: grid;
+  gap: 9px;
+  margin-bottom: 22px;
+}
+.suggestions h3 {
+  font-size: 14px;
+  font-weight: 500;
+}
+.suggestions button {
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  padding: 12px;
+  border: 1px solid var(--line);
+  min-width: 0;
+}
+.suggestions button strong {
+  overflow-wrap: anywhere;
+  font-weight: 500;
+  flex: 1;
+}
+.suggestions button span {
+  color: var(--muted);
+  font-size: 13px;
+}
+.suggestions button:hover {
+  background: var(--highlight);
+}
+.suggestions button[aria-pressed='true'] {
+  border-color: var(--green);
+  color: var(--green);
+  background: var(--tint);
+}
+</style>

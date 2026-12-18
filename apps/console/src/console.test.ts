@@ -17,10 +17,12 @@ import { modelWrite, noPrice, margin, quoteHistory } from './pricing';
 import { parseOffers, quoteImport, importData, discardSuggestion } from './imports';
 import { bulk, eligible, requestFor, selectable } from './bulk';
 import { dayInChina, localIso, range, dateField } from './time';
-import { secret } from './presentation';
+import { secret, format, label } from './presentation';
 
 describe('管理范围', () => {
   it('固定功能清单和权限，不自动开放服务端新增的接口', () => {
+    expect(label('unmatched')).toBe('未匹配');
+    expect(format('lastOutcome', 'updated')).toBe('已更新');
     const keys = Object.keys(endpoints) as Op[];
     expect(keys).toHaveLength(216);
     expect(new Set(keys.map((k) => endpoints[k].method + ' ' + endpoints[k].path)).size).toBe(216);

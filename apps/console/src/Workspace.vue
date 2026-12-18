@@ -33,6 +33,7 @@ import Glyph from './Glyph.vue';
 import Layer from './Layer.vue';
 import Facts from './Facts.vue';
 import SettingsReadout from './SettingsReadout.vue';
+import ReportSummary from './ReportSummary.vue';
 import Field from './Field.vue';
 import Filters from './Filters.vue';
 import RecordPane from './RecordPane.vue';
@@ -81,13 +82,20 @@ const previousRead = shallowRef<typeof dialog.value>(null);
 const routeKeys = parts(pathSpec);
 const canQuery = computed(() => !mandatory(id, path.value));
 const resultObject = computed(() => entity(result.value));
+const awaitingName = computed(
+  () => id === 'getLeaderboardStatus' && highlight.value === 'unmatched',
+);
+function displayColumn(k: string) {
+  if (awaitingName.value && k === 'rank') return 'suggestedName';
+  if (awaitingName.value && k === 'relativeRank') return 'suggestedRank';
+  return k;
+}
 const rows = computed(() =>
-  collection(
-    result.value,
-    id === 'getLeaderboardStatus' && highlight.value === 'unmatched'
-      ? 'unmatched'
-      : props.page.collection,
-  ),
+  collection(result.value, awaitingName.value ? 'unmatched' : props.page.collection).map((r) => {
+    if (!awaitingName.value) return r;
+    const best = listOf(r.suggestions)[0];
+    return { ...r, suggestedName: best?.name ?? '没有候选', suggestedRank: best?.rank };
+  }),
 );
 const nativePage = 'page' in inputs,
   byCursor = 'cursor' in inputs;
@@ -115,12 +123,14 @@ const filtered = computed(() => {
   const keyword = localSearch.value.trim().toLowerCase();
   if (!keyword) return rows.value;
   return rows.value.filter((row) =>
-    props.page.columns.some((k) =>
-      [format(k, at(row, k), true), textOf(at(row, k)), labelMap.value[textOf(at(row, k))]]
-        .join(' ')
-        .toLowerCase()
-        .includes(keyword),
-    ),
+    props.page.columns
+      .map(displayColumn)
+      .some((k) =>
+        [format(k, at(row, k), true), textOf(at(row, k)), labelMap.value[textOf(at(row, k))]]
+          .join(' ')
+          .toLowerCase()
+          .includes(keyword),
+      ),
   );
 });
 const visible = computed(() =>
@@ -471,7 +481,7 @@ async function exportData() {
   try {
     const op = operations.value.find((x) => x === 'exportUsageRecords' || x === 'exportModelTasks');
     let data = filtered.value,
-      allCols = columnNames.value;
+      allCols = columnNames.value.map(displayColumn);
     if (op) {
       const v = entity(
         await backend.send(op, { body: { filter: f.value.filter }, signal: c.signal }),
@@ -497,15 +507,6 @@ async function exportData() {
 const showReport = computed(() =>
   ['getPlatformSummary', 'getLeaderboardStatus', 'getModelsDevStatus'].includes(id),
 );
-const summaryOmit = [
-  'items',
-  'rows',
-  'nextCursor',
-  'matched',
-  'unmatched',
-  'last30DaysCostByUpstream',
-  'userLabels',
-];
 const tabMode = computed(() =>
   ['listAdminAlerts', 'getLeaderboardStatus', 'userPage'].includes(id),
 );
@@ -651,31 +652,7 @@ onBeforeUnmount(() => {
       </div>
     </template>
     <template v-else>
-      <section v-if="showReport && result" class="panel setting-card source-info">
-        <header>
-          <h2>
-            {{
-              id === 'getLeaderboardStatus'
-                ? '自动同步概况'
-                : id === 'getPlatformSummary'
-                  ? '当前预算'
-                  : '数据来源与更新'
-            }}
-          </h2>
-          <span
-            v-if="id === 'getLeaderboardStatus'"
-            class="tag"
-            :class="resultObject.lastError ? 'bad' : 'quiet'"
-            >{{
-              resultObject.lastError
-                ? '最近一次同步失败'
-                : choice('lastOutcome', resultObject.lastOutcome) || '最近记录'
-            }}</span
-          >
-        </header>
-        <Facts :data="resultObject" :omit="summaryOmit" />
-        <Facts v-if="id === 'getLeaderboardStatus' && !resultObject.source" :data="extra" />
-      </section>
+      <ReportSummary v-if="showReport && result" :id="id" :source="extra" :report="resultObject" />
       <div v-if="id === 'usageSummary' && result" class="metrics panel compact">
         <div v-for="k in ['calls', 'failedCalls', 'chargedPoints', 'costMicros']" :key="k">
           <small>{{ label(k) }}</small
@@ -725,7 +702,7 @@ onBeforeUnmount(() => {
                 resetPage();
               "
             >
-              {{ choice('source', k) }}<small>{{ listOf(resultObject[k]).length }}</small>
+              {{ label(k) }}<small>{{ listOf(resultObject[k]).length }}</small>
             </button></template
           >
           <template v-if="special"
@@ -837,7 +814,7 @@ onBeforeUnmount(() => {
           :key="id"
           :page="page"
           :rows="visible"
-          :cols="columnNames"
+          :cols="columnNames.map(displayColumn)"
           :labels="labelMap"
           :selection="selected"
           :selectable="canSelect"
@@ -872,7 +849,7 @@ onBeforeUnmount(() => {
           :checked="columnNames.includes(k)"
           :disabled="!i"
           @change="setColumns(k)"
-        />{{ label(k) }}</label
+        />{{ label(displayColumn(k)) }}</label
       ><template #footer><button class="primary" @click="pane = ''">完成</button></template></Layer
     >
     <Filters

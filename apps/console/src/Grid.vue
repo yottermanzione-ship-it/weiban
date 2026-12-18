@@ -86,6 +86,19 @@ const can = (r: Row) =>
         'activatePriceVersion',
       ].includes(a),
   );
+const compact: Partial<Record<Op, string>> = {
+  retryDeletion: '重试注销',
+  updatePriceDraft: '改价',
+  updatePack: '编辑',
+  updateArenaName: '校正名称',
+  updateVersionPolicy: '版本策略',
+  legacyRestore: '恢复',
+  setDefaultVoice: '默认音色',
+  listUpstreamModels: '模型列表',
+  deviceState: '设备状态',
+  lookupModelsDev: '参考价',
+  createOrder: '开通续费',
+};
 const header = (c: string) =>
   (
     ({
@@ -108,7 +121,7 @@ const header = (c: string) =>
     }) as Record<string, string>
   )[c] || label(c);
 const numeric = (k: string) =>
-  /Points$|Micros$|Fen$|Count$|^(?:points|calls|months|affectedUsers|avgLatencyMs|latencyMs|occurrences|totalTokens|pointsPerReply|displayMultiplier|rank|relativeRank)$/.test(
+  /Points$|Micros$|Fen$|Count$|^(?:points|calls|months|affectedUsers|avgLatencyMs|latencyMs|occurrences|totalTokens|pointsPerReply|displayMultiplier|rank|relativeRank|suggestedRank)$/.test(
     k,
   );
 watch(
@@ -179,8 +192,16 @@ watch(
           </td>
           <td class="grid-actions">
             <div>
-              <button v-if="can(r)" class="tlink" @click.stop="emit('action', can(r)!, r)">
-                {{ names[can(r)!] }}
+              <button
+                v-if="can(r)"
+                class="tlink"
+                :aria-label="names[can(r)!]"
+                @click.stop="emit('action', can(r)!, r)"
+              >
+                <template v-if="compact[can(r)!]"
+                  ><span class="full-title">{{ names[can(r)!] }}</span
+                  ><span class="compact-title">{{ compact[can(r)!] }}</span></template
+                ><template v-else>{{ names[can(r)!] }}</template>
               </button>
               <button v-else class="tlink" @click.stop="emit('open', r)">详情</button>
               <button
@@ -198,3 +219,16 @@ watch(
     </table>
   </div>
 </template>
+<style scoped>
+.compact-title {
+  display: none;
+}
+@media (max-width: 600px) {
+  .full-title {
+    display: none;
+  }
+  .compact-title {
+    display: inline;
+  }
+}
+</style>
