@@ -4,6 +4,7 @@ import { subscribeWebPush } from '../notifications/client.js';
 import { openMicrophone } from './microphone.js';
 import { isAndroidShell } from '../data/shell-files.js';
 import { Dialog } from './toast.js';
+import { useInitialPrompt } from './initial-prompts.js';
 import {
   PermissionFlow,
   plannedSteps,
@@ -162,6 +163,11 @@ export function PermissionsOnboarding({
 }) {
   const [stage, setStage] = useState<Stage>(() => (readMarker(DONE_KEY) ? 'done' : 'armed'));
   const [step, setStep] = useState<PermissionStep | null>(null);
+  const { available, claim, isFree, ownsSlot, release } = useInitialPrompt();
+  useEffect(() => {
+    if (stage === 'step' && available) claim();
+    if (stage !== 'step' && stage !== 'requesting') release();
+  }, [available, claim, release, stage]);
   const flow = useRef<PermissionFlow | null>(null);
   const plan = useRef<Plan | null>(null);
   const alive = useRef(true);
@@ -191,6 +197,7 @@ export function PermissionsOnboarding({
   useEffect(() => {
     if (stage !== 'armed') return;
     const arm = (event: MouseEvent) => {
+      if (!isFree()) return;
       if (document.querySelector('.guided-tour-layer, .home-screen-guide[open]')) return;
       if (
         event.target instanceof Element &&
@@ -227,9 +234,9 @@ export function PermissionsOnboarding({
     return () => {
       document.removeEventListener('click', arm, true);
     };
-  }, [stage, next, onActiveChange]);
+  }, [stage, next, onActiveChange, isFree]);
 
-  if (stage !== 'step' || !step || !flow.current) return null;
+  if (stage !== 'step' || !step || !flow.current || !ownsSlot) return null;
 
   const current = flow.current;
   const confirm = () => {
@@ -255,6 +262,7 @@ export function PermissionsOnboarding({
 
   return (
     <Dialog
+      manageFocus
       title={copy.title}
       onDismiss={dismiss}
       actions={[

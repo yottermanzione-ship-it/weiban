@@ -10,7 +10,8 @@ import {
   PlusSquare,
   X,
 } from '@phosphor-icons/react';
-import { useEffect, useId, useRef, useState, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useInitialPrompt } from './initial-prompts.js';
 import { MenuGroup, MenuRow } from './shell-kit.js';
 import './home-screen-guide.css';
 
@@ -43,28 +44,44 @@ export function HomeScreenGuide({
   fallbackFocus?: RefObject<HTMLElement | null>;
 }) {
   const [open, setOpen] = useState(false);
+  const { available, claim, ownsSlot, release } = useInitialPrompt();
   const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
+  const autoOpened = useRef(false);
   const titleId = useId();
   const { phone, iphone, supported, installed } = iosDeviceInfo();
   const oldIos = phone && !supported;
   useEffect(() => {
-    if (manual || !phone || installed || !received) return;
+    if (!open) release();
+  }, [open, release]);
+  useEffect(() => {
+    if (open) {
+      if (available) claim();
+      return;
+    }
+    if (manual || !phone || installed || !received || !available || autoOpened.current) return;
     try {
-      if (localStorage.getItem(seenKey) === '1') return;
-      localStorage.setItem(seenKey, '1');
+      if (localStorage.getItem(seenKey) === '1' || !claim()) return;
       setOpen(true);
     } catch {
-      // If the once-only marker cannot be saved, keep the manual settings entry.
+      // Keep the manual settings entry when the once-only marker cannot be read.
     }
-  }, [manual, phone, installed, received]);
-  useEffect(() => {
+  }, [available, claim, installed, manual, open, phone, received]);
+  useLayoutEffect(() => {
     const element = dialog.current;
-    if (!open || !element) return;
+    if (!open || !ownsSlot || !element) return;
     const previousFocus = document.activeElement;
     const fallback = fallbackFocus?.current;
     if (typeof element.showModal === 'function') element.showModal();
     else element.setAttribute('open', '');
+    if (!manual && !autoOpened.current) {
+      autoOpened.current = true;
+      try {
+        localStorage.setItem(seenKey, '1');
+      } catch {
+        // The tutorial is already visible and can still be closed.
+      }
+    }
     closeButton.current?.focus({ preventScroll: true });
     return () => {
       if (typeof element.close === 'function') element.close();
@@ -79,7 +96,7 @@ export function HomeScreenGuide({
         fallback?.focus({ preventScroll: true });
       }
     };
-  }, [open, fallbackFocus]);
+  }, [open, fallbackFocus, manual, ownsSlot]);
   if (!phone && !manual) return null;
   return (
     <>
@@ -88,7 +105,9 @@ export function HomeScreenGuide({
           <MenuRow
             guideId="home-screen-guide-entry"
             label="添加到主屏幕"
-            onClick={() => setOpen(true)}
+            onClick={() => {
+              if (claim()) setOpen(true);
+            }}
           />
         </MenuGroup>
       )}

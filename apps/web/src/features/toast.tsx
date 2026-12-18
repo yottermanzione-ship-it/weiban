@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 /*
  * 反馈类公共组件（docs/web/ui-components.md；26 号方案 §2）：
@@ -172,13 +172,28 @@ export function Dialog({
   children,
   actions,
   onDismiss,
+  manageFocus = false,
 }: {
   title?: string;
   children?: ReactNode;
   actions: DialogAction[];
   onDismiss?(): void;
+  manageFocus?: boolean;
 }) {
   const titleId = useId();
+  const dialog = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!manageFocus) return;
+    const previous = document.activeElement;
+    dialog.current
+      ?.querySelector<HTMLButtonElement>('button:enabled')
+      ?.focus({ preventScroll: true });
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, [manageFocus]);
   useEffect(() => {
     if (!onDismiss) return;
     const listener = (event: KeyboardEvent) => {
@@ -190,6 +205,7 @@ export function Dialog({
   return (
     <div className="dialog-scrim" onClick={onDismiss}>
       <div
+        ref={dialog}
         className={`dialog ${title ? 'titled' : ''}`}
         role="dialog"
         aria-modal="true"
