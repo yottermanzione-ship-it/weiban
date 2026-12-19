@@ -75,6 +75,25 @@ const adminEntry = await adminHTML.text();
 assert(adminEntry.includes('微伴管理后台'));
 assert(adminEntry.includes('data-application="weiban-console"'));
 assert(!adminEntry.includes('sample/entry'));
+// 不能只看 HTTP 200，缺少主屏图标时单页应用可能返回登录页 HTML。
+const adminHost = { host: 'admin.localhost' };
+const touchIcon = adminEntry.match(/rel="apple-touch-icon" sizes="180x180" href="([^"]+)"/)?.[1];
+assert.match(touchIcon ?? '', /^\/apple-touch-icon\.png(?:\?v=[a-f0-9]+)?$/);
+assert(adminEntry.includes('name="apple-mobile-web-app-title" content="微伴后台"'));
+assert(adminEntry.includes('rel="manifest" href="/manifest.webmanifest"'));
+const manifest = await (await call('/manifest.webmanifest', adminHost)).json();
+assert.equal(manifest.short_name, '微伴后台');
+for (const size of [180, 192, 512]) {
+  const src =
+    size === 180 ? touchIcon : manifest.icons.find((i) => i.sizes === `${size}x${size}`)?.src;
+  if (size !== 180) assert.equal(src, `/console-${size}.png`);
+  const response = await call(src, adminHost);
+  assert.match(response.headers.get('content-type') ?? '', /^image\/png\b/);
+  const png = Buffer.from(await response.arrayBuffer());
+  assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  assert.equal(png.readUInt32BE(16), size);
+  assert.equal(png.readUInt32BE(20), size);
+}
 const redirect = await call('/admin/alerts', { status: 302 });
 assert.equal(redirect.headers.get('location'), 'http://admin.localhost:18080/admin/alerts');
 const alertsHTML = await call('/admin/alerts', { host: 'admin.localhost' });
