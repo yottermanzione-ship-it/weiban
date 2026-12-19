@@ -28,6 +28,7 @@ import {
 } from './presentation';
 import { parts, shape, textOptions, baseFilter, validate } from './schema';
 import { whenVisible } from './freshness';
+import { availableOptions } from './model-scenarios';
 import { columnTitle, nextOrder, remoteOrder, sortedRows, sortPairs, type Order } from './ordering';
 import { useRuntime } from './runtime';
 import { range } from './time';
@@ -884,7 +885,11 @@ onBeforeUnmount(() => {
               @change="refine(k, ($event.target as HTMLSelectElement).value)"
             >
               <option v-if="!textOptions(s).includes('all')" value="">全部{{ label(k) }}</option>
-              <option v-for="x in textOptions(s)" :key="String(x)" :value="String(x)">
+              <option
+                v-for="x in availableOptions(id, k, textOptions(s))"
+                :key="String(x)"
+                :value="String(x)"
+              >
                 {{
                   id === 'listAdminAlerts' && k === 'status' && x === 'all'
                     ? '全部状态'

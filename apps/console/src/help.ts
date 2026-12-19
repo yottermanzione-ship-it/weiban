@@ -22,6 +22,8 @@ export const help: Partial<Record<Op, string>> = {
   updatePriceDraft: '按模型与计费单位编辑，此处仅保存草稿。',
   activatePriceVersion: '留空表示立即生效，启用会影响后续计价。',
   upsertModel: '更改模型价格可能同步发布新价目版本。每条线路的采购价可单独设置。',
+  updateScenarioSettings:
+    '推荐模型供用户选择。私密聊天实际使用「固定模型」中的设置，识图跟随当前聊天模型。',
   previewDeleteModels: '只读取关联影响，下一步仍需确认删除。',
   deleteModels: '即将删除预览中的模型并处理已列出的引用，删除后无法直接恢复。',
   fulfillRequest: '核对原申请和交付角色。勾选加入通讯录后会为申请人添加好友。',

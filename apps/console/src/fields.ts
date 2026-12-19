@@ -1,6 +1,7 @@
 import { type Op } from './ops';
 import { type FieldSpec, specOf } from './schema';
 import { label } from './presentation';
+import { retiredUse } from './model-scenarios';
 
 export function lookupFor(k: string, op: Op, part: string): Op | undefined {
   if (k === 'userId' || k === 'authorUserId')
@@ -83,8 +84,10 @@ export function caption(k: string, op: Op, s: FieldSpec) {
   if (specOf(s).format === 'date-time') return label(k) + '（北京时间）';
   return label(k);
 }
-export function hiddenField(op: Op, k: string) {
+export function hiddenField(op: Op, k: string, parent = '') {
   return (
+    (op === 'upsertModel' && k === 'defaultFor') ||
+    (op === 'updateScenarioSettings' && retiredUse(parent, k)) ||
     (op === 'editEco' && k === 'decisionModelKey') ||
     ['clientOrderId', 'idempotencyKey', 'expectedRevision'].includes(k) ||
     (op === 'adjustBalance' && k === 'amountMicros') ||

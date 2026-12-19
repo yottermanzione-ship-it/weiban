@@ -313,6 +313,59 @@ test('用量筛选可反复点选、去重和移除用户，查询只带最终�
   await expect(page.locator('.workspace .spin')).toHaveCount(0);
   await expect(page.locator('.workspace .notice.bad')).toHaveCount(0);
 });
+test('场景筛选与编辑仅提供有效配置，保留识图能力并拦截旧选项', async ({ page }) => {
+  await login(page);
+  await open(page, 'modelPage');
+  const filter = page.locator('#records select[aria-label="场景"]');
+  await expect(filter.locator('option')).toHaveCount(6);
+  await expect(
+    filter.locator('option[value="vision"],option[value="image_generation"]'),
+  ).toHaveCount(0);
+  const writes: string[] = [];
+  page.on('request', (r) => {
+    if (r.method() === 'PUT') writes.push(new URL(r.url()).pathname);
+  });
+  await button(page, '配置模型').click();
+  const panel = dialog(page);
+  await formButton(page, '能力与场景').click();
+  await expect(panel.locator('[data-field="body.defaultFor"]')).toHaveCount(0);
+  await expect(
+    panel.locator('[data-field="body.capabilities"]').getByRole('checkbox', { name: '图片理解' }),
+  ).toBeVisible();
+  const scenes = panel.locator('[data-field="body.scenarios"]');
+  await expect(scenes).toContainText('语音通话');
+  await expect(scenes).not.toContainText(/图片理解|图片生成/);
+  await formButton(page, '高级 · 编辑完整数据').click();
+  const text = panel.getByLabel('完整数据', { exact: true });
+  const model = JSON.parse(await text.inputValue());
+  expect(model.defaultFor).toBeUndefined();
+  await text.fill(JSON.stringify({ ...model, defaultFor: ['chat'] }));
+  await formButton(page, '应用并返回表单').click();
+  await expect(panel).toContainText('「默认场景」已停用');
+  await formButton(page, '放弃文本修改').click();
+  await formButton(page, '取消').click();
+  await open(page, 'getScenarioSettings');
+  await button(page, '编辑配置').click();
+  await expect(panel.locator('[data-field="body.recommended.chat"]')).toBeVisible();
+  await expect(
+    panel.locator(
+      '[data-field="body.recommended.vision"],[data-field="body.recommended.image_generation"]',
+    ),
+  ).toHaveCount(0);
+  await formButton(page, '内部任务').click();
+  await expect(panel.locator('[data-field="body.internal.safety"]')).toBeVisible();
+  await expect(
+    panel.locator('[data-field="body.internal.adult_check"],[data-field="body.internal.planner"]'),
+  ).toHaveCount(0);
+  await formButton(page, '高级 · 编辑完整数据').click();
+  const current = JSON.parse(await text.inputValue());
+  await text.fill(
+    JSON.stringify({ ...current, internal: { ...current.internal, adult_check: null } }),
+  );
+  await formButton(page, '应用并返回表单').click();
+  await expect(panel).toContainText('包含已停用的场景');
+  expect(writes).toHaveLength(0);
+});
 test('新模型缺缓存价时不能直接写入，人工补齐后默认停用，单价可读回', async ({ page }) => {
   await login(page);
   await open(page, 'modelPage');

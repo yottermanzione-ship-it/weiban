@@ -2,6 +2,7 @@ import { ApiFailure, formatMoney } from '@weiban/client-core';
 import { z } from 'zod';
 import { at, asText, entity, textOf, type Row } from './ops';
 import { terms, options } from './words';
+import { retiredScenario } from './model-scenarios';
 
 const enumKeys = new Set(
   'appKind lastOutcome kinds personaTags sentenceLength catchphraseFrequency typoStyle scene confidence moodBaseline stickerRate creationMethod exampleMode portraitPolicy clear screen disabledActions characterCategories romantic outputParameter sizes purposes businessEvidence cancellationReason sent closeness purchaseKind appHint systemMessageMode available detail direction method status state role tier kind category platform platforms platformType type purpose creditSource modelType source basis severity decisionType planId implementation fallback channel format dateType reason op origin action actionKey conversationKind appliesTo billingOwner unit outcome avatarPattern integration provider errorCode cause ageSetting realPersonKind defaultFor scenarios week days tags capabilities providerCode membership frequency tag actions sort view group gender holdStatus language os network browser module asset stage emptyKind groupBy counting outputParameter pauseReason errorCode statusCode currentTier creditSource errorKind'.split(
@@ -20,6 +21,7 @@ export function label(key: string) {
 }
 export function choice(key: string, v: unknown) {
   const s = textOf(v);
+  if (key === 'scenarios' && retiredScenario(s)) return options[s] + '（旧场景，已停用）';
   if ((key === 'tag' || key === 'tags') && s === 'work') return '涉及工作';
   if (key === 'enabled' && (s === 'true' || s === 'false'))
     return s === 'true' ? '已启用' : '已停用';

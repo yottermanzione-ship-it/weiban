@@ -3,6 +3,7 @@ import type { EndpointDef } from '@weiban/contracts';
 import { endpoints, asText, entity, textOf, type Op, type Row, type RequestData } from './ops';
 import { label, format, secret } from './presentation';
 import { dayInChina, range } from './time';
+import { modelForm } from './model-scenarios';
 
 export type Side = 'params' | 'body' | 'query';
 export interface FieldSpec {
@@ -206,6 +207,7 @@ export function editSeed(op: Op, row: Row, create = false): Row {
   const start = create ? blank : projectData(f, src);
   if ('reason' in start && op !== 'editDecision') start.reason = '';
   if (op === 'editEco') return { ...start, decisionModelKey: null };
+  if (op === 'updateScenarioSettings') return modelForm(op, start);
   if (op === 'adjustBalance')
     return {
       direction: 'grant',
@@ -237,6 +239,7 @@ export function editSeed(op: Op, row: Row, create = false): Row {
     return { modelKeys: src.modelKeys ?? [src.modelKey].filter(Boolean) };
   if (op === 'batchUpstreams') return { upstreamIds: src.upstreamIds };
   if (op === 'upsertModel') {
+    // 保持原始字段及顺序，旧草稿正是据此核对配置是否改变。
     if (!src.modelKey)
       return {
         ...blank,

@@ -51,6 +51,7 @@ import {
   type Side,
 } from './schema';
 import { hiddenField } from './fields';
+import { modelForm, obsoleteChoice, retiredScenario } from './model-scenarios';
 import { provision, detailArgs } from './details';
 import { help } from './help';
 import { compactPrices, modelWrite, noPrice, quoteHistory } from './pricing';
@@ -87,7 +88,16 @@ function restoreDraft() {
   if (inputChanges.value && !window.confirm('用这份草稿替换当前编辑内容吗？')) return;
   try {
     const applied = store.apply(record, draft.value);
-    draft.value = applied;
+    const obsolete = obsoleteChoice(op, applied, initial.value);
+    const restored = modelForm(op, applied);
+    if (op === 'upsertModel') restored.defaultFor = [];
+    if (obsolete && op === 'upsertModel' && Array.isArray(restored.scenarios)) {
+      const current = initial.value.scenarios;
+      restored.scenarios = restored.scenarios.filter(
+        (k) => !retiredScenario(k) || (Array.isArray(current) && current.includes(k)),
+      );
+    }
+    draft.value = restored;
     advanced.value = false;
     raw.value = '';
     errors.value = {};
@@ -95,7 +105,9 @@ function restoreDraft() {
     message.value = '';
     acceptedBands.value = false;
     filledPrice.value = '';
-    localMessage.value = '已恢复草稿，请核对后再提交。';
+    localMessage.value = obsolete
+      ? '已恢复草稿并跳过已停用的设置。' + obsolete
+      : '已恢复草稿，请核对后再提交。';
   } catch (e) {
     message.value = explain(e);
   }
@@ -483,14 +495,21 @@ function close() {
 function structured() {
   rawError.value = '';
   if (!advanced.value) {
-    raw.value = JSON.stringify(draft.value, null, 2);
+    raw.value = JSON.stringify(modelForm(op, draft.value), null, 2);
     advanced.value = true;
     return;
   }
   try {
     const val: unknown = JSON.parse(raw.value);
     if (!val || typeof val !== 'object' || Array.isArray(val)) throw Error();
-    const copy = entity(clean(val));
+    const input = entity(clean(val));
+    const inactive = obsoleteChoice(op, input, initial.value);
+    if (inactive) {
+      rawError.value = inactive;
+      return;
+    }
+    const copy = modelForm(op, input);
+    if (op === 'upsertModel') copy.defaultFor = [];
     for (const k of ['idempotencyKey', 'expectedRevision', 'clientOrderId'])
       if (k in draft.value) copy[k] = draft.value[k];
     if (op === 'upsertModel' && quoteKeys.some((k) => draft.value[k] !== copy[k])) {
@@ -856,7 +875,9 @@ function continueDelete() {
   emit('action', 'deleteModels', { ...entity(result.value), modelKeys: draft.value.modelKeys });
 }
 const filled = (r: unknown) => r !== null && r !== undefined && Object.keys(entity(r)).length > 0;
-const changesView = computed(() => (created.value ? differences({}, draft.value) : changes.value));
+const changesView = computed(() =>
+  created.value ? differences({}, modelForm(op, draft.value)) : changes.value,
+);
 const typedId = computed(() => Object.entries(ids.value).filter(([, v]) => v !== undefined));
 const hiddenQuery = computed(() => Object.keys(query.value).filter((k) => k !== 'purge'));
 function receipt(id: unknown, reason: string, who: string, owner?: string) {
@@ -940,6 +961,7 @@ onBeforeUnmount(() => {
           'wechatQr',
           'alipayQr',
           ...(op === 'updateRechargeOptions' ? ['paymentEnabled'] : []),
+          ...(op === 'upsertModel' ? ['defaultFor'] : []),
           ...(op === 'adjustBalance' && backend.sample ? ['kind'] : []),
         ]"
       />
@@ -1130,6 +1152,12 @@ onBeforeUnmount(() => {
         </div>
         <div v-if="op === 'upsertModel' && group === '定价'" class="notice neutral">
           输入、输出和缓存按元 / 百万令牌填写。价格变动可能立即发布新价目表。
+        </div>
+        <div
+          v-if="op === 'upsertModel' && group === '能力与场景' && !advanced"
+          class="notice neutral"
+        >
+          识图跟随聊天模型。在「能力」中勾选图片理解，推荐模型在「场景推荐」中设置。
         </div>
         <div v-if="op === 'upsertModel' && group === '线路与限制'" class="notice neutral">
           按优先级和权重选择主线路。每个上游账号只使用一次，可单独配置采购价。
@@ -1337,7 +1365,7 @@ onBeforeUnmount(() => {
         >
           <summary>核对提交内容</summary>
           <Facts
-            :data="draft"
+            :data="modelForm(op, draft)"
             :omit="[
               'idempotencyKey',
               'clientOrderId',

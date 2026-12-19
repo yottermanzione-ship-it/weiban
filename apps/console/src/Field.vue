@@ -5,6 +5,7 @@ import { asText, entity, textOf, type Row, type Op } from './ops';
 import { useRuntime } from './runtime';
 import { type FieldSpec, specOf, defaultValue, textOptions, parts, nullable } from './schema';
 import { hiddenField, blockedField, caption, hintFor, longText, lookupFor } from './fields';
+import { availableOptions } from './model-scenarios';
 import { safeImage, qrData, uploadPurpose } from './attachments';
 import { choice, secret, explain, brief } from './presentation';
 import { dateField, localIso } from './time';
@@ -35,7 +36,13 @@ const uid = useId(),
 const f = computed(() => specOf(props.spec)),
   isArray = computed(() => f.value.type === 'array'),
   isDate = computed(() => f.value.format === 'date' || f.value.format === 'date-time');
-const options = computed(() => textOptions(isArray.value ? (f.value.items ?? {}) : props.spec));
+const options = computed(() =>
+  availableOptions(
+    props.op,
+    props.name,
+    textOptions(isArray.value ? (f.value.items ?? {}) : props.spec),
+  ),
+);
 const nested = computed(() => f.value.type === 'object' && !!f.value.properties);
 const complexItems = computed(() => specOf(f.value.items ?? {}));
 const arr = computed<unknown[]>(() => (Array.isArray(props.modelValue) ? props.modelValue : []));
@@ -119,7 +126,9 @@ const numValue = computed(() =>
     : '',
 );
 const itemSpec = computed<FieldSpec>(() => f.value.items ?? { type: 'string' });
-const objectChildren = computed(() => parts(props.spec).filter(([k]) => !hiddenField(props.op, k)));
+const objectChildren = computed(() =>
+  parts(props.spec).filter(([k]) => !hiddenField(props.op, k, props.name)),
+);
 const routePrices = computed(
   () =>
     props.name === 'costRates' &&

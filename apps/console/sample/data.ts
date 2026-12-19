@@ -142,7 +142,7 @@ const catalog: Row[] = models.map((displayName, i) => {
     availability: { available: enabled, detail: enabled ? undefined : 'upstream_disabled' },
     capabilities: i === 4 ? ['vision'] : [],
     tags: [],
-    scenarios: i === 4 ? ['vision'] : ['chat'],
+    scenarios: ['chat'],
     defaultFor: [],
     rates: { input: 3 + i * 0.5, output: 12 + i, cache: 0.8 },
     catalogRevision: 'sample-' + i,
@@ -795,7 +795,7 @@ export const sourceData = {
       searchCandidatesGlobalDay: 600,
     },
     getScenarioSettings: {
-      recommended: { chat: catalog[0]?.modelKey, vision: catalog[4]?.modelKey },
+      recommended: { chat: catalog[0]?.modelKey },
       internal: { safety: catalog[1]?.modelKey },
       fixed: { private: catalog[0]?.modelKey },
     },

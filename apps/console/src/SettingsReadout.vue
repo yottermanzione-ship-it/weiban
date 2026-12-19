@@ -4,6 +4,7 @@ import { entity, listOf, textOf, type Op, type Row } from './ops';
 import { choice, format, formatTime, label, num, fen, money } from './presentation';
 import { safeImage } from './attachments';
 import { useRuntime } from './runtime';
+import { modelForm } from './model-scenarios';
 import Glyph from './Glyph.vue';
 import Facts from './Facts.vue';
 
@@ -34,6 +35,7 @@ const dataEnabled = computed(() =>
 );
 const keys = ['residentLimit', 'libraryLimit', 'retrieveLimit', 'summaryDays', 'recallDays'];
 const modelGroups = ['recommended', 'internal', 'fixed'];
+const assignments = computed(() => modelForm('updateScenarioSettings', props.data));
 const actions = computed(() =>
   Array.isArray(props.data.disabledActions) ? props.data.disabledActions : [],
 );
@@ -208,8 +210,8 @@ const qr = ['wechatQr', 'alipayQr'];
   <template v-else-if="id === 'getScenarioSettings'">
     <section v-for="g in modelGroups" :key="g" class="group-lines">
       <h3>{{ label(g) }}</h3>
-      <div v-if="!Object.keys(entity(data[g])).length" class="caption">尚未指定</div>
-      <div class="matrix-row pair" v-for="(v, k) in entity(data[g])" :key="k">
+      <div v-if="!Object.keys(entity(assignments[g])).length" class="caption">尚未指定</div>
+      <div class="matrix-row pair" v-for="(v, k) in entity(assignments[g])" :key="k">
         <span>{{ label(String(k)) }}</span
         ><button v-if="v" class="tlink" @click="jump('modelPage', { q: textOf(v) })">
           {{ v }}<Glyph name="ArrowUpRight" :size="14" /></button
