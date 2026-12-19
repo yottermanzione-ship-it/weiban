@@ -71,11 +71,14 @@ assert.match(
 );
 await call('/assets/missing-entry.js', { status: 404 });
 const adminHTML = await call('/', { host: 'admin.localhost' });
-assert((await adminHTML.text()).includes('微伴管理后台'));
+const adminEntry = await adminHTML.text();
+assert(adminEntry.includes('微伴管理后台'));
+assert(adminEntry.includes('data-application="weiban-console"'));
+assert(!adminEntry.includes('sample/entry'));
 const redirect = await call('/admin/alerts', { status: 302 });
 assert.equal(redirect.headers.get('location'), 'http://admin.localhost:18080/admin/alerts');
 const alertsHTML = await call('/admin/alerts', { host: 'admin.localhost' });
-assert((await alertsHTML.text()).includes('微伴管理后台'));
+assert.equal(await alertsHTML.text(), adminEntry);
 await call('/admin/other', { status: 404 });
 assert.equal((await (await call('/health')).json()).checks.crypto.configured, true);
 let user, record;
