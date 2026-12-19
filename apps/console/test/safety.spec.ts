@@ -212,6 +212,7 @@ test('会员开通回执错人或金额有误时，显示核账提示并禁用�
 });
 test('会员订单已落库后回执丢失，复用原订单号，得到同一订单与到期时间', async ({ page }) => {
   await login(page);
+  let quoteChecks = 0;
   const writes: { request: string; order: string; endsAt: string }[] = [];
   await page.route('**/admin/membership/orders', async (route) => {
     if (route.request().method() !== 'POST') return route.continue();
@@ -231,8 +232,13 @@ test('会员订单已落库后回执丢失，复用原订单号，得到同一�
   await hit(page, '确认开通或续费');
   await expect(box(page).getByRole('alert')).toContainText('没有自动重发');
   expect(writes).toHaveLength(1);
+  await page.route('**/admin/membership/users/*/offer', (route) => {
+    quoteChecks++;
+    return route.continue();
+  });
   await hit(page, '用原流水重试');
   await expect(box(page).locator('.receipt-result')).toContainText('会员订单');
+  expect(quoteChecks).toBe(1);
   expect(writes).toHaveLength(2);
   expect(writes[0]?.order).toBeTruthy();
   expect(writes[0]?.request).toBeTruthy();
@@ -457,4 +463,159 @@ test('另一名管理员在确认前修改了草稿，不能启用未看过的�
   await hit(page, '确认启用价目表');
   await expect(box(page).getByRole('alert')).toContainText('价格草稿或缺少定价的模型已变化');
   expect(writes).toBe(0);
+});
+for (const cause of ['价格改变', '赠送改变', '时长改变', '首购已使用', '报价暂不可用']) {
+  test(
+    '首次下单断连后再试 · ' + cause + '时不重发，保留原报价并可跳到对应用户订单',
+    async ({ page }) => {
+      await login(page);
+      await wallet(page, true);
+      const first = cause === '首购已使用';
+      if (first) await box(page).getByRole('switch', { name: '采用首购价' }).click();
+      await hit(page, '下一步，核对');
+      const price = await box(page).locator('.bill-head b').innerText();
+      let posts = 0,
+        reads = 0,
+        firstPlaced = false;
+      let userId = '',
+        planId = '';
+      await page.route('**/admin/membership/orders', async (route) => {
+        if (route.request().method() !== 'POST') return route.continue();
+        posts++;
+        const body = route.request().postDataJSON();
+        userId = body.userId;
+        planId = body.planId;
+        // 其余场景模拟未送达。首购场景真实下单后再丢回执。
+        if (first && posts === 1) {
+          const response = await route.fetch({ maxRedirects: 0 });
+          expect(response.ok()).toBe(true);
+          firstPlaced = (await response.json()).order.firstPurchase;
+        }
+        return route.abort('failed');
+      });
+      await hit(page, '确认开通或续费');
+      await expect(box(page).getByRole('alert')).toContainText('没有自动重发');
+      expect(posts).toBe(1);
+      expect(firstPlaced).toBe(first);
+      await page.route('**/admin/membership/users/*/offer', async (route) => {
+        reads++;
+        if (cause === '报价暂不可用') return route.fulfill({ status: 503, body: 'unavailable' });
+        const response = await route.fetch({ maxRedirects: 0 }),
+          current = await response.json();
+        for (const plan of current.plans) {
+          if (plan.planId !== planId) continue;
+          if (cause === '价格改变') plan.priceFen += 100;
+          if (cause === '赠送改变') plan.bonusPoints++;
+          if (cause === '时长改变') plan.months++;
+        }
+        return route.fulfill({ response, json: current });
+      });
+      await hit(page, '用原流水重试');
+      const alert = box(page).getByRole('alert');
+      await expect(alert).toContainText('原订单结果尚未确认');
+      await expect(alert).not.toContainText(/未下单|未提交|未写入/);
+      await expect(box(page).locator('.infoline')).toContainText(price);
+      await expect(box(page).locator('.receipt-result')).toHaveCount(0);
+      await expect(box(page).getByRole('button', { name: '用原流水重试' })).toHaveCount(0);
+      await expect(box(page).getByRole('button', { name: '下一步，核对' })).toHaveCount(0);
+      expect([posts, reads]).toEqual([1, 1]);
+      expect(userId).toBeTruthy();
+      expect(planId).toBeTruthy();
+      const opened = page.waitForRequest(
+        (req) =>
+          req.method() === 'GET' &&
+          new URL(req.url()).pathname === '/api/v1/admin/membership/orders',
+      );
+      await hit(page, '查看该用户订单');
+      const filters = new URL((await opened).url()).searchParams;
+      expect(filters.get('userId')).toBe(userId);
+      expect(filters.get('planId')).toBe(planId);
+      await expect(page.locator('dialog[open]')).toHaveCount(0);
+      await expect(page.locator('.workspace .spin')).toHaveCount(0);
+      expect(posts).toBe(1);
+    },
+  );
+}
+test('另一窗口实际调价后，未送达的会员订单重试只重新查价，不按新价下单', async ({
+  page,
+  context,
+}) => {
+  await login(page);
+  let attempts = 0,
+    quoted = 0;
+  const quotes: number[] = [];
+  await page.route('**/admin/membership/users/*/offer', async (route) => {
+    const response = await route.fetch({ maxRedirects: 0 }),
+      offer = await response.json();
+    quotes.push(offer.plans[0].priceFen);
+    await route.fulfill({ response, json: offer });
+  });
+  await page.route('**/admin/membership/orders', (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    attempts++;
+    return route.abort('failed');
+  });
+  await wallet(page, true);
+  await hit(page, '下一步，核对');
+  const agreed = quotes[0]!;
+  await hit(page, '确认开通或续费');
+  await expect(box(page).getByRole('alert')).toContainText('没有自动重发');
+  expect(quotes).toEqual([agreed, agreed]);
+  const other = await context.newPage();
+  const edit = async (fen: number) => {
+    await btn(other, '编辑配置').click();
+    const input = box(other).locator('[data-field="body.plans.0.priceFen"] input').first();
+    quoted = Math.round(Number(await input.inputValue()) * 100);
+    await input.fill(String(fen / 100));
+    await hit(other, '下一步，核对');
+    await hit(other, '确认编辑会员方案');
+    await hit(other, '完成');
+    await expect(box(other)).toHaveCount(0);
+  };
+  try {
+    await other.goto('/#plans');
+    await edit(agreed + 100);
+    try {
+      expect(quoted).toBe(agreed);
+      await hit(page, '用原流水重试');
+      await expect(box(page).getByRole('alert')).toContainText('请先核账');
+      await expect(box(page).locator('.infoline')).toContainText('¥ ' + (agreed / 100).toFixed(2));
+      expect(quotes).toEqual([agreed, agreed, agreed + 100]);
+      expect(attempts).toBe(1);
+      await expect(box(page).getByRole('button', { name: '用原流水重试' })).toHaveCount(0);
+    } finally {
+      await edit(agreed);
+      expect(quoted).toBe(agreed + 100);
+      await other.reload();
+      await btn(other, '编辑配置').click();
+      const value = await box(other)
+        .locator('[data-field="body.plans.0.priceFen"] input')
+        .first()
+        .inputValue();
+      expect(Math.round(Number(value) * 100)).toBe(agreed);
+    }
+  } finally {
+    await other.close();
+  }
+});
+test('首次结果不明且同价重试被拒绝，不能继续编辑或重复提交', async ({ page }) => {
+  await login(page);
+  const ids: string[] = [];
+  await wallet(page, true);
+  await page.route('**/admin/membership/orders', (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    ids.push(route.request().postDataJSON().clientOrderId);
+    return ids.length === 1
+      ? route.abort('failed')
+      : route.fulfill({ status: 422, body: 'declined' });
+  });
+  await hit(page, '下一步，核对');
+  await hit(page, '确认开通或续费');
+  await hit(page, '用原流水重试');
+  await expect(box(page).getByRole('alert')).toContainText('原订单结果尚未确认');
+  await expect(box(page).getByRole('button', { name: '查看该用户订单' })).toBeVisible();
+  await expect(box(page).getByRole('button', { name: '下一步，核对' })).toHaveCount(0);
+  await expect(box(page).getByRole('button', { name: '用原流水重试' })).toHaveCount(0);
+  expect(ids[0]).toBeTruthy();
+  expect(ids).toEqual([ids[0], ids[0]]);
 });

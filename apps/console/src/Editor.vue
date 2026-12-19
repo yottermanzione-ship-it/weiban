@@ -62,7 +62,7 @@ const emit = defineEmits<{
   action: [op: Op, row: Row];
   dirty: [v: boolean];
 }>();
-const { backend, managerId } = useRuntime();
+const { backend, managerId, jump } = useRuntime();
 const draftStore = ref<Awaited<ReturnType<typeof localDraft>> | null>(null),
   saved = ref<LocalDraft | null>(null),
   savingLocal = ref(false);
@@ -164,6 +164,7 @@ const blockedReceipt = ref(''),
   blockedBeforeWrite = ref(false);
 const canMatch = ref(false);
 let expectedOrder: Row | undefined, expectedReceiptUser: string | undefined;
+let expectedMonths: number | undefined;
 
 const groups = editGroups(op);
 const group = ref(groups[0]?.title);
@@ -633,6 +634,7 @@ async function review() {
     data.body.useFirstPrice = data.body.useFirstPrice === true;
     try {
       expectedOrder = membershipQuote(offer.value, data.body);
+      expectedMonths = Number(selectedPlan.value?.months);
     } catch (e) {
       message.value = explain(e);
       return;
@@ -697,16 +699,43 @@ async function preflight() {
     blockedBeforeWrite.value = true;
     throw Error('到账或订单归属已变化，本次未提交。请刷新后再核对。');
   }
-  if (op === 'createOrder' && expectedOrder) {
+  if (op === 'createOrder') {
     const current = await backend.send('getOffer', {
       params: { userId: prepared.body?.userId },
       signal,
     });
-    if (!sameQuote(expectedOrder, membershipQuote(current, prepared.body ?? {}))) {
+    const terms = listOf(entity(current).plans).find(
+      (item) => item.planId === prepared.body?.planId,
+    );
+    let latest: Row;
+    try {
+      latest = membershipQuote(current, prepared.body ?? {});
+    } catch (e) {
       blockedBeforeWrite.value = true;
-      throw Error('会员报价已改变。本次尚未下单，请重新获取报价。');
+      throw e;
+    }
+    if (
+      !expectedOrder ||
+      !terms ||
+      !Number.isInteger(expectedMonths) ||
+      terms.months !== expectedMonths ||
+      !sameQuote(expectedOrder, latest)
+    ) {
+      blockedBeforeWrite.value = true;
+      throw Error('会员报价已改变。');
     }
   }
+}
+function holdUnconfirmedOrder(reason: string) {
+  // 首次请求可能已到服务端。保留原始核对内容，不让操作者继续改动或换流水重提。
+  blockedReceipt.value = reason + '原订单结果尚未确认。请先核账，勿重复开通。';
+  lockedSubmit.value = true;
+  state.value = 'edit';
+}
+function viewOrders() {
+  if (op !== 'createOrder' || !blockedReceipt.value || !expectedOrder) return;
+  emit('dirty', false);
+  jump('listOrders', { userId: expectedOrder.userId, planId: expectedOrder.planId });
 }
 async function submit(retry = false) {
   if (
@@ -719,7 +748,6 @@ async function submit(retry = false) {
   state.value = 'saving';
   message.value = '';
   if (
-    !retry &&
     !readOnly.value &&
     (basePage || priceDraft || op === 'createOrder' || op === 'matchReceipt')
   ) {
@@ -727,11 +755,24 @@ async function submit(retry = false) {
       await preflight();
     } catch (e) {
       if (ac.signal.aborted) return;
+      if (retry && op === 'createOrder') {
+        holdUnconfirmedOrder(
+          blockedBeforeWrite.value
+            ? '会员报价或首购资格已变化。'
+            : '无法核实最新报价，重试已停止。',
+        );
+        return;
+      }
       if (op === 'createOrder' && !blockedBeforeWrite.value) await readOffer(reference.value);
       if (ac.signal.aborted) return;
-      message.value = blockedBeforeWrite.value
-        ? explain(e)
-        : '提交前未能核对最新数据，本次未写入。' + explain(e);
+      if (blockedBeforeWrite.value) {
+        message.value =
+          op === 'createOrder'
+            ? '会员报价或首购资格已变化。本次尚未下单，请重新获取报价。'
+            : explain(e);
+      } else {
+        message.value = '提交前未能核对最新数据，本次未写入。' + explain(e);
+      }
       state.value = 'edit';
       if (blockedBeforeWrite.value) lockedSubmit.value = true;
       return;
@@ -782,6 +823,10 @@ async function submit(retry = false) {
       (e instanceof z.ZodError ||
         (e instanceof ApiFailure &&
           (!e.status || e.status >= 500 || (e.status >= 200 && e.status < 300))));
+    if (retry && op === 'createOrder' && !uncertain) {
+      holdUnconfirmedOrder('重试未能取得原订单。');
+      return;
+    }
     message.value = explain(e, writing(op));
     stale.value = e instanceof ApiFailure && e.status === 409;
     lockedSubmit.value = !!(uncertain || stale.value);
@@ -800,7 +845,7 @@ const mayRecover = computed(
 );
 async function recover() {
   if (!mayRecover.value || busy.value) return;
-  // 只重放已核对过的原请求，保留后端用来去重的原凭据。
+  // 服务端可能尚未见过这个流水。会员重试也要核价，仍使用最初确认的请求和幂等键。
   lockedSubmit.value = false;
   state.value = 'confirm';
   await submit(true);
@@ -904,6 +949,12 @@ onBeforeUnmount(() => {
       <div v-if="blockedReceipt && payer?.user" class="subject-line">
         <strong>{{ actor(payer.user) }}</strong
         ><small>@{{ entity(payer.user).username }}</small>
+      </div>
+      <div v-if="blockedReceipt && expectedOrder" class="infoline">
+        <span
+          >原报价 · {{ choice('planId', expectedOrder.planId) }} · {{ expectedMonths }} 个月</span
+        >
+        <strong>{{ fen(expectedOrder.priceFen) }} · 赠 {{ expectedOrder.bonusPoints }} 积分</strong>
       </div>
       <dl v-if="unverifiedReference" class="facts">
         <div>
@@ -1320,7 +1371,13 @@ onBeforeUnmount(() => {
       </template>
       <template v-else-if="lockedSubmit"
         ><button class="btn" @click="close">关闭</button
-        ><button class="btn" @click="invalidate">刷新核对</button
+        ><button
+          v-if="op === 'createOrder' && blockedReceipt && expectedOrder"
+          class="primary"
+          @click="viewOrders"
+        >
+          查看该用户订单</button
+        ><button v-else class="btn" @click="invalidate">刷新核对</button
         ><button v-if="mayRecover" class="primary" @click="recover">用原流水重试</button></template
       >
       <template v-else-if="state === 'edit'"

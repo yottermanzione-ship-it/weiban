@@ -76,7 +76,9 @@ const note = computed(() => {
       <small v-if="op === 'adjustBalance' && typeof balance === 'number'"
         >当前余额 {{ num(balance) }} 积分</small
       >
-      <small v-if="op === 'createOrder' && plan">另赠 {{ num(plan.bonusPoints) }} 积分</small>
+      <small v-if="op === 'createOrder' && plan"
+        >会期 {{ plan.months }} 个月 · 另赠 {{ num(plan.bonusPoints) }} 积分</small
+      >
       <small v-if="op === 'changeMembership'"
         >原到期时间 {{ previousExpiry ? formatTime(previousExpiry, true) : '无' }}</small
       >
