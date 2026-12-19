@@ -6,7 +6,8 @@ export default defineConfig({
   base: './',
   build: {
     outDir: 'sample-dist',
-    assetsInlineLimit: 50000,
+    assetsInlineLimit: (file, content) =>
+      file.endsWith('weiban-admin.png') || content.length < 50000,
     cssCodeSplit: false,
     rolldownOptions: { input: './sample.html', output: { codeSplitting: false } },
   },

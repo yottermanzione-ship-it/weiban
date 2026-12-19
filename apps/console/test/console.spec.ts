@@ -36,12 +36,61 @@ test('普通账号被拒，退出管理员后刷新不能恢复会话', async ({
   await expect(page.locator('input[name=password]')).toHaveValue('');
   await expect(page.locator('.desk')).toHaveCount(0);
   await login(page);
+  const mark = button(page, '微伴工作台').locator('svg.mark');
+  await expect(mark).toBeVisible();
+  const avatar = button(page, '管理账户').locator('img');
+  await expect(avatar).toBeVisible();
+  await expect(avatar).toHaveJSProperty('naturalWidth', 1024);
+  const asset = await avatar.getAttribute('src');
+  expect(asset).toMatch(/^\/assets\/weiban-admin-[-\w]+\.png$/);
+  await expect(page.locator('link[rel=icon]')).toHaveAttribute('href', asset!);
   await button(page, '管理账户').click();
+  await expect(dialog(page).locator('.identity .avatar img')).toHaveAttribute('src', asset!);
+  await expect(dialog(page).locator('.identity')).toContainText('browser_admin');
   await formButton(page, '退出登录').click();
   await expect(page.locator('.login-submit')).toBeVisible();
   await page.reload();
   await expect(page.locator('.login-submit')).toBeVisible();
   await expect(page.locator('.desk')).toHaveCount(0);
+});
+test('原站管理会话刷新后可进入告警直达页，退出后不能恢复', async ({ page }) => {
+  await login(page);
+  // 仅读取管理会话是否存在，不把凭据传回测试进程。
+  const legacyStorePresent = () =>
+    page.evaluate(
+      async () =>
+        new Promise<boolean>((resolve, reject) => {
+          const db = indexedDB.open('weiban-admin', 1);
+          db.onupgradeneeded = () => db.transaction?.abort();
+          db.onerror = () => reject(new Error('原站管理库不可用'));
+          db.onsuccess = () => {
+            const connection = db.result;
+            const tx = connection.transaction('records', 'readonly');
+            const saved = tx.objectStore('records').get('session');
+            tx.oncomplete = () => {
+              connection.close();
+              resolve(
+                saved.result?.session?.kind === 'admin' && saved.result?.user?.role === 'admin',
+              );
+            };
+            tx.onabort = () => {
+              connection.close();
+              reject(new Error('检查管理会话失败'));
+            };
+          };
+        }),
+    );
+  expect(await legacyStorePresent()).toBe(true);
+  await page.goto('/admin/alerts');
+  await expect(page.locator('#work h1')).toHaveText('运行提醒');
+  await expect(button(page, '管理账户').locator('img')).toHaveJSProperty('naturalWidth', 1024);
+  await button(page, '管理账户').click();
+  await formButton(page, '退出登录').click();
+  await expect(page.locator('.login-submit')).toBeVisible();
+  expect(await legacyStorePresent()).toBe(false);
+  await page.reload();
+  await expect(page.locator('.login-submit')).toBeVisible();
+  await expect(page.locator('#work')).toHaveCount(0);
 });
 test('配置核对和返回不写入，确认一次后可从接口重新读回', async ({ page }) => {
   await login(page);

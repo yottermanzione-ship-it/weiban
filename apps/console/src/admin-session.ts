@@ -3,7 +3,8 @@ import { AuthResponse } from '@weiban/contracts';
 import { SessionEnded } from './runtime';
 
 // 一个管理客户端只绑定一次会话。此库不存任何 API 响应。
-// 与首版的 records/session 布局兼容，清除和更新必须在同一个写事务里核对归属。
+// 生产后台与原管理站同源，沿用 weiban-admin 的 records/session。
+// 只复用会话，启动后仍须向服务端核对管理员身份。清除和更新在同一写事务里核对归属。
 function owner(value: unknown) {
   const auth = AuthResponse.safeParse(value);
   if (!auth.success) return null;
@@ -14,7 +15,7 @@ export function adminSessions(factory: IDBFactory = indexedDB) {
   function db() {
     if (!connection) {
       const opening = new Promise<IDBDatabase>((resolve, reject) => {
-        const request = factory.open('weiban-console-v1', 1);
+        const request = factory.open('weiban-admin', 1);
         request.onupgradeneeded = () => {
           for (const name of ['records', 'outbox', 'sync']) request.result.createObjectStore(name);
         };

@@ -21,6 +21,7 @@ import Desk from './Desk.vue';
 import Workspace from './Workspace.vue';
 import Glyph from './Glyph.vue';
 import Mark from './Mark.vue';
+import administratorAvatar from './weiban-admin.png';
 import Layer from './Layer.vue';
 const props = defineProps<{ gateway: Gateway }>();
 const backend = props.gateway;
@@ -349,7 +350,7 @@ onBeforeUnmount(() => {
             <Glyph name="Bell" :size="19" />
           </button>
           <button class="avatar" aria-label="管理账户" @click="sheet = 'me'">
-            {{ account.username.at(0)?.toUpperCase() || '管' }}
+            <img :src="administratorAvatar" alt="" width="34" height="34" />
           </button>
         </div>
       </div>
@@ -434,7 +435,7 @@ onBeforeUnmount(() => {
     </Layer>
     <Layer v-if="sheet === 'me'" title="当前账户" size="xs" @close="sheet = ''">
       <div class="identity">
-        <span class="avatar">{{ account.username.at(0) }}</span>
+        <span class="avatar"><img :src="administratorAvatar" alt="" width="34" height="34" /></span>
         <div>
           <strong>{{ account.username }}</strong
           ><small>{{ gateway.sample ? '体验环境 · 仅有示例数据' : '管理员' }}</small>

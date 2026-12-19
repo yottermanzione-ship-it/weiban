@@ -8,6 +8,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/server/package.json ./apps/server/
 COPY apps/web/package.json ./apps/web/
 COPY apps/admin/package.json ./apps/admin/
+COPY apps/console/package.json ./apps/console/
 COPY packages/contracts/package.json ./packages/contracts/
 COPY packages/client-core/package.json ./packages/client-core/
 COPY packages/eslint-config/package.json ./packages/eslint-config/
@@ -16,7 +17,7 @@ RUN --mount=type=secret,id=build_ca,required=false \
     if [ -r /run/secrets/build_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/build_ca; fi; \
     npm install --global pnpm@11.28.4 && pnpm install --frozen-lockfile
 COPY . .
-RUN pnpm --filter @weiban/server build && pnpm --filter @weiban/web build && pnpm --filter @weiban/admin build
+RUN pnpm --filter @weiban/server build && pnpm --filter @weiban/web build && pnpm --filter @weiban/console build
 RUN --mount=type=secret,id=build_ca,required=false \
     if [ -r /run/secrets/build_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/build_ca; fi; \
     pnpm --filter @weiban/server deploy --prod --legacy /runtime
@@ -38,4 +39,4 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 CMD node 
 FROM caddy:2.10.2-alpine AS edge
 COPY deploy/prod/Caddyfile /etc/caddy/Caddyfile
 COPY --from=build /source/apps/web/dist/ /srv/web/
-COPY --from=build /source/apps/admin/dist/ /srv/admin/
+COPY --from=build /source/apps/console/dist/ /srv/admin/

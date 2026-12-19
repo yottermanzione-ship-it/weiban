@@ -407,7 +407,7 @@ select {
 .mark {
   height: 35px;
   width: 35px;
-  color: #fff;
+  color: #96edc9;
 }
 .primary-nav,
 .mast-tools {
@@ -493,11 +493,17 @@ select {
   width: 34px;
   height: 34px;
   flex: none;
-  line-height: 1;
-  font-weight: 650;
   border-radius: 50%;
-  background: #cbefe2;
-  color: #164a41;
+  background: #2bb36c;
+}
+.avatar > img {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+.mast-tools .avatar:is(:hover, :focus-visible) {
+  box-shadow: 0 0 0 3px #96edc944;
 }
 .mast-tools > .avatar {
   margin-left: 7px;

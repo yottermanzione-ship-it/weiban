@@ -5,6 +5,7 @@
 !.env.example
 **/node_modules
 **/dist
+**/sample-dist
 **/build
 **/.data
 **/test-results
