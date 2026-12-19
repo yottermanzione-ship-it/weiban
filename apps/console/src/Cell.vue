@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { asText, textOf, entity, type Row } from './ops';
-import { fieldValue, actor, choice, format, tone, brief } from './presentation';
+import { asText, entity, type Row } from './ops';
+import { fieldValue, cellText, actor, choice, format, tone, brief } from './presentation';
 import { safeImage } from './attachments';
 import Glyph from './Glyph.vue';
 const props = defineProps<{
@@ -12,37 +12,7 @@ const props = defineProps<{
 }>();
 const value = computed(() => fieldValue(props.row, props.column));
 const item = computed(() => entity(props.row.user ?? props.row));
-const display = computed(() => {
-  const v = value.value;
-  if (props.column === 'user')
-    return actor(v) || asText(v, 'userId') || asText(v, 'reporterUserId') || '—';
-  if (props.column === 'user.membership') return choice('tier', entity(v).tier) || '—';
-  if (props.column === 'acknowledgedAt') return v ? '已处理' : '待处理';
-  if (props.column === 'categoryId' && props.row.basis) return choice('basis', props.row.basis);
-  if (props.column === 'userLabel') return actor(v) || brief(props.row.userId);
-  if (
-    props.column === 'availability' &&
-    entity(v).detail === 'model_removed' &&
-    !props.row.deletedAt &&
-    props.row.enabled === false
-  )
-    return '尚未启用';
-  if (props.column === 'availability')
-    return entity(v).available === false
-      ? choice('detail', entity(v).detail) || '不可用'
-      : entity(v).available
-        ? '可用'
-        : '—';
-  if (props.column === 'roleName' && !v) return '未命名申请';
-  if (props.column === 'keys' && Array.isArray(v))
-    return v.map((key) => props.labels[textOf(key)] || choice('keys', key)).join(' / ') || '合计';
-  if (props.column === 'userId')
-    return (
-      props.labels[asText(props.row, 'userId')] || actor(item.value) || format(props.column, v)
-    );
-  if (typeof v === 'string' && props.labels[v]) return props.labels[v];
-  return format(props.column, v);
-});
+const display = computed(() => cellText(props.row, props.column, props.labels, value.value));
 const subtitle = computed(() => {
   const r = props.row;
   if (props.column === 'user')

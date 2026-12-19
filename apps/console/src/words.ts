@@ -1402,7 +1402,7 @@ export const options: Record<string, string> = {
   info: '通知',
   warning: '提醒',
   critical: '严重',
-  actionable: '需处理',
+  actionable: '提醒与严重',
   groupmate: '队友',
   costar: '合作演员',
   friend: '朋友',

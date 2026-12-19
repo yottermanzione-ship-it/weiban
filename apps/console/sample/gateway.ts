@@ -1,4 +1,5 @@
-import { entity, asText, textOf, at, listOf, one, type Row, type Op } from '../src/ops';
+import { entity, asText, textOf, listOf, one, type Row, type Op } from '../src/ops';
+import { remoteOrder, sortedRows } from '../src/ordering';
 import type { Gateway } from '../src/runtime';
 import { sourceData, uid, stamp } from './data';
 import { dayInChina } from '../src/time';
@@ -281,6 +282,10 @@ export function demo(): Gateway {
     if (config) return structuredClone(config);
     if (!writing(op)) {
       const filtered = rows.filter((o) => {
+        if (op === 'listAdminAlerts' && q.view && (q.view === 'info') !== (o.severity === 'info'))
+          return false;
+        if (op === 'questions' && q.tag && (!Array.isArray(o.tags) || !o.tags.includes(q.tag)))
+          return false;
         if (q.q && !JSON.stringify(o).toLowerCase().includes(String(q.q).toLowerCase()))
           return false;
         if (q.ids && !String(q.ids).includes(asText(o, 'userId') || asText(o, 'characterId')))
@@ -307,6 +312,10 @@ export function demo(): Gateway {
           'category',
           'characterId',
           'enabled',
+          'firstPurchase',
+          'romantic',
+          'basis',
+          'fallback',
           'listed',
           'platform',
           'appKind',
@@ -324,37 +333,18 @@ export function demo(): Gateway {
         }
         return true;
       });
-      const order = String(q.sort || '');
-      if (order) {
-        const k = order.startsWith('balance')
-          ? 'account.balancePoints'
-          : order.startsWith('spent')
-            ? 'account.spentLast30DaysPoints'
-            : order.startsWith('active')
-              ? 'user.lastActiveAt'
-              : order.startsWith('name')
-                ? 'displayName'
-                : order.startsWith('reply')
-                  ? 'pointsPerReply'
-                  : order.startsWith('multiplier')
-                    ? 'displayMultiplier'
-                    : order.startsWith('priority')
-                      ? 'sortOrder'
-                      : 'user.createdAt';
-        filtered.sort(
-          (a, b) =>
-            String(at(a, k)).localeCompare(String(at(b, k)), 'zh', { numeric: true }) *
-            (order.endsWith('desc') || order === 'newest' ? -1 : 1),
-        );
-      }
+      const order =
+        remoteOrder(op, q.sort) ??
+        (op === 'modelPage' ? { column: 'sortOrder', asc: q.sort !== 'priority_desc' } : undefined);
+      const sorted = sortedRows(filtered, order, {});
       const limit = Number(q.limit || q.pageSize || 500),
         start = q.cursor ? Number(q.cursor) : ((Number(q.page) || 1) - 1) * limit;
       if (op === 'devices') return structuredClone(filtered);
       return structuredClone({
-        items: filtered.slice(start, start + limit),
+        items: sorted.slice(start, start + limit),
         total: filtered.length,
         nextCursor: start + limit < filtered.length ? String(start + limit) : null,
-        openCount: rows.filter(
+        openCount: (op === 'listAdminAlerts' ? filtered : rows).filter(
           (i) => i.status === 'open' || (op === 'listAdminAlerts' && !i.acknowledgedAt),
         ).length,
         pendingCount: rows.filter((i) => i.status === 'pending').length,
