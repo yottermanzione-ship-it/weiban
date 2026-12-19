@@ -4,10 +4,16 @@ import type { EndpointDef } from '@weiban/contracts';
 import { ApiFailure, type RequestOptions } from '@weiban/client-core';
 import { api } from './client.js';
 export function friendlyError(error: unknown): string {
-  return error instanceof ApiFailure ? error.message : '请检查填写的内容，稍后再试';
+  if (error instanceof ApiFailure) return error.message;
+  if (error instanceof z.ZodError) return '请检查填写的内容';
+  return '操作未完成，请稍后再试';
+}
+export function requestErrorCode(error: unknown): string {
+  if (error instanceof ApiFailure) return error.code;
+  return error instanceof z.ZodError ? 'invalid_input' : 'request_failed';
 }
 /**
- * errorCode：失败时的契约错误码（ApiFailure.code）；连不上服务器等非接口错误为 'network_error'，成功或未请求时为空串。
+ * errorCode：接口或客户端错误分类，成功或未请求时为空串。
  * 页面据此区分「不存在」（not_found）和「加载失败可重试」。
  */
 type Result<T> = { key: string; data?: T; error: string; errorCode: string; loading: boolean };
@@ -75,7 +81,7 @@ export function useRemote<E extends EndpointDef>(
           key,
           data: previous.key === key ? previous.data : undefined,
           error: friendlyError(error),
-          errorCode: error instanceof ApiFailure ? error.code : 'network_error',
+          errorCode: requestErrorCode(error),
           loading: false,
         }));
       }

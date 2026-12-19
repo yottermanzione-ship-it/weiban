@@ -5,6 +5,7 @@ import {
   type ScanOrder,
   type ScanPurchase,
 } from '@weiban/contracts';
+import { ApiFailure } from '@weiban/client-core';
 import { api } from '../data/client.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import { copyText } from './copy-text.js';
@@ -19,6 +20,10 @@ export const scanOrderStatus: Record<ScanOrder['status'], string> = {
   review: '待人工核对',
 };
 const money = (fen: number) => (fen / 100).toFixed(2);
+const orderError = (error: unknown) =>
+  error instanceof ApiFailure && error.outcomeUnknown
+    ? `${error.message}，订单结果待确认。请先查看订单记录。`
+    : friendlyError(error);
 
 export function formatScanCountdown(
   expiresAt: string,
@@ -126,7 +131,7 @@ export function ScanCheckout({ purchase, onClose }: { purchase?: ScanPurchase; o
       if (live.current) setOrder(value);
     } catch (e) {
       if (live.current) {
-        setError(friendlyError(e));
+        setError(orderError(e));
         recent.refresh();
       }
     } finally {
@@ -144,7 +149,7 @@ export function ScanCheckout({ purchase, onClose }: { purchase?: ScanPurchase; o
       });
       if (live.current) setOrder(result);
     } catch (e) {
-      if (live.current) setError(friendlyError(e));
+      if (live.current) setError(cancel ? orderError(e) : friendlyError(e));
     } finally {
       if (live.current) setBusy(false);
     }

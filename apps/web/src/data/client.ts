@@ -2,8 +2,8 @@ import { ApiClient, IndexedLocalStore } from '@weiban/client-core';
 import { ClientLogEndpoints } from '@weiban/contracts';
 import { runtimeLogs } from './runtime-logs.js';
 export const localStore = new IndexedLocalStore('weiban-app');
-export const api = new ApiClient(localStore, fetch, () => {
-  window.dispatchEvent(new Event('weiban:unauthenticated'));
+export const api = new ApiClient(localStore, fetch, (owner) => {
+  window.dispatchEvent(new CustomEvent('weiban:unauthenticated', { detail: owner }));
 });
 api.observeOwner((owner) => runtimeLogs.setOwner(owner));
 api.observeFailures((event) => runtimeLogs.apiFailure(event));

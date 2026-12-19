@@ -7,12 +7,14 @@ import {
   WsCloseCode,
 } from '@weiban/contracts';
 import {
+  ApiFailure,
   freshSyncState,
   type ApiClient,
   type IndexedLocalStore,
   type LocalSyncState,
 } from '@weiban/client-core';
 import { ChatDriver, SYNC_POLL_CONNECTED_MS } from '../src/data/chat-driver.js';
+import { syncHttp } from '../src/data/sync-http.js';
 
 vi.mock('../src/data/runtime-logs.js', () => ({ runtimeLogs: { connection: vi.fn() } }));
 const id = '11111111-1111-4111-8111-111111111111';
@@ -260,6 +262,41 @@ it('长连接因发布断开后，HTTP对账成功即恢复在线显示，不等
     call.mock.calls.filter(([endpoint]) => endpoint === SyncEndpoints.getState).length,
   ).toBeGreaterThan(1);
   expect(connection).toHaveBeenLastCalledWith(true);
+});
+
+it.each([400, 422])('整批收到 HTTP %i 后逐条隔离失败，保留原消息 ID', async (status) => {
+  const rejected = {
+    clientMsgId: crypto.randomUUID(),
+    content: { type: 'text', text: '失败夹具' },
+  } as const;
+  const valid = {
+    clientMsgId: crypto.randomUUID(),
+    content: { type: 'text', text: '有效夹具' },
+  } as const;
+  const failure = new ApiFailure('bad_request', '夹具拒绝', status);
+  const ack = { clientMsgId: valid.clientMsgId };
+  const call = vi.fn(async (endpoint: unknown, options: { body: { clientMsgId?: string } }) => {
+    if (endpoint === ChatEndpoints.sendBatch || options.body.clientMsgId === rejected.clientMsgId)
+      throw failure;
+    return ack;
+  });
+  const signal = new AbortController().signal;
+  const results = await syncHttp(
+    { call } as unknown as ApiClient,
+    { type: 'send-batch', conversationId: id, items: [rejected, valid], more: false },
+    signal,
+  );
+  expect(
+    call.mock.calls.map(([endpoint, options]) => [endpoint, options.body.clientMsgId]),
+  ).toEqual([
+    [ChatEndpoints.sendBatch, undefined],
+    [ChatEndpoints.sendMessage, rejected.clientMsgId],
+    [ChatEndpoints.sendMessage, valid.clientMsgId],
+  ]);
+  expect(results).toMatchObject([
+    { type: 'send.failed', clientMsgId: rejected.clientMsgId, httpStatus: status },
+    { type: 'ack', ack },
+  ]);
 });
 
 it('失去心跳且关闭握手不结束时主动换连接，迟到的旧连接不能退出账号', async () => {
