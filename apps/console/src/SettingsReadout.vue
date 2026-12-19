@@ -119,7 +119,7 @@ const qr = ['wechatQr', 'alipayQr'];
         ><small>首购 {{ fen(tier.firstPriceFen) }} · 赠 {{ num(tier.bonusPoints) }} 积分</small>
       </div>
     </div>
-    <Facts :data="data" :omit="['plans']" />
+    <Facts :data="data" :omit="['plans', 'contactHint']" />
   </template>
   <template v-else-if="id === 'getRechargeOptions'">
     <div class="matrix">
@@ -130,7 +130,6 @@ const qr = ['wechatQr', 'alipayQr'];
         ><strong>{{ num(t.points) }}</strong>
       </div>
     </div>
-    <Facts :data="data" :omit="['tiers', 'pointsPerYuan']" />
   </template>
   <template v-else-if="id === 'collectionSettings'">
     <div class="received-codes">

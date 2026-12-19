@@ -92,6 +92,97 @@ test('原站管理会话刷新后可进入告警直达页，退出后不能恢�
   await expect(page.locator('.login-submit')).toBeVisible();
   await expect(page.locator('#work')).toHaveCount(0);
 });
+test('充值与会员读取实际扫码状态，旧档位字段和联系文案不充当开关', async ({ page }) => {
+  await login(page);
+  // 先离开工作台，避免把它并发发出的用量汇总查询（POST）计入本页操作。
+  await open(page, 'getGatewayLimits');
+  await expect(page.locator('.limits')).toBeVisible();
+  const writes: string[] = [];
+  const privateReads: string[] = [];
+  page.on('request', (r) => {
+    const path = new URL(r.url()).pathname;
+    if (r.method() !== 'GET') writes.push(path);
+    if (path.startsWith('/api/v1/admin/scan-payments/')) privateReads.push(path);
+  });
+  const real = page.waitForResponse('**/billing/scan/options');
+  await open(page, 'getRechargeOptions');
+  const response = await real;
+  expect(response.status()).toBe(200);
+  const current = await response.json();
+  const status = page.getByRole('region', { name: '收款状态' });
+  await expect(
+    status.getByText(current.enabled ? '已开启' : '未开启', { exact: true }),
+  ).toBeVisible();
+  await expect(
+    status.getByText(current.monitorOnline ? '在线' : '离线', { exact: true }),
+  ).toBeVisible();
+  const options = { enabled: true, monitorOnline: true, channels: ['wechat', 'alipay'] };
+  await page.route('**/billing/scan/options', (r) => r.fulfill({ json: options }));
+  await page.setViewportSize({ width: 320, height: 740 });
+  await button(page, '刷新数据').click();
+  await expect(status).toContainText('已开启');
+  await expect(status).toContainText('微信、支付宝');
+  await expect(status.getByText('在线', { exact: true })).toBeVisible();
+  await expect(page.locator('#work')).not.toContainText('支付已开启');
+  const hint = status.getByText('暂未开放在线充值', { exact: false });
+  await expect(hint).toBeHidden();
+  await status.locator('summary').click();
+  await expect(hint).toBeVisible();
+  expect(await status.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  options.monitorOnline = false;
+  await open(page, 'plans');
+  await expect(status).toContainText('已开启');
+  await expect(status).toContainText('离线');
+  await expect(status).toContainText('暂时无法创建扫码订单');
+  options.enabled = false;
+  options.monitorOnline = true;
+  await open(page, 'getRechargeOptions');
+  await expect(status).toContainText('未开启');
+  await expect(status.getByText('在线', { exact: true })).toBeVisible();
+  expect(privateReads).toEqual([]);
+  await status.getByRole('button', { name: '收款设置' }).click();
+  await expect(page.locator('#work h1')).toHaveText('收款设置');
+  await open(page, 'getRechargeOptions');
+  await status.getByRole('button', { name: '查看收款设备' }).click();
+  await expect(page.locator('#work h1')).toHaveText('收款设备');
+  expect(writes).toEqual([]);
+});
+test('扫码状态读取失败、格式异常或断网均不误报，档位可读且重试后恢复', async ({
+  page,
+  context,
+}) => {
+  await login(page);
+  let count = 0;
+  await page.route('**/billing/scan/options', (r) => {
+    count++;
+    if (count === 1) return r.fulfill({ status: 503, json: {} });
+    if (count === 2) return r.fulfill({ json: { enabled: false } });
+    return r.fulfill({ json: { enabled: true, monitorOnline: true, channels: ['alipay'] } });
+  });
+  await open(page, 'getRechargeOptions');
+  const area = page.getByRole('region', { name: '收款状态' });
+  const retry = area.getByRole('button', { name: '重试' });
+  await expect(area).toContainText('暂时无法确认收款状态');
+  await expect(area.locator('.tag')).toHaveCount(0);
+  await expect(page.locator('.matrix')).toContainText('t10');
+  await retry.click();
+  await expect.poll(() => count).toBe(2);
+  await expect(retry).toBeVisible();
+  await expect(area.locator('.tag')).toHaveCount(0);
+  await retry.click();
+  await expect(area).toContainText('已开启');
+  await expect(area).toContainText('支付宝');
+  await expect(area).not.toContainText('微信');
+  await context.setOffline(true);
+  try {
+    await expect(area).toContainText('暂时无法确认收款状态');
+    await expect(area.locator('.tag')).toHaveCount(0);
+  } finally {
+    await context.setOffline(false);
+  }
+  await expect(area).toContainText('已开启');
+  await expect(area.getByText('在线', { exact: true })).toBeVisible();
+});
 test('配置核对和返回不写入，确认一次后可从接口重新读回', async ({ page }) => {
   await login(page);
   const writes: string[] = [];
