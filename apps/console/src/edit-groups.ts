@@ -1,6 +1,10 @@
 import type { Op } from './ops';
-type Group = { title: string; keys: string[] };
-const group = (title: string, keys: string): Group => ({ title, keys: keys.split(' ') });
+type Group = { title: string; keys: string[]; compact: string };
+const group = (title: string, keys: string, compact = ''): Group => ({
+  title,
+  keys: keys.split(' '),
+  compact,
+});
 const characters = [
   group('基本资料', 'name tagline intro birthday aliases works tags categoryId fanName'),
   group('头像与分级', 'avatar classification fallbackGreetings'),
@@ -8,11 +12,11 @@ const characters = [
 ];
 const sections: Partial<Record<Op, Group[]>> = {
   upsertModel: [
-    group('基本信息', 'modelKey displayName vendorName upstreamId upstreamModelId enabled'),
+    group('基本信息', 'modelKey displayName vendorName upstreamId upstreamModelId enabled', '基本'),
     group('定价', 'rates costRates serviceRates discount displayMultiplierManual'),
     group('能力与场景', 'capabilities scenarios systemMessageMode defaultFor tags'),
     group('线路与限制', 'routes billingBounds'),
-    group('展示排序', 'arenaModelName leaderboardRank sortOrder'),
+    group('展示排序', 'arenaModelName leaderboardRank sortOrder', '排序'),
   ],
   createCharacter: characters,
   editCharacter: characters,

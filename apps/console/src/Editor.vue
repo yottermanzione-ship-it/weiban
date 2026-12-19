@@ -1053,16 +1053,25 @@ onBeforeUnmount(() => {
         <div v-if="op === 'deleteUser'" class="notice bad">
           核对登录名 @{{ entity(subject.user).username }}，此操作不可恢复。
         </div>
-        <div v-if="groups.length && !advanced" class="edit-tabs">
+        <div
+          v-if="groups.length && !advanced"
+          class="edit-tabs"
+          :class="{ 'model-tabs': op === 'upsertModel' }"
+        >
           <button
             v-for="g of groups"
             :key="g.title"
             type="button"
+            :aria-label="g.title"
             :aria-pressed="group === g.title"
             :class="{ flawed: groupErrors(g.title) }"
             @click="selectGroup(g.title)"
           >
-            {{ g.title }}
+            <template v-if="g.compact">
+              <span class="edit-tab-full">{{ g.title }}</span>
+              <span class="edit-tab-compact">{{ g.compact }}</span>
+            </template>
+            <template v-else>{{ g.title }}</template>
           </button>
         </div>
         <div v-if="op === 'upsertModel' && group === '定价'" class="notice neutral">

@@ -111,6 +111,17 @@ test('窄屏导航可用，键盘搜索进入限额页后退出编辑不横向�
   await expect(groups.getByRole('button')).toHaveCount(4);
   await expect(groups.getByRole('button', { name: '已封禁' })).toBeInViewport({ ratio: 1 });
   expect(await groups.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await open(page, 'modelPage');
+  await button(page, '添加模型').click();
+  const modelTabs = dialog(page).locator('.edit-tabs');
+  await expect(modelTabs.getByRole('button')).toHaveCount(5);
+  const sorting = modelTabs.getByRole('button', { name: '展示排序', exact: true });
+  await expect(sorting).toBeInViewport({ ratio: 1 });
+  expect(await modelTabs.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await sorting.click();
+  await expect(dialog(page).locator('[data-field="body.sortOrder"] input')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog(page)).toHaveCount(0);
   await page.setViewportSize({ width: 360, height: 780 });
   await page.keyboard.press('Control+k');
   await page.getByRole('textbox', { name: '搜索功能' }).fill('网关限额');

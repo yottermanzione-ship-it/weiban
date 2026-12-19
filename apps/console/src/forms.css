@@ -585,6 +585,24 @@
 .edit-tabs button.flawed {
   color: var(--danger);
 }
+.edit-tab-compact {
+  display: none;
+}
+@media (max-width: 389px) {
+  .edit-tabs.model-tabs {
+    gap: 2px;
+  }
+  .model-tabs button {
+    flex: 1 0 auto;
+    min-width: 40px;
+  }
+  .edit-tab-full {
+    display: none;
+  }
+  .edit-tab-compact {
+    display: inline;
+  }
+}
 .form-error {
   flex-basis: 100%;
   font-size: 13px;
