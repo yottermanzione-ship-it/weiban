@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { AnnouncementEndpoints, type Announcement } from '@weiban/contracts';
 import { api } from '../data/client.js';
-import { Dialog } from './toast.js';
+import { AnnouncementDialog as Dialog } from './initial-prompts.js';
 
 export const WEB_BUILD = __WEB_BUILD__;
 export const WEB_VERSION = __WEB_VERSION__;

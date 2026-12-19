@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 /*
  * 反馈类公共组件（docs/web/ui-components.md；26 号方案 §2）：
@@ -172,13 +172,39 @@ export function Dialog({
   children,
   actions,
   onDismiss,
+  manageFocus = false,
 }: {
   title?: string;
   children?: ReactNode;
   actions: DialogAction[];
   onDismiss?(): void;
+  manageFocus?: boolean;
 }) {
   const titleId = useId();
+  const dialog = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!manageFocus) return;
+    const previous = document.activeElement;
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, [manageFocus]);
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    if (!manageFocus || !element) return;
+    const active = document.activeElement;
+    // A reused dialog can lose its action while a receipt is pending or when its label changes.
+    if (active && active !== element && element.contains(active) && !active.matches(':disabled'))
+      return;
+    // Keep the dialog focused while its main action waits for a result. Moving to a
+    // secondary action here would leave focus there when the next main action appears.
+    const action = actions[0]?.busy
+      ? null
+      : element.querySelector<HTMLButtonElement>('.dialog-actions button:enabled');
+    (action ?? element).focus({ preventScroll: true });
+  });
   useEffect(() => {
     if (!onDismiss) return;
     const listener = (event: KeyboardEvent) => {
@@ -190,6 +216,8 @@ export function Dialog({
   return (
     <div className="dialog-scrim" onClick={onDismiss}>
       <div
+        ref={dialog}
+        tabIndex={manageFocus ? -1 : undefined}
         className={`dialog ${title ? 'titled' : ''}`}
         role="dialog"
         aria-modal="true"
