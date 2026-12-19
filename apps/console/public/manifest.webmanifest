@@ -1,0 +1,10 @@
+{
+  "name": "微伴后台",
+  "short_name": "微伴后台",
+  "display": "standalone",
+  "scope": "/",
+  "icons": [
+    { "src": "/console-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/console-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
