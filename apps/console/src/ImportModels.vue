@@ -60,7 +60,9 @@ function template() {
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-const overview = computed(() => (phase.value === 'verify' ? chosen.value : rows.value));
+const overview = computed(() =>
+  phase.value === 'list' ? rows.value : generated.value.map((item) => item.o),
+);
 const view = computed(() => overview.value.slice(offset.value, offset.value + 20));
 const generated = ref<{ o: Offer; data: Row }[]>([]);
 function close() {
@@ -212,8 +214,11 @@ async function commit() {
     }
     at.value++;
   }
+  if (at.value < generated.value.length) {
+    for (const item of generated.value.slice(at.value + 1)) item.o.info = '未执行';
+    offset.value = Math.floor(at.value / 20) * 20;
+  } else offset.value = 0;
   phase.value = 'done';
-  offset.value = 0;
   emit('done');
 }
 watch(
@@ -289,7 +294,11 @@ onBeforeUnmount(() => {
       </details>
     </div>
     <p v-if="phase === 'done' || phase === 'saving'" class="caption">
-      已保存 {{ at }} / {{ generated.length }} 项
+      已保存 {{ at }} / {{ generated.length }} 项<template
+        v-if="phase === 'done' && at < generated.length"
+      >
+        · 需核对 1 · 未执行 {{ generated.length - at - 1 }}</template
+      >
     </p>
     <div class="import-list">
       <details v-for="o in view" :key="o.index" :data-index="o.index" class="import-row">

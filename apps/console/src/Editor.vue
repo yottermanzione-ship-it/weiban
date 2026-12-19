@@ -1,4 +1,14 @@
 <script setup lang="ts">
+import {
+  receiptChanged,
+  ReceiptMismatch,
+  accountMatches,
+  membershipQuote,
+  sameQuote,
+  verifyBilling,
+  equalInput,
+} from './verification';
+import { pages } from './sections';
 import { provideNames } from './directory';
 import { computed, onBeforeUnmount, onMounted, ref, nextTick, watch } from 'vue';
 import { DraftCharacterCard, CharacterCard } from '@weiban/contracts';
@@ -138,6 +148,14 @@ const op = props.op,
   raw = ref(''),
   rawError = ref('');
 const ac = new AbortController();
+const basePage = pages.find((page) => page.edit === op)?.id;
+const priceDraft = op === 'activatePriceVersion' || op === 'updatePriceDraft';
+const blockedReceipt = ref(''),
+  unverifiedReference = ref(''),
+  blockedBeforeWrite = ref(false);
+const canMatch = ref(false);
+let expectedOrder: Row | undefined, expectedReceiptUser: string | undefined;
+
 const groups = editGroups(op);
 const group = ref(groups[0]?.title);
 const cardValid = computed(
@@ -283,6 +301,8 @@ async function readOffer(id: string) {
         : Promise.resolve(null),
     ]);
     if (controller.signal.aborted) return;
+    if (!accountMatches(user, id))
+      throw Error('返回的用户资料与所选账号不一致，请刷新后重新选择。');
     payer.value = entity(user);
     offer.value = plans ? entity(plans) : null;
   } catch (e) {
@@ -381,9 +401,9 @@ async function prepare() {
     if (op === 'setEligibility') fresh = entity(await read('getEligibility'));
     if (['legacyUpdate', 'legacyRestore'].includes(op)) fresh = entity(await read('legacyDetail'));
     if (op === 'purge') preview.value = entity(await read('purgeImpact'));
-    if (op === 'activatePriceVersion') {
+    if (priceDraft) {
       const [catalog, versions] = await Promise.all([
-        backend.send('listCatalog', { signal: ac.signal }),
+        op === 'activatePriceVersion' ? backend.send('listCatalog', { signal: ac.signal }) : null,
         backend.send('listPriceVersions', { signal: ac.signal }),
       ]);
       const price = listOf(entity(versions).items).find(
@@ -425,8 +445,7 @@ async function prepare() {
     if (op === 'deviceState') v = { active: !src.active };
     initial.value = one(v);
     draft.value = { ...one(v), ...props.seed };
-    if (op === 'createOrder' && src.userId && reference.value && !offerBusy.value && !payer.value)
-      void readOffer(reference.value);
+
     state.value = 'edit';
     const scope = draftScope(op, managerId(), src, args, created.value);
     if (scope && !backend.sample) {
@@ -518,7 +537,12 @@ async function review() {
       message.value = '请先选择用户。';
       return;
     }
-    if (!payer.value || offerProblem.value || offerBusy.value) {
+    if (
+      !payer.value ||
+      offerProblem.value ||
+      offerBusy.value ||
+      !accountMatches(payer.value, reference.value)
+    ) {
       message.value = '请先核实用户和报价。';
       return;
     }
@@ -546,7 +570,7 @@ async function review() {
       return;
     }
   }
-  if (op === 'matchReceipt' && draft.value.orderId === undefined) {
+  if (op === 'matchReceipt' && (!canMatch.value || draft.value.orderId === undefined)) {
     message.value = '请选择候选订单或明确忽略。';
     return;
   }
@@ -592,6 +616,19 @@ async function review() {
     focusProblem();
     return;
   }
+  if (op === 'createOrder') {
+    if (!data.body || data.body.userId !== reference.value) {
+      message.value = '会员订单的目标账号已变化，请重新选择。';
+      return;
+    }
+    data.body.useFirstPrice = data.body.useFirstPrice === true;
+    try {
+      expectedOrder = membershipQuote(offer.value, data.body);
+    } catch (e) {
+      message.value = explain(e);
+      return;
+    }
+  }
   prepared = data;
   if (readOnly.value) await submit();
   else {
@@ -599,7 +636,70 @@ async function review() {
     nextTick(() => fieldArea.value?.closest('.body')?.scrollTo(0, 0));
   }
 }
-async function submit() {
+// 不带服务端修订号的设置在核对后再读取一次。仍保留服务端冲突检查。
+async function preflight() {
+  const signal = ac.signal;
+  if (priceDraft) {
+    const [catalog, versions] = await Promise.all([
+      op === 'activatePriceVersion' ? backend.send('listCatalog', { signal }) : null,
+      backend.send('listPriceVersions', { signal }),
+    ]);
+    const current = listOf(entity(versions).items).find(
+      (row) => row.priceVersionId === prepared.params?.priceVersionId,
+    );
+    if (
+      !current ||
+      current.status !== 'draft' ||
+      !equalInput(current, subject.value) ||
+      !equalInput(missing.value, noPrice(listOf(entity(catalog).items), listOf(current.items)))
+    ) {
+      blockedBeforeWrite.value = true;
+      throw Error('价格草稿或缺少定价的模型已变化。本次未提交，请刷新后再核对。');
+    }
+  }
+  if (basePage) {
+    const fresh = entity(await backend.send(basePage, { signal }));
+    if (!equalInput(one(editSeed(op, fresh)), initial.value)) {
+      blockedBeforeWrite.value = true;
+      throw Error('其他窗口已修改这份配置。本次尚未提交，请刷新后核对最新值。');
+    }
+  }
+  if (op === 'matchReceipt') {
+    let cursor = '';
+    const seen = new Set<string>();
+    do {
+      if (seen.has(cursor)) throw Error('订单分页重复，请刷新。');
+      seen.add(cursor);
+      const data = entity(
+        await backend.send('receiptDetails', {
+          params: prepared.params,
+          query: { cursor: cursor || undefined, limit: 50 },
+          signal,
+        }),
+      );
+      if (receiptChanged(subject.value, entity(data.receipt))) break;
+      if (prepared.body?.orderId === null) return;
+      const candidates = entity(data.candidates);
+      const item = listOf(candidates.items).find((x) => x.id === prepared.body?.orderId);
+      if (item && item.userId === expectedReceiptUser && !!expectedReceiptUser) return;
+      if (item) break;
+      cursor = asText(candidates, 'nextCursor');
+    } while (cursor);
+    blockedBeforeWrite.value = true;
+    throw Error('到账或订单归属已变化，本次未提交。请刷新后再核对。');
+  }
+  if (op === 'createOrder' && expectedOrder) {
+    const current = await backend.send('getOffer', {
+      params: { userId: prepared.body?.userId },
+      signal,
+    });
+    if (!sameQuote(expectedOrder, membershipQuote(current, prepared.body ?? {}))) {
+      blockedBeforeWrite.value = true;
+      throw Error('会员报价已改变。本次尚未下单，请重新获取报价。');
+    }
+  }
+}
+async function submit(retry = false) {
   if (
     busy.value ||
     lockedSubmit.value ||
@@ -609,11 +709,32 @@ async function submit() {
     return;
   state.value = 'saving';
   message.value = '';
+  if (
+    !retry &&
+    !readOnly.value &&
+    (basePage || priceDraft || op === 'createOrder' || op === 'matchReceipt')
+  ) {
+    try {
+      await preflight();
+    } catch (e) {
+      if (ac.signal.aborted) return;
+      if (op === 'createOrder' && !blockedBeforeWrite.value) await readOffer(reference.value);
+      if (ac.signal.aborted) return;
+      message.value = blockedBeforeWrite.value
+        ? explain(e)
+        : '提交前未能核对最新数据，本次未写入。' + explain(e);
+      state.value = 'edit';
+      if (blockedBeforeWrite.value) lockedSubmit.value = true;
+      return;
+    }
+    if (ac.signal.aborted) return;
+  }
   try {
     if (['adjustBalance', 'createOrder', 'changeMembership'].includes(op) && saved.value)
       clearLocal();
     const payload = await backend.send(op, { ...prepared, signal: ac.signal });
     if (ac.signal.aborted) return;
+    if (!backend.sample) verifyBilling(op, prepared, subject.value, payload, expectedOrder);
     result.value = payload;
     state.value = 'receipt';
     lockedSubmit.value = true;
@@ -633,6 +754,20 @@ async function submit() {
     }
   } catch (e) {
     if (ac.signal.aborted) return;
+    if (e instanceof ReceiptMismatch) {
+      blockedReceipt.value = e.message;
+      unverifiedReference.value = e.reference;
+      lockedSubmit.value = true;
+      message.value = '';
+      state.value = 'edit';
+      try {
+        clearLocal();
+      } catch {
+        /* 不能因本机草稿删除失败而再次写入 */
+      }
+      emit('done', null);
+      return;
+    }
     const uncertain =
       writing(op) &&
       (e instanceof z.ZodError ||
@@ -648,6 +783,8 @@ const mayRecover = computed(
   () =>
     lockedSubmit.value &&
     !stale.value &&
+    !blockedReceipt.value &&
+    !blockedBeforeWrite.value &&
     state.value === 'edit' &&
     ((op === 'adjustBalance' && !!prepared.body?.idempotencyKey) ||
       (op === 'createOrder' && !!prepared.body?.clientOrderId)),
@@ -657,7 +794,7 @@ async function recover() {
   // 只重放已核对过的原请求，保留后端用来去重的原凭据。
   lockedSubmit.value = false;
   state.value = 'confirm';
-  await submit();
+  await submit(true);
 }
 function continueDelete() {
   emit('action', 'deleteModels', { ...entity(result.value), modelKeys: draft.value.modelKeys });
@@ -666,7 +803,8 @@ const filled = (r: unknown) => r !== null && r !== undefined && Object.keys(enti
 const changesView = computed(() => (created.value ? differences({}, draft.value) : changes.value));
 const typedId = computed(() => Object.entries(ids.value).filter(([, v]) => v !== undefined));
 const hiddenQuery = computed(() => Object.keys(query.value).filter((k) => k !== 'purge'));
-function receipt(id: unknown, reason: string, who: string) {
+function receipt(id: unknown, reason: string, who: string, owner?: string) {
+  expectedReceiptUser = owner;
   receiptName.value = who;
   change('orderId', id);
   change('reason', reason);
@@ -709,6 +847,18 @@ onBeforeUnmount(() => {
           readOnly ? '已查询' : backend.sample ? '已更新本地示例' : '已收到服务端回执'
         }}
       </div>
+      <div v-if="op === 'createOrder' && entity(result).order" class="subject-line">
+        <div>
+          <strong
+            >{{ actor(payer?.user) }} ·
+            {{ choice('planId', entity(entity(result).order).planId) }}</strong
+          ><small>订单 {{ entity(entity(result).order).orderId }}</small>
+        </div>
+        <div>
+          <strong>{{ fen(entity(entity(result).order).priceFen) }}</strong
+          ><small>赠 {{ entity(entity(result).order).bonusPoints }} 积分</small>
+        </div>
+      </div>
       <template v-if="op === 'pairCode'"
         ><p class="caption">配对码只展示在本次回执中，请勿转发。</p></template
       >
@@ -721,10 +871,56 @@ onBeforeUnmount(() => {
       <Facts
         v-if="filled(result) || Array.isArray(result)"
         :data="result"
-        :expanded="readOnly"
+        :expanded="readOnly || op === 'createOrder'"
         :omit="['token', 'presetPrompt', 'weiboCredentials', 'noticeText', 'wechatQr', 'alipayQr']"
       />
       <p v-else class="muted">可关闭窗口查看最新列表。</p>
+    </div>
+    <div v-else-if="blockedReceipt || blockedBeforeWrite" class="receipt-issue">
+      <div role="alert" class="notice bad">
+        <Glyph name="CircleAlert" />{{ blockedReceipt || message }}
+      </div>
+      <div v-if="blockedReceipt && payer?.user" class="subject-line">
+        <strong>{{ actor(payer.user) }}</strong
+        ><small>@{{ entity(payer.user).username }}</small>
+      </div>
+      <dl v-if="unverifiedReference" class="facts">
+        <div>
+          <dt>
+            {{
+              op === 'createOrder'
+                ? '待核对订单'
+                : op === 'adjustBalance'
+                  ? '待核对流水'
+                  : '待核对到账'
+            }}
+          </dt>
+          <dd>{{ unverifiedReference }}</dd>
+        </div>
+      </dl>
+      <details open>
+        <summary>{{ blockedReceipt ? '原请求内容' : '尚未提交的改动' }}</summary>
+        <Facts
+          v-if="blockedReceipt"
+          :data="prepared.body"
+          :omit="[
+            'idempotencyKey',
+            'clientOrderId',
+            'receiptReference',
+            'apiKey',
+            'password',
+            'wechatQr',
+            'alipayQr',
+          ]"
+        />
+        <div v-else class="change-set">
+          <div class="change-row" v-for="(item, i) in changesView" :key="i">
+            <span>{{ item.field }}</span
+            ><span>{{ item.from }}</span
+            ><b>{{ item.to }}</b>
+          </div>
+        </div>
+      </details>
     </div>
     <div v-else ref="fieldArea" class="editing">
       <div
@@ -792,7 +988,12 @@ onBeforeUnmount(() => {
           {{ stale ? '数据已变化，请刷新后重新操作。' : '结果待核对，没有自动重发。' }}{{ message }}
         </div>
         <div v-if="op === 'matchReceipt'">
-          <Receipts :row="subject" :target="draft.orderId" @pick="receipt" />
+          <Receipts
+            :row="subject"
+            :target="draft.orderId"
+            @ready="(v) => (canMatch = v)"
+            @pick="receipt"
+          />
         </div>
         <div v-if="op === 'manualReceipt'" class="infoline">
           <b>{{ subject.title }} · {{ fen(subject.amountFen) }}</b
@@ -999,6 +1200,31 @@ onBeforeUnmount(() => {
           {{ choice('planId', draft.planId) }} · 应收 {{ amountDue }} · 赠
           {{ selectedPlan.bonusPoints }} 积分
         </div>
+        <div v-if="op === 'manualReceipt' || op === 'matchReceipt'" class="subject-line">
+          <div>
+            <strong>{{ choice('channel', subject.channel) }} · {{ fen(subject.amountFen) }}</strong>
+            <small v-if="op === 'manualReceipt'"
+              >{{ subject.title }} · 用户 {{ subject.userId || '未关联' }}</small
+            >
+            <small v-else>{{ format('observedAt', subject.observedAt, true) }}</small>
+          </div>
+          <b>{{
+            draft.orderId === null ? '忽略到账' : op === 'manualReceipt' ? '补登入账' : '关联订单'
+          }}</b>
+        </div>
+        <template v-if="op === 'activatePriceVersion'">
+          <div class="infoline">
+            <strong>{{ subject.versionLabel }} · {{ listOf(subject.items).length }} 项单价</strong
+            ><b>立即生效</b>
+          </div>
+          <div v-if="missing.length" class="notice warn">
+            没有定价的模型 · {{ missing.join('、') }}
+          </div>
+          <details>
+            <summary>查看将要启用的价格</summary>
+            <Facts :data="subject.items" />
+          </details>
+        </template>
         <dl v-if="typedId.length" class="facts">
           <div v-for="[key, value] in typedId" :key="key">
             <dt>{{ label(key) }}</dt>
@@ -1028,7 +1254,6 @@ onBeforeUnmount(() => {
             op === 'deleteModels' ||
             op === 'createOrder' ||
             op === 'adjustBalance' ||
-            op === 'activatePriceVersion' ||
             op === 'manualReceipt' ||
             op === 'setEligibility' ||
             op === 'deviceState' ||
@@ -1098,7 +1323,7 @@ onBeforeUnmount(() => {
         ><button
           :class="risk ? 'solid-danger' : 'primary'"
           :disabled="busy || (!!requiresName && typed !== requiresName)"
-          @click="submit"
+          @click="submit()"
         >
           {{ busy ? '提交中…' : '确认' + names[op] }}
         </button></template

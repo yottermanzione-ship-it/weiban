@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { AdminModelPreview, AdminModel } from '@weiban/contracts';
-import { ApiClient, ApiFailure, IndexedLocalStore } from '@weiban/client-core';
+import { ApiClient, ApiFailure } from '@weiban/client-core';
+import { verifyTarget } from './verification';
+import { adminSessions } from './admin-session';
 import type { AuthResponse, EndpointDef } from '@weiban/contracts';
 import { endpoints, entity, textOf, type Op, type RequestData } from './ops';
 import { SessionEnded, type Gateway } from './runtime';
@@ -15,7 +17,7 @@ export function createGateway(): Gateway {
     controller.abort();
     controller = new AbortController();
   };
-  const store = new IndexedLocalStore('weiban-console-v1');
+  const sessions = adminSessions();
   const channel =
     typeof BroadcastChannel === 'function' ? new BroadcastChannel('weiban-console-auth-v1') : null;
   // 标签之间只发变化通知，登录凭据不经过消息通道。
@@ -23,26 +25,26 @@ export function createGateway(): Gateway {
     channel?.postMessage('changed');
   }
   function client() {
-    return new ApiClient(
-      store,
+    const instance = new ApiClient(
+      sessions.bind(),
       fetch,
       () => {
+        if (api !== instance) return;
         clear();
         expire();
         notify();
       },
       false,
     );
+    return instance;
   }
   let api = client();
   async function checkOwner() {
     const current = epoch;
     const key = api.ownerKey();
     if (key === 'public') return;
-    const other = entity(await store.get('session'));
+    const stored = await sessions.identity();
     if (current !== epoch || api.ownerKey() !== key) return;
-    const stored =
-      textOf(entity(other.user).userId) + ':' + textOf(entity(other.session).sessionId);
     if (stored !== key) {
       clear();
       api = client();
@@ -82,7 +84,9 @@ export function createGateway(): Gateway {
       expire = fn;
     },
     async restore() {
-      const auth = await api.restore();
+      const active = api;
+      const auth = await active.restore();
+      if (api !== active) throw new SessionEnded();
       if (!auth) return null;
       if (auth.session.kind !== 'admin' || auth.user.role !== 'admin') {
         await api.forget();
@@ -97,12 +101,16 @@ export function createGateway(): Gateway {
         await api.forget();
         return null;
       }
-      return requireAdmin(await api.updateUser(user));
+      await checkOwner();
+      if (current !== epoch || active !== api) throw new SessionEnded();
+      return requireAdmin({ ...auth, user });
     },
     async signIn(username, password) {
       clear();
       const current = epoch;
-      const auth = await api.call(endpoints.login, {
+      const active = client();
+      api = active;
+      const auth = await active.call(endpoints.login, {
         body: {
           username: username.trim(),
           password,
@@ -118,18 +126,23 @@ export function createGateway(): Gateway {
       });
       if (epoch !== current) throw new SessionEnded();
       const profile = requireAdmin(auth);
-      await api.authenticate(auth);
+      await active.authenticate(auth);
       if (epoch !== current) throw new SessionEnded();
       notify();
       return profile;
     },
     async signOut() {
+      const active = api;
       clear();
+      api = client();
       try {
-        await api.call(endpoints.logout, { signal: AbortSignal.timeout(8000) });
+        await active.call(endpoints.logout, { signal: AbortSignal.timeout(8000) });
       } finally {
-        await api.forget();
-        notify();
+        try {
+          await active.forget();
+        } finally {
+          notify();
+        }
       }
     },
     async health(signal) {
@@ -149,7 +162,7 @@ export function createGateway(): Gateway {
     },
     async send(id: Op, input: RequestData = {}) {
       const current = epoch;
-      if (endpoints[id].method !== 'GET') await checkOwner();
+      await checkOwner();
       if (current !== epoch || api.ownerKey() === 'public') throw new SessionEnded();
       if (id === 'login' || id === 'logout' || id === 'me') throw new Error('请使用账户菜单操作');
       // 旧数据一行不合约时仍要显示其余模型，同时单列告警。
@@ -186,6 +199,9 @@ export function createGateway(): Gateway {
         .call(contract, { ...input, signal, networkOnly: true })
         .catch((e) => checkFailure(e, current));
       if (epoch !== current || signal.aborted) throw new SessionEnded();
+      await checkOwner();
+      if (epoch !== current || signal.aborted) throw new SessionEnded();
+      verifyTarget(id, input, result);
       return result;
     },
   };

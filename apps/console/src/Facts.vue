@@ -69,12 +69,15 @@ function text(k: string, v: unknown) {
         <details
           :open="
             (level < 1 &&
-              ['user', 'account', 'issue', 'config', 'receipt', 'membership'].includes(k)) ||
+              ['user', 'account', 'issue', 'config', 'receipt', 'membership', 'order'].includes(
+                k,
+              )) ||
             (expanded && level === 0)
           "
         >
           <summary>
-            {{ label(k) }}<small v-if="Array.isArray(v)">{{ v.length }}</small
+            {{ k === 'order' && entity(v).orderId ? '会员订单' : label(k)
+            }}<small v-if="Array.isArray(v)">{{ v.length }}</small
             ><Glyph name="ChevronDown" :size="16" />
           </summary>
           <Facts :data="v" :field="k" :level="level + 1" />

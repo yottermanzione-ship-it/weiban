@@ -1,0 +1,425 @@
+import { test, expect, type Page } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+
+// 仅连接仓库本机合成服务。回执变体均由浏览器局部替换，不操作共享测试库。
+test.beforeEach(async ({ context, page }) => {
+  if (process.env.WB_CONSOLE_QA !== 'isolated') throw Error('仅可连接专用回环测试实例。');
+  await context.route('**/*', (route) =>
+    new URL(route.request().url()).origin === 'http://127.0.0.1:5196'
+      ? route.continue()
+      : route.abort(),
+  );
+  await page.goto('/#getGatewayLimits');
+  await expect(page.locator('.login-submit')).toBeVisible();
+});
+const btn = (p: Page, s: string) => p.getByRole('button', { name: s, exact: true }).first();
+const box = (p: Page) => p.locator('dialog[open]').last();
+const hit = async (p: Page, s: string) =>
+  box(p).getByRole('button', { name: s, exact: true }).click();
+async function login(p: Page) {
+  await p.locator('[name=username]').fill('browser_admin');
+  await p.locator('[name=password]').fill('correct horse battery');
+  await p.locator('.login-submit').click();
+  await expect(p.locator('.limits')).toBeVisible();
+}
+function gate() {
+  let go!: () => void;
+  const wait = new Promise<void>((done) => {
+    go = done;
+  });
+  return { go, wait };
+}
+async function open(p: Page, id: string) {
+  await p.evaluate((next) => (location.hash = next), id);
+}
+async function wallet(page: Page, order = false) {
+  await open(page, 'userPage');
+  const row = page.locator('tbody tr').filter({ hasText: 'browser_other' }).first();
+  if (order) {
+    await row.locator('.record-link').click();
+    await hit(page, '开通或续费');
+  } else await row.locator('.tlink').click();
+}
+test('同账号换会话时，后返回的旧退出回执不会清除新登录', async ({ page, context }) => {
+  const second = await context.newPage();
+  const held = gate(),
+    release = gate();
+  try {
+    await second.goto('/#getGatewayLimits');
+    await expect(second.locator('.login-submit')).toBeVisible();
+    await login(page);
+    await page.route('**/api/v1/auth/logout', async (route) => {
+      const answer = await route.fetch();
+      expect(answer.ok()).toBe(true);
+      held.go();
+      await release.wait;
+      await route.fulfill({ response: answer });
+    });
+    await btn(page, '管理账户').click();
+    await hit(page, '退出登录');
+    await held.wait;
+    await login(second);
+    const done = page.waitForResponse((r) => r.url().endsWith('/logout'));
+    release.go();
+    await done;
+    await expect(page.locator('.login-submit')).toBeVisible();
+    await second.reload();
+    await expect(second.locator('.limits')).toBeVisible();
+  } finally {
+    release.go();
+    await second.close();
+  }
+});
+test('没有跨标签消息通知时，旧页迟到的 401 也不会清除新登录', async ({ page, context }) => {
+  const second = await context.newPage();
+  const held = gate(),
+    release = gate();
+  try {
+    await page.addInitScript(() =>
+      Object.defineProperty(window, 'BroadcastChannel', { value: undefined }),
+    );
+    await page.reload();
+    await second.goto('/#getGatewayLimits');
+    await expect(second.locator('.login-submit')).toBeVisible();
+    await login(page);
+    await page.route('**/admin/model/limits', async (route) => {
+      held.go();
+      await release.wait;
+      await route.fulfill({ status: 401, body: 'expired' });
+    });
+    await btn(page, '刷新数据').click();
+    await held.wait;
+    await login(second);
+    release.go();
+    await expect(page.locator('.login-submit')).toBeVisible();
+    await second.reload();
+    await expect(second.locator('.limits')).toBeVisible();
+  } finally {
+    release.go();
+    await second.close();
+  }
+});
+test('配置被另一位管理员修改后，保留本次改动对照，阻止陈旧的整表写回', async ({ page }) => {
+  await login(page);
+  await btn(page, '编辑配置').click();
+  const input = box(page).locator('[data-field="body.perUserConcurrency"] input');
+  await input.fill((await input.inputValue()) === '6' ? '7' : '6');
+  await hit(page, '下一步，核对');
+  let reads = 0,
+    writes = 0;
+  await page.route('**/admin/model/limits', async (route) => {
+    if (route.request().method() !== 'GET') {
+      writes++;
+      return route.abort();
+    }
+    const r = await route.fetch(),
+      d = await r.json();
+    reads++;
+    await route.fulfill({
+      response: r,
+      json: { ...d, cooldownSeconds: d.cooldownSeconds === 77 ? 61 : 77 },
+    });
+  });
+  await hit(page, '确认修改限额');
+  await expect(box(page).getByRole('alert')).toContainText('本次尚未提交');
+  await expect(box(page)).toContainText('每用户并发');
+  expect([reads, writes]).toEqual([1, 0]);
+});
+test('账号详情归属不一致时不能确认积分，也不会回显错人的资料', async ({ page }) => {
+  await login(page);
+  let posts = 0;
+  await page.route('**/admin/billing/accounts/*/adjustments', (route) => {
+    posts++;
+    return route.abort();
+  });
+  await page.route('**/admin/billing/users/*', async (route) => {
+    const r = await route.fetch(),
+      json = await r.json();
+    const other = randomUUID();
+    json.userId = other;
+    json.user.userId = other;
+    json.user.username = 'mock_wrong';
+    if (json.account) json.account.userId = other;
+    await route.fulfill({ response: r, json });
+  });
+  await wallet(page);
+  await expect(box(page)).toContainText('返回的用户资料与所选账号不一致');
+  await expect(box(page)).not.toContainText('mock_wrong');
+  await box(page).locator('[data-field="body.points"] input').fill('1');
+  await box(page).locator('[data-field="body.reason"] textarea').fill('仅测试输入校验');
+  await hit(page, '下一步，核对');
+  await expect(box(page).getByRole('alert')).toContainText('核实用户');
+  await expect(box(page).locator('.review')).toHaveCount(0);
+  expect(posts).toBe(0);
+});
+test('会员开通回执错人或金额有误时，显示核账提示并禁用重提', async ({ page }) => {
+  await login(page);
+  let writes = 0;
+  let reference = '';
+  await page.route('**/admin/membership/orders', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    writes++;
+    const r = await route.fetch();
+    expect(r.ok()).toBe(true);
+    const json = await r.json();
+    reference = json.order.orderId;
+    json.order.userId = randomUUID();
+    json.order.priceFen += 17;
+    await route.fulfill({ response: r, json });
+  });
+  await wallet(page, true);
+  await hit(page, '下一步，核对');
+  await hit(page, '确认开通或续费');
+  await expect(box(page).getByRole('alert')).toContainText('请先核账');
+  expect(reference).toBeTruthy();
+  await expect(box(page).locator('.facts').first()).toContainText(reference);
+  await expect(box(page)).not.toContainText('clientOrderId');
+  await expect(box(page).locator('.receipt-result')).toHaveCount(0);
+  await expect(box(page).getByRole('button', { name: '用原流水重试' })).toHaveCount(0);
+  expect(writes).toBe(1);
+});
+test('会员订单已落库后回执丢失，复用原订单号，得到同一订单与到期时间', async ({ page }) => {
+  await login(page);
+  const writes: { request: string; order: string; endsAt: string }[] = [];
+  await page.route('**/admin/membership/orders', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const r = await route.fetch({ maxRedirects: 0 });
+    expect(r.ok()).toBe(true);
+    const { order } = await r.json();
+    writes.push({
+      request: route.request().postDataJSON().clientOrderId,
+      order: order.orderId,
+      endsAt: order.endsAt,
+    });
+    if (writes.length === 1) return route.abort('failed');
+    await route.fulfill({ response: r });
+  });
+  await wallet(page, true);
+  await hit(page, '下一步，核对');
+  await hit(page, '确认开通或续费');
+  await expect(box(page).getByRole('alert')).toContainText('没有自动重发');
+  expect(writes).toHaveLength(1);
+  await hit(page, '用原流水重试');
+  await expect(box(page).locator('.receipt-result')).toContainText('会员订单');
+  expect(writes).toHaveLength(2);
+  expect(writes[0]?.order).toBeTruthy();
+  expect(writes[0]?.request).toBeTruthy();
+  expect(writes[0]?.endsAt).toBeTruthy();
+  expect(writes[0]).toEqual(writes[1]);
+});
+async function selectAlerts(page: Page) {
+  await open(page, 'listAdminAlerts');
+  for (let i = 0; i < 3; i++)
+    await page.locator('tbody tr').nth(i).locator('input[type="checkbox"]').check();
+  await btn(page, '标为已处理').click();
+  await hit(page, '下一步，核对');
+}
+test('批量第二项无明确回执后停止，分开显示已提交、待核对和未执行', async ({ page }) => {
+  await login(page);
+  await selectAlerts(page);
+  let calls = 0;
+  await page.route('**/admin/alerts/*/acknowledge', (route) => {
+    calls++;
+    if (calls === 2) return route.fulfill({ status: 503, body: 'unavailable' });
+    return route.continue();
+  });
+  await hit(page, '确认标为已处理 3 条');
+  const status = box(page).locator('.batch-status');
+  for (const text of ['已提交 1', '需核对 1', '未执行 1']) await expect(status).toContainText(text);
+  await expect(box(page).locator('.batch-list article')).toHaveCount(3);
+  await hit(page, '只看需核对和未执行');
+  await expect(box(page).locator('.batch-list article')).toHaveCount(2);
+  await expect(box(page).locator('.batch-list article').nth(0)).toContainText('需核对');
+  await expect(box(page).locator('.batch-list article').nth(1)).toContainText('未执行');
+  await hit(page, '完成');
+  expect(calls).toBe(2);
+});
+test('批量处理时点停止，只完成已发出的那一项', async ({ page }) => {
+  await login(page);
+  await selectAlerts(page);
+  const held = gate(),
+    release = gate();
+  let writes = 0;
+  await page.route('**/admin/alerts/*/acknowledge', async (route) => {
+    writes++;
+    const r = await route.fetch();
+    held.go();
+    await release.wait;
+    await route.fulfill({ response: r });
+  });
+  try {
+    await hit(page, '确认标为已处理 3 条');
+    await held.wait;
+    await hit(page, '当前项后停止');
+  } finally {
+    release.go();
+  }
+  const status = box(page).locator('.batch-status');
+  await expect(status).toContainText('已停止');
+  await expect(status).toContainText('已提交 1');
+  await expect(status).toContainText('未执行 2');
+  expect(writes).toBe(1);
+});
+test('价格在核对后改变，不能按新价格直接下单', async ({ page }) => {
+  await login(page);
+  await wallet(page, true);
+  await hit(page, '下一步，核对');
+  let writes = 0;
+  await page.route('**/admin/membership/orders', (route) => {
+    writes++;
+    return route.abort();
+  });
+  await page.route('**/admin/membership/users/*/offer', async (route) => {
+    const r = await route.fetch(),
+      offer = await r.json();
+    for (const plan of offer.plans) plan.priceFen++;
+    await route.fulfill({ response: r, json: offer });
+  });
+  await hit(page, '确认开通或续费');
+  await expect(box(page).getByRole('alert')).toContainText('本次尚未下单');
+  await expect(box(page).locator('.receipt-result')).toHaveCount(0);
+  expect(writes).toBe(0);
+});
+test('触发保存前重查失败时允许再次核对，不重复提交', async ({ page }) => {
+  await login(page);
+  await btn(page, '编辑配置').click();
+  const input = box(page).locator('[data-field="body.failureThreshold"] input');
+  const next = (await input.inputValue()) === '9' ? '8' : '9';
+  await input.fill(next);
+  await hit(page, '下一步，核对');
+  let reads = 0,
+    writes = 0;
+  await page.route('**/admin/model/limits', (route) => {
+    if (route.request().method() === 'PUT') writes++;
+    else if (!reads++) return route.fulfill({ status: 503, body: 'busy' });
+    return route.continue();
+  });
+  await hit(page, '确认修改限额');
+  await expect(box(page).getByRole('alert')).toContainText('本次未写入');
+  await expect(input).toHaveValue(next);
+  expect(writes).toBe(0);
+  await hit(page, '下一步，核对');
+  await hit(page, '确认修改限额');
+  await hit(page, '完成');
+  expect(writes).toBe(1);
+});
+for (const change of ['订单归属变化', '到账回执错单', '正常入账']) {
+  test('扫码到账 · ' + change, async ({ page }) => {
+    await login(page);
+    const now = new Date().toISOString();
+    const receipt = {
+      id: randomUUID(),
+      deviceId: null,
+      eventId: 'sample-001',
+      channel: 'wechat',
+      amountFen: 513,
+      observedAt: now,
+      receivedAt: now,
+      status: 'review',
+      reason: '待核对',
+      orderId: null,
+    };
+    const order = {
+      id: randomUUID(),
+      userId: randomUUID(),
+      channel: receipt.channel,
+      title: '合成测试订单',
+      kind: 'recharge',
+      amountFen: receipt.amountFen,
+      baseFen: 500,
+      points: 500,
+      status: 'pending',
+      createdAt: now,
+      expiresAt: now,
+      paidAt: null,
+    };
+    let writes = 0,
+      rechecked = false,
+      confirming = false;
+    await page.route('**/admin/scan-payments/receipts**', (route) => {
+      const req = route.request(),
+        path = new URL(req.url()).pathname;
+      if (req.method() === 'POST') {
+        writes++;
+        expect(path).toBe('/api/v1/admin/scan-payments/receipts/' + receipt.id + '/resolve');
+        expect(req.postDataJSON().orderId).toBe(order.id);
+        return route.fulfill({
+          json: {
+            ...receipt,
+            status: 'matched',
+            orderId: change === '到账回执错单' ? randomUUID() : order.id,
+          },
+        });
+      }
+      if (path.endsWith('/receipts'))
+        return route.fulfill({ json: { items: [receipt], nextCursor: null } });
+      expect(path).toBe('/api/v1/admin/scan-payments/receipts/' + receipt.id);
+      if (confirming) rechecked = true;
+      const item =
+        confirming && change === '订单归属变化' ? { ...order, userId: randomUUID() } : order;
+      return route.fulfill({
+        json: {
+          receipt,
+          noticeText: null,
+          linkedOrder: null,
+          candidates: { items: [item], nextCursor: null },
+        },
+      });
+    });
+    await open(page, 'receipts');
+    await page.locator('tbody .tlink').first().click();
+    await hit(page, '核对到账');
+    await box(page).locator('.receipt-option').filter({ hasText: order.id }).click();
+    await hit(page, '下一步，核对');
+    const summary = box(page).locator('.review');
+    await expect(summary).toContainText('微信');
+    await expect(summary).toContainText('5.13');
+    await expect(summary).toContainText(order.userId);
+    await expect(summary).toContainText(order.id);
+    confirming = true;
+    await hit(page, '确认核对到账');
+    if (change === '正常入账')
+      await expect(box(page).locator('.receipt-result')).toContainText('已收到服务端回执');
+    else {
+      await expect(box(page).getByRole('alert')).toContainText(
+        change === '订单归属变化' ? '归属已变化' : '请先核账',
+      );
+      await expect(box(page).locator('.receipt-result')).toHaveCount(0);
+      await expect(box(page).getByRole('button', { name: '用原流水重试' })).toHaveCount(0);
+    }
+    expect(rechecked).toBe(true);
+    expect(writes).toBe(change === '订单归属变化' ? 0 : 1);
+  });
+}
+test('另一名管理员在确认前修改了草稿，不能启用未看过的版本', async ({ page }) => {
+  const price = {
+    priceVersionId: randomUUID(),
+    versionLabel: '回环价格草稿',
+    status: 'draft',
+    items: [],
+    note: '第一版',
+    createdAt: new Date().toISOString(),
+    effectiveFrom: null,
+  };
+  await login(page);
+  let writes = 0;
+  await page.route('**/admin/billing/price-versions**', (route) => {
+    if (route.request().method() !== 'GET') {
+      writes++;
+      return route.abort();
+    }
+    return route.fulfill({ json: { items: [price] } });
+  });
+  await open(page, 'listPriceVersions');
+  await btn(page, '更多操作 · 回环价格草稿').click();
+  await hit(page, '启用价目表');
+  const check = box(page).locator('.missing input[type=checkbox]');
+  await expect(box(page).getByRole('button', { name: '下一步，核对' })).toBeVisible();
+  if (await check.count()) await check.check();
+  await hit(page, '下一步，核对');
+  await expect(box(page).locator('.review')).toContainText('立即生效');
+  price.note = '另一版本';
+  await hit(page, '确认启用价目表');
+  await expect(box(page).getByRole('alert')).toContainText('价格草稿或缺少定价的模型已变化');
+  expect(writes).toBe(0);
+});

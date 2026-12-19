@@ -399,7 +399,10 @@ export function demo(): Gateway {
       m.tier = 'pro_plus';
       m.expiresAt = new Date(start + Number(plan?.months) * 30 * 86400000).toISOString();
       const o = {
-        ...v,
+        userId: v.userId,
+        planId: v.planId,
+        firstPurchase: v.useFirstPrice === true,
+        listPriceFen: plan?.priceFen,
         orderId: newId,
         createdAt: now,
         endsAt: m.expiresAt,
@@ -407,7 +410,7 @@ export function demo(): Gateway {
         bonusPoints: plan?.bonusPoints,
       };
       list('listOrders').unshift(o);
-      return o;
+      return { order: o };
     }
     if (op === 'changeMembership' && user) {
       entity(user.user).membership = {

@@ -31,6 +31,27 @@ const needReason = ['banUser', 'deleteUser', 'setEligibility'].includes(op),
 const key = (row: Row) => rowKey(props.id, row);
 const planned = computed(() => records.filter((r) => !skipped.value[key(r)]));
 const ctrl = new AbortController();
+const doneCount = ref(0),
+  inFlight = ref(''),
+  failed = ref(''),
+  onlyAttention = ref(false);
+const notStarted = computed(() =>
+  Math.max(
+    0,
+    planned.value.length - doneCount.value - (failed.value ? 1 : 0) - (inFlight.value ? 1 : 0),
+  ),
+);
+const displayed = computed(() =>
+  onlyAttention.value
+    ? planned.value.filter((r) => failed.value === key(r) || !results.value[key(r)])
+    : props.rows,
+);
+function rowState(r: Row) {
+  if (key(r) === failed.value) return 'bad';
+  if (!eligible(props.id, props.choice, r) || skipped.value[key(r)]) return 'quiet';
+  if (results.value[key(r)]) return 'good';
+  return inFlight.value === key(r) ? 'info' : 'quiet';
+}
 const previewComplete = ref(!['deleteUpstream', 'purge'].includes(op));
 async function prepare() {
   if (previewComplete.value) return;
@@ -107,15 +128,20 @@ async function commit() {
   busy.value = true;
   for (const row of planned.value) {
     if (stop.value || ctrl.signal.aborted) break;
+    inFlight.value = key(row);
     try {
       const data = await backend.send(op, {
         ...requestFor(props.choice, row, reason.value, override.value),
         signal: ctrl.signal,
       });
       results.value[key(row)] = entity(data).status === 'pending_check' ? '等待检查' : '已提交';
+      doneCount.value++;
     } catch (e) {
-      results.value[key(row)] = explain(e, true);
+      failed.value = key(row);
+      results.value[key(row)] = '需核对 · ' + explain(e, true);
       stop.value = true;
+    } finally {
+      inFlight.value = '';
     }
   }
   busy.value = false;
@@ -134,10 +160,40 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <Layer :title="'批量' + choice.label" :busy="busy" @close="close">
-    <div class="notice" :class="danger(op) || destructive ? 'warn' : 'neutral'">
-      选择 {{ rows.length }} 条，将处理 {{ planned.length }} 条。{{
-        finished ? '请核对每条记录的执行结果。' : '不符合条件的条目会跳过。'
-      }}
+    <div v-if="busy || finished" class="batch-status" role="status" aria-live="polite">
+      <div class="infoline">
+        <strong>{{
+          busy
+            ? stop
+              ? '将在当前项后停止'
+              : '正在处理'
+            : failed
+              ? '已中止，请核对结果'
+              : notStarted
+                ? '已停止'
+                : '本批已处理'
+        }}</strong>
+        <span>{{ doneCount }} / {{ planned.length }}</span>
+      </div>
+      <progress :value="doneCount" :max="planned.length" aria-label="已收到回执的记录"></progress>
+      <div class="batch-totals">
+        <span>已提交 {{ doneCount }}</span
+        ><span v-if="failed">需核对 1</span
+        ><span>{{ finished ? '未执行' : '等待中' }} {{ notStarted }}</span
+        ><span v-if="rows.length !== planned.length"
+          >已跳过 {{ rows.length - planned.length }}</span
+        >
+      </div>
+      <button
+        v-if="finished && (failed || notStarted)"
+        class="tlink"
+        @click="onlyAttention = !onlyAttention"
+      >
+        {{ onlyAttention ? '查看全部记录' : '只看需核对和未执行' }}
+      </button>
+    </div>
+    <div v-else class="notice" :class="danger(op) || destructive ? 'warn' : 'neutral'">
+      选择 {{ rows.length }} 条，将处理 {{ planned.length }} 条。不符合条件的条目会跳过。
     </div>
     <div v-if="reading" class="notice neutral">正在核对影响范围…</div>
     <div v-if="problem" class="notice bad" role="alert">
@@ -171,7 +227,7 @@ onBeforeUnmount(() => {
       >不可撤销。请输入「{{ confirmText }}」<input v-model="phrase" autocomplete="off"
     /></label>
     <div class="batch-list">
-      <article v-for="row in rows" :key="key(row)">
+      <article v-for="row in displayed" :key="key(row)" :class="'result-' + rowState(row)">
         <div>
           <b>{{ titleOf(row) }}</b
           ><small v-if="row.user">@{{ entity(row.user).username }}</small
@@ -182,12 +238,15 @@ onBeforeUnmount(() => {
           skipped[key(row)] ||
           (!eligible(id, choice, row)
             ? '状态不符'
-            : results[key(row)] || (finished ? '未执行' : '待处理'))
+            : results[key(row)] ||
+              (finished ? '未执行' : inFlight === key(row) ? '提交中' : '待处理'))
         }}</span>
       </article>
     </div>
     <template #footer>
-      <button v-if="busy" class="btn" @click="stop = true">当前项后停止</button>
+      <button v-if="busy" class="btn" :disabled="stop" @click="stop = true">
+        {{ stop ? '正在停止…' : '当前项后停止' }}
+      </button>
       <template v-else-if="!finished"
         ><button class="btn" @click="close">取消</button>
         <button
@@ -209,3 +268,46 @@ onBeforeUnmount(() => {
     >
   </Layer>
 </template>
+<style scoped>
+.batch-status {
+  display: grid;
+  gap: 10px;
+  background: var(--soft);
+  padding: 16px 18px;
+  border-radius: 12px;
+  margin-bottom: 16px;
+}
+.batch-status progress {
+  width: 100%;
+  height: 7px;
+  border-radius: 8px;
+  overflow: hidden;
+  accent-color: var(--green);
+  border: none;
+}
+.batch-status progress::-webkit-progress-bar {
+  background: var(--heavy);
+}
+.batch-status progress::-webkit-progress-value {
+  background: var(--green);
+}
+.batch-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px 16px;
+  color: var(--gray);
+  font-size: 13px;
+}
+.batch-status button {
+  justify-self: start;
+}
+.batch-list article.result-bad > span {
+  color: var(--danger);
+}
+.batch-list article.result-good > span {
+  color: var(--green);
+}
+.batch-list article.result-info > span {
+  color: var(--blue);
+}
+</style>

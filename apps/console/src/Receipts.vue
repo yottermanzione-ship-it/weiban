@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { ref, shallowRef, computed, onBeforeUnmount, onMounted } from 'vue';
 import { asText, entity, listOf, type Row } from './ops';
-import { actor, fen, formatTime, choice, explain } from './presentation';
+import { receiptChanged } from './verification';
+import { actor, fen, formatTime, choice, explain, redact } from './presentation';
 import { useRuntime } from './runtime';
 import Glyph from './Glyph.vue';
 const props = defineProps<{ row: Row; target: unknown }>();
-const emit = defineEmits<{ pick: [id: unknown, reason: string, who: string] }>();
+const emit = defineEmits<{
+  pick: [id: unknown, reason: string, who: string, userId?: string];
+  ready: [ok: boolean];
+}>();
 const { backend } = useRuntime(),
   controller = new AbortController();
 const orders = shallowRef<Row[]>([]),
@@ -17,7 +21,12 @@ const orders = shallowRef<Row[]>([]),
   show = ref(false);
 const receiptId = computed(() => asText(props.row, 'receiptId') || asText(props.row, 'id'));
 async function read() {
-  if (!receiptId.value) return;
+  emit('ready', false);
+  if (!receiptId.value) {
+    error.value = '未找到到账编号，请刷新记录。';
+    pending.value = false;
+    return;
+  }
   pending.value = true;
   error.value = '';
   try {
@@ -28,9 +37,11 @@ async function read() {
         signal: controller.signal,
       }),
     );
+    if (receiptChanged(props.row, entity(result.receipt)))
+      throw Error('到账状态、渠道或金额已变，请刷新核对。');
     const candidates = entity(result.candidates),
       next = listOf(candidates.items);
-    note.value = asText(result, 'noticeText');
+    note.value = redact(asText(result, 'noticeText'));
     const ids = [...new Set(next.map((x) => asText(x, 'userId')).filter(Boolean))];
     if (ids.length) {
       const data = entity(
@@ -46,16 +57,30 @@ async function read() {
     }
     orders.value = cursor.value ? [...orders.value, ...next] : next;
     cursor.value = asText(candidates, 'nextCursor');
+    emit('ready', true);
   } catch (e) {
-    if (!controller.signal.aborted) error.value = explain(e);
+    if (!controller.signal.aborted) {
+      orders.value = [];
+      note.value = '';
+      cursor.value = '';
+      emit('pick', undefined, '', '');
+      error.value = explain(e);
+    }
   } finally {
     pending.value = false;
   }
 }
 function pick(row: Row) {
   const id = asText(row, 'id'),
-    who = labels.value[asText(row, 'userId')] || asText(row, 'userId');
-  emit('pick', id, '已核对收款时间、渠道和金额，关联到账与应用订单', who + ' · ' + id);
+    userId = asText(row, 'userId'),
+    who = labels.value[userId];
+  emit(
+    'pick',
+    id,
+    '已核对收款时间、渠道和金额，关联到账与应用订单',
+    [who, '用户 ' + userId, '订单 ' + id].filter(Boolean).join(' · '),
+    userId,
+  );
 }
 onMounted(read);
 onBeforeUnmount(() => controller.abort());
@@ -84,6 +109,7 @@ onBeforeUnmount(() => controller.abort());
       :key="String(item.id)"
       class="receipt-option"
       :aria-pressed="target === item.id"
+      :disabled="pending || !!error"
       @click="pick(item)"
     >
       <Glyph :name="target === item.id ? 'CircleCheck' : 'CircleDot'" /><span
@@ -101,6 +127,7 @@ onBeforeUnmount(() => controller.abort());
     <button
       type="button"
       class="receipt-option"
+      :disabled="pending || !!error"
       :aria-pressed="target === null"
       @click="emit('pick', null, '', '忽略本次到账')"
     >
