@@ -49,14 +49,17 @@ function integer(value: unknown, field: string, min: number): number {
   if (!Number.isSafeInteger(n) || n < min) throw new Error(`Arena 字段无效：${field}`);
   return n;
 }
-function entry(row: Record<string, unknown>): ArenaDatasetEntry {
-  const publishedAt = text(row.leaderboard_publish_date, 'leaderboard_publish_date');
+function publicationDate(value: unknown): string {
+  const publishedAt = text(value, 'leaderboard_publish_date');
   if (
     !/^\d{4}-\d{2}-\d{2}$/.test(publishedAt) ||
     !Number.isFinite(Date.parse(publishedAt)) ||
     new Date(publishedAt).toISOString().slice(0, 10) !== publishedAt
   )
     throw new Error('Arena 榜单发布日期无效');
+  return publishedAt;
+}
+function entry(row: Record<string, unknown>, publishedAt: string): ArenaDatasetEntry {
   const result = {
     name: text(row.model_name, 'model_name'),
     rank: integer(row.rank, 'rank', 1),
@@ -72,27 +75,84 @@ function entry(row: Record<string, unknown>): ArenaDatasetEntry {
     throw new Error('Arena 评分区间无效');
   return result;
 }
-async function json(response: Response): Promise<unknown> {
+class ArenaBodyInterrupted extends Error {
+  constructor(cause: unknown) {
+    super('Arena 正文读取中断', { cause });
+  }
+}
+
+async function readBody(response: Response, signal: AbortSignal): Promise<string> {
   if (!response.body) throw new Error('Arena 响应为空');
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let body = '';
   let bytes = 0;
+  const cancel = () => void reader.cancel().catch(() => undefined);
+  signal.addEventListener('abort', cancel, { once: true });
   try {
     for (;;) {
-      const part = await reader.read();
-      if (part.done) break;
+      const part = await readChunk();
+      if (part.done) return body + decoder.decode();
       bytes += part.value.byteLength;
       if (bytes > MAX_PAGE_BYTES) {
-        await reader.cancel();
+        cancel();
         throw new Error('Arena 分页响应过大');
       }
       body += decoder.decode(part.value, { stream: true });
     }
-    return JSON.parse(body + decoder.decode()) as unknown;
   } finally {
+    signal.removeEventListener('abort', cancel);
     reader.releaseLock();
   }
+
+  async function readChunk() {
+    try {
+      signal.throwIfAborted();
+      const part = await reader.read();
+      signal.throwIfAborted();
+      return part;
+    } catch (error) {
+      if (signal.aborted) throw new ArenaBodyInterrupted(signal.reason);
+      if (isTransient(error)) throw new ArenaBodyInterrupted(error);
+      // Fetch may also report invalid HTTP framing or content encoding during a read.
+      throw error;
+    }
+  }
+}
+
+const connectionErrors = new Set([
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_SOCKET',
+  'UND_ERR_RES_CONTENT_LENGTH_MISMATCH',
+  'ETIMEDOUT',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EPIPE',
+  'ERR_STREAM_PREMATURE_CLOSE',
+  'EAI_AGAIN',
+  'ENOTFOUND',
+]);
+
+function errorCode(error: Error): string | undefined {
+  const cause = error.cause as { code?: unknown } | undefined;
+  const code = cause?.code ?? (error as NodeJS.ErrnoException).code;
+  return typeof code === 'string' && /^[A-Z_0-9]{1,64}$/.test(code) ? code : undefined;
+}
+
+function isTimeout(error: unknown): boolean {
+  return error instanceof Error && error.name === 'TimeoutError';
+}
+
+function isTransient(error: unknown): boolean {
+  return (
+    error instanceof ArenaBodyInterrupted ||
+    isTimeout(error) ||
+    (error instanceof Error && connectionErrors.has(errorCode(error) ?? ''))
+  );
 }
 
 async function delay(ms: number, signal: AbortSignal): Promise<void> {
@@ -113,8 +173,14 @@ async function delay(ms: number, signal: AbortSignal): Promise<void> {
 
 /** 同步失败的页详情：写进错误信息，随现有 lastError 状态字段与日志留档，便于定位。 */
 function messageOf(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.slice(0, 120);
+  if (error instanceof Error) {
+    if (error instanceof ArenaBodyInterrupted)
+      return isTimeout(error.cause) ? '正文读取超时' : `正文读取中断（${messageOf(error.cause)}）`;
+    const code = errorCode(error);
+    if (code) return code;
+    if (isTimeout(error)) return '请求超时';
+  }
+  return '网络请求失败';
 }
 function pageFailure(
   offset: number,
@@ -143,7 +209,10 @@ function syncTimeoutFailure(
 }
 function withPageOffset(error: unknown, offset: number): Error {
   if (error instanceof Error && error.message.includes('offset=')) return error;
-  const message = error instanceof Error ? error.message : String(error);
+  const message =
+    error instanceof Error && error.message.startsWith('Arena ')
+      ? error.message
+      : 'Arena 响应无法读取或不是有效 JSON';
   return new Error(`${message}（offset=${offset}）`);
 }
 async function backoff(
@@ -178,6 +247,7 @@ interface FetchOptions {
   maxTransientRetries?: number;
   transientRetryBackoffMs?: readonly number[];
   clock?: Pick<Clock, 'nowMs'>;
+  onTransientRetry?: () => void;
 }
 export interface VerifiedArenaRevision {
   revision: string;
@@ -201,10 +271,11 @@ export async function fetchArenaDataset(
   const deadline = AbortSignal.timeout(options.syncTimeoutMs ?? SYNC_TIMEOUT_MS);
   const maxTransientRetries = options.maxTransientRetries ?? 2;
   const transientBackoff = options.transientRetryBackoffMs ?? [2_000, 5_000];
-  const rows: Record<string, unknown>[] = [];
+  const entries: ArenaDatasetEntry[] = [];
+  let publishedAt: string | undefined;
   let lastRequestStarted = clock.nowMs();
   let total: number | null = null;
-  let revision: string | null | undefined;
+  let revision: string | undefined;
   for (let offset = 0; total === null || offset < total; offset += PAGE_SIZE) {
     // Official service is rate-limited: pace pages rather than burst through the split.
     if (offset > 0) {
@@ -217,7 +288,8 @@ export async function fetchArenaDataset(
         throw syncTimeoutFailure(offset, 0, 0, null);
       }
     }
-    let response: Response;
+    let pageBody: string;
+    let pageRevision: string;
     let transientRetries = 0;
     let rateLimitRetries = 0;
     let lastElapsedMs: number;
@@ -229,21 +301,54 @@ export async function fetchArenaDataset(
         deadline,
         AbortSignal.timeout(options.pageTimeoutMs ?? PAGE_TIMEOUT_MS),
       ]);
+      let response: Response;
       try {
+        signal.throwIfAborted();
         response = await fetchPage(`${ARENA_DATASET_URL}&offset=${offset}&length=${PAGE_SIZE}`, {
           method: 'GET',
-          redirect: 'error',
+          redirect: 'manual',
           signal,
           headers: { Accept: 'application/json', 'User-Agent': 'WeibanLeaderboard/2.0' },
         });
+        if (response.status === 200) {
+          const header = response.headers.get('x-revision');
+          if (
+            !header ||
+            !/^[0-9a-f]{40}$/.test(header) ||
+            (revision !== undefined && revision !== header)
+          ) {
+            void response.body?.cancel().catch(() => undefined);
+            throw new Error(
+              header && /^[0-9a-f]{40}$/.test(header)
+                ? 'Arena 同步期间数据集版本发生变化'
+                : 'Arena 数据集版本缺失或无效',
+            );
+          }
+          pageRevision = header;
+          pageBody = await readBody(response, signal);
+          break;
+        }
         lastElapsedMs = clock.nowMs() - startedAt;
       } catch (e) {
         lastElapsedMs = clock.nowMs() - startedAt;
-        lastError = messageOf(e);
+        const failure = signal.aborted && !(e instanceof ArenaBodyInterrupted) ? signal.reason : e;
+        lastError = messageOf(failure);
         // 同步总时限已到就不再重试：后一页也不可能成功。
         if (deadline.aborted)
           throw syncTimeoutFailure(offset, transientRetries, lastElapsedMs, lastError);
+        if (!isTransient(failure)) {
+          if (failure instanceof Error && failure.message.startsWith('Arena '))
+            throw withPageOffset(failure, offset);
+          throw pageFailure(
+            offset,
+            transientRetries,
+            lastElapsedMs,
+            'Arena 数据集请求失败',
+            lastError,
+          );
+        }
         if (transientRetries < maxTransientRetries) {
+          options.onTransientRetry?.();
           transientRetries++;
           await backoff(
             transientRetries,
@@ -265,13 +370,13 @@ export async function fetchArenaDataset(
       }
       lastError = `HTTP ${response.status}`;
       if (response.status === 429) {
-        await response.body?.cancel();
+        void response.body?.cancel().catch(() => undefined);
         if (rateLimitRetries++ >= (options.maxRateLimitRetries ?? 2))
           throw pageFailure(
             offset,
             transientRetries,
             lastElapsedMs,
-            'Arena 数据集限流，请稍后刷新',
+            'Arena 官方数据源限流',
             lastError,
           );
         const retry = response.headers.get('retry-after');
@@ -298,7 +403,7 @@ export async function fetchArenaDataset(
         continue;
       }
       if (response.status >= 500 && transientRetries < maxTransientRetries) {
-        await response.body?.cancel();
+        void response.body?.cancel().catch(() => undefined);
         transientRetries++;
         await backoff(
           transientRetries,
@@ -310,10 +415,7 @@ export async function fetchArenaDataset(
         );
         continue;
       }
-      break;
-    }
-    if (!response.ok) {
-      await response.body?.cancel();
+      void response.body?.cancel().catch(() => undefined);
       throw pageFailure(
         offset,
         transientRetries,
@@ -323,13 +425,8 @@ export async function fetchArenaDataset(
       );
     }
     try {
-      const pageRevision = response.headers.get('x-revision');
-      if (revision !== undefined && revision !== pageRevision) {
-        await response.body?.cancel();
-        throw new Error('Arena 同步期间数据集版本发生变化');
-      }
       revision = pageRevision;
-      const page = object(await json(response));
+      const page = object(JSON.parse(pageBody) as unknown);
       const count = integer(page.num_rows_total, 'num_rows_total', 1);
       if (count > MAX_ROWS || page.partial !== false || (total !== null && total !== count))
         throw new Error('Arena 分页不完整或同步期间数据发生变化');
@@ -345,14 +442,17 @@ export async function fetchArenaDataset(
         )
           throw new Error('Arena 行号缺失、重复或字段被截断');
         const row = object(wrapper.row);
-        text(row.category, 'category');
-        rows.push(row);
+        const category = text(row.category, 'category');
+        const date = publicationDate(row.leaderboard_publish_date);
+        if (publishedAt !== undefined && publishedAt !== date)
+          throw new Error('Arena 榜单存在混合发布日期');
+        publishedAt = date;
+        if (category === 'overall') entries.push(entry(row, date));
       }
       // 只对之前已经完整校验过的同一官方提交和行数复用快照。
       if (
         offset === 0 &&
         verified &&
-        /^[0-9a-f]{40}$/.test(pageRevision ?? '') &&
         verified.revision === pageRevision &&
         verified.totalRows === count
       )
@@ -361,19 +461,17 @@ export async function fetchArenaDataset(
       throw withPageOffset(e, offset);
     }
   }
-  // No filtering or early exit before the complete latest split has been validated.
-  const entries = rows.filter((row) => row.category === 'overall').map(entry);
+  // Only publish after the complete latest split has been validated.
   if (!entries.length) throw new Error('Arena 完整数据中没有 overall 榜单');
-  const dates = new Set(entries.map((item) => item.publishedAt));
-  const names = new Set(entries.map((item) => item.name));
-  if (dates.size !== 1 || names.size !== entries.length)
-    throw new Error('Arena overall 存在混合发布日期或重复模型');
+  // 官方可能为同名模型发布两个不同名次。保留两条原始记录，展示时由领域层取最好名次。
+  const keys = new Set(entries.map(({ name, rank }) => JSON.stringify([name, rank])));
+  if (keys.size !== entries.length) throw new Error('Arena overall 存在重复名次记录');
   entries.sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name));
   return {
     entries,
     publishedAt: entries[0]!.publishedAt,
     sourceUrl: ARENA_DATASET_SOURCE,
     totalRows: total!,
-    ...(revision && /^[0-9a-f]{40}$/.test(revision) ? { revision } : {}),
+    revision,
   };
 }

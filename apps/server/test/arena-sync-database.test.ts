@@ -3,10 +3,12 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import {
   CatalogService,
   LeaderboardService,
+  fetchArenaDataset,
+  REFRESH_LEADERBOARD_JOB,
   type ArenaDataset,
   type LeaderboardSnapshot,
 } from '../src/modules/model-access/testing.js';
-import { AuditLog, Database, TestClock } from '../src/platform/index.js';
+import { AuditLog, Database, JobQueue, TestClock, createLogger } from '../src/platform/index.js';
 import { describeDb, requireTestDatabaseUrl, resetTestDatabase, withClient } from './support/db.js';
 
 const dataset: ArenaDataset = {
@@ -23,7 +25,8 @@ const dataset: ArenaDataset = {
     },
   ],
   publishedAt: '2026-11-05',
-  sourceUrl: 'https://example.invalid/arena-fixture',
+  sourceUrl: 'https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset',
+  revision: 'a'.repeat(40),
   totalRows: 1,
 };
 const old: LeaderboardSnapshot = {
@@ -60,15 +63,8 @@ describeDb('Arena refresh with real database transactions', () => {
       clock.now(),
     ]);
   });
-  function service(fetcher: () => Promise<ArenaDataset>) {
-    return new LeaderboardService(
-      db,
-      clock,
-      new AuditLog(db, clock),
-      {} as never,
-      catalog,
-      fetcher,
-    );
+  function service(fetcher: () => Promise<ArenaDataset | 'unchanged'>, jobs = {} as JobQueue) {
+    return new LeaderboardService(db, clock, new AuditLog(db, clock), jobs, catalog, fetcher);
   }
   function deferredFetch() {
     let finish!: (value: ArenaDataset) => void;
@@ -87,7 +83,7 @@ describeDb('Arena refresh with real database transactions', () => {
   }
   it('does not hold an idle transaction while waiting for the external dataset', async () => {
     const fetch = deferredFetch();
-    const refresh = service(fetch.fetcher).refresh(null);
+    const refresh = service(fetch.fetcher).refresh();
     try {
       await fetch.entered;
       const idle = await withClient(
@@ -106,7 +102,7 @@ describeDb('Arena refresh with real database transactions', () => {
     expect((await catalog.leaderboardSnapshot())?.entries).toEqual(dataset.entries);
   });
 
-  it('can refresh and import with a single connection because reads share the transaction', async () => {
+  it('can refresh with a single connection because reads share the transaction', async () => {
     const single = new Database({ url: requireTestDatabaseUrl(), poolMax: 1 });
     const scopedCatalog: CatalogService = Object.assign(Object.create(CatalogService.prototype), {
       database: single,
@@ -120,31 +116,20 @@ describeDb('Arena refresh with real database transactions', () => {
       async () => dataset,
     );
     try {
-      await refresh.refresh(null);
+      await refresh.refresh();
       expect((await scopedCatalog.leaderboardSnapshot())?.entries).toEqual(dataset.entries);
-      await refresh.importText(
-        '00000000-0000-4000-8000-000000000001',
-        'rank,model\n1,Imported Model',
-      );
-      expect((await scopedCatalog.leaderboardSnapshot())?.method).toBe('paste');
     } finally {
       await single.close();
     }
   });
 
-  it('excludes another instance and manual import for the entire external fetch', async () => {
+  it('excludes another instance for the entire external fetch', async () => {
     const fetch = deferredFetch();
-    const refresh = service(fetch.fetcher).refresh(null);
+    const refresh = service(fetch.fetcher).refresh();
     const otherFetch = vi.fn(async () => dataset);
     try {
       await fetch.entered;
-      await expect(service(otherFetch).refresh(null)).rejects.toThrow('正在刷新');
-      await expect(
-        service(otherFetch).importText(
-          '00000000-0000-4000-8000-000000000001',
-          'rank,model\n1,Imported Model',
-        ),
-      ).rejects.toThrow('正在刷新');
+      await expect(service(otherFetch).refresh()).resolves.toBe('skipped');
       expect(otherFetch).not.toHaveBeenCalled();
     } finally {
       fetch.finish();
@@ -156,16 +141,16 @@ describeDb('Arena refresh with real database transactions', () => {
   it('fences a late worker after another instance takes over an expired lease', async () => {
     const first = deferredFetch();
     const second = deferredFetch();
-    const oldRefresh = service(first.fetcher).refresh(null);
+    const oldRefresh = service(first.fetcher).refresh();
     await first.entered;
     clock.advance(11 * 60_000);
-    const newRefresh = service(second.fetcher).refresh(null);
+    const newRefresh = service(second.fetcher).refresh();
     try {
       await second.entered;
       first.finish();
       await expect(oldRefresh).rejects.toThrow('已过期');
       // 旧任务的清理不得删除新任务的租约。
-      await expect(service(async () => dataset).refresh(null)).rejects.toThrow('正在刷新');
+      await expect(service(async () => dataset).refresh()).resolves.toBe('skipped');
     } finally {
       first.finish();
       second.finish();
@@ -179,46 +164,203 @@ describeDb('Arena refresh with real database transactions', () => {
     expect(audit.rows[0]?.count).toBe(1);
   });
 
-  it('does not overwrite manual import when the old fetch returns after lease expiry', async () => {
-    const fetch = deferredFetch();
-    const refresh = service(fetch.fetcher).refresh(null);
-    try {
-      await fetch.entered;
-      clock.advance(11 * 60_000);
-      await service(async () => dataset).importText(
-        '00000000-0000-4000-8000-000000000001',
-        'rank,model\n1,Imported Model',
-      );
-      fetch.finish();
-      await expect(refresh).rejects.toThrow('已过期');
-    } finally {
-      fetch.finish();
-      await refresh.catch(() => undefined);
-    }
-    expect(await catalog.leaderboardSnapshot()).toMatchObject({
+  it('reads a historical import and preserves it when the official first page times out', async () => {
+    const legacy = {
+      ...old,
       method: 'paste',
-      entries: [{ name: 'Imported Model', rank: 1 }],
+      publishedAt: null,
+      entries: [{ name: 'Imported Model', rank: 3 }],
+    };
+    await db.query('UPDATE model_access.settings SET value = $1 WHERE key = $2', [
+      JSON.stringify(legacy),
+      'leaderboard_snapshot',
+    ]);
+    expect((await catalog.arenaRanks()).rankOf('Imported Model')).toBe(3);
+    const legacyStatus = await service(async () => dataset).status();
+    expect(legacyStatus.snapshot).toMatchObject({ method: 'paste', entries: 1 });
+    await expect(
+      service(async () => {
+        throw new Error('Arena 第1页连接超时');
+      }).refresh(),
+    ).rejects.toThrow('同步失败');
+    expect(await catalog.leaderboardSnapshot()).toMatchObject({
+      ...legacy,
+      lastAttemptAt: clock.now().toISOString(),
+      lastError: 'Arena 第1页连接超时',
+      lastOutcome: 'failed',
+    });
+    clock.advance(60_001);
+    await expect(service(async () => dataset).refresh()).resolves.toBe('updated');
+    expect(await catalog.leaderboardSnapshot()).toMatchObject({
+      method: 'fetch',
+      entries: dataset.entries,
+      previousEntries: [],
     });
   });
 
   it('persists failure and cooldown while retaining the complete last valid snapshot', async () => {
-    await service(async () => {
-      throw new Error('Synthetic provider timeout');
-    }).refresh(null);
+    await expect(
+      service(async () => {
+        throw new Error('Synthetic provider timeout');
+      }).refresh(),
+    ).rejects.toThrow('同步失败');
     expect(await catalog.leaderboardSnapshot()).toMatchObject({
       ...old,
       lastAttemptAt: clock.now().toISOString(),
       lastError: 'Synthetic provider timeout',
     });
     const fetcher = vi.fn(async () => dataset);
-    await service(fetcher).refresh(null);
+    await expect(service(fetcher).refresh()).rejects.toThrow('冷却期');
     expect(fetcher).not.toHaveBeenCalled();
     clock.advance(60_001);
-    await service(fetcher).refresh(null);
+    await service(fetcher).refresh();
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(await catalog.leaderboardSnapshot()).toMatchObject({
       entries: dataset.entries,
       lastError: null,
+    });
+  });
+
+  it('marks the real queued job failed after a first-page timeout and commits the diagnostic', async () => {
+    const jobs = new JobQueue({
+      databaseUrl: requireTestDatabaseUrl(),
+      clock,
+      logger: createLogger({ level: 'silent' }),
+      consume: true,
+    });
+    const fetcher = vi.fn(async (_url: string, init: RequestInit) => {
+      const signal = init.signal!;
+      await new Promise<void>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+      throw new Error('unreachable');
+    });
+    const leaderboard = service(
+      () =>
+        fetchArenaDataset(fetcher, {
+          pageTimeoutMs: 10,
+          transientRetryBackoffMs: [0],
+        }),
+      jobs,
+    );
+    await leaderboard.onModuleInit();
+    await jobs.start();
+    try {
+      const job = (await jobs.send(REFRESH_LEADERBOARD_JOB, {}, { retryLimit: 0 }))!;
+      await vi.waitFor(
+        async () => {
+          expect((await jobs.findJob(REFRESH_LEADERBOARD_JOB, job))?.state).toBe('failed');
+        },
+        { timeout: 10_000, interval: 150 },
+      );
+      expect(fetcher).toHaveBeenCalledTimes(3);
+      const status = await leaderboard.status();
+      expect(status.lastOutcome).toBe('failed');
+      expect(status.lastError).toMatch(/第1页.*已重试2次.*请求超时/);
+      expect(status.snapshot?.fetchedAt).toBe(old.fetchedAt);
+      const schedule = await db.query<{ retry: string; cron: string; timezone: string }>(
+        "SELECT options->>'retryLimit' AS retry, cron, timezone FROM pgboss.schedule WHERE name=$1",
+        [REFRESH_LEADERBOARD_JOB],
+      );
+      expect(schedule.rows[0]).toMatchObject({
+        retry: '0',
+        cron: '20 */6 * * *',
+        timezone: 'Asia/Shanghai',
+      });
+    } finally {
+      await jobs.stop();
+    }
+  }, 25_000);
+
+  it('retains the last official snapshot with a specific diagnostic after bounded body retries', async () => {
+    const fetcher = vi.fn(
+      async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"rows":'));
+            },
+          }),
+          { headers: { 'x-revision': 'c'.repeat(40) } },
+        ),
+    );
+    const leaderboard = service(() =>
+      fetchArenaDataset(fetcher, {
+        pageTimeoutMs: 20,
+        transientRetryBackoffMs: [0],
+      }),
+    );
+    // The real HTTP tests cover socket aborts; this stream also checks cancellation when an adapter ignores the signal.
+    const keepAlive = setTimeout(() => {}, 1_000);
+    try {
+      await expect(leaderboard.refresh()).rejects.toThrow('同步失败');
+    } finally {
+      clearTimeout(keepAlive);
+    }
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(await leaderboard.status()).toMatchObject({
+      lastOutcome: 'failed',
+      lastError: expect.stringMatching(/第1页.*已重试2次.*正文读取超时/),
+      snapshot: { fetchedAt: old.fetchedAt, publishedAt: old.publishedAt },
+    });
+    expect((await catalog.leaderboardSnapshot())?.entries).toEqual(old.entries);
+  });
+
+  it('retains the snapshot on a missing page, distinguishes success, identical payload and stale data', async () => {
+    const raw = (index: number) => ({
+      row_idx: index,
+      truncated_cells: [],
+      row: {
+        model_name: 'Synthetic Model',
+        rank: 1,
+        organization: 'Test',
+        rating: 100,
+        rating_lower: 90,
+        rating_upper: 110,
+        vote_count: 20,
+        leaderboard_publish_date: '2026-11-05',
+        category: 'overall',
+      },
+    });
+    const pageFetch = async (url: string) => {
+      const offset = Number(new URL(url).searchParams.get('offset'));
+      return Response.json(
+        {
+          rows: offset === 0 ? Array.from({ length: 100 }, (_, i) => raw(i)) : [],
+          num_rows_total: 101,
+          partial: false,
+        },
+        { headers: { 'x-revision': 'b'.repeat(40) } },
+      );
+    };
+    const failed = service(() => fetchArenaDataset(pageFetch, { pageIntervalMs: 0 }));
+    await expect(failed.refresh()).rejects.toThrow('同步失败');
+    expect(await failed.status()).toMatchObject({
+      lastOutcome: 'failed',
+      lastError: expect.stringContaining('offset=100'),
+      snapshot: { fetchedAt: old.fetchedAt, publishedAt: old.publishedAt },
+    });
+    clock.advance(60_001);
+    const updated = service(async () => dataset);
+    await expect(updated.refresh()).resolves.toBe('updated');
+    const afterUpdate = await updated.status();
+    expect(afterUpdate).toMatchObject({ lastOutcome: 'updated', lastError: null });
+    clock.advance(60_001);
+    const unchanged = service(async () => ({ ...dataset, revision: 'b'.repeat(40) }));
+    await expect(unchanged.refresh()).resolves.toBe('unchanged');
+    expect(await unchanged.status()).toMatchObject({
+      lastOutcome: 'unchanged',
+      lastError: null,
+      snapshot: afterUpdate.snapshot,
+    });
+    expect((await catalog.leaderboardSnapshot())?.revision).toBe('b'.repeat(40));
+    clock.advance(60_001);
+    const stale = service(async () => ({ ...dataset, publishedAt: '2026-11-04' }));
+    await expect(stale.refresh()).rejects.toThrow('同步失败');
+    expect(await stale.status()).toMatchObject({
+      lastOutcome: 'failed',
+      lastError: expect.stringContaining('早于'),
+      snapshot: afterUpdate.snapshot,
     });
   });
 });

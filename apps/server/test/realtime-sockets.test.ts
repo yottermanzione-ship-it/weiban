@@ -144,22 +144,37 @@ describeDb('realtime 真实 WS：鉴权、提交推送、替换、前台、超�
     return frame;
   }
   it('当前构建版本与兼容旧版都能鉴权，不接受尚未支持的未来主版本', async () => {
-    for (const version of ['2.0', '3.0', '4.0', '5.7', '6.1', CONTRACT_VERSION]) {
+    for (const version of new Set([
+      '2.0',
+      '3.0',
+      '4.0',
+      '5.7',
+      '6.1',
+      '7.0',
+      '8.0',
+      '9.8',
+      '10.0',
+      '10.1.2',
+      CONTRACT_VERSION,
+    ])) {
       const client = await open();
       expect((await authenticate(client, token, version)).data).toMatchObject({
         minClientVersion: '2.0',
       });
       await client.close();
     }
-    const future = await open();
-    const closed = once(future.ws, 'close');
-    future.send('auth', {
-      token,
-      contractVersion: `${Number(CONTRACT_VERSION.split('.')[0]) + 1}.0`,
-      device: { platform: 'web', name: 'future', appVersion: '0', timeZone: 'UTC' },
-      lastUpdateSeq: 0,
-    });
-    expect((await closed)[0]).toBe(4426);
+    const future = `${Number(CONTRACT_VERSION.split('.')[0]) + 1}.0`;
+    for (const contractVersion of [future, '10', '010.0', '10.x', '10.0.1.2', '10.0\n']) {
+      const client = await open();
+      const closed = once(client.ws, 'close');
+      client.send('auth', {
+        token,
+        contractVersion,
+        device: { platform: 'web', name: 'rejected version', appVersion: '0', timeZone: 'UTC' },
+        lastUpdateSeq: 0,
+      });
+      expect((await closed)[0]).toBe(4426);
+    }
   });
   it('首帧必须鉴权；错误令牌、旧契约和鉴权10秒超时关闭', async () => {
     const first = await open();
@@ -170,7 +185,7 @@ describeDb('realtime 真实 WS：鉴权、提交推送、替换、前台、超�
     const invalidClosed = once(invalid.ws, 'close');
     invalid.send('auth', {
       token: 'sk-weiban-canary-invalid-session-00000000',
-      contractVersion: '2.1',
+      contractVersion: CONTRACT_VERSION,
       device: { platform: 'web', name: 'x', appVersion: '0', timeZone: 'UTC' },
       lastUpdateSeq: 0,
     });

@@ -59,3 +59,4 @@ export { ModelAdminService } from './application/models.js';
 
 export { ModelTestService } from './application/model-test.js';
 export { AdminTaskService } from './application/admin-tasks.js';
+export { fetchOfficialArenaDataset } from './infra/arena-transport.js';

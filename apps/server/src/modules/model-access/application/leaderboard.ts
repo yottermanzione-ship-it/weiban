@@ -1,4 +1,5 @@
 /** 官方 Arena 数据集六小时同步；完整分页校验后原子替换，失败保留有效快照。 */
+import { isDeepStrictEqual } from 'node:util';
 import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import type { LeaderboardSnapshotStatus } from '@weiban/contracts';
 import { and, eq, isNull, sql } from 'drizzle-orm';
@@ -19,32 +20,32 @@ import {
   bestArenaRanks,
   participatesInTextArena,
   normalizeArenaName,
-  parseLeaderboard,
   relativeRanks,
   suggestArenaNames,
-  type LeaderboardEntry,
 } from '../domain/leaderboard.js';
 import {
   ARENA_DATASET_SOURCE,
-  fetchArenaDataset,
   type ArenaDataset,
   type VerifiedArenaRevision,
 } from '../infra/arena-dataset.js';
+import { fetchOfficialArenaDataset } from '../infra/arena-transport.js';
 import { modelAccessSettings, modelCatalog } from '../infra/db/schema.js';
 import { CatalogService, LEADERBOARD_SNAPSHOT_KEY, type LeaderboardSnapshot } from './catalog.js';
 
 export const REFRESH_LEADERBOARD_JOB = 'model_access.refresh_leaderboard';
 export type LeaderboardFetcher = (
-  url: string,
   verified?: VerifiedArenaRevision,
 ) => Promise<ArenaDataset | 'unchanged'>;
-export const defaultLeaderboardFetcher: LeaderboardFetcher = async (_url, verified) =>
-  fetchArenaDataset(fetch, {}, verified);
+export const defaultLeaderboardFetcher: LeaderboardFetcher = (verified) =>
+  fetchOfficialArenaDataset(process.env.ARENA_DATASET_PROXY_URL, verified);
 export const LEADERBOARD_FETCHER = Symbol('weiban.model-access.leaderboard-fetcher');
 const LOCK_ID = 7261022;
 const REFRESH_LEASE_KEY = 'leaderboard_refresh_lease';
 // 官方抓取总时限为八分钟；十分钟租约容纳保存，进程退出后也能自动恢复。
 const REFRESH_LEASE_MS = 10 * 60_000;
+const REFRESH_COOLDOWN_MS = 60_000;
+type SyncOutcome = NonNullable<LeaderboardSnapshotStatus['lastOutcome']>;
+type RefreshResult = Exclude<SyncOutcome, 'failed'> | 'skipped';
 interface RefreshLease {
   token: string;
   expiresAt: string;
@@ -53,7 +54,7 @@ interface RefreshLease {
 @Injectable()
 export class LeaderboardService implements OnModuleInit {
   private readonly logger = new Logger('Leaderboard');
-  private pending: Promise<LeaderboardSnapshotStatus> | null = null;
+  private pending: Promise<RefreshResult> | null = null;
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     @Inject(CLOCK) private readonly clock: Clock,
@@ -65,9 +66,13 @@ export class LeaderboardService implements OnModuleInit {
 
   async onModuleInit(): Promise<void> {
     await this.jobs.work<{ adminId?: string }>(REFRESH_LEADERBOARD_JOB, async (job) => {
-      await this.refresh(job.data?.adminId ?? null);
+      // 已排队但尚未消费的旧版手动任务不再获取榜单。
+      if (!job.data?.adminId) await this.refresh();
     });
-    await this.jobs.schedule(REFRESH_LEADERBOARD_JOB, '20 */6 * * *', { tz: 'Asia/Shanghai' });
+    await this.jobs.schedule(REFRESH_LEADERBOARD_JOB, '20 */6 * * *', {
+      tz: 'Asia/Shanghai',
+      retryLimit: 0,
+    });
   }
 
   async status(): Promise<LeaderboardSnapshotStatus> {
@@ -143,6 +148,7 @@ export class LeaderboardService implements OnModuleInit {
           : null,
       lastAttemptAt: snapshot?.lastAttemptAt ?? null,
       lastError: snapshot?.lastError ?? null,
+      lastOutcome: snapshot?.lastOutcome ?? (snapshot?.lastError ? 'failed' : null),
       matched,
       unmatched,
     };
@@ -187,37 +193,24 @@ export class LeaderboardService implements OnModuleInit {
     return this.status();
   }
 
-  /** 分页同步超过 HTTP 超时；手动刷新投递持久队列，后台轮询状态。 */
-  async requestRefresh(adminId: string): Promise<LeaderboardSnapshotStatus> {
-    const snapshot = await this.catalog.leaderboardSnapshot();
-    if (snapshot?.lastAttemptAt && this.clock.nowMs() - Date.parse(snapshot.lastAttemptAt) < 60_000)
-      throw new AppError('bad_request', '刚刚已刷新过，请一分钟后再试', { status: 429 });
-    await this.jobs.send(
-      REFRESH_LEADERBOARD_JOB,
-      { adminId },
-      { singletonKey: 'official-arena', retryLimit: 0 },
-    );
-    return this.status();
-  }
-
   /** 同进程合并刷新；持久租约保证跨实例互斥，抓取期间不占数据库事务或连接。 */
-  refresh(adminId: string | null): Promise<LeaderboardSnapshotStatus> {
+  refresh(): Promise<RefreshResult> {
     if (this.pending) return this.pending;
-    this.pending = this.refreshOnce(adminId).finally(() => {
+    this.pending = this.refreshOnce().finally(() => {
       this.pending = null;
     });
     return this.pending;
   }
 
-  private async refreshOnce(adminId: string | null): Promise<LeaderboardSnapshotStatus> {
-    const source = await this.catalog.leaderboardSource();
+  private async refreshOnce(): Promise<RefreshResult> {
     const claim = await this.database.transaction(async (tx) => {
-      await this.lock(tx);
-      if (this.leaseActive(await this.readLease(tx))) throw this.busy();
-      // 跨实例短间隔去重 / 限流；失败也有冷却，避免手动刷新击穿第三方。
+      if (!(await this.tryLock(tx)) || this.leaseActive(await this.readLease(tx))) return null;
       const old = await this.catalog.leaderboardSnapshot(tx);
-      if (old?.lastAttemptAt && this.clock.nowMs() - Date.parse(old.lastAttemptAt) < 60_000)
-        return null;
+      if (
+        old?.lastAttemptAt &&
+        this.clock.nowMs() - Date.parse(old.lastAttemptAt) < REFRESH_COOLDOWN_MS
+      )
+        return { recentError: old.lastError };
       const lease: RefreshLease = {
         token: newId(),
         expiresAt: new Date(this.clock.nowMs() + REFRESH_LEASE_MS).toISOString(),
@@ -229,9 +222,15 @@ export class LeaderboardService implements OnModuleInit {
       );
       return { lease, old };
     });
-    if (!claim) return this.status();
+    if (!claim) return 'skipped';
+    if ('recentError' in claim) {
+      // 旧队列任务可能仍带默认重试。冷却内不得把上次失败改报为成功。
+      if (claim.recentError) throw new Error('Arena 同步仍处于失败冷却期');
+      return 'skipped';
+    }
     try {
       let next: ArenaDataset | null;
+      let outcome: SyncOutcome;
       let error: string | null = null;
       try {
         const old = claim.old;
@@ -243,33 +242,39 @@ export class LeaderboardService implements OnModuleInit {
           old.entries.length
             ? { revision: old.revision, totalRows: old.totalRows }
             : undefined;
-        const fetched = await this.fetcher(source.url, verified);
+        const fetched = await this.fetcher(verified);
         if (fetched === 'unchanged' && !verified) throw new Error('缺少可复用的官方完整快照');
         next = fetched === 'unchanged' ? null : fetched;
         if (next && !next.entries.length)
           throw new Error('官方数据集没有有效 Overall 榜单，保留上次结果');
         if (next && claim.old?.publishedAt && next.publishedAt < claim.old.publishedAt)
           throw new Error('官方响应日期早于当前有效榜单，保留上次结果');
+        if (next && next.publishedAt > this.clock.now().toISOString().slice(0, 10))
+          throw new Error('官方响应日期晚于当前日期，保留上次结果');
+        const sameSnapshot =
+          next &&
+          old?.method === 'fetch' &&
+          old.sourceUrl === next.sourceUrl &&
+          old.publishedAt === next.publishedAt &&
+          old.totalRows === next.totalRows &&
+          isDeepStrictEqual(old.entries, next.entries);
+        outcome = next && !sameSnapshot ? 'updated' : 'unchanged';
       } catch (e) {
         next = null;
+        outcome = 'failed';
         error = (e instanceof Error ? e.message : '抓取失败').slice(0, 300);
         this.logger.warn(`榜单同步失败：${error}`);
       }
       await this.database.transaction(async (tx) => {
-        await this.lock(tx);
+        await tx.query('select pg_advisory_xact_lock($1)', [LOCK_ID]);
         const lease = await this.readLease(tx);
-        // 旧进程迟到时不得覆盖租约到期后的新刷新或手动导入。
+        // 旧进程迟到时不得覆盖租约到期后的新刷新。
         if (lease?.token !== claim.lease.token || !this.leaseActive(lease))
-          throw new AppError('bad_request', '榜单刷新已过期，请重新刷新', { status: 409 });
-        await this.save(
-          tx,
-          claim.old,
-          next ? { ...next, method: 'fetch' } : null,
-          error,
-          adminId,
-          'fetch',
-        );
+          throw new Error('Arena 榜单同步租约已过期');
+        await this.save(tx, claim.old, next, outcome, error);
       });
+      if (outcome === 'failed') throw new Error('Arena 榜单同步失败，详见同步状态');
+      return outcome;
     } finally {
       // 条件删除只释放自己，不能清除接管者的租约；数据库不可用时由租约到期兜底。
       await this.database
@@ -279,19 +284,14 @@ export class LeaderboardService implements OnModuleInit {
         ])
         .catch(() => undefined);
     }
-    return this.status();
   }
 
-  private busy(): AppError {
-    return new AppError('bad_request', '榜单正在刷新，请稍后再查看或导入', { status: 409 });
-  }
-
-  private async lock(tx: DbTx): Promise<void> {
+  private async tryLock(tx: DbTx): Promise<boolean> {
     const { rows } = await tx.query<{ locked: boolean }>(
       'select pg_try_advisory_xact_lock($1) as locked',
       [LOCK_ID],
     );
-    if (!rows[0]?.locked) throw this.busy();
+    return rows[0]?.locked === true;
   }
 
   private async readLease(tx: DbTx): Promise<RefreshLease | null> {
@@ -306,98 +306,64 @@ export class LeaderboardService implements OnModuleInit {
     return !!lease && Date.parse(lease.expiresAt) > this.clock.nowMs();
   }
 
-  async importText(adminId: string, text: string): Promise<LeaderboardSnapshotStatus> {
-    const entries = parseLeaderboard(text);
-    if (!entries.length)
-      throw new AppError('bad_request', '没有解析出榜单：需要每行有名次和模型名', { status: 422 });
-    await this.database.transaction(async (tx) => {
-      await this.lock(tx);
-      if (this.leaseActive(await this.readLease(tx))) throw this.busy();
-      const old = await this.catalog.leaderboardSnapshot(tx);
-      const source = await this.catalog.leaderboardSource(tx);
-      await this.save(
-        tx,
-        old,
-        {
-          method: 'paste',
-          entries,
-          sourceUrl: source.url,
-          publishedAt: null,
-          totalRows: entries.length,
-        },
-        null,
-        adminId,
-        'paste',
-      );
-    });
-    return this.status();
-  }
-
   private async save(
     tx: DbTx,
     old: LeaderboardSnapshot | null,
-    next: {
-      method: 'fetch' | 'paste';
-      entries: LeaderboardEntry[];
-      sourceUrl: string;
-      publishedAt: string | null;
-      totalRows: number;
-      revision?: string;
-    } | null,
+    next: ArenaDataset | null,
+    outcome: SyncOutcome,
     error: string | null,
-    adminId: string | null,
-    action: 'fetch' | 'paste',
   ): Promise<void> {
     const now = this.clock.now();
-    const changed = next && JSON.stringify(next.entries) !== JSON.stringify(old?.entries);
-    const value: LeaderboardSnapshot = next
-      ? {
-          fetchedAt: now.toISOString(),
-          method: next.method,
-          sourceUrl: next.sourceUrl,
-          entries: next.entries,
-          publishedAt: next.publishedAt,
-          totalRows: next.totalRows,
-          ...(next.revision ? { revision: next.revision } : {}),
-          previousEntries:
-            old?.method === next.method
-              ? changed
-                ? old.entries
-                : (old.previousEntries ?? [])
-              : [],
-          lastAttemptAt: now.toISOString(),
-          lastError: null,
-        }
-      : {
-          fetchedAt: old?.fetchedAt ?? null,
-          method: old?.method ?? null,
-          sourceUrl: old?.sourceUrl ?? null,
-          entries: old?.entries ?? [],
-          publishedAt: old?.publishedAt ?? null,
-          totalRows: old?.totalRows ?? null,
-          ...(old?.revision ? { revision: old.revision } : {}),
-          previousEntries: old?.previousEntries ?? [],
-          lastAttemptAt: now.toISOString(),
-          lastError: error,
-        };
+    const changed = next && !isDeepStrictEqual(next.entries, old?.entries);
+    const value: LeaderboardSnapshot =
+      next && outcome === 'updated'
+        ? {
+            fetchedAt: now.toISOString(),
+            method: 'fetch',
+            sourceUrl: next.sourceUrl,
+            entries: next.entries,
+            publishedAt: next.publishedAt,
+            totalRows: next.totalRows,
+            ...(next.revision ? { revision: next.revision } : {}),
+            previousEntries:
+              old?.method === 'fetch' ? (changed ? old.entries : (old.previousEntries ?? [])) : [],
+            lastAttemptAt: now.toISOString(),
+            lastError: null,
+            lastOutcome: outcome,
+          }
+        : {
+            fetchedAt: old?.fetchedAt ?? null,
+            method: old?.method ?? null,
+            sourceUrl: old?.sourceUrl ?? null,
+            entries: old?.entries ?? [],
+            publishedAt: old?.publishedAt ?? null,
+            totalRows: old?.totalRows ?? null,
+            ...(next?.revision || old?.revision
+              ? { revision: next?.revision ?? old?.revision }
+              : {}),
+            previousEntries: old?.previousEntries ?? [],
+            lastAttemptAt: now.toISOString(),
+            lastError: error,
+            lastOutcome: outcome,
+          };
     await tx.db
       .insert(modelAccessSettings)
-      .values({ key: LEADERBOARD_SNAPSHOT_KEY, value, updatedAt: now, updatedBy: adminId })
+      .values({ key: LEADERBOARD_SNAPSHOT_KEY, value, updatedAt: now, updatedBy: null })
       .onConflictDoUpdate({
         target: modelAccessSettings.key,
-        set: { value, updatedAt: now, updatedBy: adminId },
+        set: { value, updatedAt: now, updatedBy: null },
       });
     await this.audit.record(
       {
         module: 'model_access',
-        action: action === 'paste' ? 'leaderboard.imported' : 'leaderboard.refreshed',
-        actorType: adminId ? 'admin' : 'system',
-        ...(adminId ? { actorId: adminId } : {}),
+        action: 'leaderboard.refreshed',
+        actorType: 'system',
         targetType: 'model_settings',
         targetId: null,
         details: {
           entries: next?.entries.length ?? (error ? 0 : (old?.entries.length ?? 0)),
           error,
+          outcome,
         },
       },
       tx,

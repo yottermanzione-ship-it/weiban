@@ -479,7 +479,18 @@ describeDb('后台模型目录、上游账号与文本榜回归', () => {
       }),
     ]);
     const ranking = app.get(LeaderboardService);
-    const ranked = await ranking.importText(admin, 'rank,model\n2,Qwen Chat');
+    await db.query(
+      'INSERT INTO model_access.settings (key, value, updated_at) VALUES ($1, $2, now())',
+      [
+        'leaderboard_snapshot',
+        {
+          method: 'paste',
+          fetchedAt: '2026-11-01T00:00:00.000Z',
+          entries: [{ name: 'Qwen Chat', rank: 2 }],
+        },
+      ],
+    );
+    const ranked = await ranking.status();
     expect(ranked.matched.map((m) => m.modelKey)).toContain(keys[0]);
     expect(
       [...ranked.matched, ...ranked.unmatched].some(
