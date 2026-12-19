@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed } from 'vue';
 import { names, type Op, type Row } from './ops';
 import { rowKey, selectable as allowed } from './bulk';
 import { canDo, danger } from './schema';
-import { fieldValue, format, label, titleOf } from './presentation';
+import { titleOf } from './presentation';
+import { columnTitle, nextOrder, sortPairs, type Order } from './ordering';
 import type { Screen } from './sections';
 import Cell from './Cell.vue';
 import Glyph from './Glyph.vue';
@@ -14,6 +15,9 @@ const props = defineProps<{
   labels: Record<string, string>;
   selectable: boolean;
   selection: string[];
+  order?: Order;
+  paged: boolean;
+  updating: boolean;
 }>();
 const emit = defineEmits<{
   open: [row: Row];
@@ -21,47 +25,30 @@ const emit = defineEmits<{
   select: [v: Row[]];
   sort: [key: string];
 }>();
-const heading = ref(''),
-  asc = ref(true);
-const serverSort = computed<Partial<Record<string, string>>>(() =>
-  props.page.id === 'userPage'
-    ? {
-        'user.createdAt': 'registered',
-        'account.balancePoints': 'balance',
-        'user.lastActiveAt': 'active',
-        'account.spentLast30DaysPoints': 'spent',
-      }
-    : props.page.id === 'modelPage'
-      ? { displayName: 'name', pointsPerReply: 'reply', displayMultiplier: 'multiplier' }
-      : {},
-);
-function sort(k: string) {
-  asc.value = heading.value === k ? !asc.value : true;
-  heading.value = k;
-  let s = serverSort.value[k];
-  if (s)
-    emit(
-      'sort',
-      s === 'registered' ? (asc.value ? 'oldest' : 'newest') : s + (asc.value ? '_asc' : '_desc'),
-    );
+const serverSort = sortPairs(props.page.id);
+const header = (k: string) => columnTitle(props.page.id, k);
+const smallLabels: Record<string, string> = {
+  'account.balancePoints': '余额',
+  'account.spentLast30DaysPoints': '消耗',
+  pointsPerReply: '单条积分',
+  displayMultiplier: '倍率',
+  totalCount: '发生次数',
+};
+const compactSorts = Object.keys(serverSort);
+const icon = (k: string) =>
+  props.order?.column !== k ? 'ArrowUpDown' : props.order.asc ? 'ArrowUp' : 'ArrowDown';
+function direction(k: string, asc: boolean) {
+  if (k === 'acknowledgedAt') return asc ? '待处理在前' : '已处理在前';
+  if (k.endsWith('At')) return asc ? '最早在前' : '最晚在前';
+  return asc ? '升序' : '降序';
 }
-const displayed = computed(() => {
-  const a = heading.value;
-  if (!a || serverSort.value[a]) return props.rows;
-  const two = (x: Row, y: Row) => {
-    const l = fieldValue(x, a),
-      r = fieldValue(y, a);
-    return (
-      (typeof l === 'number' && typeof r === 'number'
-        ? l - r
-        : format(a, l).localeCompare(format(a, r), 'zh-Hans', { numeric: true })) *
-      (asc.value ? 1 : -1)
-    );
-  };
-  return [...props.rows].sort(two);
-});
+function hint(k: string) {
+  const scope = serverSort[k] || !props.paged ? '全部结果' : '仅当前页';
+  const current = props.order?.column === k ? direction(k, props.order.asc) + '，' : '';
+  return scope + ' · ' + current + '点击切换为' + direction(k, nextOrder(k, props.order).asc);
+}
 const rid = (item: Row) => rowKey(props.page.id, item);
-const available = computed(() => displayed.value.filter((x) => allowed(props.page.id, x)));
+const available = computed(() => props.rows.filter((x) => allowed(props.page.id, x)));
 const picked = computed(() => new Set(props.selection));
 const marked = computed(
   () => !!available.value.length && available.value.every((r) => picked.value.has(rid(r))),
@@ -99,41 +86,27 @@ const compact: Partial<Record<Op, string>> = {
   lookupModelsDev: '参考价',
   createOrder: '开通续费',
 };
-const header = (c: string) =>
-  (
-    ({
-      user: '用户',
-      'user.createdAt': '注册时间',
-      name: '名称',
-      displayName: props.page.id === 'modelPage' ? '模型名称' : '名称',
-      title: props.page.id === 'issues' ? '问题' : '标题',
-      priceFen: '实付金额',
-      pointsPerReply: '每条约需（积分）',
-      amountFen: '金额',
-      keys: '分组',
-      items: '明细数量',
-      userId: '用户',
-      acknowledgedAt: '处理状态',
-      text: props.page.id === 'tickets' ? '工单内容' : '内容',
-      categoryId: '分类',
-      roleName: '申请角色',
-      createdAt: props.page.id === 'userPage' ? '注册时间' : '创建时间',
-    }) as Record<string, string>
-  )[c] || label(c);
 const numeric = (k: string) =>
   /Points$|Micros$|Fen$|Count$|^(?:points|calls|months|affectedUsers|avgLatencyMs|latencyMs|occurrences|totalTokens|pointsPerReply|displayMultiplier|rank|relativeRank|suggestedRank)$/.test(
     k,
   );
-watch(
-  () => props.page.id,
-  () => {
-    heading.value = '';
-  },
-);
 </script>
 <template>
-  <div class="grid-wrap">
-    <table class="records">
+  <nav v-if="compactSorts.length" class="compact-sorts" aria-label="列表排序">
+    <button
+      v-for="k in compactSorts"
+      :key="k"
+      type="button"
+      :class="{ current: order?.column === k }"
+      :aria-description="hint(k)"
+      :title="hint(k)"
+      @click="emit('sort', k)"
+    >
+      {{ smallLabels[k] || header(k) }}<Glyph :name="icon(k)" :size="13" />
+    </button>
+  </nav>
+  <div class="grid-wrap" :class="{ 'users-wrap': page.id === 'userPage' }" :aria-busy="updating">
+    <table class="records" :class="{ 'user-records': page.id === 'userPage' }">
       <thead>
         <tr>
           <th v-if="selectable" class="check">
@@ -141,7 +114,7 @@ watch(
               type="checkbox"
               :aria-label="marked ? '取消本页' : '选择本页'"
               :checked="marked"
-              :disabled="!available.length"
+              :disabled="updating || !available.length"
               :indeterminate="!marked && rows.some((x) => picked.has(rid(x)))"
               @change="emit('select', available)"
             />
@@ -149,24 +122,28 @@ watch(
           <th
             v-for="c in cols"
             :key="c"
+            :data-column="c"
             :class="{ numeric: numeric(c) }"
-            :aria-sort="heading === c ? (asc ? 'ascending' : 'descending') : undefined"
+            :aria-sort="order?.column === c ? (order.asc ? 'ascending' : 'descending') : undefined"
           >
-            <button @click="sort(c)" :title="serverSort[c] ? '按全部结果排序' : '按当前页排序'">
-              {{ header(c) }}
-              <Glyph
-                :name="heading === c ? (asc ? 'ArrowUp' : 'ArrowDown') : 'ArrowUpDown'"
-                :size="13"
-              />
+            <button
+              type="button"
+              :class="{ 'server-sort': !!serverSort[c] }"
+              :title="hint(c)"
+              :aria-description="hint(c)"
+              :aria-disabled="updating && !serverSort[c] ? true : undefined"
+              @click="emit('sort', c)"
+            >
+              {{ header(c) }}<Glyph :name="icon(c)" :size="13" />
             </button>
           </th>
           <th class="grid-actions">操作</th>
         </tr>
       </thead>
-      <tbody>
+      <tbody :inert="updating">
         <tr
-          v-for="(r, i) of displayed"
-          :key="i"
+          v-for="(r, i) of rows"
+          :key="rid(r) || i"
           @click="emit('open', r)"
           :class="{ picked: selectable && picked.has(rid(r)) }"
         >
@@ -182,8 +159,8 @@ watch(
           <td
             v-for="(c, j) in cols"
             :key="c"
-            :data-caption="header(c)"
-            :class="{ identifier: j === 0, numeric: numeric(c) }"
+            :data-caption="c === 'user.lastActiveAt' ? '最近活跃' : header(c)"
+            :class="{ identifier: j === 0, numeric: numeric(c), 'time-cell': c.endsWith('At') }"
           >
             <button v-if="j === 0" class="record-link" @click.stop="emit('open', r)">
               <Cell :row="r" :column="c" primary :labels="labels" />
@@ -220,8 +197,123 @@ watch(
   </div>
 </template>
 <style scoped>
+.records th > .server-sort svg {
+  opacity: 0.78;
+}
+.records th[aria-sort] button svg {
+  color: currentColor;
+  opacity: 1;
+}
+.records tbody[inert] {
+  pointer-events: none;
+}
+@media (min-width: 706px) {
+  .user-records {
+    table-layout: fixed;
+    min-width: 924px;
+  }
+  .user-records th[data-column='account.balancePoints'] {
+    width: 115px;
+  }
+  .user-records th[data-column='user.membership'] {
+    width: 96px;
+  }
+  .user-records th[data-column='account.spentLast30DaysPoints'] {
+    width: 126px;
+  }
+  .user-records th[data-column='user.lastActiveAt'],
+  .user-records th[data-column='user.createdAt'] {
+    width: 153px;
+  }
+  .user-records td:not(.check, .grid-actions),
+  .user-records th:not(.check, .grid-actions) {
+    padding-inline: 10px;
+  }
+  .users-wrap {
+    container-type: inline-size;
+  }
+  @container (max-width: 923px) {
+    .user-records {
+      min-width: 0;
+    }
+    .user-records th[data-column='account.balancePoints'] {
+      width: 83px;
+    }
+    .user-records th[data-column='user.membership'] {
+      width: 66px;
+    }
+    .user-records th[data-column='account.spentLast30DaysPoints'] {
+      width: 102px;
+    }
+    .user-records th[data-column='user.lastActiveAt'],
+    .user-records th[data-column='user.createdAt'] {
+      width: clamp(92px, 22cqi - 50px, 145px);
+    }
+    .user-records td:not(.check, .grid-actions),
+    .user-records th:not(.check, .grid-actions) {
+      padding-inline: 5px;
+    }
+    .user-records th[data-column='user.lastActiveAt'] {
+      padding-left: 10px;
+    }
+    .user-records th > button {
+      gap: 4px;
+    }
+    .user-records .check {
+      width: 32px;
+      min-width: 0;
+      padding-left: 9px;
+    }
+    .user-records .grid-actions {
+      width: 95px;
+      padding-inline: 5px;
+    }
+    .user-records .grid-actions > div {
+      gap: 2px;
+    }
+    .user-records td {
+      font-size: 13px;
+    }
+    .user-records .time-cell :deep(.value-lines > span) {
+      white-space: normal;
+    }
+    .user-records :deep(.tag) {
+      padding-inline: 5px;
+    }
+  }
+  @container (max-width: 739px) {
+    .user-records :deep(.face) {
+      display: none;
+    }
+  }
+}
+.compact-sorts,
 .compact-title {
   display: none;
+}
+@media (max-width: 705px) {
+  .compact-sorts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 8px;
+    padding: 0 12px;
+    background: var(--soft);
+    border-top: 1px solid var(--line);
+  }
+  .compact-sorts button {
+    flex: 1 0 auto;
+    min-height: 42px;
+    gap: 4px;
+    font-size: 13px;
+    color: var(--gray);
+  }
+  .compact-sorts button.current {
+    color: var(--green);
+    font-weight: 600;
+  }
+  .compact-sorts button:not(.current) svg {
+    color: var(--dim);
+  }
 }
 @media (max-width: 600px) {
   .full-title {

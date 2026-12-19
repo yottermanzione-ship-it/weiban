@@ -2,6 +2,7 @@ import { ApiFailure, formatMoney } from '@weiban/client-core';
 import { z } from 'zod';
 import { at, asText, entity, textOf, type Row } from './ops';
 import { terms, options } from './words';
+import { retiredScenario } from './model-scenarios';
 
 const enumKeys = new Set(
   'appKind lastOutcome kinds personaTags sentenceLength catchphraseFrequency typoStyle scene confidence moodBaseline stickerRate creationMethod exampleMode portraitPolicy clear screen disabledActions characterCategories romantic outputParameter sizes purposes businessEvidence cancellationReason sent closeness purchaseKind appHint systemMessageMode available detail direction method status state role tier kind category platform platforms platformType type purpose creditSource modelType source basis severity decisionType planId implementation fallback channel format dateType reason op origin action actionKey conversationKind appliesTo billingOwner unit outcome avatarPattern integration provider errorCode cause ageSetting realPersonKind defaultFor scenarios week days tags capabilities providerCode membership frequency tag actions sort view group gender holdStatus language os network browser module asset stage emptyKind groupBy counting outputParameter pauseReason errorCode statusCode currentTier creditSource errorKind'.split(
@@ -13,12 +14,18 @@ export const secret = (key: string) =>
     key,
   );
 export function label(key: string) {
+  if (key === 'user.createdAt') return '注册时间';
   const terminal = key.split('.').at(-1) ?? key;
   if (Object.hasOwn(terms, terminal)) return terms[terminal]!;
   return Object.hasOwn(options, terminal) ? options[terminal]! : terminal;
 }
 export function choice(key: string, v: unknown) {
   const s = textOf(v);
+  if (key === 'scenarios' && retiredScenario(s)) return options[s] + '（旧场景，已停用）';
+  if ((key === 'tag' || key === 'tags') && s === 'work') return '涉及工作';
+  if (key === 'enabled' && (s === 'true' || s === 'false'))
+    return s === 'true' ? '已启用' : '已停用';
+  if (key === 'status' && s === 'off') return '已停用';
   if (key === 'status' && s === 'active') return '正常';
   if (key === 'group' && s === 'pro') return 'PRO+ 会员';
   if (key === 'amount' && s === 'none') return '不限';
@@ -99,7 +106,6 @@ export function fieldValue(row: Row, k: string): unknown {
   if (k === 'user') return row.user ?? row;
   if (k === 'status' && row.acknowledgedAt !== undefined)
     return row.acknowledgedAt ? 'resolved' : 'open';
-  if (k === 'userId' && row.nickname) return row.nickname;
   const value = at(row, k);
   if (value === undefined && /Points$/.test(k)) {
     const raw = at(row, k.replace(/Points$/, 'Micros'));
@@ -110,6 +116,12 @@ export function fieldValue(row: Row, k: string): unknown {
 export function format(key: string, v: unknown, full = false): string {
   const k = key.split('.').at(-1) ?? key;
   if (v == null || v === '') return '—';
+  if (k === 'updatedAt' && v === '1970-01-01T00:00:00.000Z') return '尚未修改';
+  if (
+    (k === 'firstPurchase' || k === 'enabled' || k === 'romantic') &&
+    (v === 'true' || v === 'false')
+  )
+    return format(k, v === 'true', full);
   if (secret(k)) return '••••••';
   if (k === 'until' && v === 'permanent') return '永久';
   if (/^data:(?:image|audio|video)\//.test(textOf(v))) return '已上传';
@@ -168,6 +180,41 @@ export function format(key: string, v: unknown, full = false): string {
   if (!full && /Id$/.test(k) && /^[a-f0-9]{8}-/i.test(textOf(v))) return brief(v, 13);
   if (enumKeys.has(k)) return choice(k, v);
   return textOf(v);
+}
+// 文本列沿用表格实际显示的名称和状态，避免用户按昵称排序时看到的是编号顺序。
+export function cellText(
+  row: Row,
+  column: string,
+  labels: Record<string, string>,
+  v = fieldValue(row, column),
+): string {
+  if (column === 'user')
+    return actor(v) || asText(v, 'userId') || asText(v, 'reporterUserId') || '—';
+  if (column === 'user.membership') return choice('tier', entity(v).tier) || '—';
+  if (column === 'acknowledgedAt') return v ? '已处理' : '待处理';
+  if (column === 'user.lastActiveAt' && v === null) return '暂无记录';
+  if (column === 'categoryId' && row.basis) return choice('basis', row.basis);
+  if (column === 'userLabel') return actor(v) || brief(row.userId);
+  if (
+    column === 'availability' &&
+    entity(v).detail === 'model_removed' &&
+    !row.deletedAt &&
+    row.enabled === false
+  )
+    return '尚未启用';
+  if (column === 'availability')
+    return entity(v).available === false
+      ? choice('detail', entity(v).detail) || '不可用'
+      : entity(v).available
+        ? '可用'
+        : '—';
+  if (column === 'roleName' && !v) return '未命名申请';
+  if (column === 'keys' && Array.isArray(v))
+    return v.map((key) => labels[textOf(key)] || choice('keys', key)).join(' / ') || '合计';
+  if (column === 'userId')
+    return labels[asText(row, 'userId')] || actor(row.user ?? row) || format(column, v);
+  if (typeof v === 'string' && Object.hasOwn(labels, v)) return labels[v]!;
+  return format(column, v);
 }
 export function tone(x: unknown): string {
   if (
@@ -247,10 +294,15 @@ export function explain(err: unknown, writing = false) {
   return err instanceof Error ? redact(err.message) : '加载失败，请重试。';
 }
 export function downloadTable(name: string, cols: string[], rows: Row[]) {
+  const identifiers: Record<string, string> = {
+    userId: '用户编号',
+    characterId: '角色编号',
+    modelKey: '模型标识',
+  };
   const csv = (v: string) =>
     '"' + (/^[\s]*[=@+-]/.test(v) ? "'" : '') + v.replaceAll('"', '""') + '"';
   const lines = [
-    cols.map((x) => csv(label(x))).join(','),
+    cols.map((x) => csv(identifiers[x] ?? label(x))).join(','),
     ...rows.map((row) => cols.map((k) => csv(format(k, fieldValue(row, k), true))).join(',')),
   ];
   const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });

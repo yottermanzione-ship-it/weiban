@@ -19,6 +19,7 @@ import { parseOffers, quoteImport, importData, discardSuggestion } from './impor
 import { bulk, eligible, requestFor, selectable } from './bulk';
 import { dayInChina, localIso, range, dateField } from './time';
 import { secret, format, label } from './presentation';
+import { availableOptions, modelForm, obsoleteChoice } from './model-scenarios';
 
 describe('管理范围', () => {
   it('固定功能清单和权限，不自动开放服务端新增的接口', () => {
@@ -232,6 +233,56 @@ describe('模型与价格', () => {
     expect(seed.expectedRevision).toBe('current');
     expect(seed.serviceRates).toBeUndefined();
     expect(seed.routes).toBeUndefined();
+  });
+  it('推荐与模型能力分别处理，停用的推荐不被当成有效配置', () => {
+    const choices = ['chat', 'vision', 'image_generation', 'voice_call', 'private'];
+    for (const [op, k] of [
+      ['modelPage', 'scenario'],
+      ['upsertModel', 'scenarios'],
+    ] as const)
+      expect(availableOptions(op, k, choices)).toEqual(['chat', 'voice_call', 'private']);
+    expect(availableOptions('upsertModel', 'capabilities', choices)).toEqual(choices);
+    const previous = {
+      recommended: {
+        chat: 'a/chat',
+        vision: 'b/vision',
+        image_generation: null,
+        private: 'c/private',
+      },
+      internal: { planner: 'a/chat', adult_check: 'a/chat', safety: 'd/safety', web_search: null },
+      fixed: { private: null },
+    };
+    const supported = modelForm('updateScenarioSettings', previous);
+    expect(supported).toEqual({
+      recommended: { chat: 'a/chat', private: 'c/private' },
+      internal: { safety: 'd/safety', web_search: null },
+      fixed: { private: null },
+    });
+    expect(obsoleteChoice('updateScenarioSettings', previous, {})).toContain('已停用');
+    expect(obsoleteChoice('updateScenarioSettings', supported, {})).toBe('');
+    expect(previous.internal.planner).toBe('a/chat');
+  });
+  it('兼容字段维持旧草稿基线但不能编辑，保留旧数据与实际识图能力', () => {
+    expect(modelForm('upsertModel', editSeed('upsertModel', {}))).not.toHaveProperty('defaultFor');
+    const old = {
+      ...base,
+      capabilities: ['vision'],
+      scenarios: ['chat', 'image_generation'],
+      defaultFor: [],
+    };
+    const seed = editSeed('upsertModel', { ...old, catalogRevision: 'v4' });
+    expect(seed.defaultFor).toEqual([]);
+    expect(modelForm('upsertModel', seed)).not.toHaveProperty('defaultFor');
+    expect(modelWrite({ ...seed, displayName: 'New' }, seed, false)).toMatchObject({
+      scenarios: old.scenarios,
+      capabilities: ['vision'],
+      defaultFor: [],
+    });
+    expect(() => modelWrite({ ...base, defaultFor: ['chat'] }, base, false)).toThrow('默认场景');
+    expect(() => modelWrite({ ...base, scenarios: ['vision'] }, base, false)).toThrow('图片理解');
+    expect(() => modelWrite({ ...base, scenarios: ['image_generation'] }, base, false)).toThrow(
+      '图片生成',
+    );
   });
   it('只发送被改动的服务计费项，阻止丢失版本与静默删价', () => {
     expect(

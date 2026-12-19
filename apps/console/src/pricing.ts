@@ -1,5 +1,6 @@
 import { listOf, asText, textOf, entity, one, type Row } from './ops';
 import { money, num } from './presentation';
+import { obsoleteChoice } from './model-scenarios';
 export function margin(sale: unknown, cost: unknown) {
   if (
     typeof sale !== 'number' ||
@@ -42,7 +43,11 @@ function changed(a: unknown, b: unknown): boolean {
 }
 // 目录写入每次传入的单价会重建全天价。只发送明确改动的项目，保留已有分时与单独成本。
 export function modelWrite(draft: Row, base: Row, creating: boolean) {
+  const invalid = obsoleteChoice('upsertModel', draft, base);
+  if (invalid) throw new Error(invalid);
   const data = one(draft);
+  // 写入契约要求提供此兼容字段，当前服务固定返回空数组。
+  data.defaultFor = [];
   if (!creating && draft.modelKey !== base.modelKey)
     throw new Error('编辑现有模型时不能更改模型键');
   if (!creating && !textOf(base.expectedRevision)) throw new Error('无法核对目录版本，请刷新详情');

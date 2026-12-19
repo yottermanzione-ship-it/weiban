@@ -967,11 +967,31 @@
     align-items: center;
     gap: 10px 6px;
   }
+  .grid-tools.user-tools {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 12px 14px;
+  }
+  .list-controls.user-tools > .search-input {
+    grid-column: 1;
+  }
+  .user-tools .flex-space,
+  .user-tools .list-tools .icon span {
+    display: none;
+  }
   .list-controls > .search-input {
     grid-column: 1/-1;
     width: 100%;
   }
   .list-controls > select {
+    display: none;
+  }
+  .list-controls.alert-tools > select {
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    justify-self: start;
+  }
+  .alert-tools .flex-space {
     display: none;
   }
   .list-controls > .btn {
@@ -1045,5 +1065,13 @@
   }
   .tabs.user-segments button small {
     display: none;
+  }
+  .tabs.user-segments button:first-child small {
+    display: inline;
+    padding-inline: 4px;
+  }
+  .tabs.user-segments button {
+    gap: 3px;
+    font-size: 13px;
   }
 }

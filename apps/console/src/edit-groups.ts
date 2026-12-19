@@ -14,7 +14,7 @@ const sections: Partial<Record<Op, Group[]>> = {
   upsertModel: [
     group('基本信息', 'modelKey displayName vendorName upstreamId upstreamModelId enabled', '基本'),
     group('定价', 'rates costRates serviceRates discount displayMultiplierManual'),
-    group('能力与场景', 'capabilities scenarios systemMessageMode defaultFor tags'),
+    group('能力与场景', 'capabilities scenarios systemMessageMode tags'),
     group('线路与限制', 'routes billingBounds'),
     group('展示排序', 'arenaModelName leaderboardRank sortOrder', '排序'),
   ],

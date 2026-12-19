@@ -88,9 +88,11 @@ const hide = computed(() =>
         ? ['userId']
         : method === 'getOffer'
           ? ['paymentEnabled']
-          : method === 'ticketDetail' || method === 'requestDetail'
-            ? ['replies', 'history', 'text', 'adminMessage', 'note', 'referenceText', 'roleName']
-            : [],
+          : method === 'modelDetail'
+            ? ['defaultFor']
+            : method === 'ticketDetail' || method === 'requestDetail'
+              ? ['replies', 'history', 'text', 'adminMessage', 'note', 'referenceText', 'roleName']
+              : [],
 );
 async function load(more = false) {
   if (!method) return;

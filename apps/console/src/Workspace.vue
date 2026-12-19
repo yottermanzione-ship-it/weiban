@@ -16,6 +16,7 @@ import { type Screen } from './sections';
 import { mandatory, collection, queryParts, usagemenu } from './details';
 import {
   fieldValue,
+  cellText,
   explain,
   choice,
   format,
@@ -27,6 +28,8 @@ import {
 } from './presentation';
 import { parts, shape, textOptions, baseFilter, validate } from './schema';
 import { whenVisible } from './freshness';
+import { availableOptions } from './model-scenarios';
+import { columnTitle, nextOrder, remoteOrder, sortedRows, sortPairs, type Order } from './ordering';
 import { useRuntime } from './runtime';
 import { range } from './time';
 import Glyph from './Glyph.vue';
@@ -53,7 +56,7 @@ const id = props.page.id,
   definition = queryParts(id),
   pathSpec = shape(id, 'params'),
   inputs = definition.schema.properties || {};
-const f = ref({ ...baseFilter(id), ...one(props.filters) }),
+const f = ref(one({ ...baseFilter(id), ...props.filters })),
   path = ref(one(props.params)),
   phrase = ref(asText(f.value, 'q')),
   localSearch = ref(''),
@@ -91,18 +94,32 @@ function displayColumn(k: string) {
   if (awaitingName.value && k === 'relativeRank') return 'suggestedRank';
   return k;
 }
-const rows = computed(() =>
-  collection(result.value, awaitingName.value ? 'unmatched' : props.page.collection).map((r) => {
-    if (!awaitingName.value) return r;
+const rows = computed(() => {
+  const records = collection(
+    result.value,
+    awaitingName.value ? 'unmatched' : props.page.collection,
+  );
+  // 历史用量仍要查已删除的账号名，只在可操作的账号列表中排除。
+  if (id === 'listUpstreams') return records.filter((r) => !r.deletedAt);
+  if (!awaitingName.value) return records;
+  return records.map((r) => {
     const best = listOf(r.suggestions)[0];
     return { ...r, suggestedName: best?.name ?? '没有候选', suggestedRank: best?.rank };
-  }),
-);
+  });
+});
 const nativePage = 'page' in inputs,
   byCursor = 'cursor' in inputs;
+const localOrder = ref<Order>();
+const order = computed(() => localOrder.value ?? remoteOrder(id, f.value.sort));
+const hasRemoteSort = Object.keys(sortPairs(id)).length > 0;
+const showSortToken = computed(
+  () => !!f.value.sort && (!order.value || !columnNames.value.includes(order.value.column)),
+);
 const isSettings = props.page.mode === 'config';
 const operations = computed(() => props.page.commands);
 const hasSearch = 'q' in inputs;
+const searchLimit = inputs.q?.maxLength;
+const tooLong = computed(() => searchLimit != null && phrase.value.trim().length > searchLimit);
 const choices = bulk[id] || [];
 const canSelect = choices.length > 0;
 const selectedItems = shallowRef(new Map<string, Row>());
@@ -127,22 +144,35 @@ const filtered = computed(() => {
     props.page.columns
       .map(displayColumn)
       .some((k) =>
-        [format(k, at(row, k), true), textOf(at(row, k)), labelMap.value[textOf(at(row, k))]]
+        [
+          cellText(row, k, labelMap.value),
+          format(k, fieldValue(row, k), true),
+          textOf(at(row, k)),
+          labelMap.value[textOf(at(row, k))],
+        ]
           .join(' ')
           .toLowerCase()
           .includes(keyword),
       ),
   );
 });
+const ordered = computed(() => sortedRows(filtered.value, localOrder.value, labelMap.value));
 const visible = computed(() =>
   nativePage || byCursor
-    ? filtered.value
-    : filtered.value.slice((p.value - 1) * partSize.value, p.value * partSize.value),
+    ? ordered.value
+    : ordered.value.slice((p.value - 1) * partSize.value, p.value * partSize.value),
 );
 const number = computed(() =>
   nativePage ? Number(resultObject.value.total ?? 0) : filtered.value.length,
 );
 const next = computed(() => asText(resultObject.value, 'nextCursor'));
+// 概览会排除注销中的账号，不能拿它的 totalUsers 代替「全部」。
+const listTotals = ref<Record<string, number>>({});
+function groupCount(k: string) {
+  if (k in listTotals.value) return listTotals.value[k];
+  if (k === 'pro') return extra.value.proPlusUsers;
+  if (k === 'expiring') return extra.value.expiringSoonCount;
+}
 const multiple = computed(() =>
   byCursor ? Boolean(next.value) || p.value > 1 : number.value > partSize.value,
 );
@@ -162,19 +192,36 @@ const selections = computed(() =>
       v !== '' &&
       v !== null &&
       !(id === 'userPage' && k === 'group') &&
-      !(id === 'listAdminAlerts' && k === 'view'),
+      !(id === 'listAdminAlerts' && (k === 'view' || k === 'status')),
   ),
 );
 const special = usagemenu.includes(id);
-const controls = computed(() => routeKeys.length > 0 || definition.filters.length > 0);
+const controls = computed(
+  () =>
+    !['userPage', 'listAdminAlerts'].includes(id) &&
+    (routeKeys.length > 0 || definition.filters.length > 0),
+);
 const blockMain = computed(() => id === 'getModelsDevStatus' || isSettings);
 const configValues = computed(() =>
   id === 'ecosystem' ? entity(resultObject.value.config) : resultObject.value,
 );
 let ctrl: AbortController | undefined,
+  countsAbort: AbortController | undefined,
   pickAbort: AbortController | undefined,
   exportAbort: AbortController | undefined,
   serial = 0;
+// 人数与用户列表的顺序、页码和搜索无关。切换列表时不取消正在进行的计数。
+async function loadCounts() {
+  countsAbort?.abort();
+  const c = new AbortController();
+  countsAbort = c;
+  try {
+    const counts = await backend.send('overview', { query: { view: 'counts' }, signal: c.signal });
+    if (!c.signal.aborted) extra.value = entity(counts);
+  } catch {
+    if (!c.signal.aborted) extra.value = {};
+  }
+}
 async function mapLabels(rows: Row[], signal: AbortSignal) {
   const labels: Record<string, string> = {};
   const ids = (keys: string[]) =>
@@ -239,18 +286,53 @@ const blocked = () =>
   loadingIndex.value ||
   exporting.value;
 const refreshIssue = ref('');
-async function load(background = false) {
+// 在新结果返回前保留旧页。失败时同时恢复原筛选、页码和排序，避免数据与表头对不上。
+const view = () => ({
+  filters: one(f.value),
+  params: one(path.value),
+  page: p.value,
+  cursors: [...cursors.value],
+  search: localSearch.value,
+  local: localOrder.value,
+});
+type View = ReturnType<typeof view>;
+function restore(v: View) {
+  f.value = one(v.filters);
+  path.value = one(v.params);
+  phrase.value = asText(f.value, 'q');
+  p.value = v.page;
+  cursors.value = [...v.cursors];
+  localSearch.value = v.search;
+  localOrder.value = v.local;
+}
+let previous: View | undefined;
+let retryView: View | undefined;
+function showFirstRow() {
+  const grid = document.querySelector<HTMLElement>('#records .grid-wrap');
+  if (grid) grid.scrollTop = 0;
+}
+function retry() {
+  if (!retryView) return void load(true);
+  remember(new Map());
+  restore(retryView);
+  void load(false, true);
+}
+async function load(background = false, changingView = false) {
   ctrl?.abort();
   const c = new AbortController();
   ctrl = c;
   const tag = ++serial;
   const quiet = background && result.value != null;
+  const keep = !blockMain.value && canQuery.value && result.value != null;
+  retryView = undefined;
   if (!quiet) {
     issue.value = '';
     exportError.value = '';
-    result.value = null;
-    extra.value = {};
-    labelMap.value = {};
+    if (!keep) {
+      result.value = null;
+      if (id !== 'userPage') extra.value = {};
+      labelMap.value = {};
+    }
   }
   refreshIssue.value = '';
   if (!canQuery.value) {
@@ -261,36 +343,47 @@ async function load(background = false) {
     validateErrors = Object.values(validate(id, input));
   if (validateErrors.length) {
     issue.value = validateErrors[0] || '请检查查询条件';
+    result.value = null;
     pending.value = false;
     return;
   }
   pending.value = !quiet;
+  if (id === 'userPage' && (!changingView || !countsAbort)) void loadCounts();
   try {
     const response = await backend.send(id, { ...input, signal: c.signal });
     if (c.signal.aborted || tag !== serial || (quiet && blocked())) return;
     result.value = response;
+    if (id === 'userPage') {
+      if (!changingView) listTotals.value = {};
+      const count = resultObject.value.total;
+      const group = asText(f.value, 'group') || 'all';
+      if (!f.value.q && group !== 'banned' && typeof count === 'number')
+        listTotals.value[group] = count;
+    }
+    if (id === 'listModelTasks' && changingView) extra.value = {};
     atTime.value = new Date().toISOString();
     if (!byCursor && !nativePage && p.value > 1 && visible.value.length === 0) p.value = 1;
+    if (changingView) showFirstRow();
+    previous = view();
     pending.value = false;
     const lines = collection(response, props.page.collection);
     void mapLabels(lines, c.signal);
     let extraOp: Op | undefined;
     if (id === 'listModelTasks') extraOp = 'modelTaskOverview';
     if (id === 'getLeaderboardStatus') extraOp = 'getLeaderboardSource';
-    if (id === 'userPage') extraOp = 'overview';
     if (extraOp) {
       const args =
-        extraOp === 'modelTaskOverview'
-          ? { body: { filter: entity(f.value.filter) } }
-          : extraOp === 'overview'
-            ? { query: { view: 'counts' } }
-            : {};
+        extraOp === 'modelTaskOverview' ? { body: { filter: entity(f.value.filter) } } : {};
       const header = await backend.send(extraOp, { ...args, signal: c.signal }).catch(() => null);
       if (!c.signal.aborted) extra.value = entity(header);
     }
   } catch (e) {
     if (!c.signal.aborted) {
-      if (quiet) refreshIssue.value = explain(e);
+      if (keep && previous && changingView) {
+        retryView = view();
+        restore(previous);
+        refreshIssue.value = explain(e);
+      } else if (quiet || (keep && !changingView)) refreshIssue.value = explain(e);
       else issue.value = explain(e);
     }
   } finally {
@@ -302,6 +395,7 @@ function resetPage() {
   cursors.value = [''];
   remember(new Map());
   localSearch.value = '';
+  localOrder.value = undefined;
 }
 function apply(filters: Row, args: Row) {
   pane.value = '';
@@ -309,16 +403,42 @@ function apply(filters: Row, args: Row) {
   path.value = one(args);
   phrase.value = asText(f.value, 'q');
   resetPage();
-  void load();
+  void load(false, true);
 }
 function clearAll() {
+  if (!hasSearch && localSearch.value && !selections.value.length && !f.value.sort) {
+    localSearch.value = '';
+    if (!nativePage && !byCursor) p.value = 1;
+    return;
+  }
   apply(baseFilter(id), {});
 }
 function refine(key: string, value: unknown) {
   apply({ ...f.value, [key]: value === '' ? undefined : value }, path.value);
 }
 function search() {
-  refine('q', phrase.value.trim());
+  if (tooLong.value) return;
+  const q = phrase.value.trim();
+  if (q !== asText(f.value, 'q')) refine('q', q);
+}
+function sort(column: string) {
+  const next = nextOrder(column, order.value);
+  const keys = sortPairs(id)[column];
+  if (keys) {
+    // 切换列从升序开始。查询条件保存在页面上，不能随表格重绘而丢失。
+    f.value = { ...f.value, sort: keys[next.asc ? 0 : 1] };
+    p.value = 1;
+    cursors.value = [''];
+    localOrder.value = undefined;
+    remember(new Map());
+    void load(false, true);
+    return;
+  }
+  if (pending.value) return;
+  localOrder.value = next;
+  if (!nativePage && !byCursor) p.value = 1;
+  showFirstRow();
+  previous = view();
 }
 function toPage(delta: number) {
   if (byCursor && delta > 0) {
@@ -326,7 +446,11 @@ function toPage(delta: number) {
     cursors.value.push(next.value);
   }
   p.value += delta;
-  if (nativePage || byCursor) void load();
+  if (nativePage || byCursor) void load(false, true);
+  else {
+    showFirstRow();
+    previous = view();
+  }
   document.getElementById('records')?.scrollIntoView({ block: 'start' });
 }
 function period(days: number) {
@@ -445,6 +569,10 @@ function done() {
   previousRead.value = null;
   emit('dirty', false);
   remember(new Map());
+  // 写入后不再允许从旧数据发起下一次操作。
+  result.value = null;
+  previous = undefined;
+  listTotals.value = {};
   void load();
 }
 function command(op: Op) {
@@ -457,6 +585,7 @@ function setColumns(key: string) {
   if (s.has(key)) s.delete(key);
   else s.add(key);
   columnNames.value = props.page.columns.filter((c) => s.has(c));
+  if (localOrder.value?.column === displayColumn(key)) localOrder.value = undefined;
   try {
     localStorage.setItem(columnKey, JSON.stringify(columnNames.value));
   } catch {
@@ -474,14 +603,19 @@ function downloadSelection() {
   if (!rows.length || !keys.length) return;
   downloadTable(props.page.title + '-已选', keys, rows);
 }
-async function exportData() {
+const pageExport = !props.page.commands.some((op) => op.startsWith('export'));
+const canExportAllLoaded = computed(
+  () => pageExport && !nativePage && !byCursor && multiple.value && !selected.value.length,
+);
+async function exportData(allLoaded = false) {
+  if (pending.value || exporting.value || (allLoaded && !canExportAllLoaded.value)) return;
   exporting.value = true;
   exportError.value = '';
   const c = new AbortController();
   exportAbort = c;
   try {
     const op = operations.value.find((x) => x === 'exportUsageRecords' || x === 'exportModelTasks');
-    let data = filtered.value,
+    let data = allLoaded ? ordered.value : visible.value,
       allCols = columnNames.value.map(displayColumn);
     if (op) {
       const v = entity(
@@ -498,7 +632,8 @@ async function exportData() {
       exportError.value = '没有可导出的记录';
       return;
     }
-    if (!c.signal.aborted) downloadTable(props.page.title, allCols, data);
+    const suffix = op ? '' : allLoaded ? '-已加载' : '-第' + p.value + '页';
+    if (!c.signal.aborted) downloadTable(props.page.title + suffix, allCols, data);
   } catch (e) {
     if (!c.signal.aborted) exportError.value = explain(e);
   } finally {
@@ -529,6 +664,7 @@ if (!backend.sample) {
 onMounted(() => void load());
 onBeforeUnmount(() => {
   ctrl?.abort();
+  countsAbort?.abort();
   pickAbort?.abort();
   exportAbort?.abort();
 });
@@ -605,7 +741,7 @@ onBeforeUnmount(() => {
     </div>
     <div v-if="refreshIssue" class="notice warn" role="status">
       未能刷新，仍显示上次结果。{{ refreshIssue
-      }}<button type="button" class="tlink" @click="load(true)">重试</button>
+      }}<button type="button" class="tlink" @click="retry">重试</button>
     </div>
     <p v-if="issue" class="notice bad" role="alert">
       <Glyph name="CircleAlert" />{{ issue }}<button class="tlink" @click="load()">重试</button>
@@ -670,7 +806,7 @@ onBeforeUnmount(() => {
         任务 {{ num(extra.total) }} 项 · 备用成功 {{ num(extra.rescued) }} 项
       </div>
       <div v-if="id === 'getModelsDevStatus' && pending" class="panel empty">正在读取来源…</div>
-      <section v-if="!blockMain" id="records" class="panel grid-card">
+      <section v-if="!blockMain" id="records" class="panel grid-card" :aria-busy="pending">
         <div v-if="tabMode || special" class="tabs" :class="{ 'user-segments': id === 'userPage' }">
           <template v-if="id === 'userPage'"
             ><button
@@ -680,23 +816,21 @@ onBeforeUnmount(() => {
               @click="refine('group', k)"
             >
               {{ choice('group', k)
-              }}<small v-if="extra.totalUsers != null && k !== 'banned'">{{
-                num(
-                  extra[
-                    k === 'all' ? 'totalUsers' : k === 'pro' ? 'proPlusUsers' : 'expiringSoonCount'
-                  ],
-                )
-              }}</small>
+              }}<small
+                v-if="groupCount(k) != null"
+                :title="k in listTotals ? '该分组全部账号' : '概览人数，不含注销中账号'"
+                >{{ num(groupCount(k)) }}</small
+              >
             </button></template
           >
           <template v-if="id === 'listAdminAlerts'"
             ><button
-              v-for="k in ['actionable', 'info']"
+              v-for="k in ['actionable', 'info', '']"
               :key="k"
-              :aria-selected="f.view === k"
+              :aria-selected="(f.view || '') === k"
               @click="refine('view', k)"
             >
-              {{ choice('view', k) }}
+              {{ k ? choice('view', k) : '全部级别' }}
             </button></template
           >
           <template v-if="id === 'getLeaderboardStatus'"
@@ -742,15 +876,21 @@ onBeforeUnmount(() => {
             {{ opt.label }}
           </button>
         </div>
-        <div v-else class="grid-tools list-controls">
+        <div
+          v-else
+          class="grid-tools list-controls"
+          :class="{ 'user-tools': id === 'userPage', 'alert-tools': id === 'listAdminAlerts' }"
+        >
           <form v-if="hasSearch" class="search-input" @submit.prevent="search">
             <Glyph name="Search" :size="16" /><input
               type="search"
               aria-label="搜索"
               v-model="phrase"
+              :aria-invalid="tooLong || undefined"
+              :aria-describedby="tooLong ? 'search-limit' : undefined"
               :placeholder="id === 'userPage' ? '昵称、登录名或用户编号' : '搜索' + page.title"
               @search="search"
-            /><button v-if="phrase" type="submit" aria-label="提交搜索">
+            /><button v-if="phrase" type="submit" aria-label="提交搜索" :disabled="tooLong">
               <Glyph name="ArrowRight" :size="15" />
             </button>
           </form>
@@ -769,9 +909,17 @@ onBeforeUnmount(() => {
               :value="textOf(f[k])"
               @change="refine(k, ($event.target as HTMLSelectElement).value)"
             >
-              <option value="">全部{{ label(k) }}</option>
-              <option v-for="x in textOptions(s)" :key="String(x)" :value="String(x)">
-                {{ choice(k, x) }}
+              <option v-if="!textOptions(s).includes('all')" value="">全部{{ label(k) }}</option>
+              <option
+                v-for="x in availableOptions(id, k, textOptions(s))"
+                :key="String(x)"
+                :value="String(x)"
+              >
+                {{
+                  id === 'listAdminAlerts' && k === 'status' && x === 'all'
+                    ? '全部状态'
+                    : choice(k, x)
+                }}
               </option>
             </select></template
           >
@@ -784,30 +932,60 @@ onBeforeUnmount(() => {
               <Glyph name="Columns3" /><span>显示列</span>
             </button>
             <button
-              v-if="!operations.some((x) => x.startsWith('export'))"
+              v-if="pageExport"
               class="icon"
               title="导出当前筛选页"
               aria-label="导出当前筛选页"
-              :disabled="!visible.length"
-              @click="exportData"
+              :disabled="pending || exporting || !visible.length"
+              @click="exportData()"
             >
-              <Glyph name="Download" /><span>导出</span>
+              <Glyph name="Download" /><span>导出本页</span>
             </button>
           </div>
         </div>
-        <div v-if="selections.length || f.q || f.sort" class="tokens">
+        <p v-if="tooLong" id="search-limit" role="alert" class="notice bad">
+          搜索词最多 {{ searchLimit }} 个字符，请缩短后再搜索。当前列表未变。
+        </p>
+        <div
+          v-if="
+            selections.length || f.q || showSortToken || (localOrder && (nativePage || byCursor))
+          "
+          class="tokens"
+        >
           <span v-for="[k, x] in selections" :key="k"
             >{{ label(k) }} · {{ querySummary(k, x) }}</span
           ><span v-if="f.q">搜索 · {{ f.q }}</span
-          ><span v-if="f.sort">{{ choice('sort', f.sort) }}</span
+          ><span v-if="showSortToken">{{ choice('sort', f.sort) }}</span
+          ><span v-if="localOrder && (nativePage || byCursor)"
+            >仅本页 · {{ columnTitle(id, localOrder.column)
+            }}{{ localOrder.asc ? '升序' : '降序' }}</span
           ><button class="tlink" @click="clearAll">重置</button>
         </div>
         <div v-if="!canQuery" class="empty">
           <Glyph name="Search" />请选择{{ routeKeys.map(([k]) => label(k)).join('和') }}后查看
         </div>
-        <div v-else-if="pending" class="empty"><Glyph class="spin" name="Loader" />正在读取…</div>
+        <div v-else-if="pending && !result" class="empty">
+          <Glyph class="spin" name="Loader" />正在读取…
+        </div>
         <div v-else-if="issue" class="empty"><Glyph name="CloudOff" />数据尚未读取</div>
-        <div v-else-if="!visible.length" class="empty">
+        <Grid
+          v-else-if="visible.length || hasRemoteSort"
+          :key="id"
+          :page="page"
+          :rows="visible"
+          :cols="columnNames.map(displayColumn)"
+          :labels="labelMap"
+          :selection="selected"
+          :selectable="canSelect"
+          :order="order"
+          :updating="pending"
+          :paged="nativePage || byCursor"
+          @select="toggleRows"
+          @open="inspect"
+          @action="action"
+          @sort="sort"
+        />
+        <div v-if="canQuery && !issue && result && !visible.length" class="empty">
           <Glyph name="Inbox" :size="28" />暂时没有符合条件的记录<button
             v-if="localSearch || selections.length || f.q"
             class="tlink"
@@ -816,32 +994,32 @@ onBeforeUnmount(() => {
             清空筛选
           </button>
         </div>
-        <Grid
-          v-else
-          :key="id"
-          :page="page"
-          :rows="visible"
-          :cols="columnNames.map(displayColumn)"
-          :labels="labelMap"
-          :selection="selected"
-          :selectable="canSelect"
-          @select="toggleRows"
-          @open="inspect"
-          @action="action"
-          @sort="(v) => refine('sort', v)"
-        />
-        <footer class="pager" v-if="canQuery && !issue && !pending">
+        <footer class="pager" v-if="canQuery && !issue && result">
           <span>{{ totalLabel }}</span
           ><span v-if="resultObject.truncated" class="ink">结果已截断</span
+          ><button
+            v-if="canExportAllLoaded"
+            class="tlink"
+            type="button"
+            :disabled="pending || exporting"
+            @click="exportData(true)"
+          >
+            导出{{ resultObject.truncated ? '已加载的' : '全部' }}
+            {{ num(ordered.length) }} 条</button
           ><template v-if="multiple"
             ><div class="flex-space" />
-            <button class="icon" aria-label="上一页" :disabled="p <= 1" @click="toPage(-1)">
+            <button
+              class="icon"
+              aria-label="上一页"
+              :disabled="pending || p <= 1"
+              @click="toPage(-1)"
+            >
               <Glyph name="ChevronLeft" /></button
             ><span>第 {{ p }} 页</span
             ><button
               aria-label="下一页"
               class="icon"
-              :disabled="byCursor ? !next : p * partSize >= number"
+              :disabled="pending || (byCursor ? !next : p * partSize >= number)"
               @click="toPage(1)"
             >
               <Glyph name="ChevronRight" /></button
@@ -856,7 +1034,7 @@ onBeforeUnmount(() => {
           :checked="columnNames.includes(k)"
           :disabled="!i"
           @change="setColumns(k)"
-        />{{ label(displayColumn(k)) }}</label
+        />{{ columnTitle(id, displayColumn(k)) }}</label
       ><template #footer><button class="primary" @click="pane = ''">完成</button></template></Layer
     >
     <Filters
