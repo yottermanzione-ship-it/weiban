@@ -78,7 +78,7 @@ function pick(row: Row) {
     'pick',
     id,
     '已核对收款时间、渠道和金额，关联到账与应用订单',
-    [who, '用户 ' + userId, '订单 ' + id].filter(Boolean).join(' · '),
+    [who, asText(row, 'title')].filter(Boolean).join(' · '),
     userId,
   );
 }
@@ -129,7 +129,7 @@ onBeforeUnmount(() => controller.abort());
       class="receipt-option"
       :disabled="pending || !!error"
       :aria-pressed="target === null"
-      @click="emit('pick', null, '', '忽略本次到账')"
+      @click="emit('pick', null, '', '')"
     >
       <Glyph :name="target === null ? 'CircleCheck' : 'CircleDot'" />忽略这笔到账
     </button>

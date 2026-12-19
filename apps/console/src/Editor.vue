@@ -20,6 +20,7 @@ import Field from './Field.vue';
 import Glyph from './Glyph.vue';
 import Facts from './Facts.vue';
 import Receipts from './Receipts.vue';
+import BillingReview from './BillingReview.vue';
 import Quote from './Quote.vue';
 import { draftScope, localDraft, type LocalDraft } from './drafts';
 import { useRuntime } from './runtime';
@@ -148,6 +149,14 @@ const op = props.op,
   raw = ref(''),
   rawError = ref('');
 const ac = new AbortController();
+const bill = [
+  'adjustBalance',
+  'createOrder',
+  'changeMembership',
+  'manualReceipt',
+  'matchReceipt',
+].includes(op);
+const confirming = computed(() => state.value === 'confirm' || state.value === 'saving');
 const basePage = pages.find((page) => page.edit === op)?.id;
 const priceDraft = op === 'activatePriceVersion' || op === 'updatePriceDraft';
 const blockedReceipt = ref(''),
@@ -826,13 +835,17 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <Layer
-    :size="large ? 'lg' : state === 'confirm' ? 'sm' : undefined"
+    :size="bill && confirming ? 'sm' : large ? 'lg' : confirming ? 'sm' : undefined"
     :title="
-      (state === 'confirm' ? '核对 · ' : '') +
+      (confirming && op !== 'matchReceipt' ? '核对 · ' : '') +
       (op === 'upsertModel' && created ? '添加模型' : names[op])
     "
     :busy="busy"
-    :hint="!created && subjectText ? brief(subjectText, 44) : undefined"
+    :hint="
+      !created && subjectText && !(bill && (confirming || payer || op === 'matchReceipt'))
+        ? brief(subjectText, 44)
+        : undefined
+    "
     @close="close"
   >
     <div v-if="state === 'init'" class="empty">
@@ -872,7 +885,15 @@ onBeforeUnmount(() => {
         v-if="filled(result) || Array.isArray(result)"
         :data="result"
         :expanded="readOnly || op === 'createOrder'"
-        :omit="['token', 'presetPrompt', 'weiboCredentials', 'noticeText', 'wechatQr', 'alipayQr']"
+        :omit="[
+          'token',
+          'presetPrompt',
+          'weiboCredentials',
+          'noticeText',
+          'wechatQr',
+          'alipayQr',
+          ...(op === 'adjustBalance' && backend.sample ? ['kind'] : []),
+        ]"
       />
       <p v-else class="muted">可关闭窗口查看最新列表。</p>
     </div>
@@ -924,13 +945,13 @@ onBeforeUnmount(() => {
     </div>
     <div v-else ref="fieldArea" class="editing">
       <div
-        v-if="writeHint && op !== 'upsertModel'"
+        v-if="writeHint && op !== 'upsertModel' && !(bill && confirming)"
         class="notice"
         :class="risk || financial.includes(op) ? 'warn' : 'neutral'"
       >
         <Glyph name="Info" />{{ writeHint }}
       </div>
-      <div v-if="payer" class="subject-line">
+      <div v-if="payer && !confirming" class="subject-line">
         <div>
           <strong>{{ actor(payer.user) }}</strong
           ><small>@{{ entity(payer.user).username }} · {{ reference }}</small>
@@ -951,7 +972,7 @@ onBeforeUnmount(() => {
       <div v-if="offerProblem" class="notice bad">
         {{ offerProblem }} <button class="tlink" @click="readOffer(reference)">重试读取</button>
       </div>
-      <div v-if="offer && selectedPlan" class="notice good">
+      <div v-if="!confirming && offer && selectedPlan" class="notice good">
         {{ choice('planId', draft.planId) }}　应收 <b>{{ amountDue }}</b
         >　赠 {{ selectedPlan.bonusPoints }} 积分
       </div>
@@ -1188,30 +1209,23 @@ onBeforeUnmount(() => {
           ><span>{{ names[op] }}</span>
         </div>
       </div>
+      <BillingReview
+        v-else-if="bill"
+        :op="op"
+        :subject="subject"
+        :draft="draft"
+        :plan="selectedPlan"
+        :amount-due="amountDue"
+        :payer="payer"
+        :sample="backend.sample"
+        :user-id="
+          reference ||
+          (op === 'manualReceipt' ? asText(subject, 'userId') : expectedReceiptUser || '')
+        "
+        :recipient="receiptName"
+      />
       <div v-else class="review">
-        <div v-if="payer?.user || backend.sample" class="subject-line">
-          <div v-if="payer?.user">
-            <strong>{{ actor(payer.user) }}</strong
-            ><small>@{{ entity(payer.user).username }}</small>
-          </div>
-          <span v-if="backend.sample" class="tag wait">本地体验</span>
-        </div>
-        <div v-if="op === 'createOrder' && selectedPlan" class="notice">
-          {{ choice('planId', draft.planId) }} · 应收 {{ amountDue }} · 赠
-          {{ selectedPlan.bonusPoints }} 积分
-        </div>
-        <div v-if="op === 'manualReceipt' || op === 'matchReceipt'" class="subject-line">
-          <div>
-            <strong>{{ choice('channel', subject.channel) }} · {{ fen(subject.amountFen) }}</strong>
-            <small v-if="op === 'manualReceipt'"
-              >{{ subject.title }} · 用户 {{ subject.userId || '未关联' }}</small
-            >
-            <small v-else>{{ format('observedAt', subject.observedAt, true) }}</small>
-          </div>
-          <b>{{
-            draft.orderId === null ? '忽略到账' : op === 'manualReceipt' ? '补登入账' : '关联订单'
-          }}</b>
-        </div>
+        <span v-if="backend.sample" class="tag wait">本地体验</span>
         <template v-if="op === 'activatePriceVersion'">
           <div class="infoline">
             <strong>{{ subject.versionLabel }} · {{ listOf(subject.items).length }} 项单价</strong
@@ -1237,7 +1251,6 @@ onBeforeUnmount(() => {
             <dd>{{ query[key] }}</dd>
           </div>
         </dl>
-        <p v-if="receiptName" class="notice">{{ receiptName }}</p>
         <div v-if="changesView.length" class="change-set">
           <div class="change-row change-head">
             <span>项目</span><span>原值</span><span>提交值</span>
@@ -1252,9 +1265,6 @@ onBeforeUnmount(() => {
           v-if="
             op === 'batchUpstreams' ||
             op === 'deleteModels' ||
-            op === 'createOrder' ||
-            op === 'adjustBalance' ||
-            op === 'manualReceipt' ||
             op === 'setEligibility' ||
             op === 'deviceState' ||
             op === 'saveCollection' ||

@@ -152,6 +152,38 @@ test('账号详情归属不一致时不能确认积分，也不会回显错人�
   await expect(box(page).locator('.review')).toHaveCount(0);
   expect(posts).toBe(0);
 });
+test('320 像素宽度下，核对首屏包含扣减方向、精确积分和目标账号，返回检查不会写入', async ({
+  page,
+}) => {
+  await login(page);
+  let writes = 0;
+  await page.route('**/admin/billing/accounts/*/adjustments', (route) => {
+    writes++;
+    return route.abort();
+  });
+  await wallet(page);
+  await page.setViewportSize({ width: 320, height: 680 });
+  await box(page).locator('[data-field="body.direction"] select').selectOption('deduct');
+  await box(page).locator('[data-field="body.points"] input').fill('1.2345');
+  await box(page).locator('[data-field="body.reason"] textarea').fill('窄屏核对演练');
+  await hit(page, '下一步，核对');
+  const panel = box(page).locator('.review');
+  await expect(panel.locator('.bill-head')).toContainText('扣减积分');
+  await expect(panel.locator('.bill-head')).toContainText('−1.2345 积分');
+  await expect(panel.getByText('@browser_other', { exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(panel.locator('.bill-head')).toBeInViewport({ ratio: 1 });
+  await expect(panel).toContainText('窄屏核对演练');
+  expect(
+    await box(page).evaluate((node) =>
+      [node, ...node.querySelectorAll('.review, .review *')].every(
+        (e) => !e.clientWidth || e.scrollWidth <= e.clientWidth + 1,
+      ),
+    ),
+  ).toBe(true);
+  await hit(page, '返回检查');
+  await expect(box(page).locator('[data-field="body.points"] input')).toHaveValue('1.2345');
+  expect(writes).toBe(0);
+});
 test('会员开通回执错人或金额有误时，显示核账提示并禁用重提', async ({ page }) => {
   await login(page);
   let writes = 0;
@@ -369,9 +401,12 @@ for (const change of ['订单归属变化', '到账回执错单', '正常入账'
     await open(page, 'receipts');
     await page.locator('tbody .tlink').first().click();
     await hit(page, '核对到账');
+    await page.setViewportSize({ width: 320, height: 680 });
     await box(page).locator('.receipt-option').filter({ hasText: order.id }).click();
     await hit(page, '下一步，核对');
     const summary = box(page).locator('.review');
+    await expect(summary.locator('.bill-head')).toBeInViewport({ ratio: 1 });
+    await expect(summary).toContainText(receipt.id);
     await expect(summary).toContainText('微信');
     await expect(summary).toContainText('5.13');
     await expect(summary).toContainText(order.userId);
