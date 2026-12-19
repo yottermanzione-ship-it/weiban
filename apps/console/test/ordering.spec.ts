@@ -212,6 +212,104 @@ test('排序快速连点以末次为准，翻页沿用方向，改变方向回�
     held.release();
   }
 });
+test('从即将到期进入时，概览人数不充当全部人数，超长搜索保留表格且不请求', async ({ page }) => {
+  await page.route('**/admin/users/overview?**', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ json: { ...(await response.json()), totalUsers: 700 } });
+  });
+  await page.route('**/admin/billing/users?**', async (route) => {
+    const response = await route.fetch();
+    if (new URL(route.request().url()).searchParams.get('group') === 'all')
+      return route.fulfill({ json: { ...(await response.json()), total: 701 } });
+    return route.fulfill({ response });
+  });
+  await page.goto('/#desk');
+  await expect(page.locator('.metrics')).toHaveAttribute('aria-busy', 'false');
+  await expect(page.locator('.metrics').getByRole('button', { name: /注册用户/ })).toContainText(
+    '700',
+  );
+  const membership = watchQuery(page, users);
+  await page
+    .locator('.metrics')
+    .getByRole('button', { name: /七天内到期/ })
+    .click();
+  expect((await membership).get('group')).toBe('expiring');
+  await idle(page);
+  const tab = page.locator('.user-segments button').first();
+  await expect(tab).toHaveText('全部');
+  await tab.click();
+  await idle(page);
+  await expect(tab.locator('small')).toHaveText('701');
+  const first = table(page).locator('tbody tr').first();
+  const name = await first.innerText();
+  const search = page.getByRole('searchbox', { name: '搜索' });
+  const attempts: string[] = [];
+  page.on('request', (r) => {
+    const u = new URL(r.url());
+    if (u.pathname === users || u.pathname === counts) attempts.push(u.pathname);
+  });
+  await search.fill('字'.repeat(201));
+  await search.press('Enter');
+  await expect(page.getByRole('alert')).toContainText('搜索词最多 200 个字符');
+  await expect(search).toHaveAttribute('aria-invalid', 'true');
+  await expect(head(page, '活跃')).toBeVisible();
+  await expect(tab.locator('small')).toHaveText('701');
+  expect(await first.innerText()).toBe(name);
+  expect(attempts).toHaveLength(0);
+  const valid = watchQuery(page, users);
+  await search.fill('browser_other');
+  await search.press('Enter');
+  expect((await valid).get('q')).toBe('browser_other');
+  await idle(page);
+  await expect(page.locator('#search-limit')).toHaveCount(0);
+  expect(attempts).toEqual([users]);
+});
+test('本地排序后分别导出本页和全部匹配项，排除已删除的上游账号', async ({ page }) => {
+  const stamp = '2026-10-05T12:00:00.000Z';
+  const items = Array.from({ length: 33 }, (_, i) => ({
+    upstreamId: crypto.randomUUID(),
+    name: '合成上游' + String(i + 1).padStart(2, '0'),
+    kind: 'openai_compatible',
+    baseUrl: 'https://example.invalid',
+    maskedKey: '***',
+    status: 'active',
+    enabled: true,
+    createdAt: stamp,
+    statusChangedAt: stamp,
+    todayCalls: 32 - i,
+    todayCostMicros: i + 1,
+    deletedAt: i === 32 ? stamp : null,
+  }));
+  await page.route('**/admin/model/upstreams', (r) => r.fulfill({ json: { items } }));
+  await page.goto('/#listUpstreams');
+  const grid = table(page);
+  await expect(grid.locator('tbody tr')).toHaveCount(25);
+  await expect(page.locator('.pager')).toContainText('32 条记录');
+  await grid.locator('thead [data-column="todayCalls"] button').click();
+  await expect(grid.locator('tbody tr').first()).toContainText('合成上游32');
+  async function csv(label: string) {
+    const file = page.waitForEvent('download');
+    await page.getByRole('button', { name: label, exact: true }).click();
+    const data = await (await file).createReadStream();
+    const pieces: Buffer[] = [];
+    for await (const chunk of data) pieces.push(Buffer.from(chunk));
+    return Buffer.concat(pieces).toString('utf8').trim().split(/\r?\n/).slice(1);
+  }
+  const first = await csv('导出当前筛选页');
+  expect(first).toHaveLength(25);
+  await page.getByRole('button', { name: '下一页' }).click();
+  await expect(grid.locator('tbody tr')).toHaveCount(7);
+  const next = await csv('导出当前筛选页');
+  expect(next).toHaveLength(7);
+  expect(next[0]).toContain('合成上游07');
+  expect(next[6]).toContain('合成上游01');
+  const all = await csv('导出全部 32 条');
+  expect(all).toEqual([...first, ...next]);
+  expect(all.join('')).not.toContain('合成上游33');
+  await page.getByRole('searchbox', { name: '筛选显示的记录' }).fill('合成上游33');
+  await expect(grid).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '导出当前筛选页' })).toBeDisabled();
+});
 test('模型名称、单条积分、倍率及客户端异常次数都能按全部匹配项切换排序', async ({ page }) => {
   for (const [id, path, headers] of [
     [

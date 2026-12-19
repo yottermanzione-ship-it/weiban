@@ -577,6 +577,8 @@ test('批量导出仅包含所选合成用户，账户安全折叠且注销须�
   for await (const chunk of data) pieces.push(Buffer.from(chunk));
   const csv = Buffer.concat(pieces).toString('utf8').trim().split(/\r?\n/);
   expect(csv).toHaveLength(2);
+  expect(csv[0]).toMatch(/^"用户编号","用户",/);
+  expect(csv[1]).toMatch(/^"[a-f0-9-]{36}",/);
   expect(csv[1]).not.toContain('browser_admin');
   await button(page, '清空').click();
   const writes: string[] = [];

@@ -294,10 +294,15 @@ export function explain(err: unknown, writing = false) {
   return err instanceof Error ? redact(err.message) : '加载失败，请重试。';
 }
 export function downloadTable(name: string, cols: string[], rows: Row[]) {
+  const identifiers: Record<string, string> = {
+    userId: '用户编号',
+    characterId: '角色编号',
+    modelKey: '模型标识',
+  };
   const csv = (v: string) =>
     '"' + (/^[\s]*[=@+-]/.test(v) ? "'" : '') + v.replaceAll('"', '""') + '"';
   const lines = [
-    cols.map((x) => csv(label(x))).join(','),
+    cols.map((x) => csv(identifiers[x] ?? label(x))).join(','),
     ...rows.map((row) => cols.map((k) => csv(format(k, fieldValue(row, k), true))).join(',')),
   ];
   const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });

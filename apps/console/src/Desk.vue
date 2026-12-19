@@ -235,7 +235,7 @@ onBeforeUnmount(() => request?.abort());
         <div><Glyph name="Users" />注册用户<Glyph name="ArrowUpRight" :size="14" /></div>
         <b>{{ shown('account', 'totalUsers') }}</b
         ><small
-          >PRO+ 会员 <strong>{{ shown('account', 'proPlusUsers') }}</strong></small
+          >PRO+ 会员 <strong>{{ shown('account', 'proPlusUsers') }}</strong> · 不含注销中</small
         >
       </button>
       <button @click="jump('userPage', { group: 'expiring' })">

@@ -94,13 +94,19 @@ function displayColumn(k: string) {
   if (awaitingName.value && k === 'relativeRank') return 'suggestedRank';
   return k;
 }
-const rows = computed(() =>
-  collection(result.value, awaitingName.value ? 'unmatched' : props.page.collection).map((r) => {
-    if (!awaitingName.value) return r;
+const rows = computed(() => {
+  const records = collection(
+    result.value,
+    awaitingName.value ? 'unmatched' : props.page.collection,
+  );
+  // 历史用量仍要查已删除的账号名，只在可操作的账号列表中排除。
+  if (id === 'listUpstreams') return records.filter((r) => !r.deletedAt);
+  if (!awaitingName.value) return records;
+  return records.map((r) => {
     const best = listOf(r.suggestions)[0];
     return { ...r, suggestedName: best?.name ?? '没有候选', suggestedRank: best?.rank };
-  }),
-);
+  });
+});
 const nativePage = 'page' in inputs,
   byCursor = 'cursor' in inputs;
 const localOrder = ref<Order>();
@@ -112,6 +118,8 @@ const showSortToken = computed(
 const isSettings = props.page.mode === 'config';
 const operations = computed(() => props.page.commands);
 const hasSearch = 'q' in inputs;
+const searchLimit = inputs.q?.maxLength;
+const tooLong = computed(() => searchLimit != null && phrase.value.trim().length > searchLimit);
 const choices = bulk[id] || [];
 const canSelect = choices.length > 0;
 const selectedItems = shallowRef(new Map<string, Row>());
@@ -158,9 +166,10 @@ const number = computed(() =>
   nativePage ? Number(resultObject.value.total ?? 0) : filtered.value.length,
 );
 const next = computed(() => asText(resultObject.value, 'nextCursor'));
-const unfilteredCount = ref<number>();
+// 概览会排除注销中的账号，不能拿它的 totalUsers 代替「全部」。
+const listTotals = ref<Record<string, number>>({});
 function groupCount(k: string) {
-  if (k === 'all') return unfilteredCount.value ?? extra.value.totalUsers;
+  if (k in listTotals.value) return listTotals.value[k];
   if (k === 'pro') return extra.value.proPlusUsers;
   if (k === 'expiring') return extra.value.expiringSoonCount;
 }
@@ -344,9 +353,12 @@ async function load(background = false, changingView = false) {
     const response = await backend.send(id, { ...input, signal: c.signal });
     if (c.signal.aborted || tag !== serial || (quiet && blocked())) return;
     result.value = response;
-    if (id === 'userPage' && !f.value.q && (!f.value.group || f.value.group === 'all')) {
+    if (id === 'userPage') {
+      if (!changingView) listTotals.value = {};
       const count = resultObject.value.total;
-      if (typeof count === 'number') unfilteredCount.value = count;
+      const group = asText(f.value, 'group') || 'all';
+      if (!f.value.q && group !== 'banned' && typeof count === 'number')
+        listTotals.value[group] = count;
     }
     if (id === 'listModelTasks' && changingView) extra.value = {};
     atTime.value = new Date().toISOString();
@@ -405,6 +417,7 @@ function refine(key: string, value: unknown) {
   apply({ ...f.value, [key]: value === '' ? undefined : value }, path.value);
 }
 function search() {
+  if (tooLong.value) return;
   const q = phrase.value.trim();
   if (q !== asText(f.value, 'q')) refine('q', q);
 }
@@ -559,7 +572,7 @@ function done() {
   // 写入后不再允许从旧数据发起下一次操作。
   result.value = null;
   previous = undefined;
-  unfilteredCount.value = undefined;
+  listTotals.value = {};
   void load();
 }
 function command(op: Op) {
@@ -590,14 +603,19 @@ function downloadSelection() {
   if (!rows.length || !keys.length) return;
   downloadTable(props.page.title + '-已选', keys, rows);
 }
-async function exportData() {
+const pageExport = !props.page.commands.some((op) => op.startsWith('export'));
+const canExportAllLoaded = computed(
+  () => pageExport && !nativePage && !byCursor && multiple.value && !selected.value.length,
+);
+async function exportData(allLoaded = false) {
+  if (pending.value || exporting.value || (allLoaded && !canExportAllLoaded.value)) return;
   exporting.value = true;
   exportError.value = '';
   const c = new AbortController();
   exportAbort = c;
   try {
     const op = operations.value.find((x) => x === 'exportUsageRecords' || x === 'exportModelTasks');
-    let data = ordered.value,
+    let data = allLoaded ? ordered.value : visible.value,
       allCols = columnNames.value.map(displayColumn);
     if (op) {
       const v = entity(
@@ -614,7 +632,8 @@ async function exportData() {
       exportError.value = '没有可导出的记录';
       return;
     }
-    if (!c.signal.aborted) downloadTable(props.page.title, allCols, data);
+    const suffix = op ? '' : allLoaded ? '-已加载' : '-第' + p.value + '页';
+    if (!c.signal.aborted) downloadTable(props.page.title + suffix, allCols, data);
   } catch (e) {
     if (!c.signal.aborted) exportError.value = explain(e);
   } finally {
@@ -797,7 +816,11 @@ onBeforeUnmount(() => {
               @click="refine('group', k)"
             >
               {{ choice('group', k)
-              }}<small v-if="groupCount(k) != null">{{ num(groupCount(k)) }}</small>
+              }}<small
+                v-if="groupCount(k) != null"
+                :title="k in listTotals ? '该分组全部账号' : '概览人数，不含注销中账号'"
+                >{{ num(groupCount(k)) }}</small
+              >
             </button></template
           >
           <template v-if="id === 'listAdminAlerts'"
@@ -863,9 +886,11 @@ onBeforeUnmount(() => {
               type="search"
               aria-label="搜索"
               v-model="phrase"
+              :aria-invalid="tooLong || undefined"
+              :aria-describedby="tooLong ? 'search-limit' : undefined"
               :placeholder="id === 'userPage' ? '昵称、登录名或用户编号' : '搜索' + page.title"
               @search="search"
-            /><button v-if="phrase" type="submit" aria-label="提交搜索">
+            /><button v-if="phrase" type="submit" aria-label="提交搜索" :disabled="tooLong">
               <Glyph name="ArrowRight" :size="15" />
             </button>
           </form>
@@ -907,17 +932,20 @@ onBeforeUnmount(() => {
               <Glyph name="Columns3" /><span>显示列</span>
             </button>
             <button
-              v-if="!operations.some((x) => x.startsWith('export'))"
+              v-if="pageExport"
               class="icon"
               title="导出当前筛选页"
               aria-label="导出当前筛选页"
-              :disabled="pending || !visible.length"
-              @click="exportData"
+              :disabled="pending || exporting || !visible.length"
+              @click="exportData()"
             >
-              <Glyph name="Download" /><span>导出</span>
+              <Glyph name="Download" /><span>导出本页</span>
             </button>
           </div>
         </div>
+        <p v-if="tooLong" id="search-limit" role="alert" class="notice bad">
+          搜索词最多 {{ searchLimit }} 个字符，请缩短后再搜索。当前列表未变。
+        </p>
         <div
           v-if="
             selections.length || f.q || showSortToken || (localOrder && (nativePage || byCursor))
@@ -969,6 +997,15 @@ onBeforeUnmount(() => {
         <footer class="pager" v-if="canQuery && !issue && result">
           <span>{{ totalLabel }}</span
           ><span v-if="resultObject.truncated" class="ink">结果已截断</span
+          ><button
+            v-if="canExportAllLoaded"
+            class="tlink"
+            type="button"
+            :disabled="pending || exporting"
+            @click="exportData(true)"
+          >
+            导出{{ resultObject.truncated ? '已加载的' : '全部' }}
+            {{ num(ordered.length) }} 条</button
           ><template v-if="multiple"
             ><div class="flex-space" />
             <button
