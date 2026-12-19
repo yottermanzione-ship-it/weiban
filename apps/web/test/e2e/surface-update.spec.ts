@@ -1,4 +1,10 @@
 import { devices, type Page } from '@playwright/test';
+import {
+  AuthResponse,
+  ChatEndpoints,
+  ClientLogEndpoints,
+  EcologyEndpoints,
+} from '@weiban/contracts';
 import sharp from 'sharp';
 import { expect, test } from './fixtures.js';
 
@@ -74,10 +80,177 @@ test('四个主页顶部对齐且我页同步白色系统栏', async ({ page }) 
     )
     .toBe('#EDEDED');
   await page.goto('/settings');
-  await expect(page.getByRole('button', { name: '检查更新', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '更新版本', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: '更新版本', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '取消', exact: true }).click();
+  await page.route('**/build-info.json?*', (route) =>
+    route.fulfill({ json: { version: '合成新版', versionCode: 999_999 } }),
+  );
+  const update = page.getByRole('button', { name: '版本更新', exact: true });
+  await expect(update).toHaveCount(1);
+  await expect(page.getByRole('button', { name: /^(检查更新|更新版本)$/ })).toHaveCount(0);
+  await update.click();
+  const dialog = page.getByRole('dialog', { name: '版本更新', exact: true });
+  await dialog.getByRole('button', { name: '更新网页', exact: true }).click();
+  await expect(dialog.getByText(/通话或录音中请稍后再刷新/)).toBeVisible();
+  await dialog.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: '更新网页', exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: '知道了', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(update).toBeFocused();
+});
+
+test('窄屏角色生态直接说明模型与费用，键盘可展开，放大后仍显示完整费用', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await login(page);
+  await page.route('**/api/v1/me/ecology', async (route) => {
+    const response = await route.fetch();
+    const settings = EcologyEndpoints.get.response.parse(await response.json());
+    await route.fulfill({
+      response,
+      json: {
+        ...settings,
+        eligible: true,
+        runnable: true,
+        enabled: true,
+        levels: settings.levels.map((level, i) => ({
+          ...level,
+          pointsPerCharacterPerDay: i === 0 ? null : i * 4.2,
+        })),
+      },
+    });
+  });
+  await page.goto('/services/ecology');
+  const master = page.getByRole('switch', { name: '允许角色主动互动', exact: true });
+  await expect(master).toHaveAccessibleDescription('使用当前聊天模型，按用量扣积分');
+  const cost = page.getByText('使用当前聊天模型，按用量扣积分', { exact: true });
+  const costLines = () =>
+    cost.evaluate((el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight));
+  expect(await costLines()).toBeCloseTo(1, 1);
+  const title = page.getByRole('button', { name: '生态如何运作', exact: true });
+  const explanation = page.getByText(/判断和碎碎念也可能扣积分/);
+  await expect(explanation).toBeHidden();
+  await expect(page.getByText('未行动也可能扣积分', { exact: true })).toBeVisible();
+  await expect(page.locator('.ecology-level[aria-pressed=true]')).toHaveCount(1);
+  await title.press('Enter');
+  await expect(explanation).toBeVisible();
+  await page.evaluate(() => {
+    localStorage.setItem('weiban:font-scale', '1.35');
+  });
+  await page.reload();
+  await expect(master).toHaveAccessibleDescription('使用当前聊天模型，按用量扣积分');
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        getComputedStyle(document.documentElement).getPropertyValue('--wb-font-scale').trim(),
+      ),
+    )
+    .toBe('1.35');
+  await title.press('Enter');
+  await expect(explanation).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(title).toBeFocused();
+  expect(await costLines()).toBeCloseTo(1, 1);
+  const costs = page.getByRole('button', { name: '计费说明', exact: true });
+  await costs.press('Enter');
+  const panel = page.getByRole('dialog', { name: '计费说明' });
+  await expect(panel.getByText('参考近 7 天唤醒费用，未行动也可能扣积分。')).toBeVisible();
+  const units = panel.locator('.ecology-unit');
+  await expect(units).toHaveCount(4);
+  await expect(units).toHaveText([
+    '暂无法估算',
+    '约 4.2 积分/角色',
+    '约 8.4 积分/角色',
+    '约 13 积分/角色',
+  ]);
+  for (const unit of await units.all()) {
+    await expect(unit).toBeVisible();
+    expect(
+      await unit.evaluate(
+        (el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth,
+      ),
+    ).toBe(true);
+  }
+  await page.keyboard.press('Escape');
+  await expect(costs).toBeFocused();
+  await page.getByRole('tab', { name: '按动作' }).click();
+  await expect(page.getByRole('tabpanel', { name: '按动作' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+});
+
+test('免费用户从我页完成生态引导，期间不改开关、不扣积分、不发消息', async ({ page }) => {
+  const authentication = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === '/api/v1/auth/login' && response.ok(),
+  );
+  await login(page);
+  const { session } = AuthResponse.parse(await (await authentication).json());
+  const read = async (path: string): Promise<unknown> => {
+    const response = await page.request.get(path, {
+      headers: { Authorization: `Bearer ${session.token}` },
+    });
+    expect(response.status(), path).toBe(200);
+    return response.json();
+  };
+  const { items: conversations } = ChatEndpoints.listConversations.response.parse(
+    await read('/api/v1/conversations'),
+  );
+  expect(conversations.length).toBeGreaterThan(0);
+  async function readEffects() {
+    const ecology = EcologyEndpoints.get.response.parse(await read('/api/v1/me/ecology'));
+    return {
+      settings: {
+        enabled: ecology.enabled,
+        activityLevel: ecology.activityLevel,
+        actions: ecology.actions,
+        characters: ecology.characters,
+      },
+      wallet: await read('/api/v1/billing/wallet'),
+      ledger: await read('/api/v1/billing/ledger?type=all'),
+      messages: await Promise.all(
+        conversations.map(({ conversationId }) =>
+          read(`/api/v1/conversations/${conversationId}/messages`),
+        ),
+      ),
+    };
+  }
+
+  // These requests maintain the session, guide progress, diagnostics and one-time notice.
+  // Check the actual server-side effects below and fail on every other non-read request.
+  const backgroundRequests = new Set([
+    'PATCH /api/v1/me/session/device',
+    'POST /api/v1/me/onboarding-guides',
+    ...[ClientLogEndpoints.reportAnonymous, ClientLogEndpoints.report].map(
+      ({ method, path }) => `${method} ${path}`,
+    ),
+    'POST /api/v1/billing/ecology-insufficient-notice/consume',
+  ]);
+  const businessWrites: string[] = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    const method = request.method();
+    const operation = `${method} ${path}`;
+    if (path.startsWith('/api/v1/') && method !== 'GET' && !backgroundRequests.has(operation))
+      businessWrites.push(operation);
+  });
+  const beforeEffects = await readEffects();
+  const balance = page.locator('a[href="/wallet"] .menu-value');
+  await page.goto('/services');
+  await expect(balance).toHaveText(/\d/);
+  const before = await balance.innerText();
+  await page.goto('/help/guide');
+  await page.getByRole('button', { name: /角色生态 认识入口/ }).click();
+  await page.getByRole('link', { name: '我', exact: true }).click();
+  await page.getByRole('link', { name: '服务', exact: true }).click();
+  await page.getByRole('link', { name: '角色生态', exact: true }).click();
+  const master = page.getByRole('switch', { name: '允许角色主动互动', exact: true });
+  await expect(master).toBeDisabled();
+  await expect(master).not.toBeChecked();
+  await page.getByRole('button', { name: '继续', exact: true }).click();
+  await page.getByRole('button', { name: '了解了', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: '这一节完成了' })).toBeVisible();
+  await expect(master).not.toBeChecked();
+  await page.goto('/services');
+  await expect(balance).toHaveText(before);
+  expect(await readEffects()).toEqual(beforeEffects);
+  expect(businessWrites).toEqual([]);
 });
 
 test.describe('苹果网页顶部', () => {
@@ -268,7 +441,8 @@ for (const mode of ['iPhone 主屏幕', 'iPhone 浏览器', '安卓应用'] as c
       await mockLongFeed(page);
       await page.goto('/me');
       await expect(page.locator('.me-head')).toBeVisible();
-      await expect(page.locator('html')).not.toHaveAttribute('data-boot', /.*/);
+      // The hydrated page can be visible before the boot coordinator releases its theme color.
+      await page.waitForFunction(() => !document.documentElement.hasAttribute('data-boot'));
 
       // Observe each actual assignment, including transient colors overwritten within one frame.
       const writes = await page.evaluateHandle(() => {

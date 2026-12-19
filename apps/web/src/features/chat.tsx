@@ -1979,7 +1979,7 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
           <PlusPanel page={plusPage} onPage={setPlusPage} cells={plusCells} />
           {(installedAndroidBuild()?.code ?? Infinity) < 128 && (
             <p className="hint">
-              选完照片没有反应时，请到<Link to="/settings">设置</Link>检查更新，下载安卓新版。
+              选完照片没有反应时，请到<Link to="/settings">设置</Link>里的「版本更新」下载安卓新版。
             </p>
           )}
         </>

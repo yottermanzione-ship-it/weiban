@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   addRefreshGuard,
+  checkForWaitingWebUpdate,
   reloadMissingPage,
   readDeployedWebBuild,
   refreshToLatestWeb,
@@ -68,6 +69,119 @@ it('offline or invalid build metadata never reports the user is up to date', asy
   await expect(readDeployedWebBuild()).rejects.toThrow('检查更新失败');
   fetcher.mockResolvedValueOnce(new Response('{"version":"0.1.0"}'));
   await expect(readDeployedWebBuild()).rejects.toThrow('版本信息不完整');
+});
+
+function checkableWorker() {
+  const registration = Object.assign(new EventTarget(), {
+    installing: null as (EventTarget & { state: ServiceWorkerState }) | null,
+    waiting: null as (EventTarget & { state: ServiceWorkerState }) | null,
+    update: vi.fn(async () => {}),
+  });
+  const container = {
+    controller: { scriptURL: 'http://localhost/sw.js', postMessage: vi.fn() },
+    getRegistration: vi.fn(async (): Promise<typeof registration | undefined> => registration),
+    register: vi.fn(),
+  };
+  vi.stubGlobal('navigator', { serviceWorker: container });
+  return { registration, container };
+}
+
+it('checks the existing registration once and reuses an already waiting worker', async () => {
+  const { reload } = setup();
+  expect(await checkForWaitingWebUpdate()).toBe(false);
+  const { registration, container } = checkableWorker();
+  expect(await checkForWaitingWebUpdate()).toBe(false);
+  expect(registration.update).toHaveBeenCalledOnce();
+  registration.waiting = Object.assign(new EventTarget(), { state: 'installed' as const });
+  expect(await checkForWaitingWebUpdate()).toBe(true);
+  expect(registration.update).toHaveBeenCalledOnce();
+  expect(container.register).not.toHaveBeenCalled();
+  expect(container.controller.postMessage).not.toHaveBeenCalled();
+  expect(reload).not.toHaveBeenCalled();
+});
+
+it('joins an installation already in progress without starting another update', async () => {
+  setup();
+  const { registration, container } = checkableWorker();
+  const worker = Object.assign(new EventTarget(), { state: 'installing' as ServiceWorkerState });
+  registration.installing = worker;
+  const listen = vi.spyOn(worker, 'addEventListener');
+  const unlisten = vi.spyOn(worker, 'removeEventListener');
+  const checking = checkForWaitingWebUpdate();
+  await vi.waitFor(() => expect(listen).toHaveBeenCalledOnce());
+  worker.state = 'installed';
+  registration.waiting = worker;
+  registration.installing = null;
+  worker.dispatchEvent(new Event('statechange'));
+  expect(await checking).toBe(true);
+  expect(registration.update).not.toHaveBeenCalled();
+  expect(unlisten).toHaveBeenCalledWith('statechange', listen.mock.calls[0]![1]);
+  expect(container.controller.postMessage).not.toHaveBeenCalled();
+});
+
+it('reports missing registration, download failure and fast install failure, then allows retry', async () => {
+  setup();
+  const { registration, container } = checkableWorker();
+  container.getRegistration.mockResolvedValueOnce(undefined);
+  await expect(checkForWaitingWebUpdate()).rejects.toThrow('网页更新检查暂不可用');
+  registration.update.mockRejectedValueOnce(new TypeError('offline'));
+  await expect(checkForWaitingWebUpdate()).rejects.toThrow('检查网页更新失败');
+  registration.update.mockImplementationOnce(async () => {
+    const worker = Object.assign(new EventTarget(), { state: 'installing' as ServiceWorkerState });
+    registration.installing = worker;
+    registration.dispatchEvent(new Event('updatefound'));
+    worker.state = 'redundant';
+    registration.installing = null;
+  });
+  await expect(checkForWaitingWebUpdate()).rejects.toThrow('新版下载失败');
+  expect(await checkForWaitingWebUpdate()).toBe(false);
+  expect(registration.update).toHaveBeenCalledTimes(3);
+});
+
+it('times out a stalled check, releases its listener and accepts an independently retried result', async () => {
+  vi.useFakeTimers();
+  const { reload } = setup();
+  const { registration } = checkableWorker();
+  const listen = vi.spyOn(registration, 'addEventListener');
+  const unlisten = vi.spyOn(registration, 'removeEventListener');
+  let resolveUpdate!: () => void;
+  registration.update.mockImplementationOnce(
+    () => new Promise<void>((resolve) => (resolveUpdate = resolve)),
+  );
+  const checking = expect(checkForWaitingWebUpdate()).rejects.toThrow('检查网页更新超时');
+  await vi.advanceTimersByTimeAsync(15_000);
+  await checking;
+  expect(unlisten).toHaveBeenCalledWith('updatefound', listen.mock.calls[0]![1]);
+  expect(await checkForWaitingWebUpdate()).toBe(false);
+  resolveUpdate();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(unlisten).toHaveBeenCalledTimes(2);
+  expect(reload).not.toHaveBeenCalled();
+});
+
+it('uses the remaining check budget for installation and removes its listener on timeout', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  setup();
+  const { registration } = checkableWorker();
+  const worker = Object.assign(new EventTarget(), { state: 'installing' as ServiceWorkerState });
+  const listen = vi.spyOn(worker, 'addEventListener');
+  const unlisten = vi.spyOn(worker, 'removeEventListener');
+  registration.update.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) =>
+        setTimeout(() => {
+          registration.installing = worker;
+          registration.dispatchEvent(new Event('updatefound'));
+          resolve();
+        }, 10_000),
+      ),
+  );
+  const checking = expect(checkForWaitingWebUpdate()).rejects.toThrow('检查网页更新超时');
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(listen).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(5_000);
+  await checking;
+  expect(unlisten).toHaveBeenCalledWith('statechange', listen.mock.calls[0]![1]);
 });
 it('a live call or recording blocks before a network request and can be released later', async () => {
   const { fetcher, reload } = setup();

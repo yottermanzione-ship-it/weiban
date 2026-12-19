@@ -5,7 +5,13 @@ import { ApiFailure } from '@weiban/client-core';
 import { GroupHeader, MenuGroup, MenuRow, NavBar, TextTabs } from './shell-kit.js';
 import { formatPoints, multiplierText } from './points.js';
 import { showToast } from './toast.js';
-import { ModelAccessEndpoints, type ModelInfo, type ModelScenario } from '@weiban/contracts';
+import { SelectionHelp } from './selection-help.js';
+import {
+  ModelAccessEndpoints,
+  type ModelInfo,
+  type ModelScenario,
+  type ScenarioConfig,
+} from '@weiban/contracts';
 import { api } from '../data/client.js';
 import { useRemote, friendlyError } from '../data/use-remote.js';
 import { useChat } from '../app/chat.js';
@@ -60,6 +66,7 @@ export function callModeLabel(
 export function ModelPriceLine({
   model,
   scenario,
+  compact = false,
 }: {
   model: Pick<
     ModelInfo,
@@ -72,6 +79,7 @@ export function ModelPriceLine({
   > &
     Partial<Pick<ModelInfo, 'scenarios' | 'tags' | 'modelKey' | 'displayName'>>;
   scenario?: ModelScenario;
+  compact?: boolean;
 }) {
   const callPrice =
     scenario === 'voice_call' ||
@@ -91,6 +99,10 @@ export function ModelPriceLine({
       ? (model.scenarios?.find((s) => model.pointsPerUse?.[s as ModelScenario] != null) as
           ModelScenario | undefined)
       : undefined;
+  const text = !scenario || TEXT_SCENARIOS.includes(scenario);
+  const per = scenario
+    ? (model.pointsPerUse?.[scenario] ?? (text ? model.pointsPerReply : null))
+    : model.pointsPerReply;
   const parts: ReactNode[] = [];
   const m = multiplierText(model);
   const d = model.discount;
@@ -101,20 +113,23 @@ export function ModelPriceLine({
         {multiplierText({ displayMultiplier: model.displayMultiplier * d.rate })}
       </span>,
     );
-  } else if (m) parts.push(<span key="m">消耗倍率 {m}</span>);
+  } else if (m && (!compact || model.displayMultiplier !== 1 || per == null))
+    parts.push(<span key="m">消耗倍率 {m}</span>);
   if (d)
     parts.push(
       <span key="d" className="price-discount">
         {discountText(d.rate)}
       </span>,
     );
-  const text = !scenario || TEXT_SCENARIOS.includes(scenario);
-  const per = scenario
-    ? (model.pointsPerUse?.[scenario] ?? (text ? model.pointsPerReply : null))
-    : model.pointsPerReply;
   if (per != null)
-    parts.push(<span key="p">{`约每${text ? '条' : '次'} ${formatPoints(per)} 积分`}</span>);
-  if (!parts.length) return <>—</>;
+    parts.push(
+      <span key="p">
+        {compact
+          ? `约 ${formatPoints(per)} 积分/条`
+          : `约每${text ? '条' : '次'} ${formatPoints(per)} 积分`}
+      </span>,
+    );
+  if (!parts.length) return compact ? <>价格待估算</> : <>—</>;
   return (
     <>
       {parts.map((p, i) => (
@@ -274,8 +289,17 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
   const config = useRemote(ModelAccessEndpoints.getScenarioConfig, { networkOnly: true });
   const info = useRemote(ModelAccessEndpoints.getLeaderboardInfo);
   const [tab, setTab] = useState<'rank' | 'popular'>('rank');
+  const [saved, setSaved] = useState('');
+  const [failed, setFailed] = useState<{ key: string; message: string } | null>(null);
+  const [confirmed, setConfirmed] = useState<{
+    before: ScenarioConfig;
+    after: ScenarioConfig;
+  } | null>(null);
   const [pending, setPending] = useState(false);
-  const row = config.data?.scenarios.find((r) => r.scenario === meta.key);
+  // 保存已返回完整配置。回读成功前用这份回执，换账号或拿到新配置时自动失效。
+  const useReceipt = meta.key === 'chat' && confirmed && confirmed.before === config.data;
+  const activeConfig = useReceipt ? confirmed.after : config.data;
+  const row = activeConfig?.scenarios.find((r) => r.scenario === meta.key);
   const current = row?.selection?.modelKey ?? '';
   const recommended = row?.recommendedModelKey ?? null;
   const visible = models.data?.items.filter((m) => !m.capabilities.includes('adult_content')) ?? [];
@@ -318,54 +342,105 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
   });
   const positions = new Map(ranked.map((m, i) => [m.modelKey, i + 1]));
   async function choose(key: string | null) {
-    if (pending || (key ?? '') === current) return;
+    if (pending || !config.data || (key ?? '') === current) return;
+    const owner = api.ownerKey();
+    setSaved('');
+    setFailed(null);
     setPending(true);
     try {
-      await api.call(ModelAccessEndpoints.updateScenarioConfig, {
+      const result = await api.call(ModelAccessEndpoints.updateScenarioConfig, {
         body: { selections: { [meta.key]: key ? { modelKey: key } : null } },
       });
+      if (api.ownerKey() !== owner) return;
+      if (meta.key === 'chat') {
+        setConfirmed({ before: config.data, after: result });
+        setSaved('已保存，下次起使用新的模型');
+      } else showToast(key ? '已保存，下次起使用新的模型' : '已清除', 2000, 'success');
       config.refresh();
       info.refresh();
-      showToast(key ? '已保存，下次起使用新的模型' : '已清除', 2000, 'success');
     } catch (e) {
-      showToast(friendlyError(e));
+      if (api.ownerKey() !== owner) return;
+      if (meta.key === 'chat' && key) setFailed({ key, message: friendlyError(e) });
+      else showToast(friendlyError(e));
     } finally {
       setPending(false);
     }
   }
-  const modelRow = (model: ModelInfo, rank?: number, onBoard = false) => (
-    <MenuRow
-      key={model.modelKey}
-      label={
-        <>
+  const modelRow = (model: ModelInfo, rank?: number, onBoard = false) => {
+    const selected = current === model.modelKey;
+    const label = (
+      <>
+        {model.displayName}
+        {model.modelKey === recommended && <span className="tag-recommend">推荐</span>}
+        {!model.available && <UnavailableTag />}
+      </>
+    );
+    const disabled = pending || !config.data || !model.available;
+    if (!onBoard)
+      return (
+        <MenuRow
+          key={model.modelKey}
+          label={label}
+          subtitle={<ModelPriceLine model={model} scenario={meta.key} />}
+          chevron={false}
+          disabled={disabled}
+          right={selected ? <Tick /> : undefined}
+          onClick={() => void choose(model.modelKey)}
+        />
+      );
+    const change = tab === 'rank' && rank != null ? model.leaderboardChange : null;
+    return (
+      <button
+        type="button"
+        className="menu-row rank-row"
+        key={model.modelKey}
+        disabled={disabled}
+        aria-pressed={selected}
+        onClick={() => void choose(model.modelKey)}
+      >
+        <span className="rank-position">
           {rank != null && <span className="rank-no">{rank}</span>}
-          {model.displayName}
-          {model.modelKey === recommended && <span className="tag-recommend">推荐</span>}
-          {!model.available && <UnavailableTag />}
-        </>
-      }
-      subtitle={
-        <>
-          <ModelPriceLine model={model} scenario={meta.key} />
-          {onBoard && ` · ${model.vendorName}`}
-          {onBoard && tab === 'rank' && model.leaderboardRank == null && ' · 暂无排名'}
-          {onBoard &&
-            tab === 'rank' &&
-            model.leaderboardChange != null &&
-            model.leaderboardChange !== 0 &&
-            ` · ${model.leaderboardChange > 0 ? '↑' : '↓'}${Math.abs(model.leaderboardChange)}`}
-        </>
-      }
-      chevron={false}
-      disabled={pending || !config.data || !model.available}
-      right={current === model.modelKey ? <Tick /> : undefined}
-      onClick={() => void choose(model.modelKey)}
-    />
-  );
+        </span>
+        <span className="rank-content">
+          <span className="rank-name">{label}</span>
+          <span className="rank-summary">
+            {model.vendorName && `${model.vendorName} · `}
+            <ModelPriceLine model={model} scenario={meta.key} compact />
+            {tab === 'rank' && rank == null && ' · 暂无排名'}
+            {!!change && ` · ${change > 0 ? '↑' : '↓'}${Math.abs(change)}`}
+          </span>
+          {failed?.key === model.modelKey && (
+            <span className="ink-danger rank-summary" role="alert">
+              {failed.message}
+            </span>
+          )}
+        </span>
+        {selected && <Tick />}
+      </button>
+    );
+  };
   return (
-    <main>
-      <NavBar title={meta.label} fallback="/models" />
-      <p className="hint page-note">{meta.hint}</p>
+    <main className={meta.key === 'chat' ? 'model-ranking' : undefined}>
+      <NavBar
+        title={meta.label}
+        fallback="/models"
+        right={
+          meta.key === 'chat' && (
+            <SelectionHelp title="榜单说明">
+              <p>{meta.hint}切换模型后，下次回复生效。</p>
+              <p>模型排行榜参考 Arena 的文本聊天排名。热门榜只显示名次，不显示使用量。</p>
+              <p>每条积分为估算值，实际消耗随对话长度变化。</p>
+            </SelectionHelp>
+          )
+        }
+      />
+      {meta.key === 'chat' ? (
+        <span className="sr-only" role="status">
+          {saved}
+        </span>
+      ) : (
+        <p className="hint page-note">{meta.hint}</p>
+      )}
       {meta.key === 'chat' && (
         <>
           <TextTabs<'rank' | 'popular'>
@@ -400,7 +475,7 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
         </>
       )}
       {meta.key !== 'chat' && <MenuGroup>{all.map((m) => modelRow(m))}</MenuGroup>}
-      {!models.loading && all.length === 0 && (
+      {meta.key !== 'chat' && !models.loading && all.length === 0 && (
         <p className="empty">平台暂未提供可用于「{meta.label}」的模型</p>
       )}
       {current && meta.key !== 'chat' && (
@@ -419,7 +494,9 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
       )}
       {(models.error || config.error || info.error) && (
         <p role="alert" className="notice-bar">
-          {models.error || config.error || info.error}
+          {models.error ||
+            (config.error && useReceipt ? '模型已保存，暂时无法刷新配置' : config.error) ||
+            info.error}
         </p>
       )}
     </main>

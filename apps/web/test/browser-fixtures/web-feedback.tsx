@@ -3,10 +3,14 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { BillingEndpoints, ModelAccessEndpoints } from '@weiban/contracts';
 import '../../../../docs/design/tokens.css';
+import '../../src/app/tokens.css';
 import '../../src/app/styles.css';
 import '../../src/app/shell.css';
 import '../../src/app/old-ui.css';
 import '../../src/app/pages-old.css';
+import '../../src/app/common-fixes.css';
+import '../../src/app/ui-components.css';
+import '../../src/app/selection-pages.css';
 import { AuthProvider } from '../../src/app/auth.js';
 import { ChatProvider } from '../../src/app/chat.js';
 import { api } from '../../src/data/client.js';
@@ -30,6 +34,8 @@ const models = [
   {
     modelKey: 'test/known',
     displayName: '已排名模型',
+    pointsPerReply: 1.8,
+    displayMultiplier: 1,
     vendorName: '测试厂商',
     leaderboardRank: 2,
     available: true,
@@ -48,9 +54,22 @@ const models = [
     tags: [],
   },
 ];
+const params = new URLSearchParams(location.search);
+if (params.has('longRanking')) {
+  for (let rank = 3; rank <= 14; rank++) {
+    models.push({
+      ...models[1]!,
+      modelKey: `test/rank-${rank}`,
+      displayName: `文本模型 ${rank}`,
+      leaderboardRank: rank,
+    });
+  }
+}
+const saveCase = params.get('saveCase');
 let chosen = 'test/known';
 const calls: string[] = [];
-Object.assign(window, { feedbackCalls: calls });
+const saves: string[] = [];
+Object.assign(window, { feedbackCalls: calls, modelSaves: saves });
 Object.assign(api, {
   restore: async () => null,
   cached: async () => undefined,
@@ -73,8 +92,17 @@ Object.assign(api, {
         // 5.1：热门榜按服务端顺序排（与排行榜顺序相反，便于确认用的是 hotOrder 而不是名次或选用人数）。
         hotOrder: ['test/unknown', 'test/known'],
       };
-    if (endpoint === ModelAccessEndpoints.updateScenarioConfig)
+    if (endpoint === ModelAccessEndpoints.updateScenarioConfig) {
+      saves.push(options.body?.selections?.chat?.modelKey ?? '');
+      if (saveCase === 'rejected') throw new Error('rejected');
       chosen = options.body?.selections?.chat?.modelKey ?? chosen;
+    }
+    if (
+      endpoint === ModelAccessEndpoints.getScenarioConfig &&
+      saveCase === 'offlineAfterSave' &&
+      chosen === 'test/unknown'
+    )
+      throw new Error('offline');
     if (
       endpoint === ModelAccessEndpoints.getScenarioConfig ||
       endpoint === ModelAccessEndpoints.updateScenarioConfig
