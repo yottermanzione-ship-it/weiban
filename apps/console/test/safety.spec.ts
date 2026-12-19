@@ -229,6 +229,8 @@ test('会员订单已落库后回执丢失，复用原订单号，得到同一�
   });
   await wallet(page, true);
   await hit(page, '下一步，核对');
+  const recipient = await box(page).locator('.bill-review dd strong').first().innerText();
+  expect(recipient.trim()).toBeTruthy();
   await hit(page, '确认开通或续费');
   await expect(box(page).getByRole('alert')).toContainText('没有自动重发');
   expect(writes).toHaveLength(1);
@@ -238,6 +240,7 @@ test('会员订单已落库后回执丢失，复用原订单号，得到同一�
   });
   await hit(page, '用原流水重试');
   await expect(box(page).locator('.receipt-result')).toContainText('会员订单');
+  await expect(box(page).locator('.receipt-result .subject-line')).toContainText(recipient);
   expect(quoteChecks).toBe(1);
   expect(writes).toHaveLength(2);
   expect(writes[0]?.order).toBeTruthy();

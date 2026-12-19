@@ -322,6 +322,8 @@ async function readOffer(id: string) {
   }
 }
 watch(reference, (id) => {
+  // 清空已提交的表单时，回执仍显示刚才核对过的用户。
+  if (state.value === 'receipt') return;
   void readOffer(id);
 });
 const quotes = quoteHistory();
