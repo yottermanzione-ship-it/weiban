@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ScanPaymentEndpoints } from '@weiban/contracts';
 import { localDraft, draftScope, clearExpired } from './drafts';
 import { areas, aliases, pages, pageById } from './sections';
 import { endpoints, names, isOp, type Op, type Row } from './ops';
@@ -24,12 +25,18 @@ describe('管理范围', () => {
     expect(label('unmatched')).toBe('未匹配');
     expect(format('lastOutcome', 'updated')).toBe('已更新');
     const keys = Object.keys(endpoints) as Op[];
-    expect(keys).toHaveLength(216);
-    expect(new Set(keys.map((k) => endpoints[k].method + ' ' + endpoints[k].path)).size).toBe(216);
+    expect(keys).toHaveLength(217);
+    expect(new Set(keys.map((k) => endpoints[k].method + ' ' + endpoints[k].path)).size).toBe(217);
+    expect(endpoints.scanStatus).toBe(ScanPaymentEndpoints.options);
+    expect(endpoints.scanStatus).toMatchObject({
+      method: 'GET',
+      path: '/api/v1/billing/scan/options',
+    });
+    expect(pageById('scanStatus')).toBeUndefined();
     expect(Object.keys(names).sort()).toEqual([...keys].sort());
     for (const k of keys) {
       expect(endpoints[k].auth, k).toBe(
-        k === 'login' ? 'none' : k === 'logout' || k === 'me' ? 'user' : 'admin',
+        k === 'login' ? 'none' : ['logout', 'me', 'scanStatus'].includes(k) ? 'user' : 'admin',
       );
       expect(names[k].trim(), k).toBeTruthy();
       for (const t of ['body', 'query', 'params'] as const)

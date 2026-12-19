@@ -144,6 +144,17 @@ export function demo(): Gateway {
     const uidValue = params.userId || q.userId,
       user = users.find((r) => r.userId === uidValue);
     const oneRecord = (id: Op, k: string, v: unknown) => list(id).find((r) => r[k] === v);
+    if (op === 'scanStatus') {
+      const settings = db.configs.collectionSettings;
+      return {
+        enabled: Boolean(settings?.enabled && settings.cutoverConfirmed),
+        monitorOnline: list('devices').some((d) => d.active && d.online && d.listenerConnected),
+        channels: [
+          ...(settings?.wechatQr ? ['wechat'] : []),
+          ...(settings?.alipayQr ? ['alipay'] : []),
+        ],
+      };
+    }
     if (op === 'overview')
       return {
         totalUsers: users.length,

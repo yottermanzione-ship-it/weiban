@@ -33,6 +33,7 @@ import Glyph from './Glyph.vue';
 import Layer from './Layer.vue';
 import Facts from './Facts.vue';
 import SettingsReadout from './SettingsReadout.vue';
+import ScanStatus from './ScanStatus.vue';
 import ReportSummary from './ReportSummary.vue';
 import Field from './Field.vue';
 import Filters from './Filters.vue';
@@ -640,6 +641,12 @@ onBeforeUnmount(() => {
       <div v-else-if="result" class="config-grid">
         <section class="panel setting-card">
           <SettingsReadout :id="id" :data="configValues" />
+          <ScanStatus
+            v-if="id === 'getRechargeOptions' || id === 'plans'"
+            :paused="blocked()"
+            :membership="id === 'plans'"
+            :hint="textOf(configValues.contactHint)"
+          />
         </section>
         <aside v-if="id === 'ecosystem'" class="panel setting-card">
           <header><h2>近 24 小时</h2></header>

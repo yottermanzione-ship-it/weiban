@@ -939,6 +939,7 @@ onBeforeUnmount(() => {
           'noticeText',
           'wechatQr',
           'alipayQr',
+          ...(op === 'updateRechargeOptions' ? ['paymentEnabled'] : []),
           ...(op === 'adjustBalance' && backend.sample ? ['kind'] : []),
         ]"
       />

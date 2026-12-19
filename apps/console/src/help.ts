@@ -13,6 +13,8 @@ export const help: Partial<Record<Op, string>> = {
   testModel: '实际调用模型，可能产生供应商费用。',
   rotateUpstreamKey: '新密钥只发送给管理服务，不在结果中回显。',
   saveCollection: '切换前请核实到账服务与收款码。开关会影响客户端下单。',
+  updateRechargeOptions:
+    '提示文案仅在用户选择「联系管理员充值」时显示。扫码收款开关在「收款设置」中。',
   matchReceipt: '一笔到账只能关联一笔订单。核对付款人、渠道、金额和时间后再确认。',
   manualReceipt: '仅在确认已收款且没有对应到账记录时补登。提交后会实际入账。',
   updateAnnouncement: '普通编辑保留已读状态。仅需再次通知所有人时开启「重置已读」。',

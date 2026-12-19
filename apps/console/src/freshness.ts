@@ -45,4 +45,5 @@ export function whenVisible(reload: () => Promise<void>, blocked: () => boolean,
     window.removeEventListener('online', request);
     document.removeEventListener('visibilitychange', visible);
   });
+  return request;
 }
