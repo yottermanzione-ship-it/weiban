@@ -303,8 +303,7 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
         ? previousIndex.get(m.modelKey)! - rankIndex.get(m.modelKey)!
         : null,
   }));
-  // 11-03：热门榜不再显示选用人数，按服务端算好的 hotOrder 排（DeepSeek 置顶 + 利润率；成本价不下发），
-  // 不在列表里的模型排最后。
+  // 热门榜使用服务端近七天有效聊天顺序；未返回的模型继续显示在后面。
   const hotIndex = new Map(info.data?.hotOrder?.map((key, i) => [key, i]));
   const ranked = [...all].sort((a, b) => {
     if (tab === 'rank' && (a.leaderboardRank == null) !== (b.leaderboardRank == null))
@@ -314,7 +313,12 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
         ? (a.leaderboardRank ?? Infinity) - (b.leaderboardRank ?? Infinity)
         : (hotIndex.get(a.modelKey) ?? Infinity) - (hotIndex.get(b.modelKey) ?? Infinity);
     // 两边都不在 hotOrder 时差值是 NaN（假值），同样落到按名称排。
-    return difference || a.displayName.localeCompare(b.displayName);
+    return (
+      difference ||
+      (tab === 'popular' && info.data?.hotOrder
+        ? a.modelKey.localeCompare(b.modelKey)
+        : a.displayName.localeCompare(b.displayName))
+    );
   });
   const positions = new Map(ranked.map((m, i) => [m.modelKey, i + 1]));
   async function choose(key: string | null) {
@@ -389,7 +393,11 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
             {ranked.map((m) =>
               modelRow(
                 m,
-                tab === 'rank' ? (m.leaderboardRank ?? undefined) : positions.get(m.modelKey),
+                tab === 'rank'
+                  ? (m.leaderboardRank ?? undefined)
+                  : hotIndex.has(m.modelKey)
+                    ? positions.get(m.modelKey)
+                    : undefined,
                 true,
               ),
             )}

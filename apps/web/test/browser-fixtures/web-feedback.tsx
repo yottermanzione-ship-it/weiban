@@ -69,8 +69,8 @@ Object.assign(api, {
         },
         fetchedAt: '2026-10-22T08:00:00Z',
         method: 'fetch',
-        popular: [{ modelKey: 'test/known', users: 12 }],
-        // 5.1：热门榜按服务端顺序排（与排行榜顺序相反，便于确认用的是 hotOrder 而不是名次或选用人数）。
+        popular: [],
+        // 与 Arena 顺序相反，确认两个页签各用自己的数据。
         hotOrder: ['test/unknown', 'test/known'],
       };
     if (endpoint === ModelAccessEndpoints.updateScenarioConfig)

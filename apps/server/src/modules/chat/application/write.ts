@@ -250,6 +250,17 @@ export class ChatWriteService {
       }
       return { ok: true, value };
     }
+    if (row.type === 'group' && sender?.kind === 'character' && input.replyToUserSeq != null) {
+      const { rows: newer } = await tx.query(
+        `SELECT 1 FROM chat.messages m WHERE m.conversation_id=$1 AND m.seq>greatest($2::bigint,$3::bigint)
+         AND m.sender_kind='user' AND m.status='normal'
+         AND NOT EXISTS (SELECT 1 FROM chat.hidden_messages h WHERE h.user_id=$4 AND h.message_id=m.id)
+         LIMIT 1`,
+        [row.id, input.replyToUserSeq, view.state.clearedThroughSeq, row.ownerUserId],
+      );
+      if (newer.length)
+        return { ok: false, error: 'invalid_content', message: '已有更新的用户发言' };
+    }
     if (petVisitCard) {
       if (!input.expectedPetName)
         return { ok: false, error: 'invalid_content', message: '宠物邀请缺少生成时的名字' };
@@ -435,6 +446,7 @@ export class ChatWriteService {
       })
       .returning();
     if (!stored) throw new AppError('internal_error', '消息未能保存');
+    if (sender?.kind === 'character') await input.onInserted?.(tx);
     const targetHidden = row.trialExpiresAt !== null;
     if (!batch || !batch.stateHiddenSynced) {
       if (!batch || view.state.hidden !== targetHidden || row.trialExpiresAt !== null) {

@@ -60,14 +60,7 @@ import {
   relativeRanks,
   type LeaderboardEntry,
 } from '../domain/leaderboard.js';
-import { hotModelOrder } from '../domain/hot-order.js';
-import {
-  modelCatalog,
-  modelRoutes,
-  upstreams,
-  scenarioSelections,
-  modelAccessSettings,
-} from '../infra/db/schema.js';
+import { modelCatalog, modelRoutes, upstreams, modelAccessSettings } from '../infra/db/schema.js';
 import {
   MODEL_ACCESS_CHARGE_QUERY,
   MODEL_PRICE_SOURCE,
@@ -93,6 +86,7 @@ import {
 } from './voice-call-composite.js';
 import { isRealtimeCallEntry } from './realtime-call.js';
 import { isMimoChatAudioModel } from '../infra/media-adapter.js';
+import { HOT_USAGE_TTL_MS, HOT_USAGE_WINDOW_MS, hotUsageOrderSql } from './hot-usage.js';
 
 type CatalogRow = typeof modelCatalog.$inferSelect;
 type CatalogWrite = z.infer<typeof AdminCatalogEntryWrite>;
@@ -201,6 +195,8 @@ export function requiresCatalogPrice(entry: {
 
 @Injectable()
 export class CatalogService {
+  private hotUsage?: { expiresAt: number; order: Promise<string[]> };
+
   constructor(
     @Inject(DATABASE) private readonly database: Database,
     @Inject(CLOCK) private readonly clock: Clock,
@@ -690,17 +686,9 @@ export class CatalogService {
       configured && snapshot?.fetchedAt && snapshot.entries.length
         ? { ...configured, asOf: snapshot.publishedAt ?? null }
         : configured;
-    const popular = await this.database.db
-      .select({
-        modelKey: scenarioSelections.modelKey,
-        users: sql<number>`cast(count(*) as integer)`,
-      })
-      .from(scenarioSelections)
-      .where(eq(scenarioSelections.scenario, 'chat'))
-      .groupBy(scenarioSelections.modelKey);
     return {
       source,
-      popular,
+      popular: [],
       hotOrder: await this.hotOrder(),
       fetchedAt: snapshot?.fetchedAt ?? null,
       method: snapshot?.method ?? null,
@@ -708,31 +696,42 @@ export class CatalogService {
     };
   }
 
-  /**
-   * 5.1：热门榜顺序（domain/hot-order.ts）。范围同用户端「文本聊天」模型列表（启用、可用于 chat 场景），
-   * 价格取当前生效价目表的文字输入 / 输出全天价。只返回模型键：利润率和成本价不出这个方法。
-   */
+  /** 聚合短缓存只存顺序。每次重查可见目录，下架立即移除，新模型可立即加入。 */
   async hotOrder(): Promise<string[]> {
-    const rows = await this.database.db
-      .select({
-        modelKey: modelCatalog.modelKey,
-        vendorName: modelCatalog.vendorName,
-        scenarios: modelCatalog.scenarios,
-      })
-      .from(modelCatalog)
-      .where(eq(modelCatalog.enabled, true))
-      .orderBy(asc(modelCatalog.sortOrder), asc(modelCatalog.modelKey));
-    const chat = rows.filter((row) => row.scenarios.includes('chat'));
-    const rates = chat.length
-      ? await this.rates?.getActiveTokenRates(chat.map((row) => row.modelKey))
-      : undefined;
-    return hotModelOrder(
-      chat.map((row) => ({
-        modelKey: row.modelKey,
-        vendorName: row.vendorName,
-        rates: rates?.get(row.modelKey),
-      })),
-    );
+    const [used, visible] = await Promise.all([
+      this.recentHotUsage(),
+      this.database.db
+        .select({ modelKey: modelCatalog.modelKey })
+        .from(modelCatalog)
+        .where(
+          and(
+            eq(modelCatalog.enabled, true),
+            this.activeDirectoryRows(),
+            sql`'chat' = ANY(${modelCatalog.scenarios})`,
+            sql`NOT ('adult_content' = ANY(${modelCatalog.capabilities}))`,
+          ),
+        )
+        .orderBy(sql`${modelCatalog.modelKey} COLLATE "C"`),
+    ]);
+    const remaining = new Set(visible.map((row) => row.modelKey));
+    return [...used.filter((key) => remaining.delete(key)), ...remaining].slice(0, 1000);
+  }
+
+  private recentHotUsage(): Promise<string[]> {
+    const now = this.clock.nowMs();
+    if (this.hotUsage && now < this.hotUsage.expiresAt) return this.hotUsage.order;
+    const order = this.database
+      .query<{ modelKey: string }>(hotUsageOrderSql, [
+        new Date(now - HOT_USAGE_WINDOW_MS),
+        new Date(now),
+      ])
+      .then(({ rows }) => rows.map((row) => row.modelKey))
+      .catch((error: unknown) => {
+        if (this.hotUsage?.order === order) this.hotUsage = undefined;
+        throw error;
+      });
+    this.hotUsage = { expiresAt: now + HOT_USAGE_TTL_MS, order };
+    return order;
   }
 
   private activeDirectoryRows() {
