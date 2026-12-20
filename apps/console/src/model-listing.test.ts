@@ -3,6 +3,8 @@ import {
   listingWrite,
   unchangedListing,
   checkListingResult,
+  checkListingPage,
+  conflictSummary,
   listingImpact,
   listingFeedback,
 } from './model-listing';
@@ -99,12 +101,22 @@ describe('模型目录单独上下架', () => {
       expect(() => unchangedListing(detail, { ...detail, ...change })).toThrow();
   });
   it('回执和重读都要属于同一模型，线路不可用不能报为可用', () => {
-    const off = { ...detail, enabled: false };
+    const off = { ...detail, enabled: false, catalogRevision: '813' };
     expect(() => checkListingResult(detail, off)).not.toThrow();
+    expect(() => checkListingResult(detail, off, off)).not.toThrow();
+    expect(() => checkListingResult(detail, { ...off, catalogRevision: '814' }, off)).toThrow();
     for (const actual of [
       detail,
       { ...off, modelKey: 'studio/other' },
       { ...off, deletedAt: 'now' },
+      { ...off, upstreamId: 'other' },
+      { ...off, upstreamModelId: 'other' },
+      { ...off, displayName: 'Recreated' },
+      { ...off, vendorName: 'Other' },
+      { ...off, catalogRevision: detail.catalogRevision },
+      { ...off, catalogRevision: undefined },
+      { ...off, catalogRevision: ' ' },
+      { ...off, routes: [] },
     ])
       expect(() => checkListingResult(detail, actual)).toThrow();
     expect(listingFeedback({ ...detail, availability: { available: false } })).toBe(
@@ -112,7 +124,27 @@ describe('模型目录单独上下架', () => {
     );
     expect(listingFeedback(detail)).toContain('待核实');
   });
+  it('冲突只显示重读的状态，不给首次请求归因', () => {
+    const current = { ...detail, catalogRevision: '999', enabled: false };
+    expect(conflictSummary(detail, current)).toContain('当前显示「已下架」');
+    expect(conflictSummary(detail, current)).toContain('无法确认');
+    expect(conflictSummary(detail, detail)).toContain('当前显示「已上架」');
+    for (const stale of [
+      {},
+      { ...current, displayName: 'different' },
+      { ...current, catalogRevision: '' },
+      { ...current, upstreamId: 'other' },
+    ])
+      expect(conflictSummary(detail, stale)).not.toMatch(/已下架|已上架/);
+  });
   it('统计失败或错位时不能把受影响人数显示为零', () => {
+    expect(
+      listingImpact(detail, {
+        models: [{ ...preview, displayName: 'Another' }],
+        users: 1,
+        characters: 3,
+      }),
+    ).toBe('');
     expect(listingImpact(detail, {})).toBe('');
     expect(
       listingImpact(detail, {
@@ -124,5 +156,13 @@ describe('模型目录单独上下架', () => {
     expect(
       listingImpact(detail, { models: [preview], users: 11, characters: 4, internal: ['safety'] }),
     ).toMatch(/11 位用户、4 个角色.*平台内部/);
+  });
+  it('切换后允许项目退出筛选，但不允许把旧状态交还用户操作', () => {
+    const off = { ...detail, enabled: false };
+    expect(() => checkListingPage(off, { items: [] })).not.toThrow();
+    expect(() => checkListingPage(off, { items: [{ ...preview, enabled: false }] })).not.toThrow();
+    expect(() => checkListingPage(off, { items: [preview] })).toThrow();
+    expect(() => checkListingPage(off, { items: [{ ...off, upstreamId: 'else' }] })).toThrow();
+    expect(() => checkListingPage(off, { items: [], issues: [{ modelKey }] })).toThrow();
   });
 });

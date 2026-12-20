@@ -42,7 +42,7 @@ import Field from './Field.vue';
 import Filters from './Filters.vue';
 import RecordPane from './RecordPane.vue';
 import ModelListing from './ModelListing.vue';
-import { listingLabel } from './model-listing';
+import { checkListingPage, listingFeedback, listingLabel } from './model-listing';
 import Editor from './Editor.vue';
 import Grid from './Grid.vue';
 import { bulk, rowKey, selectable, type BatchChoice } from './bulk';
@@ -325,7 +325,7 @@ function retry() {
   restore(retryView);
   void load(false, true);
 }
-async function load(background = false, changingView = false, afterListing = false) {
+async function load(background = false, changingView = false, afterListing?: { saved?: Row }) {
   ctrl?.abort();
   const c = new AbortController();
   ctrl = c;
@@ -366,8 +366,14 @@ async function load(background = false, changingView = false, afterListing = fal
       Number(entity(response).total) <= (p.value - 1) * partSize.value
     ) {
       p.value = Math.max(1, Math.ceil(Number(entity(response).total) / partSize.value));
-      await load(false, false, true);
+      await load(false, false, afterListing);
       return;
+    }
+    if (afterListing?.saved) {
+      const current = afterListing.saved;
+      checkListingPage(current, entity(response));
+      const status = listingFeedback(current);
+      flash(asText(current, 'displayName') + ' ' + status, status.includes('，') ? 'warn' : 'ok');
     }
     result.value = response;
     if (id === 'userPage') {
@@ -550,11 +556,11 @@ function listing(row: Row) {
   previousRead.value = dialog.value;
   dialog.value = { mode: 'listing', row };
 }
-function refreshListing() {
+function refreshListing(saved?: Row) {
   previousRead.value = null;
   back();
   remember(new Map());
-  void load(false, false, true);
+  void load(false, false, { saved });
 }
 function action(op: Op, src: Row = {}, create = false, seed?: Row) {
   const row = { ...path.value, ...src };

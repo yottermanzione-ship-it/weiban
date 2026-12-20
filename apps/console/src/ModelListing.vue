@@ -6,7 +6,7 @@ import { explain } from './presentation';
 import { useRuntime } from './runtime';
 import {
   checkListingResult,
-  listingFeedback,
+  conflictSummary,
   listingImpact,
   listingWrite,
   unchangedListing,
@@ -15,8 +15,8 @@ import Layer from './Layer.vue';
 import Glyph from './Glyph.vue';
 
 const props = defineProps<{ row: Row }>();
-const emit = defineEmits<{ close: []; refresh: []; dirty: [value: boolean] }>();
-const { backend, flash } = useRuntime();
+const emit = defineEmits<{ close: []; refresh: [current?: Row]; dirty: [value: boolean] }>();
+const { backend } = useRuntime();
 const ac = new AbortController();
 const { signal } = ac;
 const params = { modelKey: props.row.modelKey };
@@ -70,26 +70,28 @@ async function confirm() {
     const result = await backend.send('upsertModel', { params, body, signal });
     stage = 'verify';
     if (signal.aborted) return;
-    checkListingResult(detail.value, entity(result));
+    const receipt = entity(result);
+    checkListingResult(detail.value, receipt);
     const current = await read();
     if (signal.aborted) return;
-    checkListingResult(detail.value, current);
-    const status = listingFeedback(current);
-    flash(asText(current, 'displayName') + ' ' + status, status.includes('，') ? 'warn' : 'ok');
-    emit('refresh');
+    checkListingResult(detail.value, current, receipt);
+    emit('refresh', current);
   } catch (e) {
     if (signal.aborted) return;
+    if (stage === 'write' && e instanceof ApiFailure && e.status === 409) {
+      issueTitle.value = '操作结果待核对，请勿重复提交。';
+      const current = await read().catch(() => ({}));
+      if (!signal.aborted) issue.value = conflictSummary(detail.value, current);
+      return;
+    }
     if (
       stage === 'write' &&
       e instanceof ApiFailure &&
-      [400, 403, 404, 409, 422, 429].includes(e.status)
+      [400, 403, 404, 422, 429].includes(e.status)
     )
       issueTitle.value = '未能' + action + '。';
     else if (stage !== 'before') issueTitle.value = '操作结果待核对，请勿重复提交。';
-    issue.value =
-      e instanceof ApiFailure && e.status === 409
-        ? '模型已被其他操作修改或删除。请刷新目录后重新核对。'
-        : explain(e, stage === 'write');
+    issue.value = explain(e, stage === 'write');
   } finally {
     busy.value = false;
     if (!signal.aborted) emit('dirty', false);

@@ -178,16 +178,19 @@ for (const mode of ['断网', '错误回执', '重读不符', '价格缺失', '�
             },
           },
         });
-      return r.fulfill({ json: { ...snapshot, enabled: mode !== '重读不符' } });
+      return r.fulfill({
+        json: { ...snapshot, catalogRevision: 'saved-revision', enabled: mode !== '重读不符' },
+      });
     });
     const verb = noPrice ? '上架' : '下架';
     await action(page, verb).click();
     await command(page, '确认' + verb).click();
     await expect(panel(page).getByRole('alert')).toBeVisible();
     await expect(panel(page).getByRole('alert')).toContainText(
-      noPrice ? '未能上架' : mode === '并发冲突' ? '模型已被其他操作修改或删除' : '操作结果待核对',
+      noPrice ? '未能上架' : '操作结果待核对',
     );
     if (noPrice) await expect(panel(page)).toContainText('价目表没有对应价格');
+    if (mode === '并发冲突') await expect(panel(page)).toContainText('当前显示「已上架」');
     await expect(command(page, '确认' + verb)).toHaveCount(0);
     await expect(command(page, '刷新目录')).toBeVisible();
     await command(page, '刷新目录').click();
@@ -197,6 +200,70 @@ for (const mode of ['断网', '错误回执', '重读不符', '价格缺失', '�
   });
 }
 
+for (const mode of [
+  '先成功后冲突',
+  '回执缺版本',
+  '重读为旧版本',
+  '版本再次变化',
+  '重读时同键重建',
+  '目录仍是旧状态',
+]) {
+  test('模型读回保护 · ' + mode, async ({ page }) => {
+    let attempts = 0,
+      reads = 0;
+    let last: Record<string, unknown> = {};
+    await page.route('**/admin/model/models/browser*', async (r) => {
+      if (r.request().method() === 'PUT') {
+        attempts++;
+        if (mode === '先成功后冲突')
+          return r.fulfill({
+            status: 409,
+            json: { error: { code: 'conflict', message: '版本冲突', requestId: 'local-qa' } },
+          });
+        return r.fulfill({
+          json: {
+            ...last,
+            enabled: false,
+            catalogRevision: mode === '回执缺版本' ? undefined : 'rev-new',
+          },
+        });
+      }
+      if (!attempts) {
+        const res = await r.fetch();
+        last = await res.json();
+        return r.fulfill({ response: res, json: last });
+      }
+      reads++;
+      const after = {
+        ...last,
+        enabled: false,
+        catalogRevision:
+          mode === '重读为旧版本'
+            ? last.catalogRevision
+            : mode === '版本再次变化'
+              ? 'rev-newer'
+              : 'rev-new',
+        displayName: mode === '重读时同键重建' ? 'Changed Model' : last.displayName,
+      };
+      return r.fulfill({ json: after });
+    });
+    await action(page, '下架').click();
+    await command(page, '确认下架').click();
+    if (mode === '目录仍是旧状态') {
+      await expect(page.getByRole('alert')).toContainText('目录状态与刚核对的详情不一致');
+      await expect(row(page)).toHaveCount(0);
+    } else {
+      const alert = panel(page).getByRole('alert');
+      await expect(alert).toContainText('操作结果待核对');
+      await expect(alert).not.toContainText('未能下架');
+      if (mode === '先成功后冲突') await expect(alert).toContainText('当前显示「已下架」');
+      await expect(command(page, '确认下架')).toHaveCount(0);
+    }
+    await expect(page.locator('.toast').filter({ hasText: '已下架' })).toHaveCount(0);
+    expect(attempts).toBe(1);
+    expect(reads).toBe(mode === '回执缺版本' ? 0 : 1);
+  });
+}
 test('下架操作在窄屏和中等宽度不遮挡其他按钮，不横向溢出', async ({ page }) => {
   for (const width of [320, 390, 705, 706, 900, 1024, 1280, 1440]) {
     await page.setViewportSize({ width, height: 880 });
@@ -245,7 +312,8 @@ test('模型上下架保留过滤条件，最后一页仅有一条时回到有�
   let snapshot: Record<string, unknown> = {};
   await page.route('**/admin/model/models/browser*', async (r) => {
     if (r.request().method() === 'PUT') off = true;
-    if (off) return r.fulfill({ json: { ...snapshot, enabled: false } });
+    if (off)
+      return r.fulfill({ json: { ...snapshot, enabled: false, catalogRevision: 'updated' } });
     const response = await r.fetch();
     snapshot = await response.json();
     return r.fulfill({ response, json: snapshot });
