@@ -105,6 +105,55 @@ test('模型上下架保留原价格、路线和筛选，取消不写，双击�
   expect(writes).toEqual([detail, detail]);
 });
 
+test('下架操作前核对线路采购价，详情和修改预览均用元，清空后沿用价目表', async ({ page }) => {
+  const writes: string[] = [];
+  await page.route('**/admin/model/models/browser*', async (r) => {
+    if (r.request().method() !== 'GET') {
+      writes.push(r.request().method());
+      return r.abort();
+    }
+    const response = await r.fetch();
+    const json = await response.json();
+    json.routes[0].costRates = { input_tokens_per_million: 1330000, search_call: 0 };
+    return r.fulfill({ response, json });
+  });
+  await row(page).locator('.record-link').click();
+  const dialog = panel(page);
+  await dialog
+    .locator('summary')
+    .filter({ hasText: /^可用线路/ })
+    .click();
+  const costs = dialog.locator('.object-stack summary').filter({ hasText: /^采购价/ });
+  await costs.click();
+  const route = costs.locator('..');
+  await expect(route).toContainText('¥ 1.33');
+  await expect(route).toContainText('¥ 0.00');
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await action(page, '配置模型').click();
+  await command(page, '线路与限制').click();
+  const group = dialog.locator('[data-field="body.routes.0.costRates"]');
+  const input = group.getByRole('spinbutton', { name: '百万输入', exact: true });
+  await expect(input).toHaveValue('1.33');
+  await input.fill('1.625');
+  await input.blur();
+  const search = group.getByRole('spinbutton', { name: '单次搜索', exact: true });
+  await search.clear();
+  await search.blur();
+  await command(page, '下一步，核对').click();
+  const changes = dialog.locator('.change-set .change-row:not(.change-head)');
+  const inputChange = changes.filter({ hasText: '百万输入' });
+  await expect(inputChange).toContainText('¥ 1.33');
+  await expect(inputChange).toContainText('¥ 1.625');
+  const searchChange = changes.filter({ hasText: '单次搜索' });
+  await expect(searchChange).toContainText('¥ 0.00');
+  await expect(searchChange).toContainText('沿用价目表');
+  await expect(dialog.locator('.review')).not.toContainText('1,625,000');
+  await command(page, '返回检查').click();
+  await command(page, '线路与限制').click();
+  await expect(input).toHaveValue('1.625');
+  expect(writes).toEqual([]);
+});
 test('下架时其他管理员改价或改状态，确认前中止，不覆盖也不删除', async ({ page }) => {
   let reads = 0;
   const writes: string[] = [];

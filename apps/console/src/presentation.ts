@@ -38,6 +38,8 @@ export const num = (x: unknown, max = 4) =>
     : '—';
 export const money = (x: unknown) =>
   typeof x === 'number' && Number.isSafeInteger(x) ? formatMoney(x) : '—';
+// 线路按计价单位存整数微元，模型本身的 input、output 等字段已经是元。
+export const routeCost = (value: unknown) => (value == null ? '沿用价目表' : money(value));
 export const fen = (v: unknown) => (typeof v === 'number' ? '¥ ' + (v / 100).toFixed(2) : '—');
 export const percent = (n: unknown) => (typeof n === 'number' ? num(n * 100, 2) + '%' : '—');
 export function brief(v: unknown, limit = 12) {
