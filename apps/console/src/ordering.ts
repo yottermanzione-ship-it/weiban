@@ -33,6 +33,7 @@ export function columnTitle(id: Op, key: string) {
   if (key === 'user.createdAt') return '注册时间';
   if (key === 'createdAt' && id === 'userPage') return '注册时间';
   if (key === 'displayName' && id === 'modelPage') return '模型名称';
+  if (key === 'enabled' && id === 'modelPage') return '上架状态';
   if (key === 'title' && id === 'issues') return '问题';
   if (key === 'text' && id === 'tickets') return '工单内容';
   return (

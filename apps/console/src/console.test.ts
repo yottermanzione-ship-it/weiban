@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ScanPaymentEndpoints } from '@weiban/contracts';
+import { PriceUnit, ScanPaymentEndpoints } from '@weiban/contracts';
 import { localDraft, draftScope, clearExpired } from './drafts';
 import { areas, aliases, pages, pageById } from './sections';
 import { endpoints, names, isOp, type Op, type Row } from './ops';
@@ -126,6 +126,40 @@ describe('写入保护', () => {
     expect(canDo('deleteScenarioMode', { isBuiltin: true })).toBe(false);
     expect(canDo('activatePriceVersion', { status: 'active' })).toBe(false);
     expect(canDo('activatePriceVersion', { status: 'draft' })).toBe(true);
+  });
+  it('线路采购价以元核对，区分零、微元和恢复沿用，不换算模型的元价或普通计数', () => {
+    const route = (costRates: unknown) => ({ routes: [{ costRates }] });
+    for (const unit of PriceUnit.options) {
+      const before = route({ [unit]: 1330000 });
+      expect(differences(before, route({ [unit]: 1625000 }))).toEqual([
+        { field: '可用线路 / 1 / 采购价 / ' + label(unit), from: '¥ 1.33', to: '¥ 1.625' },
+      ]);
+      expect(differences(route(null), route({ [unit]: 1 }))[0]).toMatchObject({
+        from: '沿用价目表',
+        to: '¥ 0.000001',
+      });
+      for (const cleared of [{}, null])
+        expect(differences(route({ [unit]: 0 }), route(cleared))[0]).toMatchObject({
+          from: '¥ 0.00',
+          to: '沿用价目表',
+        });
+    }
+    const before = route({ image: 500000, search_call: 15000 });
+    expect(differences(before, route({ image: 500000 }))).toEqual([
+      {
+        field: '可用线路 / 1 / 采购价 / ' + label('search_call'),
+        from: '¥ 0.015',
+        to: '沿用价目表',
+      },
+    ]);
+    expect(differences(before, { routes: [{}] })).toEqual([]);
+    expect(
+      differences({ costRates: { input: 1.33 } }, { costRates: { input: 1.625 } })[0],
+    ).toMatchObject({
+      from: '1.33',
+      to: '1.625',
+    });
+    expect(differences({ image: 0 }, { image: 1600000 })[0]?.to).toBe('1,600,000');
   });
   it('敏感信息不进入差异预览，隐藏自动生成的流水号', () => {
     const rows = differences(

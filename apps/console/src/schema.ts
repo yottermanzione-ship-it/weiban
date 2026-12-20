@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import type { EndpointDef } from '@weiban/contracts';
+import { PriceUnit, type EndpointDef } from '@weiban/contracts';
 import { endpoints, asText, entity, textOf, type Op, type Row, type RequestData } from './ops';
-import { label, format, secret } from './presentation';
+import { label, format, routeCost, secret } from './presentation';
 import { dayInChina, range } from './time';
 import { modelForm } from './model-scenarios';
 
@@ -343,6 +343,20 @@ export function differences(
     if (b && typeof b === 'object' && !Array.isArray(b)) {
       for (const [k, v] of Object.entries(b)) {
         if (k === '__proto__') continue;
+        if (key === 'routes' && k === 'costRates' && v !== undefined) {
+          // 提交的线路采购价会整体替换。单项留空或整组清空时也要核对曾经设置的单位。
+          const oldCosts = entity(entity(a)[k]);
+          const newCosts = entity(v);
+          for (const unit of PriceUnit.options) {
+            if (oldCosts[unit] === newCosts[unit]) continue;
+            result.push({
+              field: path + ' / ' + label(k) + ' / ' + label(unit),
+              from: routeCost(oldCosts[unit]),
+              to: routeCost(newCosts[unit]),
+            });
+          }
+          continue;
+        }
         visit(entity(a)[k], v, path ? path + ' / ' + label(k) : label(k), k);
       }
       return;

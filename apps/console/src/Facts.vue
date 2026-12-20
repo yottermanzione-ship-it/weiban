@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import { PriceUnit } from '@weiban/contracts';
 import { entity } from './ops';
-import { label, format, secret, titleOf, redact } from './presentation';
+import { label, format, routeCost, secret, titleOf, redact } from './presentation';
 import { safeImage } from './attachments';
 import { readableURL } from './details';
 import Glyph from './Glyph.vue';
@@ -41,6 +42,7 @@ async function copy(v: unknown, k: string) {
   }
 }
 function text(k: string, v: unknown) {
+  if (props.field === 'costRates' && PriceUnit.safeParse(k).success) return routeCost(v);
   const s = format(k, v, true);
   return /error|diagnostic|message|url|baseUrl|stack|endpoint/i.test(k) ? redact(s) : s;
 }

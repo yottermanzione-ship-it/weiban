@@ -11,7 +11,7 @@ import Layer from './Layer.vue';
 import Facts from './Facts.vue';
 import Glyph from './Glyph.vue';
 const props = defineProps<{ row: Row; page: Screen; op?: Op }>(),
-  emit = defineEmits<{ close: []; pricing: []; action: [op: Op, row: Row] }>();
+  emit = defineEmits<{ close: []; pricing: []; listing: [row: Row]; action: [op: Op, row: Row] }>();
 const { backend, jump } = useRuntime(),
   ac = new AbortController();
 const method = props.op ?? props.page.detail;
@@ -317,6 +317,19 @@ onBeforeUnmount(() => ac.abort());
         />
       </div>
       <div v-else-if="commands.length > 2" class="action-strip">
+        <button
+          v-if="
+            method === 'modelDetail' &&
+            !op &&
+            !active.deletedAt &&
+            typeof active.enabled === 'boolean'
+          "
+          type="button"
+          class="btn"
+          @click="emit('listing', active)"
+        >
+          {{ active.enabled ? '下架模型' : '上架模型' }}
+        </button>
         <button
           v-for="cmd in commands.slice(2)"
           :key="cmd"

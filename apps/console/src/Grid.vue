@@ -21,6 +21,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   open: [row: Row];
+  listing: [row: Row];
   action: [id: Op, row: Row];
   select: [v: Row[]];
   sort: [key: string];
@@ -74,6 +75,7 @@ const can = (r: Row) =>
       ].includes(a),
   );
 const compact: Partial<Record<Op, string>> = {
+  upsertModel: '配置',
   retryDeletion: '重试注销',
   updatePriceDraft: '改价',
   updatePack: '编辑',
@@ -105,8 +107,15 @@ const numeric = (k: string) =>
       {{ smallLabels[k] || header(k) }}<Glyph :name="icon(k)" :size="13" />
     </button>
   </nav>
-  <div class="grid-wrap" :class="{ 'users-wrap': page.id === 'userPage' }" :aria-busy="updating">
-    <table class="records" :class="{ 'user-records': page.id === 'userPage' }">
+  <div
+    class="grid-wrap"
+    :class="{ 'users-wrap': page.id === 'userPage', 'models-wrap': page.id === 'modelPage' }"
+    :aria-busy="updating"
+  >
+    <table
+      class="records"
+      :class="{ 'user-records': page.id === 'userPage', 'model-records': page.id === 'modelPage' }"
+    >
       <thead>
         <tr>
           <th v-if="selectable" class="check">
@@ -130,11 +139,16 @@ const numeric = (k: string) =>
               type="button"
               :class="{ 'server-sort': !!serverSort[c] }"
               :title="hint(c)"
+              :aria-label="header(c)"
               :aria-description="hint(c)"
               :aria-disabled="updating && !serverSort[c] ? true : undefined"
               @click="emit('sort', c)"
             >
-              {{ header(c) }}<Glyph :name="icon(c)" :size="13" />
+              <template v-if="page.id === 'modelPage' && smallLabels[c]">
+                <span class="full-title">{{ header(c) }}</span>
+                <span class="compact-title">{{ smallLabels[c] }}</span> </template
+              ><template v-else>{{ header(c) }}</template
+              ><Glyph :name="icon(c)" :size="13" />
             </button>
           </th>
           <th class="grid-actions">操作</th>
@@ -182,6 +196,16 @@ const numeric = (k: string) =>
               </button>
               <button v-else class="tlink" @click.stop="emit('open', r)">详情</button>
               <button
+                v-if="page.id === 'modelPage' && !r.deletedAt && typeof r.enabled === 'boolean'"
+                type="button"
+                class="tlink listing"
+                :class="{ delist: r.enabled }"
+                :aria-description="String(r.modelKey)"
+                @click.stop="emit('listing', r)"
+              >
+                {{ r.enabled ? '下架' : '上架' }}
+              </button>
+              <button
                 v-if="can(r)"
                 class="icon"
                 :aria-label="'更多操作 · ' + titleOf(r)"
@@ -207,7 +231,99 @@ const numeric = (k: string) =>
 .records tbody[inert] {
   pointer-events: none;
 }
+.listing.delist {
+  color: var(--warn);
+}
+.model-records .grid-actions > div {
+  gap: 12px;
+}
+.model-records .grid-actions .tlink {
+  min-width: 36px;
+  min-height: 36px;
+  white-space: nowrap;
+}
 @media (min-width: 706px) {
+  .models-wrap {
+    container-type: inline-size;
+  }
+  .model-records {
+    table-layout: fixed;
+  }
+  .model-records th[data-column='enabled'] {
+    width: 96px;
+  }
+  .model-records th[data-column='scenarios'] {
+    width: 12%;
+  }
+  .model-records th[data-column='pointsPerReply'] {
+    width: 139px;
+  }
+  .model-records th[data-column='displayMultiplier'] {
+    width: 103px;
+  }
+  .model-records th[data-column='availability'] {
+    width: 112px;
+  }
+  .model-records .grid-actions {
+    width: 172px;
+  }
+  .model-records :deep(.tag) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .model-records :deep(.tag::before) {
+    flex-shrink: 0;
+  }
+  .model-records td:not(.check, .grid-actions),
+  .model-records th:not(.check, .grid-actions) {
+    padding-inline: 9px;
+  }
+  @container (max-width:949px) {
+    .model-records th[data-column='enabled'] {
+      width: 84px;
+    }
+    .model-records th[data-column='scenarios'] {
+      width: 84px;
+    }
+    .model-records th[data-column='pointsPerReply'] {
+      width: 86px;
+    }
+    .model-records th[data-column='displayMultiplier'] {
+      width: 64px;
+    }
+    .model-records th[data-column='availability'] {
+      width: 90px;
+    }
+    .model-records .grid-actions {
+      width: 120px;
+      padding-inline: 5px;
+    }
+    .model-records .grid-actions > div {
+      gap: 4px;
+    }
+    .model-records td:not(.check, .grid-actions),
+    .model-records th:not(.check, .grid-actions) {
+      padding-inline: 5px;
+    }
+    .model-records .full-title,
+    .model-records :deep(.face) {
+      display: none;
+    }
+    .model-records .compact-title {
+      display: inline;
+    }
+    .model-records .check {
+      width: 30px;
+      min-width: 0;
+      padding-left: 8px;
+    }
+    .model-records th > button {
+      gap: 3px;
+    }
+    .model-records :deep(.tag) {
+      padding-inline: 5px;
+    }
+  }
   .user-records {
     table-layout: fixed;
     min-width: 924px;
@@ -292,6 +408,28 @@ const numeric = (k: string) =>
   display: none;
 }
 @media (max-width: 705px) {
+  .model-records td.identifier {
+    padding-right: 0;
+  }
+  .model-records td.grid-actions {
+    position: static;
+    grid-column: 1/-1;
+    width: 100%;
+    padding-top: 4px;
+    border-top: 1px solid var(--line2);
+  }
+  .model-records .grid-actions > div {
+    gap: 16px;
+  }
+  .model-records .grid-actions .tlink {
+    font-size: 14px;
+    min-width: 48px;
+    min-height: 42px;
+  }
+  .model-records .grid-actions .icon {
+    width: 42px;
+    height: 42px;
+  }
   .compact-sorts {
     display: flex;
     flex-wrap: wrap;
