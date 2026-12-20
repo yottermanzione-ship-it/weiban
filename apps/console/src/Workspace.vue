@@ -41,6 +41,8 @@ import ReportSummary from './ReportSummary.vue';
 import Field from './Field.vue';
 import Filters from './Filters.vue';
 import RecordPane from './RecordPane.vue';
+import ModelListing from './ModelListing.vue';
+import { listingLabel } from './model-listing';
 import Editor from './Editor.vue';
 import Grid from './Grid.vue';
 import { bulk, rowKey, selectable, type BatchChoice } from './bulk';
@@ -73,7 +75,7 @@ const result = shallowRef<unknown>(null),
 const selected = ref<string[]>([]),
   pane = ref<'filter' | 'columns' | 'import' | ''>(''),
   dialog = shallowRef<{
-    mode: 'read' | 'edit';
+    mode: 'read' | 'edit' | 'listing';
     row: Row;
     op?: Op;
     create?: boolean;
@@ -100,7 +102,7 @@ const rows = computed(() => {
     awaitingName.value ? 'unmatched' : props.page.collection,
   );
   // 历史用量仍要查已删除的账号名，只在可操作的账号列表中排除。
-  if (id === 'listUpstreams') return records.filter((r) => !r.deletedAt);
+  if (id === 'listUpstreams' || id === 'modelPage') return records.filter((r) => !r.deletedAt);
   if (!awaitingName.value) return records;
   return records.map((r) => {
     const best = listOf(r.suggestions)[0];
@@ -181,7 +183,12 @@ const totalLabel = computed(() =>
 );
 const sectionFields = computed(() =>
   definition.filters
-    .filter(([key, s]) => !['q', 'sort', 'view'].includes(key) && textOptions(s).length > 1)
+    .filter(
+      ([key, s]) =>
+        !(id === 'modelPage' && key === 'status') &&
+        !['q', 'sort', 'view'].includes(key) &&
+        textOptions(s).length > 1,
+    )
     .slice(0, 2),
 );
 const selections = computed(() =>
@@ -192,6 +199,7 @@ const selections = computed(() =>
       v !== '' &&
       v !== null &&
       !(id === 'userPage' && k === 'group') &&
+      !(id === 'modelPage' && k === 'status') &&
       !(id === 'listAdminAlerts' && (k === 'view' || k === 'status')),
   ),
 );
@@ -317,7 +325,7 @@ function retry() {
   restore(retryView);
   void load(false, true);
 }
-async function load(background = false, changingView = false) {
+async function load(background = false, changingView = false, afterListing = false) {
   ctrl?.abort();
   const c = new AbortController();
   ctrl = c;
@@ -352,6 +360,15 @@ async function load(background = false, changingView = false) {
   try {
     const response = await backend.send(id, { ...input, signal: c.signal });
     if (c.signal.aborted || tag !== serial || (quiet && blocked())) return;
+    if (
+      afterListing &&
+      p.value > 1 &&
+      Number(entity(response).total) <= (p.value - 1) * partSize.value
+    ) {
+      p.value = Math.max(1, Math.ceil(Number(entity(response).total) / partSize.value));
+      await load(false, false, true);
+      return;
+    }
     result.value = response;
     if (id === 'userPage') {
       if (!changingView) listTotals.value = {};
@@ -379,7 +396,11 @@ async function load(background = false, changingView = false) {
     }
   } catch (e) {
     if (!c.signal.aborted) {
-      if (keep && previous && changingView) {
+      if (afterListing) {
+        result.value = null;
+        previous = undefined;
+        issue.value = '模型目录未能更新，请重新读取。' + explain(e);
+      } else if (keep && previous && changingView) {
         retryView = view();
         restore(previous);
         refreshIssue.value = explain(e);
@@ -523,6 +544,18 @@ function batch(choice: BatchChoice) {
 function inspect(row: Row) {
   dialog.value = { mode: 'read', row: { ...path.value, ...row } };
 }
+function listing(row: Row) {
+  if (id !== 'modelPage' || pending.value || row.deletedAt || typeof row.enabled !== 'boolean')
+    return;
+  previousRead.value = dialog.value;
+  dialog.value = { mode: 'listing', row };
+}
+function refreshListing() {
+  previousRead.value = null;
+  back();
+  remember(new Map());
+  void load(false, false, true);
+}
 function action(op: Op, src: Row = {}, create = false, seed?: Row) {
   const row = { ...path.value, ...src };
   if (op === 'legacyRestore' && src.restoreRevision) seed = { revision: src.restoreRevision };
@@ -644,7 +677,7 @@ const showReport = computed(() =>
   ['getPlatformSummary', 'getLeaderboardStatus', 'getModelsDevStatus'].includes(id),
 );
 const tabMode = computed(() =>
-  ['listAdminAlerts', 'getLeaderboardStatus', 'userPage'].includes(id),
+  ['listAdminAlerts', 'getLeaderboardStatus', 'userPage', 'modelPage'].includes(id),
 );
 function querySummary(k: string, x: unknown) {
   if (k !== 'filter') return format(k, x);
@@ -808,6 +841,17 @@ onBeforeUnmount(() => {
       <div v-if="id === 'getModelsDevStatus' && pending" class="panel empty">正在读取来源…</div>
       <section v-if="!blockMain" id="records" class="panel grid-card" :aria-busy="pending">
         <div v-if="tabMode || special" class="tabs" :class="{ 'user-segments': id === 'userPage' }">
+          <template v-if="id === 'modelPage'">
+            <button
+              v-for="k in ['', 'on', 'off']"
+              type="button"
+              :key="k"
+              :aria-selected="(f.status || '') === k"
+              @click="refine('status', k)"
+            >
+              {{ k ? listingLabel(k) : '全部模型' }}
+            </button>
+          </template>
           <template v-if="id === 'userPage'"
             ><button
               v-for="k of ['all', 'pro', 'expiring', 'banned']"
@@ -982,6 +1026,7 @@ onBeforeUnmount(() => {
           :paged="nativePage || byCursor"
           @select="toggleRows"
           @open="inspect"
+          @listing="listing"
           @action="action"
           @sort="sort"
         />
@@ -1070,6 +1115,14 @@ onBeforeUnmount(() => {
       @close="back"
       @action="action"
       @pricing="compare = dialog?.row ?? null"
+      @listing="listing"
+    />
+    <ModelListing
+      v-if="dialog?.mode === 'listing'"
+      :row="dialog.row"
+      @close="back"
+      @refresh="refreshListing"
+      @dirty="emit('dirty', $event)"
     />
     <Editor
       v-if="dialog?.mode === 'edit' && dialog.op"

@@ -399,7 +399,8 @@ test('新模型缺缓存价时不能直接写入，人工补齐后默认停用�
   await page.reload();
   const row = page.locator('tbody tr').filter({ hasText: 'lab/' + name });
   await expect(row).toContainText('已停用');
-  await expect(row).toContainText('尚未启用');
+  await expect(row).toContainText('已下架');
+  await expect(row.getByRole('button', { name: '上架', exact: true })).toBeEnabled();
   await row.getByRole('button', { name: '配置模型' }).click();
   await formButton(page, '定价').click();
   for (const [key, value] of Object.entries({ input: '4', output: '12', cache: '4' })) {

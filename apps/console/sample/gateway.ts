@@ -238,6 +238,7 @@ export function demo(): Gateway {
           (m) => Array.isArray(v.modelKeys) && v.modelKeys.includes(m.modelKey),
         ),
         users: 0,
+        characters: 0,
         revision: '1'.repeat(64),
         routes: 1,
       };
@@ -487,6 +488,27 @@ export function demo(): Gateway {
       (item) =>
         Object.keys(params).length && Object.entries(params).every(([k, a]) => item[k] === a),
     );
+    if (op === 'upsertModel') {
+      if (v.expectedRevision !== (found?.catalogRevision ?? null))
+        throw Error('模型已变化，请刷新后再操作。');
+      delete v.expectedRevision;
+      v.catalogRevision = now;
+      if (found && v.rates === null) delete v.rates;
+      v.availability = { available: v.enabled, detail: v.enabled ? null : 'model_removed' };
+      if (
+        !v.routes &&
+        (!found || v.upstreamId !== found.upstreamId || v.upstreamModelId !== found.upstreamModelId)
+      )
+        v.routes = [
+          {
+            upstreamId: v.upstreamId,
+            upstreamModelId: v.upstreamModelId,
+            priority: 1,
+            weight: 100,
+            enabled: true,
+          },
+        ];
+    }
     if (drop.has(op)) {
       db.collection[target] = list(target).filter((x) => x !== found);
       return { 说明: '仅从示例列表移除。' };

@@ -6,6 +6,7 @@ import { useRuntime } from './runtime';
 import { type FieldSpec, specOf, defaultValue, textOptions, parts, nullable } from './schema';
 import { hiddenField, blockedField, caption, hintFor, longText, lookupFor } from './fields';
 import { availableOptions } from './model-scenarios';
+import { listingLabel } from './model-listing';
 import { safeImage, qrData, uploadPurpose } from './attachments';
 import { choice, secret, explain, brief } from './presentation';
 import { dateField, localIso } from './time';
@@ -50,7 +51,11 @@ const obj = computed(() => entity(props.modelValue));
 const locked = computed(
   () => props.readonly || blockedField(props.name, props.op, !!props.existing),
 );
-const title = computed(() => props.indexName || caption(props.name, props.op, props.spec));
+const title = computed(() =>
+  props.op === 'upsertModel' && props.path === 'body.enabled'
+    ? '上架模型'
+    : props.indexName || caption(props.name, props.op, props.spec),
+);
 const content = computed(() => textOf(props.modelValue));
 const placeholder = computed(() => hintFor(props.name));
 const switchable = computed(
@@ -638,7 +643,7 @@ onBeforeUnmount(() => {
           {{ !required ? '不限或未设置' : '请选择' }}
         </option>
         <option v-for="o of options" :key="String(o)" :value="String(o)">
-          {{ choice(name, o) }}
+          {{ op === 'modelPage' && name === 'status' ? listingLabel(o) : choice(name, o) }}
         </option>
       </select>
       <select

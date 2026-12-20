@@ -195,13 +195,15 @@ export function cellText(
   if (column === 'user.lastActiveAt' && v === null) return '暂无记录';
   if (column === 'categoryId' && row.basis) return choice('basis', row.basis);
   if (column === 'userLabel') return actor(v) || brief(row.userId);
+  if (column === 'enabled' && row.modelKey && row.vendorName && typeof v === 'boolean')
+    return v ? '已上架' : '已下架';
   if (
     column === 'availability' &&
     entity(v).detail === 'model_removed' &&
     !row.deletedAt &&
     row.enabled === false
   )
-    return '尚未启用';
+    return '已停用';
   if (column === 'availability')
     return entity(v).available === false
       ? choice('detail', entity(v).detail) || '不可用'

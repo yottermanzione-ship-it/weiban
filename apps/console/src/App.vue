@@ -161,7 +161,7 @@ const found = computed(() => {
     getGatewayLimits: '系统设置 并发',
     getLeaderboardStatus: '排行榜 同步',
     listScenarioModes: '预设',
-    modelPage: '导入 定价',
+    modelPage: '导入 定价 上架 下架 启用 停用',
     getModelsDevStatus: 'models.dev 汇率',
     plans: 'PRO+ 套餐 订阅',
     listAdminAlerts: '通知 告警 异常',
