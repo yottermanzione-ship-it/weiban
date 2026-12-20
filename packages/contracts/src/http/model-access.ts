@@ -1169,10 +1169,7 @@ export type ModelDeletionImpact = z.infer<typeof ModelDeletionImpact>;
 export const DisplayMultiplierSettings = z.object({ baseModelKey: ModelKey.nullable() });
 export type DisplayMultiplierSettings = z.infer<typeof DisplayMultiplierSettings>;
 
-/**
- * 3.24：自动获取的榜单状态（后台「模型管理」顶部）。服务器每天抓取一次榜单来源链接（也可「立即刷新」）；
- * 网站开启人机验证等原因抓不到时保留上次结果、写明原因，可改用「粘贴榜单文本 / CSV」导入。
- */
+/** Arena 定时同步结果与最近有效榜单。 */
 export const LeaderboardSnapshotStatus = z.object({
   eligibleCount: z.number().int().nonnegative().optional(),
   source: ModelLeaderboardSource.nullable(),
@@ -1188,9 +1185,10 @@ export const LeaderboardSnapshotStatus = z.object({
       totalRows: z.number().int().nonnegative().nullable().optional(),
     })
     .nullable(),
-  /** 最近一次抓取 / 导入尝试的时间与失败原因（成功时 lastError 为 null）。 */
+  /** 最近一次同步完成的时间与失败原因（成功时 lastError 为 null）。 */
   lastAttemptAt: Timestamp.nullable(),
   lastError: z.string().max(300).nullable(),
+  lastOutcome: z.enum(['updated', 'unchanged', 'failed']).nullable().optional(),
   /** 启用的模型里匹配上的（原榜名次、用户端相对名次）。 */
   matched: z.array(
     z.object({
@@ -1229,9 +1227,6 @@ export const UpdateArenaNameRequest = z.object({
 });
 export type UpdateArenaNameRequest = z.infer<typeof UpdateArenaNameRequest>;
 export type LeaderboardSnapshotStatus = z.infer<typeof LeaderboardSnapshotStatus>;
-
-/** 3.24：粘贴导入榜单：从网页复制的表格文本或 CSV（含「名次 / 模型名」），最多 1MB。 */
-export const ImportLeaderboardRequest = z.object({ text: z.string().min(1).max(1_000_000) });
 
 // ---------- 3.26（G3-1）：models.dev 公开模型数据（价格、上下文、最大输出、能否识图） ----------
 
@@ -1379,14 +1374,6 @@ export const ModelAccessAdminEndpoints = {
     response: ModelLeaderboardSource.nullable(),
     summary: '3.14：榜单来源配置',
   }),
-  updateLeaderboardSource: defineEndpoint({
-    method: 'PUT',
-    path: `${API_PREFIX}/admin/model/leaderboard-source`,
-    auth: 'admin',
-    body: ModelLeaderboardSource,
-    response: ModelLeaderboardSource,
-    summary: '3.14：管理员维护Arena榜单来源/日期；模型名次沿原leaderboardRank',
-  }),
   getLeaderboardStatus: defineEndpoint({
     method: 'GET',
     path: `${API_PREFIX}/admin/model/leaderboard-status`,
@@ -1403,23 +1390,6 @@ export const ModelAccessAdminEndpoints = {
     response: LeaderboardSnapshotStatus,
     summary:
       '3.36：后台「榜单匹配」手动指定 / 清除某个模型的榜单对应名称（null = 改回默认按模型名自动匹配），写审计',
-  }),
-  refreshLeaderboard: defineEndpoint({
-    method: 'POST',
-    path: `${API_PREFIX}/admin/model/leaderboard/refresh`,
-    auth: 'admin',
-    response: LeaderboardSnapshotStatus,
-    summary:
-      '3.24：立即抓取榜单来源链接；失败保留上次结果，lastError 写明原因（例 网站开启人机验证）。写审计',
-  }),
-  importLeaderboard: defineEndpoint({
-    method: 'POST',
-    path: `${API_PREFIX}/admin/model/leaderboard/import`,
-    auth: 'admin',
-    body: ImportLeaderboardRequest,
-    response: LeaderboardSnapshotStatus,
-    summary:
-      '3.24：粘贴榜单文本 / CSV 导入（抓取不到时的兜底）；一条都解析不出时 422 bad_request。写审计',
   }),
   getModelsDevStatus: defineEndpoint({
     method: 'GET',

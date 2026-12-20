@@ -24,7 +24,10 @@ const dataset: ArenaDataset = {
   totalRows: 11066,
 };
 function harness(
-  fetcher: (url: string) => Promise<ArenaDataset | 'unchanged'>,
+  fetcher: (verified?: {
+    revision: string;
+    totalRows: number;
+  }) => Promise<ArenaDataset | 'unchanged'>,
   initial: LeaderboardSnapshot | null = null,
 ) {
   let snapshot = initial;
@@ -63,7 +66,7 @@ function harness(
   };
   const jobs = {
     send: vi.fn(async () => 'queued-job'),
-    work: vi.fn(async () => undefined),
+    work: vi.fn(async (_name: string, _handler: unknown) => undefined),
     schedule: vi.fn(async () => undefined),
   };
   const catalog = {
@@ -110,13 +113,14 @@ describe('Arena snapshot refresh coordinator', () => {
     await h.service.onModuleInit();
     expect(h.jobs.schedule).toHaveBeenCalledWith(REFRESH_LEADERBOARD_JOB, '20 */6 * * *', {
       tz: 'Asia/Shanghai',
+      retryLimit: 0,
     });
   });
   it('keeps the entire last valid snapshot on rate-limit/network failure', async () => {
     const h = harness(async () => {
       throw new Error('HTTP 429');
     }, old);
-    await h.service.refresh(null);
+    await expect(h.service.refresh()).rejects.toThrow('同步失败');
     expect(h.saved).toHaveLength(1);
     expect(h.saved[0]).toMatchObject({
       entries: old.entries,
@@ -125,6 +129,7 @@ describe('Arena snapshot refresh coordinator', () => {
       sourceUrl: old.sourceUrl,
       totalRows: old.totalRows,
       lastError: 'HTTP 429',
+      lastOutcome: 'failed',
       lastAttemptAt: '2026-10-22T10:00:00.000Z',
     });
   });
@@ -137,8 +142,8 @@ describe('Arena snapshot refresh coordinator', () => {
     };
     const fetcher = vi.fn(async () => 'unchanged' as const);
     const h = harness(fetcher, verified);
-    await h.service.refresh(null);
-    expect(fetcher).toHaveBeenCalledWith(expect.any(String), {
+    await h.service.refresh();
+    expect(fetcher).toHaveBeenCalledWith({
       revision: verified.revision,
       totalRows: verified.totalRows,
     });
@@ -146,9 +151,10 @@ describe('Arena snapshot refresh coordinator', () => {
       ...verified,
       lastAttemptAt: '2026-10-22T10:00:00.000Z',
       lastError: null,
+      lastOutcome: 'unchanged',
     });
   });
-  it('merges concurrent manual and scheduled refreshes into one request', async () => {
+  it('merges concurrent scheduled refreshes into one request', async () => {
     let finish!: (value: ArenaDataset) => void;
     const fetcher = vi.fn(
       () =>
@@ -157,8 +163,8 @@ describe('Arena snapshot refresh coordinator', () => {
         }),
     );
     const h = harness(fetcher, old);
-    const first = h.service.refresh(null);
-    const second = h.service.refresh('admin');
+    const first = h.service.refresh();
+    const second = h.service.refresh();
     expect(second).toBe(first);
     await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
     finish(dataset);
@@ -171,48 +177,36 @@ describe('Arena snapshot refresh coordinator', () => {
     const fetcher = vi.fn(async () => dataset);
     const h = harness(fetcher, old);
     h.setLocked(false);
-    await expect(h.service.refresh(null)).rejects.toThrow('正在刷新');
+    await expect(h.service.refresh()).resolves.toBe('skipped');
     expect(fetcher).not.toHaveBeenCalled();
     expect(h.saved).toHaveLength(0);
   });
   it('respects the refresh cooldown including after failures', async () => {
     const fetcher = vi.fn(async () => dataset);
     const h = harness(fetcher, { ...old, lastAttemptAt: '2026-10-22T09:59:30Z', lastError: '429' });
-    await h.service.refresh(null);
+    await expect(h.service.refresh()).rejects.toThrow('冷却期');
     expect(fetcher).not.toHaveBeenCalled();
     expect(h.saved).toHaveLength(0);
   });
   it('rejects a stale official publication without destroying a newer snapshot', async () => {
     const h = harness(async () => dataset, { ...old, publishedAt: '2026-10-21' });
-    await h.service.refresh(null);
+    await expect(h.service.refresh()).rejects.toThrow('同步失败');
     expect(h.saved[0]?.publishedAt).toBe('2026-10-21');
     expect(h.saved[0]?.entries).toEqual(old.entries);
     expect(h.saved[0]?.lastError).toContain('早于');
   });
 });
 
-it('queues manual refresh durably without waiting on the third-party fetch', async () => {
-  const fetcher = vi.fn(async () => dataset);
-  const h = harness(fetcher, old);
-  await h.service.requestRefresh('admin');
-  expect(h.jobs.send).toHaveBeenCalledWith(
-    REFRESH_LEADERBOARD_JOB,
-    { adminId: 'admin' },
-    { singletonKey: 'official-arena', retryLimit: 0 },
-  );
-  expect(fetcher).not.toHaveBeenCalled();
-});
-it('limits immediate duplicate manual refreshes without queueing extra work', async () => {
-  const h = harness(async () => dataset, { ...old, lastAttemptAt: '2026-10-22T09:59:30Z' });
-  await expect(h.service.requestRefresh('admin')).rejects.toThrow('一分钟');
-  expect(h.jobs.send).not.toHaveBeenCalled();
-});
-it('marks manual import explicitly and does not invent movement across source methods', async () => {
-  const h = harness(async () => dataset, old);
-  await h.service.importText(
-    'admin',
-    'rank,model\n5,Imported Model (High)\n9,Imported Model (Low)',
-  );
-  expect(h.saved[0]).toMatchObject({ method: 'paste', publishedAt: null, previousEntries: [] });
-  expect(h.saved[0]?.entries).toHaveLength(2);
+it('lets the queue worker observe a failed sync after persisting the snapshot state', async () => {
+  const h = harness(async () => {
+    throw new Error('first page timeout');
+  }, old);
+  await h.service.onModuleInit();
+  const handler = h.jobs.work.mock.calls[0]?.[1] as unknown as (job: {
+    data: { adminId?: string } | null;
+  }) => Promise<void>;
+  await handler({ data: { adminId: 'old-manual-job' } });
+  expect(h.saved).toHaveLength(0);
+  await expect(handler({ data: null })).rejects.toThrow('同步失败');
+  expect(h.saved[0]).toMatchObject({ lastOutcome: 'failed', fetchedAt: old.fetchedAt });
 });

@@ -218,18 +218,6 @@ export class ModelAdminController {
     return this.catalog.leaderboardSource();
   }
 
-  @Put('leaderboard-source')
-  @RequireAuth(A.updateLeaderboardSource.auth)
-  updateLeaderboardSource(
-    @CurrentPrincipal() me: AuthPrincipal,
-    @Body(new ContractPipe(schema(A.updateLeaderboardSource.body)))
-    body: Out<typeof A.updateLeaderboardSource.body>,
-  ) {
-    return this.catalog.setLeaderboardSource(me.userId, body);
-  }
-
-  // ---------- 3.24 榜单自动获取 ----------
-
   @Get('leaderboard-status')
   @RequireAuth(A.getLeaderboardStatus.auth)
   leaderboardStatus() {
@@ -245,24 +233,6 @@ export class ModelAdminController {
     body: Out<typeof A.updateArenaName.body>,
   ) {
     return this.leaderboard.updateArenaName(me.userId, params.modelKey, body.arenaModelName);
-  }
-
-  @Post('leaderboard/refresh')
-  @HttpCode(200)
-  @RequireAuth(A.refreshLeaderboard.auth)
-  refreshLeaderboard(@CurrentPrincipal() me: AuthPrincipal) {
-    return this.leaderboard.requestRefresh(me.userId);
-  }
-
-  @Post('leaderboard/import')
-  @HttpCode(200)
-  @RequireAuth(A.importLeaderboard.auth)
-  importLeaderboard(
-    @CurrentPrincipal() me: AuthPrincipal,
-    @Body(new ContractPipe(schema(A.importLeaderboard.body)))
-    body: Out<typeof A.importLeaderboard.body>,
-  ) {
-    return this.leaderboard.importText(me.userId, body.text);
   }
 
   // ---------- 3.26 models.dev 公开模型数据（预填价格 / 上下文 / 最大输出 / 识图） ----------

@@ -54,6 +54,7 @@ export interface JobWorkerOptions {
 
 type ScheduleOptions = {
   tz?: string;
+  retryLimit?: number;
   /** Periodic maintenance may wait for pg-boss's 30-second backstop if a notification is missed. */
   notify?: boolean;
 };
@@ -401,13 +402,16 @@ export class JobQueue {
   private async startSchedule(
     name: string,
     cron: string,
-    { tz = 'Asia/Shanghai', notify }: ScheduleOptions,
+    { tz = 'Asia/Shanghai', notify, retryLimit }: ScheduleOptions,
   ): Promise<void> {
     await this.ensureQueue(name);
     // Upgrade existing queues as well as new ones. Other queues retain their configured poll cadence.
     if (notify !== undefined && (await this.boss.getQueue(name))?.notify !== notify)
       await this.boss.updateQueue(name, { notify });
-    await this.boss.schedule(name, cron, null, { tz });
+    await this.boss.schedule(name, cron, null, {
+      tz,
+      ...(retryLimit === undefined ? {} : { retryLimit }),
+    });
   }
 
   /** 按 ID 查任务（测试与排查用）。 */

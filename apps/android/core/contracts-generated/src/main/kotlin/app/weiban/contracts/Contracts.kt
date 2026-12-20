@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.8. Regenerate: pnpm android:generate
+// Contract 10.0. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.8"
+const val CONTRACT_VERSION: String = "10.0"
 
 @Serializable
 data class AccountAlias(
@@ -6968,16 +6968,6 @@ typealias ImportJobStatus = String
 
 typealias ImportKind = String
 
-@Serializable
-data class ImportLeaderboardRequest(
-    @SerialName("text") val `text`: String,
-)
-
-@Serializable
-data class ImportLeaderboardRequestInput(
-    @SerialName("text") val `text`: String,
-)
-
 typealias ImportResult = JsonElement
 
 typealias ImportResultInput = JsonElement
@@ -7040,6 +7030,7 @@ data class LeaderboardSnapshotStatus(
     @SerialName("snapshot") val `snapshot`: LeaderboardSnapshotStatusSnapshot?,
     @SerialName("lastAttemptAt") val `lastAttemptAt`: Timestamp?,
     @SerialName("lastError") val `lastError`: String?,
+    @SerialName("lastOutcome") val `lastOutcome`: String? = null,
     @SerialName("matched") val `matched`: List<LeaderboardSnapshotStatusMatchedItem>,
     @SerialName("unmatched") val `unmatched`: List<LeaderboardSnapshotStatusUnmatchedItem>,
 )
@@ -8202,13 +8193,6 @@ data class ModelLeaderboardInfo(
 
 @Serializable
 data class ModelLeaderboardSource(
-    @SerialName("label") val `label`: String,
-    @SerialName("url") val `url`: String,
-    @SerialName("asOf") val `asOf`: LocalDate?,
-)
-
-@Serializable
-data class ModelLeaderboardSourceInput(
     @SerialName("label") val `label`: String,
     @SerialName("url") val `url`: String,
     @SerialName("asOf") val `asOf`: LocalDate?,
