@@ -110,13 +110,14 @@ describe('Arena snapshot refresh coordinator', () => {
     await h.service.onModuleInit();
     expect(h.jobs.schedule).toHaveBeenCalledWith(REFRESH_LEADERBOARD_JOB, '20 */6 * * *', {
       tz: 'Asia/Shanghai',
+      retryLimit: 0,
     });
   });
   it('keeps the entire last valid snapshot on rate-limit/network failure', async () => {
     const h = harness(async () => {
       throw new Error('HTTP 429');
     }, old);
-    await h.service.refresh(null);
+    await expect(h.service.refresh(null)).rejects.toThrow('同步失败');
     expect(h.saved).toHaveLength(1);
     expect(h.saved[0]).toMatchObject({
       entries: old.entries,
@@ -178,13 +179,13 @@ describe('Arena snapshot refresh coordinator', () => {
   it('respects the refresh cooldown including after failures', async () => {
     const fetcher = vi.fn(async () => dataset);
     const h = harness(fetcher, { ...old, lastAttemptAt: '2026-10-22T09:59:30Z', lastError: '429' });
-    await h.service.refresh(null);
+    await expect(h.service.refresh(null)).rejects.toThrow('冷却期');
     expect(fetcher).not.toHaveBeenCalled();
     expect(h.saved).toHaveLength(0);
   });
   it('rejects a stale official publication without destroying a newer snapshot', async () => {
     const h = harness(async () => dataset, { ...old, publishedAt: '2026-10-21' });
-    await h.service.refresh(null);
+    await expect(h.service.refresh(null)).rejects.toThrow('同步失败');
     expect(h.saved[0]?.publishedAt).toBe('2026-10-21');
     expect(h.saved[0]?.entries).toEqual(old.entries);
     expect(h.saved[0]?.lastError).toContain('早于');
@@ -215,4 +216,19 @@ it('marks manual import explicitly and does not invent movement across source me
   );
   expect(h.saved[0]).toMatchObject({ method: 'paste', publishedAt: null, previousEntries: [] });
   expect(h.saved[0]?.entries).toHaveLength(2);
+});
+
+it('rejects an empty overall or future publication and retains the last valid snapshot', async () => {
+  for (const invalid of [
+    { ...dataset, entries: [] },
+    { ...dataset, publishedAt: '2026-10-23' },
+  ]) {
+    const h = harness(async () => invalid, old);
+    await expect(h.service.refresh(null)).rejects.toThrow('同步失败');
+    expect(h.saved[0]).toMatchObject({
+      entries: old.entries,
+      fetchedAt: old.fetchedAt,
+      lastError: expect.any(String),
+    });
+  }
 });
