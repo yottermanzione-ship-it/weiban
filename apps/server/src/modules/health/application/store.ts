@@ -2,6 +2,7 @@
  * health 数据读写：整行用用户 DEK 加密（AES-256-GCM，AAD = `health:{entryId}:{userId}`，
  * docs/architecture/health-data.md 第 3 节）。日期也在密文里，计算一律「全部取出 → 解密 → 内存里算」。
  */
+import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { and, eq } from 'drizzle-orm';
 import type { DayLog } from '@weiban/contracts';
@@ -26,10 +27,12 @@ export interface DayLogPayload extends DayLog {
 
 export interface LoadedDayLog extends DayLogPayload {
   entryId: string;
+  revision: string;
 }
 
 export interface LoadedCycle extends CyclePayload {
   id: string;
+  revision: string;
   createdAt: Date;
   updatedAt: Date;
   dayLogs: LoadedDayLog[];
@@ -65,10 +68,13 @@ export class HealthStore {
     const cycles = new Map<string, LoadedCycle>();
     const logs: LoadedDayLog[] = [];
     for (const row of rows) {
+      // 只对带随机数的密文取版本，既不暴露明文，也不依赖数据库时钟精度。
+      const revision = createHash('sha256').update(row.payload).digest('hex');
       if (row.kind === 'cycle') {
         const data = await this.open<CyclePayload>(userId, row.id, row.payload, tx);
         cycles.set(row.id, {
           id: row.id,
+          revision,
           startDate: data.startDate,
           endDate: data.endDate,
           createdAt: row.createdAt,
@@ -77,7 +83,7 @@ export class HealthStore {
         });
       } else {
         const data = await this.open<DayLogPayload>(userId, row.id, row.payload, tx);
-        logs.push({ ...data, entryId: row.id });
+        logs.push({ ...data, entryId: row.id, revision });
       }
     }
     for (const log of logs) cycles.get(log.cycleId)?.dayLogs.push(log);

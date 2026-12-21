@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useBlocker, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { CaretLeft, CaretRight, Lock } from './old-icons.js';
 import {
   HealthEndpoints,
   HealthTagEndpoints,
+  LocalDate,
+  type PeriodDay,
   type CycleRecord,
   type DayLog,
   type HealthSettings,
@@ -51,7 +53,8 @@ function monthDay(date: string): string {
   return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
 }
 function cycleEnd(cycle: CycleRecord): string {
-  return cycle.endDate ?? today();
+  const cap = addDays(cycle.startDate, 14);
+  return cycle.endDate ?? (cap < today() ? cap : today());
 }
 function cycleOf(cycles: CycleRecord[], date: string): CycleRecord | undefined {
   return cycles.find((c) => c.startDate <= date && date <= cycleEnd(c));
@@ -229,7 +232,11 @@ function Calendar({
   const recorded = new Set<string>();
   const logged = new Set<string>();
   for (const cycle of cycles) {
-    for (let d = cycle.startDate; d <= cycleEnd(cycle); d = addDays(d, 1)) recorded.add(d);
+    const start = month + '-01',
+      last = month + '-' + count;
+    const upper = cycleEnd(cycle) > last ? last : cycleEnd(cycle);
+    for (let d = cycle.startDate < start ? start : cycle.startDate; d <= upper; d = addDays(d, 1))
+      recorded.add(d);
     for (const log of cycle.dayLogs)
       if (log.pain || log.flow || log.symptoms.length || log.notes) logged.add(log.date);
   }
@@ -380,7 +387,7 @@ export function PeriodPage() {
           />
           <div className="panel rows">
             <Link to="/services/period/authorization">
-              让谁知道
+              与 TA 分享
               <small className="row-value">{authorizedNames || '还没有'}</small>
               <CaretRight />
             </Link>
@@ -417,125 +424,268 @@ const pains: Array<[PeriodPain, string]> = [
   ['severe', '重'],
 ];
 
-/** 某一天的记录页（period-diary.md 3.2）。 */
+/** 读写都走请求体，日期、备注不进入接口地址或本机响应缓存。 */
 export function PeriodDayPage() {
   const { date = today() } = useParams();
-  const navigate = useNavigate();
-  const data = usePeriodData();
-  const tags = useRemote(HealthTagEndpoints.listSymptomTags);
-  const cycle = data.cycles ? cycleOf(data.cycles, date) : undefined;
-  const existing = cycle?.dayLogs.find((log) => log.date === date);
-  const [inPeriod, setInPeriod] = useState(false);
-  const [log, setLog] = useState<DayLog>({
-    date,
-    flow: null,
-    pain: null,
-    symptoms: [],
-    notes: null,
-  });
-  const [dirty, setDirty] = useState(false);
-  const [leaving, setLeaving] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const loaded = !!data.cycles;
-  useEffect(() => {
-    if (!loaded) return;
-    setInPeriod(!!cycle);
-    if (existing) setLog(existing);
-    // 只在数据首次到达时初始化表单。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loaded]);
-  const edit = (patch: Partial<DayLog>) => {
-    setLog((v) => ({ ...v, ...patch }));
-    setDirty(true);
-  };
-  const back = `/services/period?month=${date.slice(0, 7)}`;
-  if (date > today())
+  if (!LocalDate.safeParse(date).success || date > today())
     return (
       <main>
         <NavBar title="经期日记" fallback="/services/period" />
-        <p className="empty">未来的日子还不能记录</p>
+        <p className="empty">{date > today() ? '未来的日子还不能记录' : '日期无效'}</p>
       </main>
     );
-  async function save(body: DayLog) {
-    if (!data.cycles) return;
-    setBusy(true);
+  return <PeriodDayEditor key={api.ownerKey() + '|' + date} date={date} />;
+}
+
+const blankDay = (date: string): DayLog => ({
+  date,
+  flow: null,
+  pain: null,
+  symptoms: [],
+  notes: null,
+});
+function sameDayLog(a: DayLog | null, b: DayLog | null) {
+  return (
+    a === b ||
+    (!!a &&
+      !!b &&
+      a.date === b.date &&
+      a.notes === b.notes &&
+      a.flow === b.flow &&
+      a.pain === b.pain &&
+      a.symptoms.length === b.symptoms.length &&
+      a.symptoms.every((v, i) => v === b.symptoms[i]))
+  );
+}
+function PeriodDayEditor({ date }: { date: string }) {
+  const navigate = useNavigate();
+  const owner = api.ownerKey();
+  const tags = useRemote(HealthTagEndpoints.listSymptomTags);
+  const [confirmed, setConfirmed] = useState<PeriodDay>();
+  const [inPeriod, setInPeriod] = useState(false);
+  const [log, setLog] = useState<DayLog>(() => blankDay(date));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [conflict, setConflict] = useState(false);
+  const [unknown, setUnknown] = useState(false);
+  const [readAttempt, reload] = useState(0);
+  const [waitForTyping, setWaitForTyping] = useState(false);
+  const active = useRef(false);
+  const sending = useRef(false);
+  const desired = inPeriod ? log : null;
+  const dirty = !!confirmed && !sameDayLog(confirmed.log, desired);
+  const blocked = busy || dirty || !!(error && confirmed);
+  const blocker = useBlocker(
+    ({ currentLocation, nextLocation }) =>
+      blocked && owner === api.ownerKey() && currentLocation.pathname !== nextLocation.pathname,
+  );
+
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
     setError('');
-    try {
-      let target = cycleOf(data.cycles, date);
-      if (!target && inPeriod) {
-        // 前一天刚好是某次经期的最后一天：把那次经期延长到这天（自动并入相邻经期）。
-        const adjacent = data.cycles.find((c) => c.endDate === addDays(date, -1));
-        if (adjacent) {
-          target = await api.call(HealthEndpoints.updateCycle, {
-            params: { cycleId: adjacent.cycleId },
-            body: { endDate: date },
-          });
-        } else {
-          target = await api.call(HealthEndpoints.createCycle, { body: { startDate: date } });
-          if (date < today())
-            target = await api.call(HealthEndpoints.updateCycle, {
-              params: { cycleId: target.cycleId },
-              body: { endDate: date },
-            });
-        }
-      }
-      if (target)
-        await api.call(HealthEndpoints.updateCycle, {
-          params: { cycleId: target.cycleId },
-          body: { dayLog: body },
+    void api
+      .call(HealthEndpoints.readDay, {
+        body: { date },
+        networkOnly: true,
+        signal: controller.signal,
+      })
+      .then((day) => {
+        if (controller.signal.aborted || api.ownerKey() !== owner) return;
+        setConfirmed(day);
+        setLog(day.log ?? blankDay(date));
+        setInPeriod(!!day.log);
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted && api.ownerKey() === owner) setError(friendlyError(e));
+      });
+    return () => controller.abort();
+  }, [date, owner, readAttempt]);
+  useEffect(() => {
+    if (blocker.state !== 'blocked') return;
+    if (!blocked) blocker.proceed();
+    else setWaitForTyping(false);
+  }, [blocked, blocker]);
+  useEffect(() => {
+    if (!blocked) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [blocked]);
+
+  // 立即显示用户最后的选择。一次只发一笔，收到回执后只更新服务端基线，不用旧值重绘表单。
+  useEffect(() => {
+    if (!confirmed || busy || sending.current || error || !dirty) return;
+    const previous = confirmed;
+    const live = () => active.current && api.ownerKey() === owner;
+    const save = async () => {
+      if (!live() || sending.current) return;
+      sending.current = true;
+      setBusy(true);
+      try {
+        const result = await api.call(HealthEndpoints.writeDay, {
+          body: { date, expectedRevision: previous.revision, log: desired },
+          networkOnly: true,
         });
-      navigate(back);
-    } catch (e) {
-      setError(conflictMessage(e));
+        if (live()) setConfirmed(result);
+      } catch (e) {
+        if (!live()) return;
+        const stale = e instanceof ApiFailure && e.status === 409;
+        // 先回读确认，避免因回执丢失重复改动，也不能用页面上的旧值覆盖另一台设备。
+        const after = await api
+          .call(HealthEndpoints.readDay, { body: { date }, networkOnly: true })
+          .catch(() => null);
+        if (!live()) return;
+        if (after && sameDayLog(after.log, desired)) {
+          setConfirmed(after);
+          return;
+        }
+        if (after) setConfirmed(after);
+        setUnknown(!after);
+        const changed = stale || (!!after && !sameDayLog(after.log, previous.log));
+        setConflict(changed);
+        setError(
+          changed
+            ? '这一天的记录已在其他地方修改。'
+            : !after
+              ? '暂时无法确认是否保存。'
+              : '没有保存成功，' + friendlyError(e),
+        );
+      } finally {
+        sending.current = false;
+        if (live()) setBusy(false);
+      }
+    };
+    if (!waitForTyping) {
+      void save();
+      return;
+    }
+    const timer = window.setTimeout(() => setWaitForTyping(false), 450);
+    return () => window.clearTimeout(timer);
+  }, [busy, confirmed, date, desired, dirty, error, owner, waitForTyping]);
+  const edit = (patch: Partial<DayLog>, typing = false) => {
+    setLog((old) => ({ ...old, ...patch }));
+    setWaitForTyping(typing);
+  };
+  const back = `/services/period?month=${date.slice(0, 7)}`;
+  const existing = confirmed?.log;
+  async function resolveFailure(discard: boolean) {
+    if (!confirmed || busy) return;
+    setBusy(true);
+    try {
+      const fresh = await api.call(HealthEndpoints.readDay, { body: { date }, networkOnly: true });
+      if (!active.current || api.ownerKey() !== owner) return;
+      setConfirmed(fresh);
+      setUnknown(false);
+      if (discard) {
+        setInPeriod(!!fresh.log);
+        setLog(fresh.log ?? blankDay(date));
+      } else if (!sameDayLog(fresh.log, desired) && !sameDayLog(fresh.log, confirmed.log)) {
+        setConflict(true);
+        setError('这一天的记录已在其他地方修改。');
+        return;
+      }
+      setConflict(false);
+      setWaitForTyping(false);
+      setError('');
+    } catch {
+      if (active.current && api.ownerKey() === owner) {
+        setUnknown(true);
+        setError('暂时无法确认是否保存。');
+      }
     } finally {
-      setBusy(false);
+      if (active.current && api.ownerKey() === owner) setBusy(false);
     }
   }
+  const hasNotes = !!(log.notes || log.flow || log.pain || log.symptoms.length);
   return (
-    <main>
+    <main className="period-day">
       <NavBar
         title={monthDay(date)}
         fallback="/services/period"
-        onBack={() => (dirty ? setLeaving(true) : navigate(back))}
+        onBack={() => navigate(back, { replace: true })}
         right={
-          <button
-            type="button"
-            className="text-button text-action"
-            disabled={busy || !loaded || (!cycle && !inPeriod)}
-            onClick={() => void save(log)}
-          >
-            保存
-          </button>
+          busy || (!error && dirty) ? (
+            <span role="status" className="hint">
+              保存中…
+            </span>
+          ) : undefined
         }
       />
-      {data.error && !data.cycles && (
-        <div className="empty">
-          <p role="alert">{data.error}</p>
-          <button className="text-button" onClick={data.refresh}>
-            重试
-          </button>
-        </div>
-      )}
-      {loaded && (
+      {!confirmed ? (
+        error ? (
+          <div className="state-retry">
+            <p role="alert">{error}</p>
+            <button className="primary" onClick={() => reload((r) => r + 1)}>
+              重新加载
+            </button>
+          </div>
+        ) : (
+          <p role="status" className="empty">
+            正在读取…
+          </p>
+        )
+      ) : (
         <div className="stack">
+          {error && (
+            <div className="panel stack">
+              <p role="alert">{error}</p>
+              {conflict && (
+                <p>
+                  最新记录{existing ? '为经期中' : '已取消'}
+                  {existing?.notes ? '，备注为「' + existing.notes + '」' : ''}
+                </p>
+              )}
+              <div className="button-row">
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => {
+                    void resolveFailure(true);
+                  }}
+                  disabled={busy}
+                >
+                  使用最新记录
+                </button>
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={busy}
+                  onClick={() => {
+                    if (unknown) {
+                      void resolveFailure(false);
+                      return;
+                    }
+                    setConflict(false);
+                    setError('');
+                    setWaitForTyping(false);
+                  }}
+                >
+                  {unknown ? '重新核对' : conflict ? '改用我的修改' : '重试'}
+                </button>
+              </div>
+            </div>
+          )}
           <label className="check check-card">
             <input
               type="checkbox"
               checked={inPeriod}
-              disabled={!!cycle || busy}
-              onChange={(event) => {
-                setInPeriod(event.target.checked);
-                setDirty(true);
+              onChange={(e) => {
+                setWaitForTyping(false);
+                setInPeriod(e.target.checked);
               }}
             />
             这天在经期中
           </label>
-          {cycle && (
-            <small>
-              属于 {monthDay(cycle.startDate)} 开始的这次经期；如需移除请到「历史记录」删除整次经期
-            </small>
-          )}
+          {!inPeriod && hasNotes && <p className="hint">重新开启可恢复本页的填写内容。</p>}
           {inPeriod && (
             <>
               <h2 className="group-label">流量</h2>
@@ -567,10 +717,7 @@ export function PeriodDayPage() {
               <h2 className="group-label">症状</h2>
               <div className="chips">
                 {[
-                  ...new Set([
-                    ...(tags.data?.items.map((t) => t.name) ?? []),
-                    ...(existing?.symptoms ?? []),
-                  ]),
+                  ...new Set([...(tags.data?.items.map((t) => t.name) ?? []), ...log.symptoms]),
                 ].map((name) => (
                   <button
                     key={name}
@@ -594,35 +741,29 @@ export function PeriodDayPage() {
                   aria-label="备注"
                   maxLength={200}
                   value={log.notes ?? ''}
-                  onChange={(event) => edit({ notes: event.target.value || null })}
+                  onChange={(event) => edit({ notes: event.target.value || null }, true)}
+                  onBlur={() => setWaitForTyping(false)}
                 />
                 <small>{(log.notes ?? '').length}/200 · 只有你自己能看到，不会告诉任何角色</small>
               </label>
-              {existing && cycle && (
-                <button
-                  className="danger"
-                  disabled={busy}
-                  onClick={() =>
-                    void save({ date, flow: null, pain: null, symptoms: [], notes: null })
-                  }
-                >
-                  删除这天的记录
+
+              {hasNotes && (
+                <button type="button" className="danger" onClick={() => edit(blankDay(date))}>
+                  清空当天填写的内容
                 </button>
               )}
             </>
           )}
-          {error && <p role="alert">{error}</p>}
         </div>
       )}
-      {/* U2：页面内嵌确认块 → Alert Dialog（审计 #40） */}
-      {leaving && (
+      {blocker.state === 'blocked' && error && (
         <AlertDialog
-          title="放弃这次修改？"
-          message="改动不会保存。"
-          confirmLabel="放弃修改"
+          title="还有更改没有确认"
+          message="离开后将丢失本页尚未保存的内容。"
+          confirmLabel="离开"
           cancelLabel="继续编辑"
-          onCancel={() => setLeaving(false)}
-          onConfirm={() => navigate(back)}
+          onCancel={() => blocker.reset()}
+          onConfirm={() => blocker.proceed()}
         />
       )}
     </main>
@@ -708,7 +849,7 @@ export function PeriodHistoryPage() {
   );
 }
 
-/** 让谁知道（period-diary.md 第 4 节）。 */
+/** 与 TA 分享（period-diary.md 第 4 节）。 */
 export function PeriodAuthorizationPage() {
   const { state } = useChat();
   const contacts = state.contacts.filter((c) => c.status !== 'pending');
@@ -745,7 +886,7 @@ export function PeriodAuthorizationPage() {
   );
   return (
     <main>
-      <NavBar title="让谁知道" fallback="/services/period" />
+      <NavBar title="与 TA 分享" fallback="/services/period" />
       <p className="hint">
         你授权的角色会知道你现在是否在经期、第几天、预计下次开始日，以及当天记录的痛感和症状；不知道流量、备注和历史记录。
       </p>
@@ -785,7 +926,6 @@ export function PeriodAuthorizationPage() {
           </div>
         </>
       )}
-      <p className="hint">群聊里不会提起；未授权的角色和人设广场都拿不到这些记录。</p>
       {/* U2：授权不是危险操作 → 普通对话框，主按钮绿字（审计 #42） */}
       {asking && (
         <Dialog

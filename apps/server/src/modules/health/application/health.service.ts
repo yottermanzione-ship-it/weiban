@@ -9,6 +9,8 @@ import {
   CreateCycleRequest,
   CycleRecord,
   HealthEndpoints,
+  type DayLog,
+  type PeriodDay,
   Id,
   PredictionResult,
   UpdateAuthorizationRequest,
@@ -37,6 +39,7 @@ import { IDENTITY_READ_PORT } from '../../identity/index.js';
 import {
   P37,
   PREDICTION_DISCLAIMER,
+  addDays,
   currentStatus,
   effectiveEnd,
   localDate,
@@ -113,13 +116,175 @@ export class HealthService implements HealthReadPort {
 
   // ---------- 用户侧接口 ----------
 
+  // 日期不能作为明文键，因此需要与旧版的整段写入共用用户粒度的事务锁。
+  private async lockDiary(tx: DbTx, userId: string) {
+    await tx.query("SELECT pg_advisory_xact_lock(hashtextextended('health:diary:' || $1,0))", [
+      userId,
+    ]);
+  }
+
+  private containing(cycles: LoadedCycle[], date: string, today: string) {
+    return cycles.find((c) => c.startDate <= date && effectiveEnd(c, today) >= date);
+  }
+
+  private day(cycle: LoadedCycle | undefined, date: string): PeriodDay {
+    if (!cycle) return { date, revision: null, log: null, startDate: null };
+    const existing = cycle.dayLogs.find((d) => d.date === date);
+    const revision = createHash('sha256')
+      .update(cycle.revision)
+      .update(existing?.revision ?? '')
+      .digest('hex');
+    return {
+      date,
+      revision,
+      startDate: cycle.startDate,
+      log: {
+        date,
+        flow: existing?.flow ?? null,
+        pain: existing?.pain ?? null,
+        symptoms: existing?.symptoms ?? [],
+        notes: existing?.notes ?? null,
+      },
+    };
+  }
+
+  async readDay(userId: string, input: unknown): Promise<PeriodDay> {
+    const { date } = parseContract(HealthEndpoints.readDay.body!, input);
+    return this.db.transaction(async (tx) => {
+      const today = await this.today(userId, tx);
+      if (date > today) throw new AppError('bad_request', '未来的日子还不能记录');
+      return this.day(this.containing(await this.store.loadAll(tx, userId), date, today), date);
+    });
+  }
+
+  private async reassign(tx: DbTx, userId: string, cycleId: string, logs: LoadedCycle['dayLogs']) {
+    for (const { entryId, date, flow, pain, symptoms, notes } of logs)
+      await this.store.upsertDayLog(tx, userId, entryId, {
+        cycleId,
+        date,
+        flow,
+        pain,
+        symptoms,
+        notes,
+      });
+  }
+
+  /** 关掉一天可以缩短或拆开原周期；其他日期的加密日记始终留在对应的那一段。 */
+  private async excludeDay(
+    tx: DbTx,
+    userId: string,
+    cycle: LoadedCycle,
+    date: string,
+    today: string,
+  ) {
+    const end = effectiveEnd(cycle, today);
+    const left = cycle.startDate < date,
+      right = end > date;
+    const removed = cycle.dayLogs.filter((log) => log.date === date).map((log) => log.entryId);
+    if (!left && !right) removed.push(cycle.id);
+    await this.store.deleteEntries(tx, userId, removed);
+    if (left)
+      await this.store.updateCycle(tx, userId, cycle.id, {
+        startDate: cycle.startDate,
+        endDate: addDays(date, -1),
+      });
+    if (right) {
+      const span = {
+        startDate: addDays(date, 1),
+        endDate: cycle.endDate ?? (end < today ? end : null),
+      };
+      if (left) {
+        const id = await this.store.insertCycle(tx, userId, span);
+        await this.reassign(
+          tx,
+          userId,
+          id,
+          cycle.dayLogs.filter((log) => log.date > date),
+        );
+      } else await this.store.updateCycle(tx, userId, cycle.id, span);
+    }
+  }
+
+  private async includeDay(
+    tx: DbTx,
+    userId: string,
+    cycles: LoadedCycle[],
+    date: string,
+    today: string,
+  ) {
+    const before = cycles.find((c) => c.endDate === addDays(date, -1));
+    const after = cycles.find((c) => c.startDate === addDays(date, 1));
+    if (!before && !after)
+      return this.store.insertCycle(tx, userId, {
+        startDate: date,
+        endDate: date === today ? null : date,
+      });
+    const startDate = before?.startDate ?? date;
+    const id = (before ?? after)!.id;
+    const end = after ? effectiveEnd(after, today) : date;
+    const open =
+      after?.endDate === null && end === today && addDays(startDate, P37.staleOpenDays - 1) >= end;
+    await this.store.updateCycle(tx, userId, id, { startDate, endDate: open ? null : end });
+    if (before && after) {
+      await this.reassign(tx, userId, id, after.dayLogs);
+      await this.store.deleteEntries(tx, userId, [after.id]);
+    }
+    return id;
+  }
+
+  async writeDay(userId: string, input: unknown): Promise<PeriodDay> {
+    const { date, log, expectedRevision } = parseContract(HealthEndpoints.writeDay.body!, input);
+    return this.db.transaction(async (tx) => {
+      await this.lockDiary(tx, userId);
+      const today = await this.today(userId, tx);
+      if (date > today) throw new AppError('bad_request', '未来的日子还不能记录');
+      const cycles = await this.store.loadAll(tx, userId);
+      const cycle = this.containing(cycles, date, today);
+      const current = this.day(cycle, date);
+      const desired: DayLog | null = log ? { ...log, symptoms: [...new Set(log.symptoms)] } : null;
+      // 保存回执遗失时，重复送达相同意图只回读，不重复创建或改写版本。
+      if (JSON.stringify(current.log) === JSON.stringify(desired)) return current;
+      if (expectedRevision !== current.revision)
+        throw new AppError('conflict', '这一天的记录已变化，请重新核对');
+      if (!desired) {
+        if (cycle) await this.excludeDay(tx, userId, cycle, date, today);
+        return this.day(undefined, date);
+      }
+      const existing = cycle?.dayLogs.find((d) => d.date === date);
+      if (desired.symptoms.length) {
+        const allowed = await this.tags.enabledNames(tx);
+        for (const name of desired.symptoms)
+          if (!allowed.has(name) && !existing?.symptoms.includes(name))
+            throw new AppError('bad_request', '症状标签不在可选列表里');
+      }
+      const cycleId = cycle?.id ?? (await this.includeDay(tx, userId, cycles, date, today));
+      if (desired.flow || desired.pain || desired.symptoms.length || desired.notes)
+        await this.store.upsertDayLog(tx, userId, existing?.entryId ?? null, {
+          ...desired,
+          cycleId,
+        });
+      else if (existing) await this.store.deleteEntries(tx, userId, [existing.entryId]);
+      if (cycle) await this.store.touch(tx, userId, cycle.id);
+      const saved = (await this.store.loadAll(tx, userId)).find((c) => c.id === cycleId);
+      if (!saved) throw new AppError('internal_error', '记录未能保存');
+      return this.day(saved, date);
+    });
+  }
+
   async createCycle(userId: string, input: unknown): Promise<CycleRecord> {
     const body = parseContract(CreateCycleRequest, input);
     return this.db.transaction(async (tx) => {
+      await this.lockDiary(tx, userId);
       const today = await this.today(userId, tx);
       if (body.startDate > today) throw new AppError('bad_request', '开始日不能晚于今天');
       const cycles = await this.store.loadAll(tx, userId);
-      this.assertNoOverlap(cycles, null, body.startDate, body.startDate, today);
+      this.assertNoOverlap(
+        cycles,
+        null,
+        body.startDate,
+        effectiveEnd({ id: '', startDate: body.startDate, endDate: null }, today),
+        today,
+      );
       const id = await this.store.insertCycle(tx, userId, {
         startDate: body.startDate,
         endDate: null,
@@ -134,6 +299,7 @@ export class HealthService implements HealthReadPort {
     parseContract(Id, cycleId);
     const body = parseContract(UpdateCycleRequest, input);
     return this.db.transaction(async (tx) => {
+      await this.lockDiary(tx, userId);
       const today = await this.today(userId, tx);
       const cycles = await this.store.loadAll(tx, userId);
       const cycle = cycles.find((c) => c.id === cycleId);
@@ -189,6 +355,7 @@ export class HealthService implements HealthReadPort {
   async deleteCycle(userId: string, cycleId: string): Promise<void> {
     parseContract(Id, cycleId);
     await this.db.transaction(async (tx) => {
+      await this.lockDiary(tx, userId);
       const cycles = await this.store.loadAll(tx, userId);
       const cycle = cycles.find((c) => c.id === cycleId);
       if (!cycle) throw new AppError('not_found', '经期记录不存在');
@@ -303,6 +470,7 @@ export class HealthService implements HealthReadPort {
   async clearAll(userId: string, input: unknown): Promise<void> {
     parseContract(HealthEndpoints.clearAll.body!, input);
     await this.db.transaction(async (tx) => {
+      await this.lockDiary(tx, userId);
       await this.store.deleteAll(tx, userId);
       // 审计只记「清空了」，不记任何内容（health-data.md 第 6 节）。
       await this.audit.record(

@@ -32,6 +32,23 @@ import { SymptomTagService } from '../application/symptom-tags.js';
 export class HealthController {
   constructor(@Inject(HealthService) private readonly health: HealthService) {}
 
+  @Post('day/read')
+  @HttpCode(200)
+  readDay(
+    @CurrentPrincipal() p: AuthPrincipal,
+    @Body(new ContractPipe(E.readDay.body!)) body: unknown,
+  ) {
+    return this.health.readDay(p.userId, body);
+  }
+
+  @Put('day')
+  writeDay(
+    @CurrentPrincipal() p: AuthPrincipal,
+    @Body(new ContractPipe(E.writeDay.body!)) body: unknown,
+  ) {
+    return this.health.writeDay(p.userId, body);
+  }
+
   @Post('cycles')
   @HttpCode(200)
   createCycle(
