@@ -1,4 +1,5 @@
 /** 官方 Arena 数据集六小时同步；完整分页校验后原子替换，失败保留有效快照。 */
+import { isDeepStrictEqual } from 'node:util';
 import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import type { LeaderboardSnapshotStatus } from '@weiban/contracts';
 import { and, eq, isNull, sql } from 'drizzle-orm';
@@ -67,7 +68,10 @@ export class LeaderboardService implements OnModuleInit {
     await this.jobs.work<{ adminId?: string }>(REFRESH_LEADERBOARD_JOB, async (job) => {
       await this.refresh(job.data?.adminId ?? null);
     });
-    await this.jobs.schedule(REFRESH_LEADERBOARD_JOB, '20 */6 * * *', { tz: 'Asia/Shanghai' });
+    await this.jobs.schedule(REFRESH_LEADERBOARD_JOB, '20 */6 * * *', {
+      tz: 'Asia/Shanghai',
+      retryLimit: 0,
+    });
   }
 
   async status(): Promise<LeaderboardSnapshotStatus> {
@@ -216,8 +220,10 @@ export class LeaderboardService implements OnModuleInit {
       if (this.leaseActive(await this.readLease(tx))) throw this.busy();
       // 跨实例短间隔去重 / 限流；失败也有冷却，避免手动刷新击穿第三方。
       const old = await this.catalog.leaderboardSnapshot(tx);
-      if (old?.lastAttemptAt && this.clock.nowMs() - Date.parse(old.lastAttemptAt) < 60_000)
+      if (old?.lastAttemptAt && this.clock.nowMs() - Date.parse(old.lastAttemptAt) < 60_000) {
+        if (old.lastError) throw new Error('Arena 同步仍处于失败冷却期');
         return null;
+      }
       const lease: RefreshLease = {
         token: newId(),
         expiresAt: new Date(this.clock.nowMs() + REFRESH_LEASE_MS).toISOString(),
@@ -238,6 +244,8 @@ export class LeaderboardService implements OnModuleInit {
         const verified =
           old?.method === 'fetch' &&
           old.sourceUrl === ARENA_DATASET_SOURCE &&
+          old.fetchedAt &&
+          old.publishedAt &&
           old.revision &&
           old.totalRows &&
           old.entries.length
@@ -250,9 +258,11 @@ export class LeaderboardService implements OnModuleInit {
           throw new Error('官方数据集没有有效 Overall 榜单，保留上次结果');
         if (next && claim.old?.publishedAt && next.publishedAt < claim.old.publishedAt)
           throw new Error('官方响应日期早于当前有效榜单，保留上次结果');
+        if (next && next.publishedAt > this.clock.now().toISOString().slice(0, 10))
+          throw new Error('官方响应日期晚于当前日期，保留上次结果');
       } catch (e) {
         next = null;
-        error = (e instanceof Error ? e.message : '抓取失败').slice(0, 300);
+        error = (e instanceof Error && e.message ? e.message : '抓取失败').slice(0, 300);
         this.logger.warn(`榜单同步失败：${error}`);
       }
       await this.database.transaction(async (tx) => {
@@ -270,6 +280,8 @@ export class LeaderboardService implements OnModuleInit {
           'fetch',
         );
       });
+      // 先提交诊断再通知 pg-boss，避免回滚失败记录或把失败标记为已完成。
+      if (error !== null) throw new Error('Arena 榜单同步失败，详见同步状态');
     } finally {
       // 条件删除只释放自己，不能清除接管者的租约；数据库不可用时由租约到期兜底。
       await this.database
@@ -349,10 +361,21 @@ export class LeaderboardService implements OnModuleInit {
     action: 'fetch' | 'paste',
   ): Promise<void> {
     const now = this.clock.now();
-    const changed = next && JSON.stringify(next.entries) !== JSON.stringify(old?.entries);
+    // 数据库 jsonb 会重排对象键。内容相同而提交更新时，只前移核验时间和修订。
+    const changed = next && !isDeepStrictEqual(next.entries, old?.entries);
+    const unchanged =
+      !error &&
+      action === 'fetch' &&
+      (!next ||
+        (!changed &&
+          old?.method === 'fetch' &&
+          old.fetchedAt &&
+          old.sourceUrl === next.sourceUrl &&
+          old.publishedAt === next.publishedAt &&
+          old.totalRows === next.totalRows));
     const value: LeaderboardSnapshot = next
       ? {
-          fetchedAt: now.toISOString(),
+          fetchedAt: unchanged && old ? old.fetchedAt : now.toISOString(),
           method: next.method,
           sourceUrl: next.sourceUrl,
           entries: next.entries,
@@ -398,6 +421,7 @@ export class LeaderboardService implements OnModuleInit {
         details: {
           entries: next?.entries.length ?? (error ? 0 : (old?.entries.length ?? 0)),
           error,
+          outcome: error ? 'failed' : unchanged ? 'unchanged' : 'updated',
         },
       },
       tx,

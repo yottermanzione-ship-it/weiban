@@ -3,10 +3,12 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import {
   CatalogService,
   LeaderboardService,
+  fetchArenaDataset,
+  REFRESH_LEADERBOARD_JOB,
   type ArenaDataset,
   type LeaderboardSnapshot,
 } from '../src/modules/model-access/testing.js';
-import { AuditLog, Database, TestClock } from '../src/platform/index.js';
+import { AuditLog, Database, JobQueue, TestClock, createLogger } from '../src/platform/index.js';
 import { describeDb, requireTestDatabaseUrl, resetTestDatabase, withClient } from './support/db.js';
 
 const dataset: ArenaDataset = {
@@ -23,7 +25,8 @@ const dataset: ArenaDataset = {
     },
   ],
   publishedAt: '2026-11-05',
-  sourceUrl: 'https://example.invalid/arena-fixture',
+  sourceUrl: 'https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset',
+  revision: 'a'.repeat(40),
   totalRows: 1,
 };
 const old: LeaderboardSnapshot = {
@@ -60,15 +63,8 @@ describeDb('Arena refresh with real database transactions', () => {
       clock.now(),
     ]);
   });
-  function service(fetcher: () => Promise<ArenaDataset>) {
-    return new LeaderboardService(
-      db,
-      clock,
-      new AuditLog(db, clock),
-      {} as never,
-      catalog,
-      fetcher,
-    );
+  function service(fetcher: () => Promise<ArenaDataset | 'unchanged'>, jobs = {} as JobQueue) {
+    return new LeaderboardService(db, clock, new AuditLog(db, clock), jobs, catalog, fetcher);
   }
   function deferredFetch() {
     let finish!: (value: ArenaDataset) => void;
@@ -201,17 +197,52 @@ describeDb('Arena refresh with real database transactions', () => {
     });
   });
 
+  it('reads a historical import and preserves it when the official first page times out', async () => {
+    const legacy = {
+      ...old,
+      method: 'paste',
+      publishedAt: null,
+      entries: [{ name: 'Imported Model', rank: 3 }],
+    };
+    await db.query('UPDATE model_access.settings SET value = $1 WHERE key = $2', [
+      JSON.stringify(legacy),
+      'leaderboard_snapshot',
+    ]);
+    expect((await catalog.arenaRanks()).rankOf('Imported Model')).toBe(3);
+    const legacyStatus = await service(async () => dataset).status();
+    expect(legacyStatus.snapshot).toMatchObject({ method: 'paste', entries: 1 });
+    await expect(
+      service(async () => {
+        throw new Error('Arena 第1页连接超时');
+      }).refresh(null),
+    ).rejects.toThrow('同步失败');
+    expect(await catalog.leaderboardSnapshot()).toMatchObject({
+      ...legacy,
+      lastAttemptAt: clock.now().toISOString(),
+      lastError: 'Arena 第1页连接超时',
+    });
+    clock.advance(60_001);
+    await expect(service(async () => dataset).refresh(null)).resolves.toBeDefined();
+    expect(await catalog.leaderboardSnapshot()).toMatchObject({
+      method: 'fetch',
+      entries: dataset.entries,
+      previousEntries: [],
+    });
+  });
+
   it('persists failure and cooldown while retaining the complete last valid snapshot', async () => {
-    await service(async () => {
-      throw new Error('Synthetic provider timeout');
-    }).refresh(null);
+    await expect(
+      service(async () => {
+        throw new Error('Synthetic provider timeout');
+      }).refresh(null),
+    ).rejects.toThrow('同步失败');
     expect(await catalog.leaderboardSnapshot()).toMatchObject({
       ...old,
       lastAttemptAt: clock.now().toISOString(),
       lastError: 'Synthetic provider timeout',
     });
     const fetcher = vi.fn(async () => dataset);
-    await service(fetcher).refresh(null);
+    await expect(service(fetcher).refresh(null)).rejects.toThrow('冷却期');
     expect(fetcher).not.toHaveBeenCalled();
     clock.advance(60_001);
     await service(fetcher).refresh(null);
@@ -220,5 +251,152 @@ describeDb('Arena refresh with real database transactions', () => {
       entries: dataset.entries,
       lastError: null,
     });
+  });
+
+  it('marks the real queued job failed after a first-page timeout and commits the diagnostic', async () => {
+    const jobs = new JobQueue({
+      databaseUrl: requireTestDatabaseUrl(),
+      clock,
+      logger: createLogger({ level: 'silent' }),
+      consume: true,
+    });
+    const fetcher = vi.fn(async (_url: string, init: RequestInit) => {
+      const signal = init.signal!;
+      await new Promise<void>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+      throw new Error('unreachable');
+    });
+    const leaderboard = service(
+      () =>
+        fetchArenaDataset(fetcher, {
+          pageTimeoutMs: 10,
+          transientRetryBackoffMs: [0],
+        }),
+      jobs,
+    );
+    await leaderboard.onModuleInit();
+    await jobs.start();
+    try {
+      const job = (await jobs.send(REFRESH_LEADERBOARD_JOB, {}, { retryLimit: 0 }))!;
+      await vi.waitFor(
+        async () => {
+          expect((await jobs.findJob(REFRESH_LEADERBOARD_JOB, job))?.state).toBe('failed');
+        },
+        { timeout: 10_000, interval: 150 },
+      );
+      expect(fetcher).toHaveBeenCalledTimes(3);
+      const status = await leaderboard.status();
+      expect(status.lastError).toMatch(/第1页.*已重试2次.*请求超时/);
+      expect(status.snapshot?.fetchedAt).toBe(old.fetchedAt);
+      const schedule = await db.query<{ retry: string; cron: string; timezone: string }>(
+        "SELECT options->>'retryLimit' AS retry, cron, timezone FROM pgboss.schedule WHERE name=$1",
+        [REFRESH_LEADERBOARD_JOB],
+      );
+      expect(schedule.rows[0]).toMatchObject({
+        retry: '0',
+        cron: '20 */6 * * *',
+        timezone: 'Asia/Shanghai',
+      });
+    } finally {
+      await jobs.stop();
+    }
+  }, 25_000);
+
+  it('retains the last official snapshot with a specific diagnostic after bounded body retries', async () => {
+    const fetcher = vi.fn(
+      async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"rows":'));
+            },
+          }),
+          { headers: { 'x-revision': 'c'.repeat(40) } },
+        ),
+    );
+    const leaderboard = service(() =>
+      fetchArenaDataset(fetcher, {
+        pageTimeoutMs: 20,
+        transientRetryBackoffMs: [0],
+      }),
+    );
+    // The real HTTP tests cover socket aborts; this stream also checks cancellation when an adapter ignores the signal.
+    const keepAlive = setTimeout(() => {}, 1_000);
+    try {
+      await expect(leaderboard.refresh(null)).rejects.toThrow('同步失败');
+    } finally {
+      clearTimeout(keepAlive);
+    }
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(await leaderboard.status()).toMatchObject({
+      lastError: expect.stringMatching(/第1页.*已重试2次.*正文读取超时/),
+      snapshot: { fetchedAt: old.fetchedAt, publishedAt: old.publishedAt },
+    });
+    expect((await catalog.leaderboardSnapshot())?.entries).toEqual(old.entries);
+  });
+
+  it('retains the snapshot on a missing page, distinguishes success, identical payload and stale data', async () => {
+    const raw = (index: number) => ({
+      row_idx: index,
+      truncated_cells: [],
+      row: {
+        model_name: 'Synthetic Model',
+        rank: 1,
+        organization: 'Test',
+        rating: 100,
+        rating_lower: 90,
+        rating_upper: 110,
+        vote_count: 20,
+        leaderboard_publish_date: '2026-11-05',
+        category: 'overall',
+      },
+    });
+    const pageFetch = async (url: string) => {
+      const offset = Number(new URL(url).searchParams.get('offset'));
+      return Response.json(
+        {
+          rows: offset === 0 ? Array.from({ length: 100 }, (_, i) => raw(i)) : [],
+          num_rows_total: 101,
+          partial: false,
+        },
+        { headers: { 'x-revision': 'b'.repeat(40) } },
+      );
+    };
+    const failed = service(() => fetchArenaDataset(pageFetch, { pageIntervalMs: 0 }));
+    await expect(failed.refresh(null)).rejects.toThrow('同步失败');
+    expect(await failed.status()).toMatchObject({
+      lastError: expect.stringContaining('offset=100'),
+      snapshot: { fetchedAt: old.fetchedAt, publishedAt: old.publishedAt },
+    });
+    clock.advance(60_001);
+    const updated = service(async () => dataset);
+    await expect(updated.refresh(null)).resolves.toBeDefined();
+    const afterUpdate = await updated.status();
+    expect(afterUpdate).toMatchObject({ lastError: null });
+    clock.advance(60_001);
+    const unchanged = service(async () => ({ ...dataset, revision: 'b'.repeat(40) }));
+    await expect(unchanged.refresh(null)).resolves.toBeDefined();
+    expect(await unchanged.status()).toMatchObject({
+      lastError: null,
+      snapshot: afterUpdate.snapshot,
+    });
+    expect((await catalog.leaderboardSnapshot())?.revision).toBe('b'.repeat(40));
+    clock.advance(60_001);
+    const stale = service(async () => ({ ...dataset, publishedAt: '2026-11-04' }));
+    await expect(stale.refresh(null)).rejects.toThrow('同步失败');
+    expect(await stale.status()).toMatchObject({
+      lastError: expect.stringContaining('早于'),
+      snapshot: afterUpdate.snapshot,
+    });
+    const audit = await db.query<{ outcome: string }>(
+      "SELECT details->>'outcome' AS outcome FROM platform.audit_log WHERE action='leaderboard.refreshed' ORDER BY occurred_at",
+    );
+    expect(audit.rows.map(({ outcome }) => outcome)).toEqual([
+      'failed',
+      'updated',
+      'unchanged',
+      'failed',
+    ]);
   });
 });
