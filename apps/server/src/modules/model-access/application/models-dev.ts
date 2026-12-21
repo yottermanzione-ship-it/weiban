@@ -14,7 +14,7 @@ import type {
   ModelsDevLookupResponse,
   ModelsDevStatus,
 } from '@weiban/contracts';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   AUDIT_LOG,
   CLOCK,
@@ -40,6 +40,7 @@ export const REFRESH_MODELS_DEV_JOB = 'model_access.refresh_models_dev';
 export const MODELS_DEV_SETTINGS_KEY = 'models_dev_settings';
 const FETCH_TIMEOUT_MS = 60_000;
 const MAX_BYTES = 30_000_000;
+const snapshotRevision = sql<string>`${modelsDevSnapshot.updatedAt}::text`;
 
 /** 读取 models.dev 原始 JSON（测试可替换）。失败抛出带中文原因的错误。 */
 export type ModelsDevFetcher = () => Promise<unknown>;
@@ -75,8 +76,8 @@ export const defaultModelsDevFetcher: ModelsDevFetcher = async () => {
 @Injectable()
 export class ModelsDevService implements OnModuleInit {
   private readonly logger = new Logger('ModelsDev');
-  /** 内存里的检索索引（按缓存的抓取时间失效）。 */
-  private cache: { fetchedAt: number; index: ModelsDevLookupIndex } | null = null;
+  /** 内存里的检索索引，按数据库快照版本失效。 */
+  private cache: { revision: string; index: ModelsDevLookupIndex } | null = null;
   private inflight: Promise<void> | null = null;
 
   constructor(
@@ -177,7 +178,7 @@ export class ModelsDevService implements OnModuleInit {
       error = (e instanceof Error ? e.message : '抓取失败').slice(0, 300);
       this.logger.warn(`models.dev 抓取失败：${error}`);
     }
-    await this.database.transaction(async (tx) => {
+    const revision = await this.database.transaction(async (tx) => {
       const values = index
         ? {
             fetchedAt: now,
@@ -186,13 +187,23 @@ export class ModelsDevService implements OnModuleInit {
             modelCount: index.models.length,
             providerCount: Object.keys(index.providers).length,
             data: index,
-            updatedAt: now,
           }
-        : { lastAttemptAt: now, lastError: error, updatedAt: now };
-      await tx.db
+        : { lastAttemptAt: now, lastError: error };
+      // 成功写入时在行锁下推进 updated_at，即使多个实例的抓取时间相同或时钟回拨。
+      // 失败只更新状态，保留已成功的快照版本。
+      const [row] = await tx.db
         .insert(modelsDevSnapshot)
-        .values({ id: 1, ...values })
-        .onConflictDoUpdate({ target: modelsDevSnapshot.id, set: values });
+        .values({ id: 1, ...values, updatedAt: now })
+        .onConflictDoUpdate({
+          target: modelsDevSnapshot.id,
+          set: index
+            ? {
+                ...values,
+                updatedAt: sql`greatest(excluded.updated_at, ${modelsDevSnapshot.updatedAt} + interval '1 millisecond')`,
+              }
+            : values,
+        })
+        .returning({ revision: snapshotRevision });
       await this.audit.record(
         {
           module: 'model_access',
@@ -205,25 +216,27 @@ export class ModelsDevService implements OnModuleInit {
         },
         tx,
       );
+      return row?.revision;
     });
-    if (index) this.cache = { fetchedAt: now.getTime(), index: buildLookupIndex(index) };
+    if (index && revision) this.cache = { revision, index: buildLookupIndex(index) };
   }
 
   private async lookupIndex(): Promise<{ index: ModelsDevLookupIndex; fetchedAt: Date } | null> {
-    const [meta] = await this.database.db
-      .select({ fetchedAt: modelsDevSnapshot.fetchedAt })
-      .from(modelsDevSnapshot)
-      .where(eq(modelsDevSnapshot.id, 1));
-    const fetchedAt = meta?.fetchedAt ?? null;
-    if (!fetchedAt) return null;
-    if (this.cache?.fetchedAt === fetchedAt.getTime())
-      return { index: this.cache.index, fetchedAt };
+    const cached = this.cache;
+    // 版本、时间、目录取自同一行。版本命中时 PostgreSQL 不读取目录 JSON。
     const [row] = await this.database.db
-      .select({ data: modelsDevSnapshot.data, fetchedAt: modelsDevSnapshot.fetchedAt })
+      .select({
+        revision: snapshotRevision,
+        fetchedAt: modelsDevSnapshot.fetchedAt,
+        data: sql`case when ${snapshotRevision} is distinct from ${cached?.revision ?? null}
+                       then ${modelsDevSnapshot.data} end`.mapWith(modelsDevSnapshot.data),
+      })
       .from(modelsDevSnapshot)
       .where(eq(modelsDevSnapshot.id, 1));
-    if (!row?.data || !row.fetchedAt) return null;
-    this.cache = { fetchedAt: row.fetchedAt.getTime(), index: buildLookupIndex(row.data) };
+    if (!row?.fetchedAt) return null;
+    if (cached?.revision === row.revision) return { index: cached.index, fetchedAt: row.fetchedAt };
+    if (!row.data) return null;
+    this.cache = { revision: row.revision, index: buildLookupIndex(row.data) };
     return { index: this.cache.index, fetchedAt: row.fetchedAt };
   }
 
