@@ -7,6 +7,7 @@ import {
   CharacterEndpoints,
   AuthResponse,
   IdentityEndpoints,
+  RegisterRequest,
   MediaEndpoints,
   ClientLogEndpoints,
 } from '@weiban/contracts';
@@ -36,6 +37,71 @@ function session(username = 'test_user') {
   });
 }
 const store = () => new IndexedLocalStore('weiban-test', new IDBFactory());
+it('两个连接原子竞争注销权，结束与重试只匹配当前尝试', async () => {
+  const factory = new IDBFactory();
+  const a = new IndexedLocalStore('weiban-overlap', factory);
+  const b = new IndexedLocalStore('weiban-overlap', factory);
+  const auth = session();
+  await new ApiClient(a).authenticate(auth);
+  const owner = { userId: auth.user.userId, sessionId: auth.session.sessionId };
+  const attempts = [crypto.randomUUID(), crypto.randomUUID()];
+  const claims = await Promise.all(
+    [a, b].map((store, index) => store.beginDeletion(owner, attempts[index]!)),
+  );
+  expect(claims.sort()).toEqual(['pending', 'started']);
+  const first = (await a.deletionIntent())!.attempt;
+  const second = crypto.randomUUID();
+  expect(await b.beginDeletion(owner, second, first)).toBe('pending');
+  expect(await a.updateDeletion(first, { active: false })).toBe(true);
+  expect(await b.beginDeletion(owner, second)).toBe('pending');
+  expect(await b.beginDeletion(owner, second, first)).toBe('started');
+  expect(await a.updateDeletion(first, null)).toBe(false);
+  expect(await a.updateDeletion(first, { active: false })).toBe(false);
+  expect(await a.deletionIntent()).toMatchObject({ attempt: second, active: true });
+  const legacy = crypto.randomUUID();
+  await a.set('account-deletion-intent', {
+    ...owner,
+    attempt: legacy,
+    invalidated: false,
+    pushPaused: false,
+    cleaned: false,
+  });
+  expect(await b.deletionIntent()).toMatchObject({ attempt: legacy, active: false });
+  expect(await b.beginDeletion(owner, crypto.randomUUID(), legacy)).toBe('started');
+});
+it('会话清除原子保留必要的注销标记，迟到的同账号旧会话不能再清新草稿', async () => {
+  const factory = new IDBFactory();
+  const storeA = new IndexedLocalStore('weiban-test', factory);
+  const storeB = new IndexedLocalStore('weiban-test', factory);
+  const a = new ApiClient(storeA);
+  const b = new ApiClient(storeB);
+  const old = session();
+  const owner = { userId: old.user.userId, sessionId: old.session.sessionId };
+  const attempt = crypto.randomUUID();
+  await a.authenticate(old);
+  await b.restore();
+  expect(await storeA.beginDeletion(owner, attempt)).toBe('started');
+  expect(await storeA.deletionIntent()).toEqual({
+    ...owner,
+    attempt,
+    invalidated: false,
+    pushPaused: false,
+    cleaned: false,
+    active: true,
+  });
+  await a.forgetIf(owner);
+  expect(await storeB.deletionIntent()).toMatchObject({ ...owner, attempt, invalidated: true });
+  expect(await storeB.get('session')).toBeUndefined();
+
+  await a.authenticate({
+    ...old,
+    session: { ...old.session, sessionId: crypto.randomUUID() },
+  });
+  await storeA.set('test-draft', '新会话草稿');
+  await b.forgetIf(owner);
+  expect(await storeB.get('test-draft')).toBe('新会话草稿');
+  expect(await storeB.deletionIntent()).toBeUndefined();
+});
 it('角色预热保留经过的时间，过期、旧格式、未来时间均不会当成刚缓存', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   try {
@@ -192,6 +258,7 @@ it('运行记录观察器仅收到技术模板；不传正文、令牌，且遥�
     route: '/api/v1/me',
     method: 'GET',
     status: 500,
+    code: 'server_error',
     durationMs: expect.any(Number),
     requestId: id,
   });
@@ -270,11 +337,11 @@ it('令牌只存本地库；请求头携带，路径不带；响应先落库；�
 it('invalid_credentials与未知错误不清登录；只按unauthenticated清理', async () => {
   const db = store();
   let code = 'invalid_credentials';
+  let status = 403;
   let expired = 0;
   const client = new ApiClient(
     db,
-    async () =>
-      Response.json({ error: { code, message: '未完成', requestId: 'req' } }, { status: 403 }),
+    async () => Response.json({ error: { code, message: '未完成', requestId: 'req' } }, { status }),
     () => {
       expired++;
     },
@@ -290,6 +357,9 @@ it('invalid_credentials与未知错误不清登录；只按unauthenticated清理
   await expect(client.call(IdentityEndpoints.me)).rejects.toMatchObject({ code: 'unsupported' });
   expect(expired).toBe(0);
   code = 'unauthenticated';
+  await expect(client.call(IdentityEndpoints.me)).rejects.toBeInstanceOf(ApiFailure);
+  expect(expired).toBe(0);
+  status = 401;
   await expect(client.call(IdentityEndpoints.me)).rejects.toBeInstanceOf(ApiFailure);
   expect(expired).toBe(1);
   expect(await db.get('session')).toBeUndefined();
@@ -365,7 +435,7 @@ it('同步请求断网不能返回旧游标；networkOnly也不覆盖页面缓�
   expect((await client.cached(IdentityEndpoints.me))?.profileCompleted).toBe(false);
   offline = true;
   await expect(client.call(IdentityEndpoints.me, { networkOnly: true })).rejects.toMatchObject({
-    code: 'network_error',
+    code: 'no_response',
   });
   expect((await client.call(IdentityEndpoints.me)).profileCompleted).toBe(false);
 });
@@ -401,7 +471,7 @@ it('同一 GET 的实时和离线读取并发时，只允许普通读取回退�
   expect(results).toMatchObject([
     { status: 'fulfilled', value: auth.user },
     { status: 'fulfilled', value: auth.user },
-    { status: 'rejected', reason: { code: 'network_error' } },
+    { status: 'rejected', reason: { code: 'no_response' } },
   ]);
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
@@ -425,9 +495,9 @@ it('显式禁止离线回退的预热只和同策略合并，不能放宽 networ
     ]),
   ).toMatchObject([
     { status: 'fulfilled', value: auth.user },
-    { status: 'rejected', reason: { code: 'network_error' } },
-    { status: 'rejected', reason: { code: 'network_error' } },
-    { status: 'rejected', reason: { code: 'network_error' } },
+    { status: 'rejected', reason: { code: 'no_response' } },
+    { status: 'rejected', reason: { code: 'no_response' } },
+    { status: 'rejected', reason: { code: 'no_response' } },
   ]);
   expect(fetcher).toHaveBeenCalledTimes(3);
   const changed = { ...auth.user, profileCompleted: true };
@@ -451,11 +521,8 @@ it('停止同步驱动会取消请求，不回退缓存，也不保存迟到响�
   const db = store();
   let late = false;
   const controller = new AbortController();
-  const client = new ApiClient(db, async (_url, init) => {
-    if (late) {
-      expect(init?.signal?.aborted).toBe(true);
-      return Response.json({ ...session().user, profileCompleted: true });
-    }
+  const client = new ApiClient(db, async () => {
+    if (late) throw new Error('已经取消，不能调用 fetch');
     return Response.json(session().user);
   });
   await client.authenticate(session());
@@ -769,4 +836,166 @@ it('两个标签保存各自的气泡后仍能重启恢复；一个标签的 ACK
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it.each([6, 7])('注销接受 %i 位旧密码并发送一次 DELETE', async (length) => {
+  const fetcher = vi.fn<typeof fetch>(async () =>
+    Response.json({ status: 'deleting' }, { status: 202 }),
+  );
+  const client = new ApiClient(store(), fetcher);
+  await client.authenticate(session());
+  await client.call(IdentityEndpoints.deleteAccount, {
+    body: { password: 'x'.repeat(length), confirm: 'DELETE' },
+    networkOnly: true,
+  });
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+    '/api/v1/me',
+    expect.objectContaining({ method: 'DELETE' }),
+  );
+});
+
+it('非法确认和密码在发送前拦截，新密码的长度继续独立校验', async () => {
+  const fetcher = vi.fn<typeof fetch>();
+  const client = new ApiClient(store(), fetcher);
+  await client.authenticate(session());
+  for (const password of ['', 'x'.repeat(129)]) {
+    await expect(
+      client.call(IdentityEndpoints.deleteAccount, { body: { password, confirm: 'DELETE' } }),
+    ).rejects.toMatchObject({ name: 'ZodError' });
+  }
+  expect(RegisterRequest.shape.password.safeParse('1234567').success).toBe(false);
+  expect(RegisterRequest.shape.password.safeParse('12345678').success).toBe(true);
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it.each(['AbortError', 'TypeError', 'TimeoutError'])(
+  '本机计时优先于浏览器异常名称 %s',
+  async (name) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const observe = vi.fn();
+      const fetcher = vi.fn<typeof fetch>(
+        async (_url, init) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject({ name, message: 'PRIVATE' }));
+          }),
+      );
+      const client = new ApiClient(store(), fetcher);
+      await client.authenticate(session());
+      client.observeFailures(observe);
+      const result = expect(
+        client.call(IdentityEndpoints.deleteAccount, {
+          body: { password: '123456', confirm: 'DELETE' },
+        }),
+      ).rejects.toMatchObject({ code: 'timeout', outcomeUnknown: true });
+      await vi.advanceTimersByTimeAsync(20_000);
+      await result;
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(observe).toHaveBeenCalledWith(expect.objectContaining({ code: 'timeout', status: 0 }));
+      expect(JSON.stringify(observe.mock.calls)).not.toContain('PRIVATE');
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each([
+  [202, '<html>PRIVATE</html>', 'invalid_response', 'invalid_response', true],
+  [202, '{}', 'invalid_response', 'invalid_response', true],
+  [401, '<html>PRIVATE</html>', 'invalid_response', undefined, false],
+  [502, '<html>PRIVATE</html>', 'invalid_response', 'server_error', true],
+] as const)(
+  'HTTP %i 响应异常保留状态码、结果是否已知和诊断分类',
+  async (status, body, code, logCode, outcomeUnknown) => {
+    const storeData = store();
+    const observer = vi.fn();
+    const client = new ApiClient(storeData, async () => new Response(body, { status }), vi.fn());
+    await client.authenticate(session());
+    client.observeFailures(observer);
+    await expect(
+      client.call(IdentityEndpoints.deleteAccount, {
+        body: { password: '123456', confirm: 'DELETE' },
+      }),
+    ).rejects.toMatchObject({ code, status, outcomeUnknown });
+    if (logCode)
+      expect(observer).toHaveBeenCalledWith(expect.objectContaining({ code: logCode, status }));
+    else expect(observer).not.toHaveBeenCalled();
+    expect(JSON.stringify(observer.mock.calls)).not.toContain('PRIVATE');
+    expect(await storeData.get('session')).toBeDefined();
+  },
+);
+
+it('注销回执可晚于当前会话下线，但旧回执不能清掉新会话', async () => {
+  const db = store();
+  const expired = vi.fn();
+  const auth = session();
+  const owner = { userId: auth.user.userId, sessionId: auth.session.sessionId };
+  let reply!: (response: Response) => void;
+  const client = new ApiClient(
+    db,
+    async () =>
+      new Promise((resolve) => {
+        reply = resolve;
+      }),
+    expired,
+  );
+  const remove = () =>
+    client.call(IdentityEndpoints.deleteAccount, {
+      body: { password: '123456', confirm: 'DELETE' },
+    });
+  const receipt = () => Response.json({ status: 'deleting' }, { status: 202 });
+  await client.authenticate(auth);
+  const first = remove();
+  await client.forgetIf(owner);
+  reply(receipt());
+  await expect(first).resolves.toEqual({ status: 'deleting' });
+  await expect(client.clearAfterDeletion(owner)).resolves.toBeUndefined();
+  expect(expired).toHaveBeenCalledTimes(1);
+  expect(await db.get('session')).toBeUndefined();
+
+  await client.authenticate(auth);
+  const second = remove();
+  await client.authenticate(session('another_user'));
+  reply(receipt());
+  await expect(second).rejects.toMatchObject({ code: 'session_changed' });
+  expect(client.clearAfterDeletion(owner)).toBeUndefined();
+  expect(await db.get('session')).toMatchObject({ user: { username: 'another_user' } });
+});
+
+it('离线只读上次缓存，恢复后可以更新；坏响应和写操作不读缓存', async () => {
+  const db = store();
+  const auth = session();
+  const observer = vi.fn();
+  const fetcher = vi.fn<typeof fetch>(async () => Response.json(auth.user));
+  const client = new ApiClient(db, fetcher);
+  await client.authenticate(auth);
+  client.observeFailures(observer);
+  await client.call(IdentityEndpoints.me);
+  const setAndGet = vi.spyOn(db, 'setAndGet');
+  vi.stubGlobal('navigator', { onLine: false });
+  try {
+    fetcher.mockRejectedValueOnce({ name: 'NetworkError' });
+    await expect(client.call(IdentityEndpoints.me)).resolves.toEqual(auth.user);
+    expect(setAndGet).not.toHaveBeenCalled();
+    expect(observer).toHaveBeenCalledWith(expect.objectContaining({ code: 'network_error' }));
+    fetcher.mockResolvedValueOnce(Response.json({ bad: true }));
+    await expect(client.call(IdentityEndpoints.me)).rejects.toMatchObject({
+      code: 'invalid_response',
+    });
+    expect(setAndGet).not.toHaveBeenCalled();
+    fetcher.mockRejectedValueOnce(new TypeError('offline'));
+    await expect(
+      client.call(IdentityEndpoints.deleteAccount, {
+        body: { password: '123456', confirm: 'DELETE' },
+      }),
+    ).rejects.toMatchObject({ code: 'network_error', outcomeUnknown: true });
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(setAndGet).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  const updated = { ...auth.user, profileCompleted: true };
+  fetcher.mockResolvedValueOnce(Response.json(updated));
+  await expect(client.call(IdentityEndpoints.me)).resolves.toEqual(updated);
+  expect(await client.cached(IdentityEndpoints.me)).toEqual(updated);
 });

@@ -10,6 +10,8 @@ import {
   IdentityEndpoints,
   ModelAccessEndpoints,
   MembershipEndpoints,
+  NewFriendsEndpoints,
+  RoleRequestEndpoints,
   EcologyEndpoints,
   CompanionEndpoints,
   type AuthResponse,
@@ -31,6 +33,7 @@ import '../../src/app/common-fixes.css';
 import '../../src/app/edit-pages.css';
 import '../../src/app/ui-components.css';
 import '../../src/app/persona-card.css';
+import '../../src/app/selection-pages.css';
 import { api, localStore } from '../../src/data/client.js';
 import { AuthProvider } from '../../src/app/auth.js';
 import { ChatProvider } from '../../src/app/chat.js';
@@ -124,12 +127,21 @@ await localStore.setOwned({ userId, sessionId }, `sync-state:${userId}:${session
 const calls: Array<{ path: string; method: string }> = [];
 Object.assign(window, { onboardingLiveCalls: calls });
 const seenGuides = new Set<string>();
+let registeredDevice = false;
 Object.assign(api, {
   call: async (
     endpoint: { path: string; method: string },
     options?: { body?: { seen?: string[]; claim?: string } },
   ) => {
-    // 仅允许引导自身保存已见标记；其他业务写入仍由下方硬性拒绝。
+    // 登录时会登记一次本机信息。只模拟这一次符合契约的登记和引导已见标记，其余写入仍记账并拒绝。
+    if (
+      endpoint === IdentityEndpoints.updateCurrentDevice &&
+      !registeredDevice &&
+      IdentityEndpoints.updateCurrentDevice.body.safeParse(options?.body).success
+    ) {
+      registeredDevice = true;
+      return null;
+    }
     if (endpoint === IdentityEndpoints.getOnboardingGuides) return { seen: [...seenGuides] };
     if (endpoint === IdentityEndpoints.syncOnboardingGuides) {
       for (const chapter of options?.body?.seen ?? []) seenGuides.add(chapter);
@@ -143,6 +155,15 @@ Object.assign(api, {
       throw new Error(`Unexpected write in read-only guide: ${endpoint.path}`);
     const path = endpoint.path;
     if (endpoint === IdentityEndpoints.me) return auth.user;
+    // 角标把 undefined 当作缓存失效并立即重读，空列表也必须提供未读数。
+    if (endpoint === NewFriendsEndpoints.list)
+      return NewFriendsEndpoints.list.response.parse({ items: [], unseenCount: 0 });
+    if (endpoint === RoleRequestEndpoints.listMine)
+      return RoleRequestEndpoints.listMine.response.parse({
+        items: [],
+        nextCursor: null,
+        unseenCount: 0,
+      });
     if (endpoint === ModelAccessEndpoints.getScenarioConfig)
       return {
         needsSetup: false,

@@ -38,6 +38,7 @@ import { GROUP_MEMORY_BOUNDARY } from '../domain/brain.js';
 import { QuietStateService } from './quiet-state.js';
 import { and, desc, eq, gte, ne, or, isNotNull } from 'drizzle-orm';
 import {
+  MODEL_TASK_OUTCOME_PORT,
   type BillingReadPort,
   type CharacterReadPort,
   type CharacterRelation,
@@ -57,6 +58,7 @@ import {
   type Message,
   type MessageContent,
   type ModelGatewayPort,
+  type ModelTaskOutcomePort,
   type PolicyPort,
   type ScenarioMode,
   type AiStickerFrequency,
@@ -69,6 +71,7 @@ import {
   JOB_QUEUE,
   LOGGER,
   OUTBOX,
+  modelTaskKey,
   newId,
   type Clock,
   type Database,
@@ -268,6 +271,7 @@ export class GroupChatService {
     @Optional() @Inject(ScenarioCatalog) private readonly catalog?: ScenarioCatalog,
     @Optional() @Inject(LOGGER) private readonly logger?: Logger,
     @Inject(SYNC_PORT) private readonly settingsSync?: SyncPort,
+    @Inject(MODEL_TASK_OUTCOME_PORT) private readonly outcomes?: ModelTaskOutcomePort,
   ) {}
 
   // =========================================================================
@@ -1225,11 +1229,22 @@ export class GroupChatService {
       )
         return null;
     }
+    if (input.purpose === 'chat_reply') {
+      // 同一次角色回应跨重试轮次、看图降级和正文补救只记一个任务。兼容原首轮的任务键。
+      const firstKey = `ai:${input.idempotencyKey}${input.durable ? ':epoch:0' : ''}`;
+      request = {
+        ...request,
+        taskKey: modelTaskKey(input.userId, firstKey),
+        requiresDeliveryReceipt: true,
+      };
+    }
     let cached = input.durable
-      ? await this.replies.open<{ text: string; stopChain: boolean; sticker?: MessageContent }>(
-          input.durable,
-          'result',
-        )
+      ? await this.replies.open<{
+          text: string;
+          stopChain: boolean;
+          sticker?: MessageContent;
+          adoptedUsageId?: string | null;
+        }>(input.durable, 'result')
       : null;
     if (
       !(await this.stillActive(
@@ -1420,10 +1435,15 @@ export class GroupChatService {
         : parts;
     const text = bubbles.join('\n');
     if (!text || !outputAllowed(text, policy, adult)) return null;
+    const adoptedUsageId = cached
+      ? cached.adoptedUsageId
+      : result.ok && 'usageRecordId' in result.value
+        ? result.value.usageRecordId
+        : null;
     if (
       input.durable &&
       !(await this.replies.checkpoint(input.durable, {
-        result: { text, stopChain, ...(sticker ? { sticker } : {}) },
+        result: { text, stopChain, adoptedUsageId, ...(sticker ? { sticker } : {}) },
       }))
     )
       return null;
@@ -1464,6 +1484,8 @@ export class GroupChatService {
         ...bubbles.map((line) => ({ type: 'text' as const, text: line })),
         ...(sticker ? [sticker] : []),
       ];
+      const taskKey = input.purpose === 'chat_reply' ? request.taskKey : undefined;
+      const outcomes = this.outcomes;
       for (const [index, content] of contents.entries()) {
         if (index > 0) {
           await sleep(input.instant ? 400 : 1000 + Math.random() * 1000);
@@ -1492,6 +1514,25 @@ export class GroupChatService {
           expectedScope: conversation.contentScope,
           ...(input.labels.length ? { labels: input.labels } : {}),
           ...(index === 0 && charge && charge.chargedMicros > 0 ? { charge } : {}),
+          ...(index === 0 && input.purpose === 'chat_reply'
+            ? { replyToUserSeq: input.triggerSeq }
+            : {}),
+          ...(index === 0 && taskKey && outcomes && adoptedUsageId !== undefined
+            ? {
+                onInserted: (tx) =>
+                  outcomes.record(
+                    {
+                      taskKey,
+                      userId: input.userId,
+                      purpose: 'chat_reply',
+                      state: 'delivered',
+                      reason: adoptedUsageId === null ? 'local_reply_fallback' : null,
+                      usageRecordId: adoptedUsageId,
+                    },
+                    tx,
+                  ),
+              }
+            : {}),
         });
         if (!posted.ok) {
           if (index === 0) return null;

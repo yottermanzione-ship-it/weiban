@@ -1,3 +1,4 @@
+import { AccountDeletedPage } from '../features/account-deleted.js';
 import { lazy, useCallback, useEffect, useState, type ComponentType } from 'react';
 import { loadChunk, RouteBoundary } from './route-boundary.js';
 import { NavLink, Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
@@ -395,6 +396,7 @@ function Shell() {
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const [offline, setOffline] = useState(!navigator.onLine);
+  const [permissionPromptActive, setPermissionPromptActive] = useState(false);
   useEffect(() => {
     if (auth.session) void preloadIcons();
   }, [auth.session]);
@@ -409,6 +411,7 @@ function Shell() {
   }, []);
   // 加载中由上层的启动页盖住
   if (auth.loading) return null;
+  if (auth.accountDeleted) return <AccountDeletedPage />;
   if (!auth.session)
     return (
       <>
@@ -533,7 +536,10 @@ function Shell() {
                     />
                     <Route path="/services/period/settings" element={<PeriodSettingsPage />} />
                     <Route path="/chat" element={<ConversationListPage />} />
-                    <Route path="/chat/:conversationId" element={<ConversationPage />} />
+                    <Route
+                      path="/chat/:conversationId"
+                      element={<ConversationPage permissionPromptActive={permissionPromptActive} />}
+                    />
                     <Route path="/chat/:conversationId/settings" element={<ChatSettingsPage />} />
                     <Route
                       path="/chat/:conversationId/background"
@@ -661,7 +667,9 @@ function Shell() {
           </RouteMotion>
           {showTabs && <TabBar hidden={false} />}
           <AchievementWatcher />
-          {!firstProfile && !onboarding && <PermissionsOnboarding />}
+          {!firstProfile && !onboarding && (
+            <PermissionsOnboarding onActiveChange={setPermissionPromptActive} />
+          )}
           {!firstProfile && <ReleaseCenter />}
           {!firstProfile && <RecapAutoShow />}
           <ToastHost />

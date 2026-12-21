@@ -25,6 +25,7 @@ import {
 } from './guide-triggers.js';
 import { useGuideRecord } from './use-guide-record.js';
 import { AutoGuideContext, type AutoGuideApi } from './onboarding-auto.js';
+import { InitialPrompts } from './initial-prompts.js';
 import { GroupHeader, MenuGroup, MenuRow, NavBar, Sheet } from './shell-kit.js';
 import { Dialog, showToast } from './toast.js';
 import './onboarding-guide.css';
@@ -446,7 +447,9 @@ export function OnboardingGuideProvider({
   const auto = useMemo<AutoGuideApi>(() => ({ request }), [request]);
   return (
     <Context.Provider value={value}>
-      <AutoGuideContext.Provider value={auto}>{children}</AutoGuideContext.Provider>
+      <AutoGuideContext.Provider value={auto}>
+        <InitialPrompts>{children}</InitialPrompts>
+      </AutoGuideContext.Provider>
       {current && active && (
         <GuidedTour
           key={`${active.chapter}:${active.steps[0]!.id}:${active.index}`}

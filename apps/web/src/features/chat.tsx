@@ -381,7 +381,11 @@ function ActionCardBubble({
   );
 }
 
-export function ConversationPage() {
+export function ConversationPage({
+  permissionPromptActive = false,
+}: {
+  permissionPromptActive?: boolean;
+}) {
   const { conversationId = '' } = useParams();
   const chat = useChat();
   const { focus } = chat;
@@ -408,7 +412,13 @@ export function ConversationPage() {
         </p>
       </main>
     );
-  return <ConversationView key={conversationId} conversation={conversation} />;
+  return (
+    <ConversationView
+      key={conversationId}
+      conversation={conversation}
+      permissionPromptActive={permissionPromptActive}
+    />
+  );
 }
 
 type Row =
@@ -546,7 +556,13 @@ function BackWithUnread({ excludeId }: { excludeId: string }) {
   );
 }
 
-function ConversationView({ conversation }: { conversation: Conversation }) {
+function ConversationView({
+  conversation,
+  permissionPromptActive,
+}: {
+  conversation: Conversation;
+  permissionPromptActive: boolean;
+}) {
   const chat = useChat();
   const id = conversation.conversationId;
   const group = conversation.type === 'group';
@@ -603,6 +619,7 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
   const prefill = (location.state as { prefill?: string } | null)?.prefill;
   const ownerKey = api.ownerKey();
   const composerRef = useRef<ChatComposerHandle | null>(null);
+  const chatHeaderRef = useRef<HTMLElement>(null);
   const [overrides, setOverrides] = useState<Record<string, Message>>({});
   const whileAway = useWhileAway(id, group ? undefined : role?.refId);
   const [awayOpen, setAwayOpen] = useState<boolean | null>(null);
@@ -1756,7 +1773,7 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
 
   return (
     <main className={`wx-chat ${panel !== 'none' ? 'with-panel' : ''}`}>
-      <header className="wx-chat-head">
+      <header className="wx-chat-head" ref={chatHeaderRef} tabIndex={-1}>
         {selecting ? (
           <button type="button" className="wx-head-text" onClick={endSelect}>
             取消
@@ -1790,12 +1807,16 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
         settingsPath={group ? `/chat/${id}/group` : `/chat/${id}/settings`}
       />
       <HomeScreenGuide
-        received={messages.some(
-          (message) =>
-            message.senderKind === 'character' &&
-            message.status === 'normal' &&
-            message.content !== null,
-        )}
+        fallbackFocus={chatHeaderRef}
+        received={
+          !permissionPromptActive &&
+          messages.some(
+            (message) =>
+              message.senderKind === 'character' &&
+              message.status === 'normal' &&
+              message.content !== null,
+          )
+        }
       />
       {modelGate.element}
       {modelGate.needsSetup && (
@@ -1979,7 +2000,7 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
           <PlusPanel page={plusPage} onPage={setPlusPage} cells={plusCells} />
           {(installedAndroidBuild()?.code ?? Infinity) < 128 && (
             <p className="hint">
-              选完照片没有反应时，请到<Link to="/settings">设置</Link>检查更新，下载安卓新版。
+              选完照片没有反应时，请到<Link to="/settings">设置</Link>里的「版本更新」下载安卓新版。
             </p>
           )}
         </>

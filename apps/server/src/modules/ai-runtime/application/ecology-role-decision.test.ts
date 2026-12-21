@@ -117,9 +117,17 @@ function fixture(
   tools: EcologyActionKey[],
   response:
     | string
-    | { error: 'insufficient_balance' | 'provider_unavailable' | 'model_not_allowed' }
+    | {
+        error: 'insufficient_balance' | 'provider_unavailable' | 'model_not_allowed';
+        message?: string;
+      }
     | 'hang',
-  options: { privateMode?: boolean; insufficient?: boolean; relationshipEpoch?: string } = {},
+  options: {
+    privateMode?: boolean;
+    insufficient?: boolean;
+    relationshipEpoch?: string;
+    recordOutcome?: (outcome: unknown) => Promise<void>;
+  } = {},
 ) {
   const finish = vi.fn().mockResolvedValue(undefined);
   const generateText = vi.fn(async (_input: Request) => {
@@ -162,6 +170,10 @@ function fixture(
     }),
     perform,
     finish,
+    ...(options.recordOutcome && {
+      taskOutcomes: { record: options.recordOutcome },
+      db: { transaction: (work: (tx: object) => Promise<void>) => work({}) },
+    }),
     generateMurmur: vi.fn().mockResolvedValue(null),
   });
   return {
@@ -306,6 +318,21 @@ describe('角色聊天模型的唤醒判断', () => {
     expect(f.finish).toHaveBeenCalledWith(
       'run-1',
       expect.objectContaining({ status: 'skipped', outcome: 'role_model_not_allowed' }),
+    );
+  });
+  it.each([
+    ['rate_limited', 'rate_limited'],
+    ['provider_error', 'provider_error'],
+    ['SYNTHETIC_PROVIDER_TEXT', 'provider_unavailable'],
+  ])('角色唤醒终态保留白名单原因（%s），失败不执行动作', async (message, reason) => {
+    const recordOutcome = vi.fn().mockResolvedValue(undefined);
+    const f = fixture(['message'], { error: 'provider_unavailable', message }, { recordOutcome });
+    await f.run();
+    expect(f.generateText).toHaveBeenCalledTimes(1);
+    expect(f.perform).not.toHaveBeenCalled();
+    expect(recordOutcome).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ state: 'failed', purpose: 'behavior_planning', reason }),
+      expect.anything(),
     );
   });
   it('等到两分钟才放弃无法确认的请求，超时后不重复发起', async () => {
