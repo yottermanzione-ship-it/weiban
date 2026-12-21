@@ -10,6 +10,8 @@ import { IdentityEndpoints, Username, type Profile } from '@weiban/contracts';
 import { useAuth } from '../app/auth.js';
 import { api } from '../data/client.js';
 import { REGION_GROUPS, nearestRegion } from '../data/regions.js';
+import { nearbyRegion } from '../data/region-atlas.js';
+import { RegionList } from './region-list.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import {
   ClearInput,
@@ -77,7 +79,10 @@ function useProfileSave(steps = 1) {
       if (!api.owns(who)) return;
       window.dispatchEvent(new Event('weiban:settings-updated'));
       const idx = (window.history.state as { idx?: number } | null)?.idx ?? 0;
-      if (steps > 1 && idx >= steps) navigate(-steps);
+      const levels =
+        (window.history.state as { usr?: { wbLayers?: unknown[] } } | null)?.usr?.wbLayers
+          ?.length ?? 0;
+      if (steps > 1 && idx >= steps + levels) navigate(-(steps + levels));
       else if (steps > 1) navigate(FALLBACK, { replace: true });
       else back();
     } catch (e) {
@@ -242,8 +247,13 @@ function useRegionLocate() {
     setLocate({ state: 'locating' });
     navigator.geolocation.getCurrentPosition(
       (position) => {
-        const region = nearestRegion(position.coords.latitude, position.coords.longitude);
-        setLocate(region ? { state: 'found', region } : { state: 'none' });
+        const { latitude, longitude } = position.coords;
+        void nearbyRegion(latitude, longitude)
+          .catch(() => null)
+          .then((found) => {
+            const region = found ?? nearestRegion(latitude, longitude);
+            setLocate(region ? { state: 'found', region } : { state: 'none' });
+          });
       },
       () => setLocate({ state: 'failed' }),
       { timeout: 10000, maximumAge: 10 * 60 * 1000 },
@@ -287,7 +297,6 @@ function RegionEditor({ initial }: { initial: string }) {
       onSave={() => void save({ city: picked })}
       fallback={FALLBACK}
     >
-      <h2 className="edit-section">定位到的位置</h2>
       <div className="edit-group">
         <button
           type="button"
@@ -338,18 +347,16 @@ function RegionGroupList({ index, current }: { index: number; current: string })
   return (
     <main className="edit-page">
       <NavBar title={group?.label ?? '设置地区'} fallback="/profile/region" />
-      <div className="edit-group region-list first" role="radiogroup" aria-label="地区">
-        {group?.items.map((item) => (
-          <PickRow
-            key={item}
-            label={item}
-            checked={item === current}
-            disabled={pending}
-            onClick={() => (item === current ? undefined : void save({ city: item }))}
-          />
-        ))}
-      </div>
-      <ErrorLine error={error} />
+      <RegionList
+        key={index}
+        index={index}
+        current={current}
+        pending={pending}
+        error={error}
+        onPick={(city) => {
+          if (city !== current) void save({ city });
+        }}
+      />
     </main>
   );
 }
@@ -383,7 +390,6 @@ export function RegionPickerLayer({
         }}
         onCancel={onClose}
       >
-        <h2 className="edit-section">定位到的位置</h2>
         <div className="edit-group">
           <button
             type="button"
@@ -434,20 +440,16 @@ export function RegionPickerLayer({
           onCancel={() => setGroup(null)}
           className="region-group-layer"
         >
-          <div className="edit-group region-list first" role="radiogroup" aria-label="地区">
-            {groupData.items.map((item) => (
-              <PickRow
-                key={item}
-                label={item}
-                checked={item === value}
-                onClick={() => {
-                  onPick(item);
-                  setGroup(null);
-                  onClose();
-                }}
-              />
-            ))}
-          </div>
+          <RegionList
+            key={group}
+            index={group!}
+            current={value}
+            onPick={(city) => {
+              onPick(city);
+              setGroup(null);
+              onClose();
+            }}
+          />
         </SubPageLayer>
       )}
     </>

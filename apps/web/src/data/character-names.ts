@@ -27,7 +27,7 @@ function memoryDirectory(ids: string[]): CharacterDirectory {
   }
   return { names, aliases };
 }
-export function useCharacterDirectory(ids: string[]): CharacterDirectory {
+export function useCharacterDirectory(ids: string[], followEdits = false): CharacterDirectory {
   const { session } = useAuth();
   const userId = session?.user.userId;
   const sessionId = session?.session.sessionId;
@@ -42,6 +42,13 @@ export function useCharacterDirectory(ids: string[]): CharacterDirectory {
     aliases: {},
   });
   const signature = JSON.stringify([...new Set(ids)].sort());
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    if (!followEdits) return;
+    const changed = () => setRefresh((r) => r + 1);
+    window.addEventListener('weiban:settings-updated', changed);
+    return () => window.removeEventListener('weiban:settings-updated', changed);
+  }, [followEdits]);
   useEffect(() => {
     let active = true;
     if (!userId || !sessionId) return;
@@ -76,7 +83,7 @@ export function useCharacterDirectory(ids: string[]): CharacterDirectory {
                 if (!active || !api.owns(owner)) return;
                 if (cached) remember(characterId, cached.name, cached.aliases);
               }
-              const profile = await loadCharacterProfile(characterId, owner);
+              const profile = await loadCharacterProfile(characterId, owner, refresh > 0);
               if (active && api.owns(owner)) remember(characterId, profile.name, profile.aliases);
             } catch {
               /* 离线或已不可见的角色仍保留通讯录入口。 */
@@ -88,7 +95,7 @@ export function useCharacterDirectory(ids: string[]): CharacterDirectory {
     return () => {
       active = false;
     };
-  }, [signature, userId, sessionId, ownerKey]);
+  }, [signature, userId, sessionId, ownerKey, refresh]);
   const seeded = useMemo(
     () => memoryDirectory(JSON.parse(signature) as string[]),
     // signature 已涵盖 ids 的内容；ownerKey 换账号时重新从内存取。
