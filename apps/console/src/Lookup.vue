@@ -5,6 +5,7 @@ import { directoryKey, directoryTitle, useNames } from './directory';
 import { brief, explain } from './presentation';
 import { useRuntime } from './runtime';
 import Glyph from './Glyph.vue';
+import VendorMark from './VendorMark.vue';
 const props = defineProps<{
   field: string;
   modelValue: string;
@@ -203,6 +204,7 @@ onBeforeUnmount(close);
           @mouseenter="index = i"
           @click="select(row)"
         >
+          <VendorMark v-if="lookup === 'modelLabels'" :model="row" compact />
           <span
             >{{ describe(row) }}
             <small v-if="row.nickname && row.username"> @{{ row.username }}</small></span

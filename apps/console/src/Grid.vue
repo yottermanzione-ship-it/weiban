@@ -33,6 +33,10 @@ const smallLabels: Record<string, string> = {
   'account.spentLast30DaysPoints': '消耗',
   pointsPerReply: '单条积分',
   displayMultiplier: '倍率',
+  todayCalls: '调用',
+  todayCostMicros: '成本',
+  lastTestedAt: '测试',
+  enabled: '启用',
   totalCount: '发生次数',
 };
 const compactSorts = Object.keys(serverSort);
@@ -75,6 +79,7 @@ const can = (r: Row) =>
       ].includes(a),
   );
 const compact: Partial<Record<Op, string>> = {
+  updateUpstream: '编辑',
   upsertModel: '配置',
   retryDeletion: '重试注销',
   updatePriceDraft: '改价',
@@ -109,12 +114,20 @@ const numeric = (k: string) =>
   </nav>
   <div
     class="grid-wrap"
-    :class="{ 'users-wrap': page.id === 'userPage', 'models-wrap': page.id === 'modelPage' }"
+    :class="{
+      'users-wrap': page.id === 'userPage',
+      'models-wrap': page.id === 'modelPage',
+      'upstreams-wrap': page.id === 'listUpstreams',
+    }"
     :aria-busy="updating"
   >
     <table
       class="records"
-      :class="{ 'user-records': page.id === 'userPage', 'model-records': page.id === 'modelPage' }"
+      :class="{
+        'user-records': page.id === 'userPage',
+        'model-records': page.id === 'modelPage',
+        'upstream-records': page.id === 'listUpstreams',
+      }"
     >
       <thead>
         <tr>
@@ -144,7 +157,12 @@ const numeric = (k: string) =>
               :aria-disabled="updating && !serverSort[c] ? true : undefined"
               @click="emit('sort', c)"
             >
-              <template v-if="page.id === 'modelPage' && smallLabels[c]">
+              <template
+                v-if="
+                  ((page.id === 'modelPage' && c !== 'enabled') || page.id === 'listUpstreams') &&
+                  smallLabels[c]
+                "
+              >
                 <span class="full-title">{{ header(c) }}</span>
                 <span class="compact-title">{{ smallLabels[c] }}</span> </template
               ><template v-else>{{ header(c) }}</template
@@ -206,6 +224,22 @@ const numeric = (k: string) =>
                 {{ r.enabled ? '下架' : '上架' }}
               </button>
               <button
+                v-if="
+                  page.id === 'listUpstreams' &&
+                  r.upstreamId &&
+                  !r.deletedAt &&
+                  typeof r.enabled === 'boolean'
+                "
+                type="button"
+                class="tlink listing"
+                :disabled="updating"
+                :class="{ delist: r.enabled }"
+                :aria-description="String(r.name)"
+                @click.stop="emit('listing', r)"
+              >
+                {{ r.enabled ? '停用' : '启用' }}
+              </button>
+              <button
                 v-if="can(r)"
                 class="icon"
                 :aria-label="'更多操作 · ' + titleOf(r)"
@@ -234,15 +268,103 @@ const numeric = (k: string) =>
 .listing.delist {
   color: var(--warn);
 }
-.model-records .grid-actions > div {
+:is(.upstream-records, .model-records) .grid-actions > div {
   gap: 12px;
 }
-.model-records .grid-actions .tlink {
+:is(.upstream-records, .model-records) .grid-actions .tlink {
   min-width: 36px;
   min-height: 36px;
   white-space: nowrap;
 }
 @media (min-width: 706px) {
+  .upstreams-wrap {
+    container-type: inline-size;
+  }
+  .upstream-records {
+    table-layout: fixed;
+  }
+  .upstream-records th[data-column='status'] {
+    width: 10%;
+  }
+  .upstream-records th[data-column='enabled'] {
+    width: 10%;
+  }
+  .upstream-records th[data-column='provider'] {
+    width: 11%;
+  }
+  .upstream-records th[data-column='todayCalls'] {
+    width: 10%;
+  }
+  .upstream-records th[data-column='todayCostMicros'] {
+    width: 11%;
+  }
+  .upstream-records th[data-column='lastTestedAt'] {
+    width: 13%;
+  }
+  .upstream-records td:not(.check, .grid-actions),
+  .upstream-records th:not(.check, .grid-actions) {
+    padding-inline: 8px;
+  }
+  .upstream-records :deep(.tag) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .upstream-records td:not(.identifier) :deep(.value-lines > span) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .upstream-records .grid-actions {
+    width: 180px;
+    min-width: 180px;
+  }
+  @container (max-width: 999px) {
+    .upstream-records .grid-actions {
+      width: 122px;
+      min-width: 0;
+      padding-inline: 5px;
+    }
+    .upstream-records .grid-actions > div {
+      gap: 4px;
+    }
+    .upstream-records .check {
+      width: 30px;
+      min-width: 0;
+      padding-left: 8px;
+    }
+    .upstream-records .full-title,
+    .upstream-records :deep(.face) {
+      display: none;
+    }
+    .upstream-records .compact-title {
+      display: inline;
+    }
+    .upstream-records th[data-column='status'],
+    .upstream-records th[data-column='enabled'] {
+      width: 78px;
+    }
+    .upstream-records th[data-column='todayCalls'] {
+      width: 56px;
+    }
+    .upstream-records th[data-column='todayCostMicros'] {
+      width: 75px;
+    }
+    .upstream-records th[data-column='lastTestedAt'] {
+      width: 74px;
+    }
+    .upstream-records th > button {
+      gap: 3px;
+    }
+    .upstream-records td:not(.check, .grid-actions),
+    .upstream-records th:not(.check, .grid-actions) {
+      padding-inline: 4px;
+    }
+    .upstream-records :deep(.tag) {
+      padding-inline: 5px;
+    }
+    .upstream-records :deep(.tag::before) {
+      flex-shrink: 0;
+    }
+  }
   .models-wrap {
     container-type: inline-size;
   }
@@ -311,6 +433,12 @@ const numeric = (k: string) =>
     }
     .model-records .compact-title {
       display: inline;
+    }
+    .model-records :deep(.vendor-mark) {
+      --side: 24px;
+    }
+    .model-records :deep(.data-value) {
+      gap: 6px;
     }
     .model-records .check {
       width: 30px;
@@ -408,25 +536,25 @@ const numeric = (k: string) =>
   display: none;
 }
 @media (max-width: 705px) {
-  .model-records td.identifier {
+  :is(.upstream-records, .model-records) td.identifier {
     padding-right: 0;
   }
-  .model-records td.grid-actions {
+  :is(.upstream-records, .model-records) td.grid-actions {
     position: static;
     grid-column: 1/-1;
     width: 100%;
     padding-top: 4px;
     border-top: 1px solid var(--line2);
   }
-  .model-records .grid-actions > div {
+  :is(.upstream-records, .model-records) .grid-actions > div {
     gap: 16px;
   }
-  .model-records .grid-actions .tlink {
+  :is(.upstream-records, .model-records) .grid-actions .tlink {
     font-size: 14px;
     min-width: 48px;
     min-height: 42px;
   }
-  .model-records .grid-actions .icon {
+  :is(.upstream-records, .model-records) .grid-actions .icon {
     width: 42px;
     height: 42px;
   }

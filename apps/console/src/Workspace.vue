@@ -42,6 +42,8 @@ import Field from './Field.vue';
 import Filters from './Filters.vue';
 import RecordPane from './RecordPane.vue';
 import ModelListing from './ModelListing.vue';
+import UpstreamSwitch from './UpstreamSwitch.vue';
+import { upstreamFromPage } from './upstream-switch';
 import { checkListingPage, listingFeedback, listingLabel } from './model-listing';
 import Editor from './Editor.vue';
 import Grid from './Grid.vue';
@@ -369,7 +371,11 @@ async function load(background = false, changingView = false, afterListing?: { s
       await load(false, false, afterListing);
       return;
     }
-    if (afterListing?.saved) {
+    if (afterListing?.saved && id === 'listUpstreams') {
+      const saved = afterListing.saved;
+      const current = upstreamFromPage(saved, entity(response), saved.enabled === true);
+      flash(asText(current, 'name') + (current.enabled ? ' 已启用' : ' 已停用'), 'ok');
+    } else if (afterListing?.saved) {
       const current = afterListing.saved;
       checkListingPage(current, entity(response));
       const status = listingFeedback(current);
@@ -405,10 +411,16 @@ async function load(background = false, changingView = false, afterListing?: { s
       if (afterListing) {
         result.value = null;
         previous = undefined;
-        issue.value = '模型目录未能更新，请重新读取。' + explain(e);
+        issue.value =
+          (id === 'listUpstreams'
+            ? '账号状态待核对，请重新读取。'
+            : '模型目录未能更新，请重新读取。') + explain(e);
       } else if (keep && previous && changingView) {
         retryView = view();
+        const editing =
+          id === 'modelPage' && phrase.value !== asText(f.value, 'q') ? phrase.value : undefined;
         restore(previous);
+        if (editing !== undefined) phrase.value = editing;
         refreshIssue.value = explain(e);
       } else if (quiet || (keep && !changingView)) refreshIssue.value = explain(e);
       else issue.value = explain(e);
@@ -441,10 +453,24 @@ function clearAll() {
   apply(baseFilter(id), {});
 }
 function refine(key: string, value: unknown) {
-  apply({ ...f.value, [key]: value === '' ? undefined : value }, path.value);
+  const extra = id === 'modelPage' && !tooLong.value ? { q: phrase.value.trim() || undefined } : {};
+  apply({ ...f.value, ...extra, [key]: value === '' ? undefined : value }, path.value);
+}
+let typed: number | undefined;
+let composing = false;
+function autoSearch() {
+  window.clearTimeout(typed);
+  if (id !== 'modelPage' || composing || tooLong.value) return;
+  typed = window.setTimeout(search, phrase.value.trim() ? 230 : 0);
+}
+function compose(start: boolean) {
+  composing = start;
+  if (start) window.clearTimeout(typed);
+  else autoSearch();
 }
 function search() {
-  if (tooLong.value) return;
+  window.clearTimeout(typed);
+  if (tooLong.value || composing) return;
   const q = phrase.value.trim();
   if (q !== asText(f.value, 'q')) refine('q', q);
 }
@@ -551,7 +577,12 @@ function inspect(row: Row) {
   dialog.value = { mode: 'read', row: { ...path.value, ...row } };
 }
 function listing(row: Row) {
-  if (id !== 'modelPage' || pending.value || row.deletedAt || typeof row.enabled !== 'boolean')
+  if (
+    !['modelPage', 'listUpstreams'].includes(id) ||
+    pending.value ||
+    row.deletedAt ||
+    typeof row.enabled !== 'boolean'
+  )
     return;
   previousRead.value = dialog.value;
   dialog.value = { mode: 'listing', row };
@@ -702,6 +733,7 @@ if (!backend.sample) {
 }
 onMounted(() => void load());
 onBeforeUnmount(() => {
+  window.clearTimeout(typed);
   ctrl?.abort();
   countsAbort?.abort();
   pickAbort?.abort();
@@ -939,6 +971,9 @@ onBeforeUnmount(() => {
               :aria-invalid="tooLong || undefined"
               :aria-describedby="tooLong ? 'search-limit' : undefined"
               :placeholder="id === 'userPage' ? '昵称、登录名或用户编号' : '搜索' + page.title"
+              @input="autoSearch"
+              @compositionstart="compose(true)"
+              @compositionend="compose(false)"
               @search="search"
             /><button v-if="phrase" type="submit" aria-label="提交搜索" :disabled="tooLong">
               <Glyph name="ArrowRight" :size="15" />
@@ -1123,7 +1158,8 @@ onBeforeUnmount(() => {
       @pricing="compare = dialog?.row ?? null"
       @listing="listing"
     />
-    <ModelListing
+    <component
+      :is="id === 'listUpstreams' ? UpstreamSwitch : ModelListing"
       v-if="dialog?.mode === 'listing'"
       :row="dialog.row"
       @close="back"

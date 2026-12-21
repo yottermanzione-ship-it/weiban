@@ -16,6 +16,8 @@ import { editGroups, fieldGroup } from './edit-groups';
 import { z } from 'zod';
 import { ApiFailure } from '@weiban/client-core';
 import Layer from './Layer.vue';
+import VendorMark from './VendorMark.vue';
+import { modelAssist, vendorOptions } from './model-assist';
 import Field from './Field.vue';
 import Glyph from './Glyph.vue';
 import Facts from './Facts.vue';
@@ -98,6 +100,8 @@ function restoreDraft() {
       );
     }
     draft.value = restored;
+    pendingSuggestion = '';
+    selectedCatalogKey.value = undefined;
     advanced.value = false;
     raw.value = '';
     errors.value = {};
@@ -339,6 +343,12 @@ watch(reference, (id) => {
   void readOffer(id);
 });
 const quotes = quoteHistory();
+const suggest = modelAssist();
+const catalog = ref<Row[]>([]);
+const selectedCatalogKey = ref<string>();
+const catalogState = ref<'loading' | 'ready' | 'failed'>('loading');
+let pendingSuggestion = '';
+const vendors = computed(() => vendorOptions(catalog.value));
 const quoteKeys = ['upstreamModelId', 'upstreamId', 'vendorName', 'modelKey'];
 const filledPrice = ref('');
 function fillQuote(k: string, patch: Row) {
@@ -349,7 +359,21 @@ function fillQuote(k: string, patch: Row) {
   filledPrice.value = k === 'rates' ? '已填入售价' : '已填入采购价';
   acceptedBands.value = false;
 }
-function change(path: string, value: unknown, side: Side = 'body') {
+function suggestModel(path: string) {
+  if (!['upstreamModelId', 'vendorName', 'displayName', 'modelKey'].includes(path)) return;
+  // 目录未到时不能证明厂商唯一。只记录输入来源，等目录到达后再读取当前表单。
+  if (catalogState.value !== 'ready') {
+    pendingSuggestion = path;
+    return;
+  }
+  const additions = suggest(draft.value, path, catalog.value, selectedCatalogKey.value);
+  if (Object.keys(additions).length) {
+    quotes.clear(draft.value);
+    filledPrice.value = '';
+    Object.assign(draft.value, additions);
+  }
+}
+function change(path: string, value: unknown, side: Side = 'body', catalogKey?: string) {
   if (lockedSubmit.value) return;
   let target = side === 'params' ? ids.value : side === 'query' ? query.value : draft.value;
   if (
@@ -370,7 +394,11 @@ function change(path: string, value: unknown, side: Side = 'body') {
     initial.value[path] !== value
   )
     draft.value.cutoverConfirmed = false;
-  if (op === 'upsertModel' && path === 'modelKey') ids.value.modelKey = value;
+  if (op === 'upsertModel' && side === 'body' && created.value) {
+    if (path === 'upstreamModelId') selectedCatalogKey.value = catalogKey;
+    suggestModel(path);
+  }
+  if (op === 'upsertModel') ids.value.modelKey = draft.value.modelKey;
   if (op === 'createOrder' && (path === 'planId' || path === 'userId'))
     draft.value.useFirstPrice = false;
   errors.value = {};
@@ -513,11 +541,13 @@ function structured() {
     for (const k of ['idempotencyKey', 'expectedRevision', 'clientOrderId'])
       if (k in draft.value) copy[k] = draft.value[k];
     if (op === 'upsertModel' && quoteKeys.some((k) => draft.value[k] !== copy[k])) {
+      selectedCatalogKey.value = undefined;
       quotes.clear(copy);
       filledPrice.value = '';
     }
     acceptedBands.value = false;
     draft.value = copy;
+    pendingSuggestion = '';
     advanced.value = false;
     local.value = {};
   } catch {
@@ -894,6 +924,31 @@ function bulkDisplay(value: unknown) {
   return Array.isArray(value) ? value.length + ' 项' : textOf(value);
 }
 onMounted(prepare);
+onMounted(async () => {
+  if (op !== 'upsertModel') return;
+  try {
+    const data = await backend.send('listCatalog', { signal: ac.signal });
+    if (ac.signal.aborted) return;
+    catalog.value = listOf(entity(data).items).filter((row) => !row.deletedAt);
+    catalogState.value = 'ready';
+    if (
+      created.value &&
+      pendingSuggestion &&
+      state.value === 'edit' &&
+      !advanced.value &&
+      !lockedSubmit.value
+    ) {
+      suggestModel(
+        asText(draft.value, 'upstreamModelId').trim() ? 'upstreamModelId' : pendingSuggestion,
+      );
+      ids.value.modelKey = draft.value.modelKey;
+    }
+  } catch {
+    if (!ac.signal.aborted) catalogState.value = 'failed';
+  } finally {
+    pendingSuggestion = '';
+  }
+});
 onBeforeUnmount(() => {
   ac.abort();
   lookupAbort?.abort();
@@ -916,6 +971,12 @@ onBeforeUnmount(() => {
     "
     @close="close"
   >
+    <template
+      v-if="op === 'upsertModel' || op === 'testModel' || op === 'updateArenaName'"
+      #leading
+    >
+      <VendorMark :model="op === 'upsertModel' && state !== 'init' ? draft : subject" />
+    </template>
     <div v-if="state === 'init'" class="empty">
       <Glyph name="Loader" class="spin" />正在读取最新数据…
     </div>
@@ -1264,6 +1325,7 @@ onBeforeUnmount(() => {
               :name="k"
               :spec="s"
               :path="'body.' + k"
+              :vendors="k === 'vendorName' && op === 'upsertModel' ? vendors : undefined"
               :required="form.required?.includes(k) || (op === 'adjustBalance' && k === 'points')"
               :model-value="draft[k]"
               :errors="errors"
@@ -1277,8 +1339,12 @@ onBeforeUnmount(() => {
               v-if="op === 'upsertModel' && k === 'upstreamModelId'"
               v-show="group === '基本信息'"
               :draft="draft"
+              :catalog="catalog"
+              :catalog-state="catalogState"
+              :selected-key="selectedCatalogKey"
+              :creating="created"
               @fill="fillQuote"
-              @pick="change('upstreamModelId', $event)"
+              @pick="(id, key) => change('upstreamModelId', id, 'body', key)"
             />
             <div
               v-if="k === 'upstreamModelId' && filledPrice && group === '基本信息'"

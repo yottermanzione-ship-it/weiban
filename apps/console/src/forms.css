@@ -244,6 +244,13 @@
   overflow-wrap: anywhere;
   word-break: break-all;
 }
+.lookup-option .vendor-mark + span {
+  flex: 1;
+  min-width: 0;
+}
+.lookup-option .vendor-mark ~ small {
+  max-width: 46%;
+}
 .lookup-options button.current,
 .lookup-options button:hover {
   color: var(--green);

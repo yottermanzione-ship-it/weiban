@@ -437,6 +437,14 @@ export function demo(): Gateway {
         );
       return obj ?? order;
     }
+    if (op === 'updateUpstream') {
+      const row = list('listUpstreams').find(
+        (r) => r.upstreamId === params.upstreamId && !r.deletedAt,
+      );
+      if (!row) throw Error('上游账号不存在');
+      Object.assign(row, v);
+      return row;
+    }
     if (op === 'batchUpstreams') {
       for (const row of list('listUpstreams'))
         if (
