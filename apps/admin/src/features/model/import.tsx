@@ -120,11 +120,13 @@ interface ImportRow {
   needsValidation: boolean;
   /** 3.26：models.dev 匹配结果（undefined = 还在查）。 */
   dev?: { match: ModelsDevMatch | null; noData: boolean };
+  lookupRevision: number;
+  editedDetails?: Partial<Record<'contextTokens' | 'maxOutputTokens' | 'vision', true>>;
   /** 3.26：缓存价 / 缓存写入价是按 models.dev 比例预填的（不是文件里的）。 */
   priceCacheFromDev?: boolean;
   costCacheFromDev?: boolean;
   /** 文件里原本有没有这几项（决定能不能用 models.dev 预填）。 */
-  fileHas: { priceCache: boolean; priceWrite: boolean; costCache: boolean; costWrite: boolean };
+  fileHas: { priceWrite: boolean; costWrite: boolean };
   result?: { ok: boolean; text: string };
 }
 
@@ -144,6 +146,7 @@ function rowsFromFile(raw: z.infer<typeof ImportFile>): ImportRow[] {
         : null;
     return {
       id: String(index),
+      lookupRevision: 0,
       modelKey: autoModelKey(m.vendor, m.model),
       displayName: prettyModelName(m.model),
       vendorName: m.vendor.slice(0, 40),
@@ -151,7 +154,7 @@ function rowsFromFile(raw: z.infer<typeof ImportFile>): ImportRow[] {
       price: {
         input: round(retail.input, 4),
         output: round(retail.output, 4),
-        cache: round(retail.cache ?? retail.input * 0.1, 4),
+        cache: retail.cache == null ? null : round(retail.cache, 4),
         ...writes(retail),
       },
       priceCacheGuessed: retail.cache == null,
@@ -159,7 +162,7 @@ function rowsFromFile(raw: z.infer<typeof ImportFile>): ImportRow[] {
         ? {
             input: round(supplier.input, 4),
             output: round(supplier.output, 4),
-            cache: round(supplier.cache ?? supplier.input * 0.1, 4),
+            cache: supplier.cache == null ? null : round(supplier.cache, 4),
             ...writes(supplier),
           }
         : null,
@@ -176,9 +179,7 @@ function rowsFromFile(raw: z.infer<typeof ImportFile>): ImportRow[] {
       supplierModel: m.supplier_lowest_model?.trim() || null,
       needsValidation: m.needs_validation === true,
       fileHas: {
-        priceCache: retail.cache != null,
         priceWrite: retail.cache_write_5m != null || retail.cache_write != null,
-        costCache: supplier?.cache != null,
         costWrite: supplier?.cache_write_5m != null || supplier?.cache_write != null,
       },
     };
@@ -191,41 +192,42 @@ function ratioOf(official: number | null, officialInput: number | null, input: n
   return round((input * official) / officialInput, 4);
 }
 
-/** 3.26：把 models.dev 匹配结果用到一行上（只填文件里没有的项；上下文、最大输出、识图按官方数据）。 */
-function withModelsDev(row: ImportRow, match: ModelsDevMatch | null, noData: boolean): ImportRow {
-  const next: ImportRow = { ...row, dev: { match, noData } };
-  if (!match) return next;
-  const usd = match.priceUsd;
-  const fill = (triple: Triple, hasCache: boolean, hasWrite: boolean) => {
-    const cache = hasCache ? null : ratioOf(usd.cacheRead, usd.input, triple.input);
-    const write = hasWrite ? null : ratioOf(usd.cacheWrite, usd.input, triple.input);
+/** 参考价只参与预览，基础草稿始终保留文件值和手填值。 */
+function previewRow(row: ImportRow): ImportRow {
+  const match = row.dev?.match;
+  const usd = match?.priceUsd;
+  const fill = (triple: Triple, guessCache: boolean, hasWrite: boolean) => {
+    const cache = guessCache
+      ? ratioOf(usd?.cacheRead ?? null, usd?.input ?? null, triple.input)
+      : null;
+    const write = hasWrite
+      ? null
+      : ratioOf(usd?.cacheWrite ?? null, usd?.input ?? null, triple.input);
     return {
       triple: {
         ...triple,
-        ...(cache != null ? { cache } : {}),
+        cache: guessCache ? (cache ?? ratioOf(0.1, 1, triple.input)) : triple.cache,
         ...(write != null ? { cacheWrite5m: write } : {}),
       },
       fromDev: cache != null,
     };
   };
-  const price = fill(row.price, row.fileHas.priceCache, row.fileHas.priceWrite);
-  next.price = price.triple;
-  if (price.fromDev) {
-    next.priceCacheGuessed = false;
-    next.priceCacheFromDev = true;
-  }
-  if (row.cost) {
-    const cost = fill(row.cost, row.fileHas.costCache, row.fileHas.costWrite);
-    next.cost = cost.triple;
-    if (cost.fromDev) {
-      next.costCacheGuessed = false;
-      next.costCacheFromDev = true;
-    }
-  }
-  if (match.contextTokens != null) next.contextTokens = Math.min(10_000_000, match.contextTokens);
-  if (match.maxOutputTokens != null)
+  const price = fill(row.price, row.priceCacheGuessed, row.fileHas.priceWrite);
+  const cost = row.cost && fill(row.cost, row.costCacheGuessed, row.fileHas.costWrite);
+  const next: ImportRow = {
+    ...row,
+    price: price.triple,
+    priceCacheFromDev: price.fromDev,
+    priceCacheGuessed: row.priceCacheGuessed && !price.fromDev,
+    cost: cost?.triple ?? null,
+    costCacheFromDev: cost?.fromDev,
+    costCacheGuessed: row.costCacheGuessed && !cost?.fromDev,
+  };
+  if (match?.contextTokens != null && !row.editedDetails?.contextTokens)
+    next.contextTokens = Math.min(10_000_000, match.contextTokens);
+  if (match?.maxOutputTokens != null && !row.editedDetails?.maxOutputTokens)
     next.maxOutputTokens = Math.min(PLATFORM_MAX_OUTPUT, match.maxOutputTokens);
-  if (match.supportsImage != null) next.vision = match.supportsImage;
+  if (match?.supportsImage != null && !row.editedDetails?.vision) next.vision = match.supportsImage;
   return next;
 }
 
@@ -379,7 +381,8 @@ function ImportPreview({
   onDone: () => void;
 }) {
   const { message } = App.useApp();
-  const [rows, setRows] = useState(initialRows);
+  const [drafts, setRows] = useState(initialRows);
+  const rows = drafts.map(previewRow);
   const [selected, setSelected] = useState<string[]>(initialRows.map((r) => r.id));
   const [upstreamId, setUpstreamId] = useState<string | undefined>(
     upstreams.length === 1 ? upstreams[0]?.upstreamId : undefined,
@@ -391,43 +394,68 @@ function ImportPreview({
   const [summary, setSummary] = useState('');
   const [devError, setDevError] = useState('');
 
-  // 3.26：打开预览时按模型名批量查 models.dev（每次最多 200 个）
+  const lookupKey = JSON.stringify(
+    drafts
+      .filter((row) => !row.dev && row.upstreamModelId.trim())
+      .map(({ id, upstreamModelId, vendorName, lookupRevision }) => ({
+        id,
+        upstreamModelId,
+        vendorName,
+        lookupRevision,
+      })),
+  );
+  // 初始和改名后的待查行一起查。行版本避免改名后又改回时误接收旧请求。
   useEffect(() => {
+    const list = JSON.parse(lookupKey) as Pick<
+      ImportRow,
+      'id' | 'upstreamModelId' | 'vendorName' | 'lookupRevision'
+    >[];
+    if (!list.length) return;
     let active = true;
-    void (async () => {
-      const list = initialRows;
-      const results = new Map<string, { match: ModelsDevMatch | null; noData: boolean }>();
+    const lookup = async () => {
+      const results = new Map<
+        string,
+        { revision: number; match: ModelsDevMatch | null; noData: boolean }
+      >();
       try {
-        for (let i = 0; i < list.length; i += 200) {
+        for (let i = 0; i < list.length && active; i += 200) {
           const chunk = list.slice(i, i + 200);
           const res = await api.call(ModelAccessAdminEndpoints.lookupModelsDev, {
             body: {
               items: chunk.map((r) => ({
-                name: r.upstreamModelId.slice(0, 200),
-                vendor: r.vendorName.slice(0, 60),
+                name: r.upstreamModelId.trim().slice(0, 200),
+                vendor: r.vendorName.trim().slice(0, 60),
               })),
             },
           });
-          chunk.forEach((r, k) =>
-            results.set(r.id, { match: res.items[k]?.match ?? null, noData: !res.fetchedAt }),
-          );
+          chunk.forEach((row, index) => {
+            results.set(row.id, {
+              revision: row.lookupRevision,
+              match: res.items[index]?.match ?? null,
+              noData: !res.fetchedAt,
+            });
+          });
         }
       } catch (e) {
         if (active) setDevError(errorText(e));
         return;
       }
       if (!active) return;
+      setDevError('');
       setRows((current) =>
         current.map((r) => {
           const hit = results.get(r.id);
-          return hit && !r.result ? withModelsDev(r, hit.match, hit.noData) : r;
+          if (!hit || r.result || r.lookupRevision !== hit.revision) return r;
+          return { ...r, dev: { match: hit.match, noData: hit.noData } };
         }),
       );
-    })();
+    };
+    const timer = window.setTimeout(() => void lookup(), 300);
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
-  }, [initialRows]);
+  }, [lookupKey]);
 
   const existingOf = (row: ImportRow) => models.find((m) => m.modelKey === row.modelKey.trim());
   const keyCount = new Map<string, number>();
@@ -439,14 +467,22 @@ function ImportPreview({
   const errorsOf = (row: ImportRow) =>
     rowErrors(row, existingOf(row), (keyCount.get(row.modelKey.trim()) ?? 0) > 1);
 
-  const update = (id: string, patch: Partial<ImportRow>) =>
+  const update = (
+    id: string,
+    patch: Partial<ImportRow> | ((row: ImportRow) => Partial<ImportRow>),
+  ) =>
     setRows((list) =>
       list.map((r) => {
         if (r.id !== id) return r;
-        const next = { ...r, ...patch, result: undefined };
-        // 3.26：模型键跟着厂商 / 上游模型名自动变（管理员看不到也不用填）
-        if ('vendorName' in patch || 'upstreamModelId' in patch)
+        const changes = typeof patch === 'function' ? patch(r) : patch;
+        const next = { ...r, ...changes, result: undefined };
+        if (next.vendorName !== r.vendorName || next.upstreamModelId !== r.upstreamModelId) {
           next.modelKey = autoModelKey(next.vendorName, next.upstreamModelId);
+          next.dev = undefined;
+          next.lookupRevision += 1;
+        }
+        for (const key of ['contextTokens', 'maxOutputTokens', 'vision'] as const)
+          if (key in changes) next.editedDetails = { ...next.editedDetails, [key]: true };
         return next;
       }),
     );
@@ -607,14 +643,14 @@ function ImportPreview({
         className={guessed ? 'cell-guessed' : undefined}
         style={{ width: '100%' }}
         onChange={(v) =>
-          update(row.id, {
-            [group]: { ...triple, [part]: v },
+          update(row.id, (draft) => ({
+            [group]: { ...draft[group], [part]: v },
             ...(part === 'cache'
               ? group === 'price'
                 ? { priceCacheGuessed: false }
                 : { costCacheGuessed: false }
               : {}),
-          } as Partial<ImportRow>)
+          }))
         }
       />
     );
@@ -695,7 +731,9 @@ function ImportPreview({
         return (
           <Space direction="vertical" size={2}>
             {!dev ? (
-              <span className="cell-sub">查询中…</span>
+              <span className="cell-sub">
+                {row.upstreamModelId.trim() ? '查询中…' : '请先填写模型名'}
+              </span>
             ) : dev.match ? (
               <Tooltip
                 title={`${dev.match.providerName} · ${dev.match.modelId}${dev.match.exact ? '' : '（近似匹配，请核对）'}`}

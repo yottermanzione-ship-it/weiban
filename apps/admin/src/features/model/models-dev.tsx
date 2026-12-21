@@ -6,7 +6,7 @@
  *   新建时自动预填（还没手改过的格子），编辑时点按钮才填；匹配不到时提示手填。
  * 价格原文是美元 / 百万 token，服务器按汇率换算成人民币。预填的是官方价，可以改。
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, Button, InputNumber, Space, Tag } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -145,17 +145,16 @@ export function useModelsDevMatch(
   name: string | undefined,
   vendor: string | undefined,
 ): MatchState {
-  const [state, setState] = useState<MatchState>({ kind: 'idle' });
-  const seq = useRef(0);
+  const [result, setResult] = useState<{ key: string; state: MatchState }>();
   const trimmed = (name ?? '').trim();
   const vendorText = (vendor ?? '').trim();
+  const key = JSON.stringify([trimmed, vendorText]);
   useEffect(() => {
-    if (!trimmed) {
-      setState({ kind: 'idle' });
-      return;
-    }
-    const id = ++seq.current;
-    setState({ kind: 'loading', name: trimmed });
+    if (!trimmed) return;
+    let active = true;
+    const update = (state: MatchState) => {
+      if (active) setResult({ key, state });
+    };
     const timer = window.setTimeout(() => {
       void api
         .call(ModelAccessAdminEndpoints.lookupModelsDev, {
@@ -164,19 +163,20 @@ export function useModelsDevMatch(
           },
         })
         .then((res) => {
-          if (id !== seq.current) return;
           const match = res.items[0]?.match ?? null;
-          if (!res.fetchedAt) setState({ kind: 'nodata', name: trimmed });
-          else if (!match) setState({ kind: 'none', name: trimmed });
-          else setState({ kind: 'found', name: trimmed, match, rate: res.usdCnyRate });
+          if (!res.fetchedAt) update({ kind: 'nodata', name: trimmed });
+          else if (!match) update({ kind: 'none', name: trimmed });
+          else update({ kind: 'found', name: trimmed, match, rate: res.usdCnyRate });
         })
-        .catch((e: unknown) => {
-          if (id === seq.current) setState({ kind: 'error', name: trimmed, text: errorText(e) });
-        });
+        .catch((e: unknown) => update({ kind: 'error', name: trimmed, text: errorText(e) }));
     }, 600);
-    return () => window.clearTimeout(timer);
-  }, [trimmed, vendorText]);
-  return state;
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [key, trimmed, vendorText]);
+  if (result?.key === key) return result.state;
+  return trimmed ? { kind: 'loading', name: trimmed } : { kind: 'idle' };
 }
 
 const money = (v: number | null, unit: string) => (v == null ? '—' : `${unit}${v}`);
@@ -221,7 +221,6 @@ export function ModelsDevPanel({
         type="warning"
         showIcon
         message={`models.dev 里没找到「${state.name}」，请手动填写价格、上下文长度、最大输出和识图能力。`}
-        description="中转站常给模型起别名：可以把上游模型名改成官方叫法（例 claude-opus-4-6）试试。"
       />
     );
   const { match, rate } = state;

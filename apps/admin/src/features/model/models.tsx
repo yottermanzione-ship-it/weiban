@@ -1115,7 +1115,10 @@ export function ModelWizard({
   const fetchingModels = useRef(new Set<string>());
   const [confirmBands, setConfirmBands] = useState(false);
   // 3.26：models.dev 自动预填过的值（字段路径 → 值）；当前值还等于它时，换了模型名可以再次覆盖
-  const lastAuto = useRef(new Map<string, unknown>());
+  const devDraft = useRef(
+    new Map<string, { name: (string | number)[]; original: unknown; applied: unknown }>(),
+  );
+  const manualFields = useRef(new Set<string>());
   const [autoApplied, setAutoApplied] = useState('');
 
   const vision = model?.capabilities.includes('vision') ?? false;
@@ -1345,9 +1348,34 @@ export function ModelWizard({
 
   /** 厂商 / 模型名 / 能力变化时，顺手预填模型键、最多图片数。 */
   function onValuesChange(changed: Partial<ModelFormValues>) {
+    const changedRoutes = (changed.routes ?? []) as Array<Partial<RouteDraft> | undefined>;
+    const identityChanged =
+      'vendorName' in changed || changedRoutes[0]?.upstreamModelId !== undefined;
+    const loose = form as unknown as FormInstance;
+    for (const [key, draft] of devDraft.current) {
+      if (!Object.is(loose.getFieldValue(draft.name), draft.applied)) {
+        manualFields.current.add(key);
+        devDraft.current.delete(key);
+      } else if (identityChanged) {
+        loose.setFieldValue(draft.name, draft.original);
+        devDraft.current.delete(key);
+      }
+    }
+    for (const field of [
+      'priceInput',
+      'priceOutput',
+      'priceCache',
+      'priceCacheWrite5m',
+      'capabilities',
+    ] as const)
+      if (field in changed) manualFields.current.add(field);
+    changedRoutes.forEach((route, index) => {
+      for (const field of Object.keys(route?.bounds ?? {}))
+        manualFields.current.add(`routes.${index}.bounds.${field}`);
+    });
+    if (identityChanged) setAutoApplied('');
     const routes = (form.getFieldValue('routes') as RouteDraft[] | undefined) ?? [];
     const vendor = (form.getFieldValue('vendorName') as string | undefined) ?? '';
-    const changedRoutes = (changed.routes ?? []) as Array<Partial<RouteDraft> | undefined>;
     if (changedRoutes[0]?.upstreamId) {
       const kind = upstreams.find((u) => u.upstreamId === changedRoutes[0]?.upstreamId)?.kind;
       if (isSearchKind(kind)) {
@@ -1414,26 +1442,33 @@ export function ModelWizard({
     // 字段路径是动态拼的（线路下标），用不带字段类型的表单实例
     const loose = form as unknown as FormInstance;
     const updates: Array<{ name: (string | number)[]; value: unknown }> = [];
+    const remember = (name: (string | number)[], value: unknown) => {
+      const key = name.join('.');
+      const current: unknown = loose.getFieldValue(name);
+      const entry = devDraft.current.get(key);
+      const original = entry && Object.is(current, entry.applied) ? entry.original : current;
+      devDraft.current.set(key, { name, original, applied: value });
+      updates.push({ name, value });
+    };
     const set = (name: (string | number)[], value: unknown, defaults: unknown[] = []) => {
       if (value == null) return;
       const key = name.join('.');
       const current: unknown = loose.getFieldValue(name);
+      const entry = devDraft.current.get(key);
       const untouched =
-        current == null ||
-        current === '' ||
-        defaults.includes(current) ||
-        (lastAuto.current.has(key) && lastAuto.current.get(key) === current);
-      if (mode === 'manual' || untouched) {
-        updates.push({ name, value });
-        lastAuto.current.set(key, value);
-      }
+        !manualFields.current.has(key) &&
+        (current == null ||
+          current === '' ||
+          defaults.includes(current) ||
+          (entry && Object.is(current, entry.applied)));
+      if (mode === 'manual' || untouched) remember(name, value);
     };
     set(['priceInput'], match.priceCny.input);
     set(['priceOutput'], match.priceCny.output);
     set(['priceCache'], match.priceCny.cacheRead);
     set(['priceCacheWrite5m'], match.priceCny.cacheWrite);
     if (!(form.getFieldValue('displayName') as string | undefined)?.trim())
-      updates.push({ name: ['displayName'], value: match.name.slice(0, 60) });
+      remember(['displayName'], match.name.slice(0, 60));
     if (!(form.getFieldValue('vendorName') as string | undefined)?.trim()) {
       const vendor = match.providerName.slice(0, 40);
       updates.push({ name: ['vendorName'], value: vendor });
@@ -1450,16 +1485,21 @@ export function ModelWizard({
     }
     const capabilities = (form.getFieldValue('capabilities') as string[] | undefined) ?? [];
     let vision = capabilities.includes('vision');
-    if (match.supportsImage != null && (mode === 'manual' || (!model && match.supportsImage))) {
+    if (
+      match.supportsImage != null &&
+      (mode === 'manual' ||
+        (!model && match.supportsImage && !manualFields.current.has('capabilities')))
+    ) {
       vision = match.supportsImage;
       const next = vision
         ? [...new Set([...capabilities, 'vision'])]
         : capabilities.filter((c) => c !== 'vision');
-      updates.push({ name: ['capabilities'], value: next });
+      if (next.length !== capabilities.length) remember(['capabilities'], next);
     }
     const routes = (form.getFieldValue('routes') as RouteDraft[] | undefined) ?? [];
     routes.forEach((route, index) => {
       if (route.boundsMode !== 'form') return;
+      if (route.upstreamModelId?.trim() !== firstModelName?.trim()) return;
       if (mode === 'auto' && route.origin) return;
       set(['routes', index, 'bounds', 'contextTokens'], match.contextTokens, [
         DEFAULT_CONTEXT_TOKENS,

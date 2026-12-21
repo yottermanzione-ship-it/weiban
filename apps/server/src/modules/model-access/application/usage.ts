@@ -100,6 +100,7 @@ export interface StartUsageInput {
     | 'conversationId'
     | 'idempotencyKey'
     | 'taskKey'
+    | 'requiresDeliveryReceipt'
     | 'safetyPriority'
     | 'countAsBackground'
     | 'meta'
@@ -260,6 +261,7 @@ export class UsageRecorder {
         upstreamModelId: s.upstreamModelId,
         idempotencyKey: s.input.idempotencyKey,
         taskKey: s.input.taskKey ?? null,
+        requiresDeliveryReceipt: s.input.requiresDeliveryReceipt === true,
         status: 'pending',
         retryCount: 0,
         inputTokens: 0,
