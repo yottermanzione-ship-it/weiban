@@ -24,6 +24,45 @@ const index = buildLookupIndex(
 const lookup = (name: string, vendor?: string) => lookupModel(index, name, vendor, 7.2);
 
 describe('models.dev 价格检索', () => {
+  it.each([
+    ['openai', 'OpenAI', 'gpt-6-sol', 'high'],
+    ['google', 'Google', 'gemini-3.1-pro-preview', 'max'],
+    ['anthropic', 'Anthropic', 'claude-opus-4-6', 'low'],
+  ])('相邻的 %s/other 不该排除厂商与前缀一致的唯一裸名报价', (pid, vendor, sku, suffix) => {
+    const entries = {
+      [pid]: { models: { [sku]: model(11) } },
+      relay: { models: { [pid + '/other']: model(71) } },
+    };
+    const full = pid + '/' + sku;
+    const idx = buildLookupIndex(compactModelsDev(entries));
+    expect(lookupModel(idx, full, vendor, 7)).toMatchObject({
+      providerId: pid,
+      modelId: sku,
+      priceUsd: { input: 11 },
+      exact: true,
+    });
+    expect(lookupModel(idx, full + '-' + suffix, vendor, 7)?.modelId).toEqual(sku);
+    expect(lookupModel(idx, full, undefined, 7)).toBeNull();
+    expect(lookupModel(idx, full, 'MiniMax', 7)).toBeNull();
+    const conflict = buildLookupIndex(
+      compactModelsDev({ ...entries, relay: { models: { [full]: model(73) } } }),
+    );
+    expect(lookupModel(conflict, full, vendor, 7)).toBeNull();
+    expect(lookupModel(conflict, full, undefined, 7)).toMatchObject({
+      modelId: full,
+      priceUsd: { input: 73 },
+    });
+  });
+  it('官方同时给出两个不同价格时不借前缀猜价', () => {
+    const idx = buildLookupIndex(
+      compactModelsDev({
+        google: { models: { 'gemini-pro': model(2) } },
+        'google-vertex': { models: { 'gemini-pro': model(4) } },
+        proxy: { models: { 'gemini/other': model(9) } },
+      }),
+    );
+    expect(lookupModel(idx, 'gemini/gemini-pro', 'Gemini', 7.2)).toBeNull();
+  });
   it('按型号族识别中转尾缀。原名和更长的型号优先，不能混用正式规格', () => {
     const data = buildLookupIndex(
       compactModelsDev({

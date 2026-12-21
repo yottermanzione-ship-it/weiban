@@ -236,10 +236,16 @@ function matchCandidates(
   const vendorIds = knownProviders(index, vendor);
   const namespace = modelNamespace(input);
   const knownNamespace = index.namespaces.has(namespace);
-  // 完整原名可以是目录实际登记的命名空间。去掉中转标记后，已识别的厂商前缀仍然约束原厂价格。
-  const useNamespace = knownNamespace && !(relayBase && prefixIds.size);
   const bareName = input.split('/').at(-1)?.toLowerCase();
   const bareOriginal = all.filter((model) => model.id.toLowerCase() === bareName);
+  // 其他平台收录过同一前缀下的别款型号，不代表本型号也来自那个平台。
+  // 只有完整原名不存在、前缀与明确的厂商共同指向原厂时，才允许选择同名的原厂报价。
+  const officialBare =
+    !original.length &&
+    bareOriginal.some(
+      (model) => FIRST_PARTY.has(model.p) && vendorIds.has(model.p) && prefixIds.has(model.p),
+    );
+  const useNamespace = knownNamespace && !officialBare && !(relayBase && prefixIds.size);
   const originalTiers =
     relayBase && prefixIds.size
       ? [bareOriginal, sameCase, original]
@@ -251,7 +257,8 @@ function matchCandidates(
       (!vendorIds.size || vendorIds.has(model.p)) &&
       (useNamespace
         ? modelNamespace(model.id) === namespace
-        : !prefixIds.size || prefixIds.has(model.p)),
+        : !prefixIds.size || prefixIds.has(model.p)) &&
+      (!officialBare || FIRST_PARTY.has(model.p)),
   );
   const prices = candidates
     .filter((model) => model.c !== null)
