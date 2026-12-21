@@ -39,8 +39,7 @@ const qqManagerDirectory = 'https://q.qq.com/qqbot/openclaw/';
 const qqManagerFile = 'index.html';
 const qqManagerUrl = qqManagerDirectory + qqManagerFile;
 
-function statusText(state: ChannelState | null): string {
-  if (!state) return '未绑定';
+function statusText(state: ChannelState): string {
   if (state.status === 'active') return '已绑定';
   if (state.status === 'pending') return state.channel === 'qq' ? '待QQ确认' : '待扫码';
   if (state.status === 'revoked') return '已失效';
@@ -69,24 +68,43 @@ function timeText(value: string | null | undefined): string {
 }
 
 export function PluginsPage() {
+  return <MyPlugins key={api.ownerKey()} />;
+}
+
+function MyPlugins() {
   const [items, setItems] = useState<ChannelState[] | null>(null);
   const [characters, setCharacters] = useState<ChannelCharacter[]>([]);
   const [error, setError] = useState('');
   const [open, setOpen] = useState<ChannelId | null>(null);
+  const request = useRef<AbortController | null>(null);
+  const [loading, setLoading] = useState(true);
+  const owner = api.ownerKey();
 
   const load = useCallback(async () => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    const live = () => !controller.signal.aborted && api.ownerKey() === owner;
+    setLoading(true);
     try {
-      const data = await api.call(ChannelEndpoints.list);
+      const data = await api.call(ChannelEndpoints.list, {
+        networkOnly: true,
+        signal: controller.signal,
+      });
+      if (!live()) return;
       setItems(data.items);
       setCharacters(data.characters);
       setError('');
     } catch (e) {
-      setError(friendlyError(e));
+      if (live()) setError(friendlyError(e));
+    } finally {
+      if (live()) setLoading(false);
     }
-  }, []);
+  }, [owner]);
 
   useEffect(() => {
     void load();
+    return () => request.current?.abort();
   }, [load]);
 
   const current = open ? (items?.find((item) => item.channel === open) ?? null) : null;
@@ -95,44 +113,64 @@ export function PluginsPage() {
     <main>
       <NavBar title="插件" fallback="/settings" />
       {error && (
-        <p className="page-note" role="alert">
-          {error}{' '}
-          <button className="text-button" type="button" onClick={() => void load()}>
-            重试
+        <div className="state-retry plugin-retry">
+          <p role="alert">暂时读不到绑定状态</p>
+          <button className="primary" disabled={loading} type="button" onClick={() => void load()}>
+            {loading ? '正在读取…' : '重新加载'}
           </button>
+        </div>
+      )}
+      {!error && !items && (
+        <p role="status" className="empty">
+          正在读取接入状态…
         </p>
       )}
-      <GroupHeader>外部渠道</GroupHeader>
-      <MenuGroup>
-        {CHANNEL_ROWS.map((row) => {
-          const state = items?.find((item) => item.channel === row.id) ?? null;
-          const channel = row.id;
-          const text = statusText(state);
-          return (
-            <MenuRow
-              key={row.id}
-              label={row.label}
-              subtitle={state ? subtitleOf(state) : '正在读取接入状态…'}
-              value={
-                text === '已绑定' || text === '待扫码' || text === '待QQ确认' ? (
-                  <span className="ink-brand">{text}</span>
-                ) : (
-                  text
-                )
-              }
-              onClick={() => {
-                if (!state) return;
-                setOpen(channel);
-              }}
-            />
-          );
-        })}
-      </MenuGroup>
-      <p className="page-note">
-        微信接入用微信扫一扫把角色接到微信里；微博接入用龙虾助手私信发放的 AppID / AppSecret。 QQ
-        接入请使用自己的官方机器人，填写凭据后在QQ私聊里发送一次性绑定码。
-        旧版微伴的绑定不会自动同步，请在这里分别完成绑定；角色回复按现有积分规则计费。
-      </p>
+      {!error && items && (
+        <>
+          <GroupHeader>外部渠道</GroupHeader>
+          <MenuGroup>
+            {CHANNEL_ROWS.map((row) => {
+              const state = items?.find((item) => item.channel === row.id) ?? null;
+              const channel = row.id;
+              const text = state ? statusText(state) : '未知';
+              return (
+                <MenuRow
+                  key={row.id}
+                  label={row.label}
+                  subtitle={state ? subtitleOf(state) : '暂时读不到接入状态'}
+                  disabled={!state}
+                  value={
+                    text === '已绑定' || text === '待扫码' || text === '待QQ确认' ? (
+                      <span className="ink-brand">{text}</span>
+                    ) : (
+                      text
+                    )
+                  }
+                  onClick={() => {
+                    if (!state) return;
+                    setOpen(channel);
+                  }}
+                />
+              );
+            })}
+          </MenuGroup>
+          <p className="page-note">
+            微信接入用微信扫一扫把角色接到微信里；微博接入用龙虾助手私信发放的 AppID / AppSecret。
+            QQ 接入请使用自己的官方机器人，填写凭据后在QQ私聊里发送一次性绑定码。
+            旧版微伴的绑定不会自动同步，请在这里分别完成绑定；角色回复按现有积分规则计费。
+          </p>
+          {CHANNEL_ROWS.some((row) => !items.some((i) => i.channel === row.id)) && (
+            <button
+              className="text-button"
+              type="button"
+              disabled={loading}
+              onClick={() => void load()}
+            >
+              重新加载
+            </button>
+          )}
+        </>
+      )}
       {open && current && (
         <ChannelSheet
           key={current.channel}

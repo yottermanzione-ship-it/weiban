@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { useParams } from 'react-router-dom';
 import { OldIcon } from './old-icons.js';
 import { ApiFailure } from '@weiban/client-core';
@@ -6,12 +6,7 @@ import { GroupHeader, MenuGroup, MenuRow, NavBar, TextTabs } from './shell-kit.j
 import { formatPoints, multiplierText } from './points.js';
 import { showToast } from './toast.js';
 import { SelectionHelp } from './selection-help.js';
-import {
-  ModelAccessEndpoints,
-  type ModelInfo,
-  type ModelScenario,
-  type ScenarioConfig,
-} from '@weiban/contracts';
+import { ModelAccessEndpoints, type ModelInfo, type ModelScenario } from '@weiban/contracts';
 import { api } from '../data/client.js';
 import { useRemote, friendlyError } from '../data/use-remote.js';
 import { useChat } from '../app/chat.js';
@@ -149,6 +144,24 @@ function Tick() {
 const nameOf = (models: ModelInfo[] | undefined, key: string | null | undefined) =>
   key ? (models?.find((m) => m.modelKey === key)?.displayName ?? key.split('/').pop()) : null;
 
+function ReadError({ message, retry }: { message: string; retry(): void }) {
+  return (
+    <div className="notice-bar">
+      <span role="alert">{message}</span>
+      <button className="notice-bar-action" type="button" onClick={retry}>
+        重新加载
+      </button>
+    </div>
+  );
+}
+
+function choiceUnavailable(e: unknown) {
+  return (
+    e instanceof ApiFailure &&
+    ['model_unavailable', 'model_not_allowed', 'policy_denied', 'not_found'].includes(e.code)
+  );
+}
+
 // ---------- 设置 › 模型配置 ----------
 
 /** 设置 › 模型配置（原「我的模型」）：按场景 / 按角色两种视图。 */
@@ -172,7 +185,7 @@ export function ModelsPage() {
 
 function ScenarioView() {
   const config = useRemote(ModelAccessEndpoints.getScenarioConfig, { networkOnly: true });
-  const models = useRemote(ModelAccessEndpoints.listModels);
+  const models = useRemote(ModelAccessEndpoints.listModels, { networkOnly: true });
   const [pending, setPending] = useState(false);
   const rows = config.data?.scenarios ?? [];
   const canRecommend = rows.some(
@@ -185,9 +198,8 @@ function ScenarioView() {
   async function recommend() {
     setPending(true);
     try {
-      await api.call(ModelAccessEndpoints.applyRecommendedScenarios, { body: {} });
-      config.refresh();
-      showToast('已按推荐配置好', 2000, 'success');
+      const result = await api.call(ModelAccessEndpoints.applyRecommendedScenarios, { body: {} });
+      config.reconcile(() => result);
     } catch (e) {
       showToast(friendlyError(e));
     } finally {
@@ -209,7 +221,13 @@ function ScenarioView() {
               to={`/models/scenario/${s.key}`}
               label={s.label}
               value={
-                chosen ? (
+                !config.data ? (
+                  config.error ? (
+                    '暂时无法读取'
+                  ) : (
+                    '正在读取…'
+                  )
+                ) : chosen ? (
                   row?.selection?.available === false ? (
                     <span className="ink-danger">
                       {chosen}（{MODEL_UNAVAILABLE_SHORT}）
@@ -238,9 +256,13 @@ function ScenarioView() {
         </div>
       )}
       {(config.error || models.error) && (
-        <p role="alert" className="notice-bar">
-          {config.error || models.error}
-        </p>
+        <ReadError
+          message={config.error || models.error}
+          retry={() => {
+            config.refresh();
+            models.refresh();
+          }}
+        />
       )}
     </>
   );
@@ -280,27 +302,38 @@ export function ScenarioModelPage() {
         <p className="empty">私密模式使用平台统一配置的模型，不能自行选择。</p>
       </main>
     );
-  return <ScenarioModelPicker scenario={scenario} />;
+  return <ScenarioModelPicker key={api.ownerKey() + '|' + scenario} scenario={scenario} />;
 }
 
 function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
   const meta = SCENARIOS.find((s) => s.key === scenario) ?? SCENARIOS[0]!;
-  const models = useRemote(ModelAccessEndpoints.listModels, { query: { scenario: meta.key } });
+  const models = useRemote(ModelAccessEndpoints.listModels, {
+    query: { scenario: meta.key },
+    networkOnly: true,
+  });
   const config = useRemote(ModelAccessEndpoints.getScenarioConfig, { networkOnly: true });
-  const info = useRemote(ModelAccessEndpoints.getLeaderboardInfo);
+  const info = useRemote(
+    ModelAccessEndpoints.getLeaderboardInfo,
+    { networkOnly: true },
+    meta.key === 'chat',
+  );
   const [tab, setTab] = useState<'rank' | 'popular'>('rank');
-  const [saved, setSaved] = useState('');
-  const [failed, setFailed] = useState<{ key: string; message: string } | null>(null);
-  const [confirmed, setConfirmed] = useState<{
-    before: ScenarioConfig;
-    after: ScenarioConfig;
-  } | null>(null);
+  const [failed, setFailed] = useState<{ key: string; message: string; blocked?: boolean } | null>(
+    null,
+  );
+  const [receipt, setReceipt] = useState<{ requested: string; matched: boolean } | null>(null);
+  const saving = useRef(false);
   const [pending, setPending] = useState(false);
-  // 保存已返回完整配置。回读成功前用这份回执，换账号或拿到新配置时自动失效。
-  const useReceipt = meta.key === 'chat' && confirmed && confirmed.before === config.data;
-  const activeConfig = useReceipt ? confirmed.after : config.data;
-  const row = activeConfig?.scenarios.find((r) => r.scenario === meta.key);
+  const row = config.data?.scenarios.find((r) => r.scenario === meta.key);
   const current = row?.selection?.modelKey ?? '';
+  const mismatch = !!receipt && (!receipt.matched || current !== receipt.requested);
+  const refresh = () => {
+    setReceipt(null);
+    setFailed(null);
+    config.refresh();
+    models.refresh();
+    info.refresh();
+  };
   const recommended = row?.recommendedModelKey ?? null;
   const visible = models.data?.items.filter((m) => !m.capabilities.includes('adult_content')) ?? [];
   // 按现行展示权限过滤后再次连续编号，不能因隐藏模型留下名次空档。
@@ -346,9 +379,18 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
   });
   const positions = new Map(ranked.map((m, i) => [m.modelKey, i + 1]));
   async function choose(key: string | null) {
-    if (pending || !config.data || (key ?? '') === current) return;
+    if (
+      pending ||
+      saving.current ||
+      models.error ||
+      !config.data ||
+      (key ?? '') === current ||
+      (failed?.blocked && failed.key === key)
+    )
+      return;
     const owner = api.ownerKey();
-    setSaved('');
+    saving.current = true;
+    setReceipt(null);
     setFailed(null);
     setPending(true);
     try {
@@ -356,17 +398,23 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
         body: { selections: { [meta.key]: key ? { modelKey: key } : null } },
       });
       if (api.ownerKey() !== owner) return;
-      if (meta.key === 'chat') {
-        setConfirmed({ before: config.data, after: result });
-        setSaved('已保存，下次起使用新的模型');
-      } else showToast(key ? '已保存，下次起使用新的模型' : '已清除', 2000, 'success');
-      config.refresh();
-      info.refresh();
+      const actual = result.scenarios.find((r) => r.scenario === meta.key);
+      setReceipt({
+        requested: key ?? '',
+        matched: !!actual && (actual.selection?.modelKey ?? '') === (key ?? ''),
+      });
+      config.reconcile(() => result);
     } catch (e) {
       if (api.ownerKey() !== owner) return;
-      if (meta.key === 'chat' && key) setFailed({ key, message: friendlyError(e) });
-      else showToast(friendlyError(e));
+      const blocked = choiceUnavailable(e);
+      setFailed({
+        key: key ?? '',
+        message: blocked ? '模型已不可用，请重新加载' : friendlyError(e),
+        blocked,
+      });
+      if (e instanceof ApiFailure && e.outcomeUnknown) config.refresh();
     } finally {
+      saving.current = false;
       setPending(false);
     }
   }
@@ -379,7 +427,12 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
         {!model.available && <UnavailableTag />}
       </>
     );
-    const disabled = pending || !config.data || !model.available;
+    const disabled =
+      pending ||
+      !config.data ||
+      !!models.error ||
+      !model.available ||
+      !!(failed?.blocked && failed.key === model.modelKey);
     if (!onBoard)
       return (
         <MenuRow
@@ -438,12 +491,11 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
           )
         }
       />
-      {meta.key === 'chat' ? (
-        <span className="sr-only" role="status">
-          {saved}
-        </span>
-      ) : (
-        <p className="hint page-note">{meta.hint}</p>
+      {meta.key !== 'chat' && <p className="hint page-note">{meta.hint}</p>}
+      {models.loading && (
+        <p role="status" className="empty">
+          正在读取模型…
+        </p>
       )}
       {meta.key === 'chat' && (
         <>
@@ -477,13 +529,13 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
               ),
             )}
           </MenuGroup>
-          {!models.loading && !info.loading && ranked.length === 0 && (
+          {models.data && !models.error && !info.error && !info.loading && ranked.length === 0 && (
             <p className="empty">{tab === 'rank' ? '暂未配置模型排名' : '暂无可显示的模型'}</p>
           )}
         </>
       )}
       {meta.key !== 'chat' && <MenuGroup>{all.map((m) => modelRow(m))}</MenuGroup>}
-      {meta.key !== 'chat' && !models.loading && all.length === 0 && (
+      {meta.key !== 'chat' && models.data && !models.error && all.length === 0 && (
         <p className="empty">平台暂未提供可用于「{meta.label}」的模型</p>
       )}
       {current && meta.key !== 'chat' && (
@@ -500,12 +552,27 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
       {row?.selection && !row.selection.available && (
         <p className="error page-note">已选模型暂时用不了，请稍后再试，或先换一个</p>
       )}
-      {(models.error || config.error || info.error) && (
-        <p role="alert" className="notice-bar">
-          {models.error ||
-            (config.error && useReceipt ? '模型已保存，暂时无法刷新配置' : config.error) ||
-            info.error}
-        </p>
+      {mismatch ? (
+        <ReadError message="返回的模型与所选不一致，请核对当前配置" retry={refresh} />
+      ) : (
+        (models.error || config.error || info.error) && (
+          <ReadError
+            message={
+              models.error ||
+              (config.error && receipt?.matched ? '模型已保存，暂时无法刷新配置' : config.error) ||
+              info.error
+            }
+            retry={refresh}
+          />
+        )
+      )}
+      {failed && (meta.key !== 'chat' || !failed.key) && (
+        <ReadError message={failed.message} retry={refresh} />
+      )}
+      {failed?.blocked && meta.key === 'chat' && failed.key && (
+        <button type="button" className="text-button" onClick={refresh}>
+          重新加载
+        </button>
       )}
     </main>
   );
@@ -516,7 +583,7 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
 /** 聊天信息 › TA 用的模型 = 模型配置 › 按角色 › 某角色：逐场景单独指定，未指定 = 跟随场景设置。 */
 export function CharacterModelPage() {
   const { characterId = '' } = useParams();
-  const models = useRemote(ModelAccessEndpoints.listModels);
+  const models = useRemote(ModelAccessEndpoints.listModels, { networkOnly: true });
   const config = useRemote(ModelAccessEndpoints.getCharacterScenarios, {
     params: { characterId },
     networkOnly: true,
@@ -539,12 +606,26 @@ export function CharacterModelPage() {
               key={s.key}
               to={`/characters/${characterId}/model/${s.key}`}
               label={s.label}
-              value={own ?? <span className="ink-muted">{`跟随（${effective ?? '未配置'}）`}</span>}
+              value={
+                !config.data
+                  ? config.error
+                    ? '暂时无法读取'
+                    : '正在读取…'
+                  : (own ?? <span className="ink-muted">{`跟随（${effective ?? '未配置'}）`}</span>)
+              }
             />
           );
         })}
       </MenuGroup>
-      {config.error && <p role="alert">{config.error}</p>}
+      {(config.error || models.error) && (
+        <ReadError
+          message={config.error || models.error}
+          retry={() => {
+            config.refresh();
+            models.refresh();
+          }}
+        />
+      )}
     </main>
   );
 }
@@ -562,7 +643,13 @@ export function CharacterScenarioPickerPage() {
         <p className="empty">私密模式使用平台统一配置的模型，不能自行选择。</p>
       </main>
     );
-  return <CharacterScenarioPicker characterId={characterId} scenario={scenario} />;
+  return (
+    <CharacterScenarioPicker
+      key={[api.ownerKey(), characterId, scenario].join('|')}
+      characterId={characterId}
+      scenario={scenario}
+    />
+  );
 }
 
 function CharacterScenarioPicker({
@@ -573,12 +660,18 @@ function CharacterScenarioPicker({
   scenario: ModelScenario;
 }) {
   const meta = SCENARIOS.find((s) => s.key === scenario) ?? SCENARIOS[0]!;
-  const models = useRemote(ModelAccessEndpoints.listModels, { query: { scenario: meta.key } });
+  const models = useRemote(ModelAccessEndpoints.listModels, {
+    query: { scenario: meta.key },
+    networkOnly: true,
+  });
   const config = useRemote(ModelAccessEndpoints.getCharacterScenarios, {
     params: { characterId },
     networkOnly: true,
   });
   const [pending, setPending] = useState(false);
+  const [blocked, setBlocked] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const [expected, setExpected] = useState<string>();
   const row = config.data?.scenarios.find((r) => r.scenario === meta.key);
   const current = row?.selection?.modelKey ?? '';
   const followName = nameOf(
@@ -586,17 +679,24 @@ function CharacterScenarioPicker({
     row?.effective && !row.selection ? row.effective.modelKey : null,
   );
   async function choose(key: string) {
-    if (pending || key === current) return;
+    if (pending || key === current || !config.data || !!models.error || blocked === key) return;
+    const owner = api.ownerKey();
+    setExpected(undefined);
+    setError('');
     setPending(true);
     try {
-      await api.call(ModelAccessEndpoints.updateCharacterScenarios, {
+      const result = await api.call(ModelAccessEndpoints.updateCharacterScenarios, {
         params: { characterId },
         body: { selections: { [meta.key]: key ? { modelKey: key } : null } },
       });
-      config.refresh();
-      showToast('已保存，下一次起使用', 2000, 'success');
+      if (api.ownerKey() !== owner) return;
+      setExpected(key);
+      config.reconcile(() => result);
     } catch (e) {
-      showToast(
+      if (api.ownerKey() !== owner) return;
+      if (choiceUnavailable(e)) setBlocked(key);
+      if (e instanceof ApiFailure && e.outcomeUnknown) config.refresh();
+      setError(
         e instanceof ApiFailure && e.code === 'model_not_allowed'
           ? '这个模型不能给 TA 用'
           : friendlyError(e),
@@ -608,20 +708,27 @@ function CharacterScenarioPicker({
   return (
     <main>
       <NavBar title={`TA 的${meta.label}`} />
-      <MenuGroup>
-        <MenuRow
-          label="跟随场景设置"
-          subtitle={
-            current
-              ? '改回跟随「模型配置 › 按场景」'
-              : `现在是 ${followName ?? '未配置'}，在「模型配置 › 按场景」里改`
-          }
-          chevron={false}
-          disabled={pending}
-          right={current === '' ? <Tick /> : undefined}
-          onClick={() => void choose('')}
-        />
-      </MenuGroup>
+      {models.loading && (
+        <p className="empty" role="status">
+          正在读取模型…
+        </p>
+      )}
+      {config.data && (
+        <MenuGroup>
+          <MenuRow
+            label="跟随场景设置"
+            subtitle={
+              current
+                ? '改回跟随「模型配置 › 按场景」'
+                : `现在是 ${followName ?? '未配置'}，在「模型配置 › 按场景」里改`
+            }
+            chevron={false}
+            disabled={pending}
+            right={current === '' ? <Tick /> : undefined}
+            onClick={() => void choose('')}
+          />
+        </MenuGroup>
+      )}
       <MenuGroup>
         {/* 2026-10-30 用户定：私密模型不再展示给用户，按角色选模型时也滤掉成人内容模型，与按场景选模型一致。 */}
         {models.data?.items
@@ -641,7 +748,13 @@ function CharacterScenarioPicker({
                 </>
               }
               chevron={false}
-              disabled={pending || !model.available}
+              disabled={
+                pending ||
+                !config.data ||
+                !!models.error ||
+                !model.available ||
+                model.modelKey === blocked
+              }
               right={current === model.modelKey ? <Tick /> : undefined}
               onClick={() => void choose(model.modelKey)}
             />
@@ -650,7 +763,23 @@ function CharacterScenarioPicker({
       {row?.selection && !row.selection.available && (
         <p className="error page-note">TA 用的模型暂时用不了，回复时会提示你临时改用场景设置</p>
       )}
-      {(models.error || config.error) && <p role="alert">{models.error || config.error}</p>}
+      {(error ||
+        models.error ||
+        config.error ||
+        (expected !== undefined && current !== expected)) && (
+        <ReadError
+          message={
+            error || models.error || config.error || '返回的模型与所选不一致，请核对当前配置'
+          }
+          retry={() => {
+            setExpected(undefined);
+            setBlocked(null);
+            setError('');
+            models.refresh();
+            config.refresh();
+          }}
+        />
+      )}
     </main>
   );
 }
