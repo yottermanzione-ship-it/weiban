@@ -37,7 +37,7 @@ import { friendlyError, useRemote } from '../data/use-remote.js';
 import { useUpdates } from '../data/updates.js';
 import { uploadMedia, prepareImage } from '../data/upload.js';
 import { CharacterAvatar } from './character-avatar.js';
-import { SignedPicture } from './avatar-cache.js';
+import { SignedPicture, useMediaUrl } from './avatar-cache.js';
 import { VirtualList } from './virtual-list.js';
 import { AlertDialog, Dialog, showSnackbar, showToast } from './toast.js';
 import { ActionSheet, Sheet } from './shell-kit.js';
@@ -1349,21 +1349,29 @@ export function PlazaProfilePage() {
 }
 
 function NicknameForm({ onDone }: { onDone(profile: NonNullable<MyProfile>): void }) {
+  return <AuthorForm key={api.ownerKey()} onDone={onDone} />;
+}
+function AuthorForm({ onDone }: { onDone(profile: NonNullable<MyProfile>): void }) {
   const mine = useRemote(PlazaEndpoints.getMyProfile, { networkOnly: true });
   const me = useRemote(IdentityEndpoints.getProfile);
   const [nickname, setNickname] = useState<string | null>(null);
   const [avatar, setAvatar] = useState<{ mediaId: string | null; url: string | null } | null>(null);
+  const mineAvatarUrl = useMediaUrl(
+    avatar && avatar.mediaId === me.data?.avatarMediaId ? avatar.mediaId : null,
+  );
+  const owner = api.ownerKey();
+  useEffect(
+    () => () => {
+      if (avatar?.url?.startsWith('blob:')) URL.revokeObjectURL(avatar.url);
+    },
+    [avatar],
+  );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const file = useRef<HTMLInputElement>(null);
-  const current =
-    nickname ??
-    mine.data?.nickname ??
-    Array.from(me.data?.nickname ?? '')
-      .slice(0, 12)
-      .join('');
+  const current = nickname ?? mine.data?.nickname ?? '';
   const chosen = avatar ?? {
-    mediaId: mine.data ? mine.data.avatarMediaId : (me.data?.avatarMediaId ?? null),
+    mediaId: mine.data?.avatarMediaId ?? null,
     url: mine.data?.avatarUrl ?? null,
   };
   async function pick(input: File) {
@@ -1380,9 +1388,29 @@ function NicknameForm({ onDone }: { onDone(profile: NonNullable<MyProfile>): voi
     }
   }
   async function save() {
+    if (
+      pending ||
+      mine.loading ||
+      mine.error ||
+      mine.data === undefined ||
+      api.ownerKey() !== owner
+    )
+      return;
     setPending(true);
     setError('');
     try {
+      const fresh = await api.call(PlazaEndpoints.getMyProfile, {
+        networkOnly: true,
+        signal: new AbortController().signal,
+      });
+      if (api.ownerKey() !== owner) return;
+      if (
+        fresh?.nickname !== mine.data?.nickname ||
+        fresh?.avatarMediaId !== mine.data?.avatarMediaId
+      ) {
+        mine.refresh();
+        return setError('广场资料刚刚有变化，请核对公开昵称和头像。');
+      }
       const profile = await api.call(PlazaEndpoints.putMyProfile, {
         body: { nickname: current.trim(), avatarMediaId: chosen.mediaId },
       });
@@ -1395,17 +1423,39 @@ function NicknameForm({ onDone }: { onDone(profile: NonNullable<MyProfile>): voi
     }
   }
   const length = chars(current.trim());
+  if (mine.error)
+    return (
+      <div className="state-retry">
+        <p role="alert">广场资料读取失败</p>
+        <button className="primary" onClick={mine.refresh}>
+          重新加载
+        </button>
+      </div>
+    );
+  if (mine.loading || mine.data === undefined)
+    return <span className="spinner" role="status" aria-label="正在读取广场资料" />;
   return (
-    <div className="stack">
+    <div className="stack plaza-author-editor">
       <div className="work-header">
-        <PlazaAvatar id="plaza-me" name={current || '我'} url={chosen.url} size={64} />
+        <PlazaAvatar
+          id="plaza-me"
+          name={current || '我'}
+          url={chosen.url ?? mineAvatarUrl ?? null}
+          size={64}
+        />
         <div className="button-row">
-          <button type="button" className="text-button" onClick={() => file.current?.click()}>
+          <button
+            type="button"
+            className="text-button"
+            disabled={pending}
+            onClick={() => file.current?.click()}
+          >
             从相册选择
           </button>
           <button
             type="button"
             className="text-button"
+            disabled={pending || !me.data?.avatarMediaId}
             onClick={() => setAvatar({ mediaId: me.data?.avatarMediaId ?? null, url: null })}
           >
             使用我的头像
@@ -1425,7 +1475,12 @@ function NicknameForm({ onDone }: { onDone(profile: NonNullable<MyProfile>): voi
       </div>
       <label>
         广场昵称
-        <input value={current} onChange={(e) => setNickname(e.target.value)} />
+        <input
+          value={current}
+          disabled={pending}
+          placeholder="填写公开昵称"
+          onChange={(e) => setNickname(e.target.value)}
+        />
       </label>
       <small className={length > 12 ? 'char-count over-limit' : 'char-count hint'}>
         {length}/12
@@ -1470,7 +1525,12 @@ export function MyWorksPage() {
             url={profile.data?.avatarUrl ?? null}
             size={40}
           />
-          广场昵称：{profile.data?.nickname ?? '未设置'}
+          广场昵称：
+          {profile.error
+            ? '读取失败'
+            : profile.data === undefined
+              ? '正在读取…'
+              : (profile.data?.nickname ?? '未设置')}
         </span>
         <small>›</small>
       </Link>

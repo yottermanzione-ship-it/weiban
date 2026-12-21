@@ -760,9 +760,12 @@ function SupplementResult({ job }: { job: ImportJob }) {
     setError('');
     try {
       if (custom) {
-        const mine = await api.call(UserCustomEndpoints.list);
+        const mine = await api.call(UserCustomEndpoints.list, { networkOnly: true });
         const current = mine.items.find((c) => c.characterId === characterId);
-        const description = [current?.description ?? '', ...picked].join('\n').slice(0, 2000);
+        if (!current) return setError('未读到原人设，请重新加载后再试。');
+        const description = [current.description ?? '', ...picked].filter(Boolean).join('\n');
+        if (description.length > 2000)
+          return setError(`合并后超过 2000 字，请减少 ${description.length - 2000} 字再导入。`);
         await api.call(UserCustomEndpoints.update, {
           params: { characterId },
           body: { description },
@@ -770,11 +773,15 @@ function SupplementResult({ job }: { job: ImportJob }) {
       } else {
         const existing = await api.call(CharacterSupplementEndpoints.getSupplement, {
           params: { characterId },
+          networkOnly: true,
         });
-        const text = [existing?.text ?? '', ...picked].filter(Boolean).join('\n').slice(0, 5000);
+        if (existing && !existing.revision) return setError('未取得设定版本，请重新加载后再试。');
+        const text = [existing?.text ?? '', ...picked].filter(Boolean).join('\n');
+        if (text.length > 5000)
+          return setError(`合并后超过 5000 字，请减少 ${text.length - 5000} 字再导入。`);
         await api.call(CharacterSupplementEndpoints.putSupplement, {
           params: { characterId },
-          body: { text },
+          body: { text, expectedRevision: existing?.revision ?? null },
         });
       }
       showToast(`已添加 ${picked.length} 条`);

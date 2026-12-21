@@ -296,6 +296,7 @@ export function CountTextarea({
   placeholder,
   disabled,
   rows = 3,
+  allowOverflow = false,
 }: {
   value: string;
   onChange(value: string): void;
@@ -305,20 +306,28 @@ export function CountTextarea({
   disabled?: boolean;
   /** 长文本（U3 自建角色人设描述）用大文本区，默认 3 行。 */
   rows?: number;
+  /** 允许完整粘贴，由页面根据总长提示并阻止超限提交。 */
+  allowOverflow?: boolean;
 }) {
   return (
     <div className="edit-textarea">
       <textarea
         aria-label={label}
         value={value}
-        maxLength={maxLength}
+        maxLength={allowOverflow ? undefined : maxLength}
         placeholder={placeholder}
         disabled={disabled}
         autoFocus
         rows={rows}
         onChange={(event) => onChange(event.target.value)}
       />
-      <small aria-label={`还能输入 ${maxLength - value.length} 字`}>
+      <small
+        aria-label={
+          value.length > maxLength
+            ? `已超出 ${value.length - maxLength} 字`
+            : `还能输入 ${maxLength - value.length} 字`
+        }
+      >
         {maxLength - value.length}
       </small>
     </div>

@@ -20,6 +20,19 @@ export const scanOrderStatus: Record<ScanOrder['status'], string> = {
   review: '待人工核对',
 };
 const money = (fen: number) => (fen / 100).toFixed(2);
+// 支付能力只认扫码服务当前返回的三个条件，充值档位的旧 paymentEnabled 不参与判断。
+export function paymentBlocker(scan: {
+  loading: boolean;
+  error?: string;
+  data?: { enabled: boolean; monitorOnline: boolean; channels: readonly ScanChannel[] };
+}): string {
+  if (scan.loading) return '正在确认支付方式…';
+  if (scan.error || !scan.data) return '暂时无法确认支付方式';
+  if (!scan.data.enabled) return '在线支付暂未开放';
+  if (!scan.data.channels.length) return '暂时没有可用支付方式';
+  if (!scan.data.monitorOnline) return '收款设备暂时离线';
+  return '';
+}
 const orderError = (error: unknown) =>
   error instanceof ApiFailure && error.outcomeUnknown
     ? `${error.message}，订单结果待确认。请先查看订单记录。`
@@ -39,9 +52,18 @@ export function formatScanCountdown(
 }
 
 /** No payment acknowledgement writes: refresh only queries server-owned settlement. */
-export function ScanCheckout({ purchase, onClose }: { purchase?: ScanPurchase; onClose(): void }) {
+export function ScanCheckout({
+  purchase,
+  summary,
+  onClose,
+}: {
+  purchase?: ScanPurchase;
+  summary?: string;
+  onClose(): void;
+}) {
   const options = useRemote(E.options, { networkOnly: true });
   const recent = useRemote(E.list, { query: { limit: 10 }, networkOnly: true });
+  const blocker = paymentBlocker(options);
   const [order, setOrder] = useState<ScanOrder | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -119,7 +141,17 @@ export function ScanCheckout({ purchase, onClose }: { purchase?: ScanPurchase; o
     };
   }, [showingId, showingStatus]);
   async function create(channel: ScanChannel) {
-    if (busy || !purchase) return;
+    if (
+      busy ||
+      !purchase ||
+      blocker ||
+      !recent.data ||
+      recent.loading ||
+      recent.error ||
+      !options.data?.channels.includes(channel) ||
+      pendingOrders.some((r) => r.channel === channel)
+    )
+      return;
     setBusy(true);
     setError('');
     const clientOrderId = (requestId.current[channel] ??= crypto.randomUUID());
@@ -260,17 +292,27 @@ export function ScanCheckout({ purchase, onClose }: { purchase?: ScanPurchase; o
           ) : (
             <>
               {(recent.loading || options.loading) && <p>正在查询付款状态…</p>}
+              {purchase && summary && <p className="scan-summary">{summary}</p>}
               {purchase && pendingOrders.length > 0 && (
                 <p className="hint">
                   另有未完成的付款订单，可选择空闲渠道购买当前商品。已付款请勿取消或重复付款；原订单可在下方“最近付款记录”查看。
                 </p>
               )}
+              {purchase && blocker && !options.loading && <p role="status">{blocker}</p>}
+              {((purchase && blocker && !options.loading) || recent.error) && (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => {
+                    options.refresh();
+                    recent.refresh();
+                  }}
+                >
+                  重新查询
+                </button>
+              )}
               {purchase &&
-                options.data &&
-                (!options.data.enabled || !options.data.monitorOnline) && (
-                  <p>扫码收款暂未准备就绪，请稍后再试或联系管理员。</p>
-                )}
-              {purchase &&
+                !blocker &&
                 options.data?.channels.map((channel) => (
                   <button
                     className="primary full"
@@ -278,6 +320,7 @@ export function ScanCheckout({ purchase, onClose }: { purchase?: ScanPurchase; o
                     key={channel}
                     disabled={
                       busy ||
+                      !recent.data ||
                       recent.loading ||
                       !!recent.error ||
                       pendingOrders.some((r) => r.channel === channel) ||

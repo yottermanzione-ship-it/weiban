@@ -1429,6 +1429,23 @@ describeDb('billing 模块（真实 PostgreSQL）', () => {
         .expect(200);
     }
 
+    it('只领过注册赠送时不发低余额通知，首次实际代充后再扣才提醒', async () => {
+      await setSignupBonusPoints(300);
+      try {
+        const user = await newUser();
+        await dispatchAll();
+        expect((await wallet(user.token)).hasRecharged).toBe(false);
+        await grant(user.userId, 10_000, 'deduct').expect(201);
+        expect(await events('billing.balance_low', user.userId)).toHaveLength(0);
+        await grant(user.userId, 20_000).expect(201);
+        expect((await wallet(user.token)).hasRecharged).toBe(true);
+        await grant(user.userId, 10_000, 'deduct').expect(201);
+        expect(await events('billing.balance_low', user.userId)).toHaveLength(1);
+      } finally {
+        await setSignupBonusPoints(0);
+      }
+    });
+
     it('后台配置注册赠送后注册：余额 = 赠送，明细一条「注册赠送」admin_grant；重复投递只记一次', async () => {
       await setSignupBonusPoints(300); // 300 积分 = 3 元
       try {

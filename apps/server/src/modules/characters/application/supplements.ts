@@ -44,6 +44,10 @@ type SupplementDto = z.infer<typeof UserSupplement>;
 type ConflictDto = z.infer<typeof SupplementConflict>;
 const aad = (userId: string, characterId: string) =>
   `characters:supplement:${userId}:${characterId}`;
+const revisionOf = (ciphertext: Uint8Array) =>
+  createHash('sha256').update(ciphertext).digest('hex');
+const changed = () =>
+  new AppError('conflict', '设定已在其他地方更新，请先重新读取', { status: 409 });
 
 @Injectable()
 export class CharacterSupplementService
@@ -84,6 +88,7 @@ export class CharacterSupplementService
     ).toString('utf8');
     return UserSupplement.parse({
       characterId,
+      revision: revisionOf(row.textCiphertext),
       text,
       conflicts: row.conflicts,
       plazaSource: row.plazaSource ?? null,
@@ -91,25 +96,44 @@ export class CharacterSupplementService
     });
   }
 
-  async put(userId: string, characterId: string, body: { text: string }): Promise<SupplementDto> {
+  private async checkRevision(tx: DbTx, userId: string, characterId: string, expected: string) {
+    const [row] = await tx.db
+      .select({ value: userSupplements.textCiphertext })
+      .from(userSupplements)
+      .where(and(eq(userSupplements.userId, userId), eq(userSupplements.characterId, characterId)))
+      .for('update');
+    if (!row || revisionOf(row.value) !== expected) throw changed();
+  }
+
+  async put(
+    userId: string,
+    characterId: string,
+    body: { text: string; expectedRevision?: string | null },
+  ): Promise<SupplementDto> {
     parseContract(Id, characterId);
     await this.presetOrThrow(characterId);
     const text = body.text.trim();
     if (!text || text.length > 5000) throw new AppError('bad_request', '补充设定为 1～5000 字');
     const now = this.clock.now();
-    await this.db.transaction(async (tx) => {
+    return this.db.transaction(async (tx) => {
       const sealed = await this.crypto.seal(userId, aad(userId, characterId), text, tx);
-      await tx.db
-        .insert(userSupplements)
-        .values({
-          userId,
-          characterId,
-          textCiphertext: sealed,
-          conflicts: [],
-          plazaSource: null,
-          updatedAt: now,
-        })
-        .onConflictDoUpdate({
+      if (body.expectedRevision != null)
+        await this.checkRevision(tx, userId, characterId, body.expectedRevision);
+      const insert = tx.db.insert(userSupplements).values({
+        userId,
+        characterId,
+        textCiphertext: sealed,
+        conflicts: [],
+        plazaSource: null,
+        updatedAt: now,
+      });
+      if (body.expectedRevision === null) {
+        const [created] = await insert
+          .onConflictDoNothing()
+          .returning({ id: userSupplements.characterId });
+        if (!created) throw changed();
+      } else
+        await insert.onConflictDoUpdate({
           target: [userSupplements.userId, userSupplements.characterId],
           set: { textCiphertext: sealed, conflicts: [], plazaSource: null, updatedAt: now },
         });
@@ -118,8 +142,16 @@ export class CharacterSupplementService
         characterId,
         action: 'saved',
       });
+      // 返回这次事务写入的版本，不要在提交后读出其他标签页刚刚替换的新版本。
+      return UserSupplement.parse({
+        characterId,
+        text,
+        conflicts: [],
+        plazaSource: null,
+        updatedAt: now.toISOString(),
+        revision: revisionOf(sealed),
+      });
     });
-    return (await this.getForUser(userId, characterId))!;
   }
 
   /**
@@ -224,9 +256,11 @@ export class CharacterSupplementService
     });
   }
 
-  async remove(userId: string, characterId: string): Promise<void> {
+  async remove(userId: string, characterId: string, expectedRevision?: string): Promise<void> {
     parseContract(Id, characterId);
     await this.db.transaction(async (tx) => {
+      if (expectedRevision !== undefined)
+        await this.checkRevision(tx, userId, characterId, expectedRevision);
       const removed = await tx.db
         .delete(userSupplements)
         .where(

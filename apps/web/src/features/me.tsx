@@ -30,7 +30,9 @@ export function MePage() {
   const announcements = useAnnouncementUnread();
   const lowBalance =
     wallet.data != null &&
-    (wallet.data.availablePoints ?? 0) <= (wallet.data.lowBalanceThresholdPoints ?? 0);
+    ((wallet.data.balancePoints ?? 0) < 0 ||
+      (wallet.data.hasRecharged &&
+        (wallet.data.availablePoints ?? Infinity) < (wallet.data.lowBalanceThresholdPoints ?? 0)));
 
   return (
     <main className="me-page">
@@ -97,7 +99,9 @@ export function ServicesPage() {
   const models = useRemote(ModelAccessEndpoints.listModels);
   const lowBalance =
     wallet.data != null &&
-    (wallet.data.availablePoints ?? 0) <= (wallet.data.lowBalanceThresholdPoints ?? 0);
+    ((wallet.data.balancePoints ?? 0) < 0 ||
+      (wallet.data.hasRecharged &&
+        (wallet.data.availablePoints ?? Infinity) < (wallet.data.lowBalanceThresholdPoints ?? 0)));
   const chatModel = scenarios.data?.scenarios.find((s) => s.scenario === 'chat')?.selection
     ?.modelKey;
   // 11-03：老会员（本次更新前就开通）第一次进「服务」时弹「角色生态」引导；新会员开通时已弹过的不再弹。

@@ -32,7 +32,7 @@ const checkAgain = '请先检查上次注销的结果。';
 export function AccountDeletionPage() {
   const navigate = useNavigate();
   const auth = useAuth();
-  const wallet = useRemote(BillingEndpoints.getWallet);
+  const wallet = useRemote(BillingEndpoints.getWallet, { networkOnly: true });
   const [dialog, setDialog] = useState(false);
   const [password, setPassword] = useState('');
   const [pending, setPending] = useState(false);
@@ -75,7 +75,8 @@ export function AccountDeletionPage() {
     const timer = window.setTimeout(() => setLockedUntil(0), Math.max(0, lockedUntil - Date.now()));
     return () => window.clearTimeout(timer);
   }, [lockedUntil]);
-  const balance = wallet.data?.balancePoints ?? 0;
+  const balance = wallet.data?.balancePoints;
+  const canConfirm = !wallet.loading && !wallet.error && balance !== undefined;
 
   async function checkStatus() {
     if (!auth.session || checking) return;
@@ -114,6 +115,7 @@ export function AccountDeletionPage() {
     const session = auth.session;
     if (
       !session ||
+      !canConfirm ||
       !password ||
       submitting.current ||
       loadingIntent ||
@@ -202,7 +204,19 @@ export function AccountDeletionPage() {
         ))}
       </ul>
       <div className="panel stack">
-        {balance > 0 && (
+        {!canConfirm &&
+          !uncertain &&
+          (wallet.loading ? (
+            <p role="status">正在核对剩余积分…</p>
+          ) : (
+            <p role="alert">
+              无法确认剩余积分，请重新读取后再注销。{' '}
+              <button type="button" className="text-button" onClick={wallet.refresh}>
+                重试
+              </button>
+            </p>
+          ))}
+        {canConfirm && balance > 0 && (
           <p>
             剩余积分 <strong className="numeric">{pointsText(balance)}</strong> 将作废
           </p>
@@ -213,8 +227,8 @@ export function AccountDeletionPage() {
       </div>
       <button
         className="danger danger-row"
-        disabled={loadingIntent || uncertain}
-        onClick={() => setDialog(true)}
+        disabled={loadingIntent || uncertain || !canConfirm}
+        onClick={() => canConfirm && setDialog(true)}
       >
         注销账号
       </button>
@@ -245,7 +259,7 @@ export function AccountDeletionPage() {
             {
               label: pending ? '正在注销…' : '注销账号',
               tone: 'danger',
-              disabled: !password || lockedUntil > 0 || uncertain,
+              disabled: !password || lockedUntil > 0 || uncertain || !canConfirm,
               busy: pending,
               onClick: () => void submit(),
             },
@@ -258,7 +272,9 @@ export function AccountDeletionPage() {
               void submit();
             }}
           >
-            <p className="hint">注销后无法恢复。</p>
+            <p className="hint">
+              {!uncertain && !canConfirm ? '余额暂时无法核对，请返回重试。' : '注销后无法恢复。'}
+            </p>
             <input
               ref={input}
               type="password"

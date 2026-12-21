@@ -261,6 +261,13 @@ describeDb('扫码支付：真实数据库、设备签名、并发与用户隔�
       const entries = (await q.ledgerOf(u.id)).filter((e) => e.purpose === 'scan_recharge');
       expect(entries).toHaveLength(1);
       expect(Number(entries[0]!.amount_micros)).toBe(o.amountFen * 10000);
+      await http()
+        .get('/api/v1/billing/wallet')
+        .set('Authorization', `Bearer ${u.token}`)
+        .expect(200)
+        .expect(({ body }) => {
+          expect(body.hasRecharged).toBe(true);
+        });
       expect(Number((await q.account(u.id))?.bonus_balance_micros)).toBe(0);
       await expect(service.get(u.id, o.id, true)).resolves.toMatchObject({ status: 'paid' });
     }

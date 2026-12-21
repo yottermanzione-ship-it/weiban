@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import type { EndpointDef } from '@weiban/contracts';
 import { ApiFailure, type RequestOptions } from '@weiban/client-core';
@@ -36,6 +36,21 @@ export function useRemote<E extends EndpointDef>(
   const [state, setState] = useState<Result<z.output<E['response']>>>(() => seed());
   const [revision, setRevision] = useState(0);
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
+  // 写入已收到服务端回执时，同一帧更新页面。尚未结束的旧读取不能覆盖回执。
+  const committed = useRef(0);
+  const reconcile = useCallback(
+    (apply: (value: z.output<E['response']>) => z.output<E['response']>) => {
+      if (api.ownerKey() !== owner) return;
+      committed.current++;
+      setState((old) =>
+        old.key === key && old.data !== undefined
+          ? { ...old, data: apply(old.data), error: '', errorCode: '' }
+          : old,
+      );
+      refresh();
+    },
+    [key, owner, refresh],
+  );
   function seed(): Result<z.output<E['response']>> {
     if (!enabled) return { key, error: '', errorCode: '', loading: false };
     const hit = api.peek(endpoint, options, STALE_OK);
@@ -54,11 +69,13 @@ export function useRemote<E extends EndpointDef>(
     if (!enabled) return;
     let active = true;
     // 换账号后旧请求迟到返回，不能写进新账号的页面。
-    const live = () => active && api.ownerKey() === owner;
+    const readAt = committed.current;
+    const live = () => active && api.ownerKey() === owner && readAt === committed.current;
     const request = JSON.parse(requestKey) as RequestOptions<E>;
     // 设置写入后重新读取时，不能复用写入前仍在途的 GET。
-    const controller = refreshEvent ? new AbortController() : undefined;
+    const controller = refreshEvent || readAt ? new AbortController() : undefined;
     if (controller) request.signal = controller.signal;
+    if (readAt) request.networkOnly = true;
     const hit = api.peek(endpoint, request, STALE_OK);
     setState((previous) => {
       const data = hit?.value ?? (previous.key === key ? previous.data : undefined);
@@ -97,6 +114,7 @@ export function useRemote<E extends EndpointDef>(
     error: current.error,
     errorCode: current.errorCode,
     loading: current.loading,
+    reconcile,
     refresh,
   };
 }
