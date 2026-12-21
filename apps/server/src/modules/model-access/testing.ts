@@ -39,6 +39,7 @@ export { WebToolsStore } from './application/web-tools-store.js';
 
 export { ALL_SCENARIOS, type LeaderboardSnapshot } from './application/catalog.js';
 export { LeaderboardService, REFRESH_LEADERBOARD_JOB } from './application/leaderboard.js';
+export { ModelsDevService, type ModelsDevFetcher } from './application/models-dev.js';
 export { fetchArenaDataset, type ArenaDataset } from './infra/arena-dataset.js';
 export {
   bestArenaEntries,

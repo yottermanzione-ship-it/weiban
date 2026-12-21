@@ -90,14 +90,14 @@ export function compactModelsDev(raw: unknown): ModelsDevIndex {
 }
 
 /**
- * 模型名规范化：小写；去掉「服务商/」前缀与「:free」之类后缀；空格、下划线、点号统一成连字符
+ * 模型名规范化：小写；去掉「服务商/」前缀与已知的「:free」标记，保留规格后缀；空格、下划线、点号统一成连字符
  * （claude-opus-4.6 与 claude-opus-4-6 视为同一个）。
  */
 export function normalizeModelName(name: string): string {
   let s = name.trim().toLowerCase();
   if (s.includes('/')) s = s.slice(s.lastIndexOf('/') + 1);
   s = s.replace(/^~/, '');
-  if (s.includes(':')) s = s.slice(0, s.indexOf(':'));
+  s = s.replace(/:free$/, '');
   return s
     .replace(/[\s_.]+/g, '-')
     .replace(/-+/g, '-')
@@ -144,14 +144,39 @@ function vendorProviders(...hints: Array<string | undefined>): string[] {
 }
 
 export interface ModelsDevLookupIndex {
+  original: Map<string, CompactModel[]>;
   exact: Map<string, CompactModel[]>;
   loose: Map<string, CompactModel[]>;
   providers: Record<string, string>;
+  providerNames: Map<string, Set<string>>;
+  namespaces: Set<string>;
+}
+
+function providerHint(value: string | undefined): string {
+  return (value ?? '').trim().toLowerCase();
+}
+
+function modelNamespace(id: string): string {
+  return id.slice(0, id.lastIndexOf('/') + 1).toLowerCase();
 }
 
 export function buildLookupIndex(index: ModelsDevIndex): ModelsDevLookupIndex {
+  const original = new Map<string, CompactModel[]>();
   const exact = new Map<string, CompactModel[]>();
   const loose = new Map<string, CompactModel[]>();
+  const providerNames = new Map<string, Set<string>>();
+  const namespaces = new Set<string>();
+  const registerProviderName = (name: string, providerId: string) => {
+    const key = providerHint(name);
+    if (!key) return;
+    const ids = providerNames.get(key) ?? new Set<string>();
+    ids.add(providerId);
+    providerNames.set(key, ids);
+  };
+  for (const [id, name] of Object.entries(index.providers)) {
+    registerProviderName(id, id);
+    registerProviderName(name, id);
+  }
   const push = (map: Map<string, CompactModel[]>, key: string, m: CompactModel) => {
     if (!key) return;
     const list = map.get(key);
@@ -159,11 +184,15 @@ export function buildLookupIndex(index: ModelsDevIndex): ModelsDevLookupIndex {
     else map.set(key, [m]);
   };
   for (const m of index.models) {
+    registerProviderName(m.p, m.p);
+    const namespace = modelNamespace(m.id);
+    if (namespace) namespaces.add(namespace);
     const n = normalizeModelName(m.id);
+    push(original, m.id.trim().toLowerCase(), m);
     push(exact, n, m);
     push(loose, looseModelName(n), m);
   }
-  return { exact, loose, providers: index.providers };
+  return { original, exact, loose, providers: index.providers, providerNames, namespaces };
 }
 
 function pickBest(candidates: CompactModel[], preferred: string[]): CompactModel {
@@ -182,6 +211,61 @@ function pickBest(candidates: CompactModel[], preferred: string[]): CompactModel
 
 const round4 = (v: number) => Math.round(v * 10_000) / 10_000;
 
+function knownProviders(index: ModelsDevLookupIndex, hint: string | undefined): Set<string> {
+  const name = providerHint(hint);
+  return index.providerNames.get(name) ?? new Set(vendorProviders(name));
+}
+
+function matchCandidates(
+  index: ModelsDevLookupIndex,
+  input: string,
+  vendor: string | undefined,
+  allowLoose: boolean,
+  relayBase = false,
+): { candidates: CompactModel[]; exact: boolean } | null {
+  const normalized = normalizeModelName(input);
+  const exact = index.exact.get(normalized) ?? [];
+  const original = index.original.get(input.toLowerCase()) ?? [];
+  const sameCase = original.filter((model) => model.id === input);
+  const loose =
+    !exact.length && allowLoose ? (index.loose.get(looseModelName(normalized)) ?? []) : [];
+  const all = [...new Set([...original, ...exact, ...loose])];
+  if (!all.length) return null;
+
+  const prefixIds = knownProviders(index, input.split('/').at(-2));
+  const vendorIds = knownProviders(index, vendor);
+  const namespace = modelNamespace(input);
+  const knownNamespace = index.namespaces.has(namespace);
+  const bareName = input.split('/').at(-1)?.toLowerCase();
+  const bareOriginal = all.filter((model) => model.id.toLowerCase() === bareName);
+  // 其他平台收录过同一前缀下的别款型号，不代表本型号也来自那个平台。
+  // 只有完整原名不存在、前缀与明确的厂商共同指向原厂时，才允许选择同名的原厂报价。
+  const officialBare =
+    !original.length &&
+    bareOriginal.some(
+      (model) => FIRST_PARTY.has(model.p) && vendorIds.has(model.p) && prefixIds.has(model.p),
+    );
+  const useNamespace = knownNamespace && !officialBare && !(relayBase && prefixIds.size);
+  const originalTiers =
+    relayBase && prefixIds.size
+      ? [bareOriginal, sameCase, original]
+      : [sameCase, original, bareOriginal];
+  const tier = [...originalTiers, exact, loose].find((models) => models.length)!;
+  // 先锁定原名层次。若有可靠厂商线索，只能在同一层内消歧；互相矛盾时留空。
+  const candidates = tier.filter(
+    (model) =>
+      (!vendorIds.size || vendorIds.has(model.p)) &&
+      (useNamespace
+        ? modelNamespace(model.id) === namespace
+        : !prefixIds.size || prefixIds.has(model.p)) &&
+      (!officialBare || FIRST_PARTY.has(model.p)),
+  );
+  const prices = candidates
+    .filter((model) => model.c !== null)
+    .map((model) => JSON.stringify(model.c));
+  return { candidates: new Set(prices).size > 1 ? [] : candidates, exact: tier !== loose };
+}
+
 export function toCny(price: ModelsDevPrice, rate: number): ModelsDevPrice {
   const f = (v: number | null) => (v === null ? null : Math.min(100_000, round4(v * rate)));
   return {
@@ -192,6 +276,17 @@ export function toCny(price: ModelsDevPrice, rate: number): ModelsDevPrice {
   };
 }
 
+// 中转站的强度和线路尾缀只在已知型号族上解释。先在每一层查完整型号，
+// 保留正式规格（尤其 Qwen Max、Pro、Flash、版本号和日期），不改发给中转站的名字。
+function relayBase(input: string) {
+  const name = input.slice(input.lastIndexOf('/') + 1);
+  if (/-(pdz|p-d-z)$/i.test(name)) return input.replace(/-(pdz|p-d-z)$/i, '');
+  if (!/^(gpt-|o[134](?:-|$)|claude-|gemini-|grok-|deepseek-|glm-)/i.test(name)) return input;
+  if (/^gpt-/i.test(name) && /-d$/i.test(name)) return input.slice(0, -2);
+  if (/^(gemini-|grok-)/i.test(name) && /-max$/i.test(name)) return input.slice(0, -4);
+  return input.replace(/-(minimal|low|medium|high|xhigh|ultra)$/i, '');
+}
+
 /** 按模型名（可带出品方）找最合适的一条；找不到返回 null。 */
 export function lookupModel(
   index: ModelsDevLookupIndex,
@@ -199,18 +294,20 @@ export function lookupModel(
   vendor: string | undefined,
   rate: number,
 ): ModelsDevMatch | null {
-  const normalized = normalizeModelName(name);
-  if (!normalized) return null;
-  const prefix = name.includes('/') ? name.slice(0, name.indexOf('/')) : undefined;
-  const preferred = vendorProviders(vendor, prefix, normalized);
-  let exact = true;
-  let candidates = index.exact.get(normalized) ?? [];
-  if (!candidates.length) {
-    exact = false;
-    candidates = index.loose.get(looseModelName(normalized)) ?? [];
+  const input = name.trim();
+  const beforeFree = input.replace(/:free$/i, '');
+  let base = beforeFree;
+  const direct = matchCandidates(index, input, vendor, relayBase(base) === base);
+  let match = direct;
+  for (let i = 0; !match && i < 3; i++) {
+    const next = relayBase(base);
+    if (!next || base === next) break;
+    base = next;
+    match = matchCandidates(index, base, vendor, false, true);
   }
+  const candidates = match?.candidates ?? [];
   if (!candidates.length) return null;
-  const best = pickBest(candidates, preferred);
+  const best = pickBest(candidates, vendorProviders(vendor, input.split('/').at(-2), input));
   const priceUsd: ModelsDevPrice = {
     input: best.c?.[0] ?? null,
     output: best.c?.[1] ?? null,
@@ -222,7 +319,7 @@ export function lookupModel(
     providerName: index.providers[best.p] ?? best.p,
     modelId: best.id,
     name: best.n,
-    exact,
+    exact: direct?.exact === true,
     alternatives: candidates.length - 1,
     priceUsd,
     priceCny: toCny(priceUsd, rate),
