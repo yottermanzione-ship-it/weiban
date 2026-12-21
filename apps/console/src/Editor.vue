@@ -100,6 +100,8 @@ function restoreDraft() {
       );
     }
     draft.value = restored;
+    pendingSuggestion = '';
+    selectedCatalogKey.value = undefined;
     advanced.value = false;
     raw.value = '';
     errors.value = {};
@@ -344,6 +346,8 @@ const quotes = quoteHistory();
 const suggest = modelAssist();
 const catalog = ref<Row[]>([]);
 const selectedCatalogKey = ref<string>();
+const catalogState = ref<'loading' | 'ready' | 'failed'>('loading');
+let pendingSuggestion = '';
 const vendors = computed(() => vendorOptions(catalog.value));
 const quoteKeys = ['upstreamModelId', 'upstreamId', 'vendorName', 'modelKey'];
 const filledPrice = ref('');
@@ -354,6 +358,20 @@ function fillQuote(k: string, patch: Row) {
   message.value = '';
   filledPrice.value = k === 'rates' ? '已填入售价' : '已填入采购价';
   acceptedBands.value = false;
+}
+function suggestModel(path: string) {
+  if (!['upstreamModelId', 'vendorName', 'displayName', 'modelKey'].includes(path)) return;
+  // 目录未到时不能证明厂商唯一。只记录输入来源，等目录到达后再读取当前表单。
+  if (catalogState.value !== 'ready') {
+    pendingSuggestion = path;
+    return;
+  }
+  const additions = suggest(draft.value, path, catalog.value, selectedCatalogKey.value);
+  if (Object.keys(additions).length) {
+    quotes.clear(draft.value);
+    filledPrice.value = '';
+    Object.assign(draft.value, additions);
+  }
 }
 function change(path: string, value: unknown, side: Side = 'body', catalogKey?: string) {
   if (lockedSubmit.value) return;
@@ -378,12 +396,7 @@ function change(path: string, value: unknown, side: Side = 'body', catalogKey?: 
     draft.value.cutoverConfirmed = false;
   if (op === 'upsertModel' && side === 'body' && created.value) {
     if (path === 'upstreamModelId') selectedCatalogKey.value = catalogKey;
-    const additions = suggest(draft.value, path, catalog.value, selectedCatalogKey.value);
-    if (Object.keys(additions).length) {
-      quotes.clear(draft.value);
-      filledPrice.value = '';
-      Object.assign(draft.value, additions);
-    }
+    suggestModel(path);
   }
   if (op === 'upsertModel') ids.value.modelKey = draft.value.modelKey;
   if (op === 'createOrder' && (path === 'planId' || path === 'userId'))
@@ -534,6 +547,7 @@ function structured() {
     }
     acceptedBands.value = false;
     draft.value = copy;
+    pendingSuggestion = '';
     advanced.value = false;
     local.value = {};
   } catch {
@@ -914,10 +928,25 @@ onMounted(async () => {
   if (op !== 'upsertModel') return;
   try {
     const data = await backend.send('listCatalog', { signal: ac.signal });
-    if (!ac.signal.aborted)
-      catalog.value = listOf(entity(data).items).filter((row) => !row.deletedAt);
+    if (ac.signal.aborted) return;
+    catalog.value = listOf(entity(data).items).filter((row) => !row.deletedAt);
+    catalogState.value = 'ready';
+    if (
+      created.value &&
+      pendingSuggestion &&
+      state.value === 'edit' &&
+      !advanced.value &&
+      !lockedSubmit.value
+    ) {
+      suggestModel(
+        asText(draft.value, 'upstreamModelId').trim() ? 'upstreamModelId' : pendingSuggestion,
+      );
+      ids.value.modelKey = draft.value.modelKey;
+    }
   } catch {
-    /* 厂商选项仍可用本地常见名称，也能直接输入。 */
+    if (!ac.signal.aborted) catalogState.value = 'failed';
+  } finally {
+    pendingSuggestion = '';
   }
 });
 onBeforeUnmount(() => {
@@ -1311,6 +1340,7 @@ onBeforeUnmount(() => {
               v-show="group === '基本信息'"
               :draft="draft"
               :catalog="catalog"
+              :catalog-state="catalogState"
               :selected-key="selectedCatalogKey"
               :creating="created"
               @fill="fillQuote"

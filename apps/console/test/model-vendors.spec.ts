@@ -236,6 +236,82 @@ test('智谱自动补全和中文搜索能选到可保存的英文厂商', async
   await box(page).getByRole('option', { name: 'Zhipu AI', exact: true }).click();
   await expect(input(page, 'vendorName')).toHaveValue('Zhipu AI');
 });
+for (const mode of ['同名', '手填', '唯一', '失败'] as const)
+  test('新建时目录尚未返回不按猜测询价，返回后处理' + mode, async ({ page }) => {
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const lookups: { name: string; vendor: string }[] = [];
+    await page.route('**/admin/model/catalog', async (r) => {
+      const response = await r.fetch();
+      const json = await response.json();
+      const items = [
+        ['indie/other', 'Indie', 'Indie Variant'],
+        ['google/variant-primary', 'Google', 'Google Primary'],
+      ]
+        .slice(0, mode === '唯一' ? 1 : 2)
+        .map(([modelKey, vendorName, displayName]) => ({
+          ...json.items[0],
+          modelKey,
+          vendorName,
+          displayName,
+          upstreamModelId: 'gemini-same',
+        }));
+      await wait;
+      if (mode === '失败') return r.abort();
+      await r.fulfill({ response, json: { ...json, items } });
+    });
+    await page.route('**/admin/model/models-dev/lookup', async (r) => {
+      const item = r.request().postDataJSON().items[0];
+      lookups.push(item);
+      await r.fulfill({
+        json: {
+          fetchedAt: '2026-12-20T12:00:00Z',
+          usdCnyRate: 1,
+          items: [{ name: item.name, match: null }],
+        },
+      });
+    });
+    await page.getByRole('button', { name: '添加模型' }).click();
+    const name = input(page, 'upstreamModelId'),
+      vendor = input(page, 'vendorName');
+    try {
+      await name.fill('gpt-old');
+      await name.fill('gemini-same');
+      if (mode === '手填') {
+        await vendor.fill('Manual');
+        await input(page, 'displayName').fill('My name');
+        await input(page, 'modelKey').fill('custom/model');
+      }
+      await expect(press(page, '查询参考价')).toBeDisabled();
+      await page.waitForTimeout(550);
+      expect(lookups).toEqual([]);
+    } finally {
+      release();
+    }
+    if (mode === '失败') await expect(box(page)).toContainText('目录读取失败');
+    else await expect(press(page, '从已有型号选择')).toBeVisible();
+    if (mode === '同名' || mode === '失败') {
+      await expect(vendor).toHaveValue('');
+      await expect(input(page, 'modelKey')).toHaveValue('');
+      await expect(press(page, '查询参考价')).toBeDisabled();
+      await expect(box(page).locator('.quote-result')).toHaveCount(0);
+      await page.waitForTimeout(550);
+      expect(lookups).toEqual([]);
+      if (mode === '同名') return;
+      await vendor.fill('Indie');
+    } else {
+      await expect(input(page, 'displayName')).toHaveValue(
+        mode === '手填' ? 'My name' : 'Indie Variant',
+      );
+      await expect(input(page, 'modelKey')).toHaveValue(mode === '手填' ? 'custom/model' : '');
+    }
+    await expect
+      .poll(() => lookups)
+      .toEqual([{ name: 'gemini-same', vendor: mode === '手填' ? 'Manual' : 'Indie' }]);
+  });
+
 test('上游账号在手机、平板和桌面都能看到同一行操作', async ({ page }) => {
   await page.goto('/#listUpstreams');
   const line = row(page, account);

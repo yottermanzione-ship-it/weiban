@@ -9,6 +9,7 @@ import { catalogReference, exactQuote } from './model-assist';
 const props = defineProps<{
   draft: Row;
   catalog: Row[];
+  catalogState: 'loading' | 'ready' | 'failed';
   creating: boolean;
   selectedKey?: string;
 }>();
@@ -30,9 +31,15 @@ const reference = computed(() =>
   catalogReference(props.catalog, asText(props.draft, 'upstreamModelId').trim(), props.selectedKey),
 );
 const duplicate = computed(() => props.creating && reference.value.row);
+const pendingCatalog = computed(() => props.creating && props.catalogState === 'loading');
+const missingCatalog = computed(() => props.creating && props.catalogState === 'failed');
 const needsVendor = computed(
-  () => props.creating && reference.value.count > 0 && !asText(props.draft, 'vendorName').trim(),
+  () =>
+    props.creating &&
+    (missingCatalog.value || reference.value.count > 0) &&
+    !asText(props.draft, 'vendorName').trim(),
 );
+const quoteBlocked = computed(() => pendingCatalog.value || needsVendor.value);
 const emit = defineEmits<{
   fill: [key: string, value: Row];
   pick: [id: string, catalogKey?: string];
@@ -48,7 +55,7 @@ const key = computed(() =>
     props.draft.upstreamModelId,
     props.draft.vendorName,
     props.draft.upstreamId,
-    needsVendor.value,
+    quoteBlocked.value,
     props.selectedKey,
   ]),
 );
@@ -74,7 +81,7 @@ watch(
   key,
   () => {
     reset();
-    if (!needsVendor.value && asText(props.draft, 'upstreamModelId').trim().length >= 2)
+    if (!quoteBlocked.value && asText(props.draft, 'upstreamModelId').trim().length >= 2)
       autoTimer = window.setTimeout(() => void fetchInfo('rates'), 400);
   },
   { immediate: true, flush: 'sync' },
@@ -87,6 +94,7 @@ watch(
 );
 onBeforeUnmount(reset);
 async function fetchInfo(mode: 'models' | 'rates') {
+  if (mode === 'rates' && quoteBlocked.value) return;
   reset();
   const c = new AbortController();
   probe = c;
@@ -166,7 +174,7 @@ const found = computed(() =>
       ><button
         type="button"
         class="btn"
-        :disabled="!draft.upstreamModelId || needsVendor || busy"
+        :disabled="!draft.upstreamModelId || quoteBlocked || busy"
         @click="fetchInfo('rates')"
       >
         <Glyph name="Search" />查询参考价
@@ -195,7 +203,13 @@ const found = computed(() =>
         <small v-if="!catalogModels.length">没有找到。可输入新的上游模型名。</small>
       </div>
     </div>
-    <small v-if="needsVendor" class="caption" role="status">{{
+    <small v-if="pendingCatalog && draft.upstreamModelId" role="status" class="caption"
+      >正在核对已有型号…</small
+    >
+    <small v-else-if="missingCatalog" role="status" class="caption"
+      >目录读取失败，请手填模型信息，指定厂商后可查参考价。</small
+    >
+    <small v-else-if="needsVendor" class="caption" role="status">{{
       duplicate
         ? '请先选择厂商或输入英文厂商名，再查询参考价。'
         : '有多个同名型号，请从已有型号中选择，或指定厂商。'
