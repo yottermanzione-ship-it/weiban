@@ -39,6 +39,7 @@ onBeforeUnmount(() => {
     >
       <div class="surface">
         <header v-if="!silent">
+          <slot name="leading" />
           <div>
             <small v-if="hint">{{ hint }}</small>
             <h2>{{ title }}</h2>

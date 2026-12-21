@@ -8,6 +8,7 @@ import { format, explain, actor, titleOf, formatTime, redact, num } from './pres
 import type { Screen } from './sections';
 import { useRuntime } from './runtime';
 import Layer from './Layer.vue';
+import VendorMark from './VendorMark.vue';
 import Facts from './Facts.vue';
 import Glyph from './Glyph.vue';
 const props = defineProps<{ row: Row; page: Screen; op?: Op }>(),
@@ -169,6 +170,9 @@ onBeforeUnmount(() => ac.abort());
     :size="isRole || op === 'legacyDetail' ? 'lg' : undefined"
     @close="emit('close')"
   >
+    <template v-if="method === 'modelDetail' || page.id === 'getLeaderboardStatus'" #leading>
+      <VendorMark :model="active" />
+    </template>
     <div v-if="issue" class="notice bad" role="alert">
       {{ issue }}<button class="tlink" @click="load()">重新读取</button>
     </div>
@@ -317,6 +321,20 @@ onBeforeUnmount(() => ac.abort());
         />
       </div>
       <div v-else-if="commands.length > 2" class="action-strip">
+        <button
+          v-if="
+            page.id === 'listUpstreams' &&
+            !op &&
+            !active.deletedAt &&
+            active.upstreamId &&
+            typeof active.enabled === 'boolean'
+          "
+          type="button"
+          class="btn"
+          @click="emit('listing', active)"
+        >
+          {{ active.enabled ? '停用账号' : '启用账号' }}
+        </button>
         <button
           v-if="
             method === 'modelDetail' &&

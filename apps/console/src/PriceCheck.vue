@@ -6,6 +6,7 @@ import { margin } from './pricing';
 import { useRuntime } from './runtime';
 import Layer from './Layer.vue';
 import Glyph from './Glyph.vue';
+import VendorMark from './VendorMark.vue';
 const props = defineProps<{ price: Row }>();
 defineEmits<{ close: [] }>();
 const { backend } = useRuntime(),
@@ -140,9 +141,12 @@ onBeforeUnmount(() => ctrl.abort());
       <div v-else-if="!visible.length" class="empty">没有符合条件的明细</div>
       <template v-else
         ><article v-for="(x, i) in visible" :key="i" class="price-row">
-          <div>
-            <b>{{ x.displayName }}</b
-            ><small>{{ x.unit }} · {{ x.band }}</small>
+          <div class="data-value">
+            <VendorMark compact :model="index.get(x.modelKey) ?? x" />
+            <span>
+              <b>{{ x.displayName }}</b
+              ><small>{{ x.unit }} · {{ x.band }}</small>
+            </span>
           </div>
           <div>
             <small>售价 / 成本</small>{{ money(x.priceMicros) }} / {{ money(x.costMicros) }}

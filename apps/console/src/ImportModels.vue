@@ -7,6 +7,9 @@ import { modelWrite } from './pricing';
 import { parseOffers, quoteImport, importData, discardSuggestion, type Offer } from './imports';
 import { useRuntime } from './runtime';
 import Layer from './Layer.vue';
+import VendorMark from './VendorMark.vue';
+import { vendorOptions } from './model-assist';
+import VendorInput from './VendorInput.vue';
 import Glyph from './Glyph.vue';
 const emit = defineEmits<{ done: []; dirty: [v: boolean]; close: [] }>();
 const { backend } = useRuntime();
@@ -78,6 +81,7 @@ const timeBands = ref<string[]>([]),
 function flag(o: Offer) {
   discardSuggestion(o);
 }
+const vendors = ref(vendorOptions([]));
 async function init() {
   try {
     const [a, b] = await Promise.all([
@@ -86,6 +90,7 @@ async function init() {
     ]);
     upstreams.value = listOf(entity(a).items).filter((r) => !r.deletedAt);
     known.value = listOf(entity(b).items).map((x) => asText(x, 'modelKey'));
+    vendors.value = vendorOptions(listOf(entity(b).items));
     ready.value = true;
   } catch (e) {
     error.value = explain(e);
@@ -310,7 +315,12 @@ onBeforeUnmount(() => {
             :disabled="pending"
             :aria-label="'选择 ' + o.key"
             @click.stop
-          /><span class="value-lines"
+          />
+          <VendorMark
+            compact
+            :model="{ modelKey: o.key, vendorName: o.vendor, upstreamModelId: o.upstreamName }"
+          />
+          <span class="value-lines"
             ><b>{{ o.name }}</b
             ><small>{{ o.vendor }} · {{ brief(o.key, 42) }}</small></span
           >
@@ -337,7 +347,21 @@ onBeforeUnmount(() => {
         <fieldset :disabled="phase !== 'list' || pending" class="fieldgrid">
           <label>模型键<input v-model.trim="o.key" @change="flag(o)" /></label>
           <label>显示名<input v-model.trim="o.name" @change="flag(o)" /></label>
-          <label>厂商<input v-model.trim="o.vendor" @change="flag(o)" /></label>
+          <div class="field">
+            <label :for="'vendor-import-' + o.index">厂商</label>
+            <VendorInput
+              :uid="'vendor-import-' + o.index"
+              :value="o.vendor"
+              :values="vendors"
+              :disabled="phase !== 'list' || pending"
+              @change="
+                (value) => {
+                  o.vendor = value;
+                  flag(o);
+                }
+              "
+            />
+          </div>
           <label>上游模型名<input v-model.trim="o.upstreamName" @change="flag(o)" /></label>
           <p class="expand caption">
             {{ o.hint }} {{ o.error }}

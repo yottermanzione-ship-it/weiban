@@ -16,6 +16,8 @@ import { editGroups, fieldGroup } from './edit-groups';
 import { z } from 'zod';
 import { ApiFailure } from '@weiban/client-core';
 import Layer from './Layer.vue';
+import VendorMark from './VendorMark.vue';
+import { modelAssist, vendorOptions } from './model-assist';
 import Field from './Field.vue';
 import Glyph from './Glyph.vue';
 import Facts from './Facts.vue';
@@ -339,6 +341,9 @@ watch(reference, (id) => {
   void readOffer(id);
 });
 const quotes = quoteHistory();
+const suggest = modelAssist();
+const catalog = ref<Row[]>([]);
+const vendors = computed(() => vendorOptions(catalog.value));
 const quoteKeys = ['upstreamModelId', 'upstreamId', 'vendorName', 'modelKey'];
 const filledPrice = ref('');
 function fillQuote(k: string, patch: Row) {
@@ -370,7 +375,15 @@ function change(path: string, value: unknown, side: Side = 'body') {
     initial.value[path] !== value
   )
     draft.value.cutoverConfirmed = false;
-  if (op === 'upsertModel' && path === 'modelKey') ids.value.modelKey = value;
+  if (op === 'upsertModel' && side === 'body' && created.value) {
+    const additions = suggest(draft.value, path, catalog.value);
+    if (Object.keys(additions).length) {
+      quotes.clear(draft.value);
+      filledPrice.value = '';
+      Object.assign(draft.value, additions);
+    }
+  }
+  if (op === 'upsertModel') ids.value.modelKey = draft.value.modelKey;
   if (op === 'createOrder' && (path === 'planId' || path === 'userId'))
     draft.value.useFirstPrice = false;
   errors.value = {};
@@ -894,6 +907,16 @@ function bulkDisplay(value: unknown) {
   return Array.isArray(value) ? value.length + ' 项' : textOf(value);
 }
 onMounted(prepare);
+onMounted(async () => {
+  if (op !== 'upsertModel') return;
+  try {
+    const data = await backend.send('listCatalog', { signal: ac.signal });
+    if (!ac.signal.aborted)
+      catalog.value = listOf(entity(data).items).filter((row) => !row.deletedAt);
+  } catch {
+    /* 厂商选项仍可用本地常见名称，也能直接输入。 */
+  }
+});
 onBeforeUnmount(() => {
   ac.abort();
   lookupAbort?.abort();
@@ -916,6 +939,12 @@ onBeforeUnmount(() => {
     "
     @close="close"
   >
+    <template
+      v-if="op === 'upsertModel' || op === 'testModel' || op === 'updateArenaName'"
+      #leading
+    >
+      <VendorMark :model="op === 'upsertModel' && state !== 'init' ? draft : subject" />
+    </template>
     <div v-if="state === 'init'" class="empty">
       <Glyph name="Loader" class="spin" />正在读取最新数据…
     </div>
@@ -1264,6 +1293,7 @@ onBeforeUnmount(() => {
               :name="k"
               :spec="s"
               :path="'body.' + k"
+              :vendors="k === 'vendorName' && op === 'upsertModel' ? vendors : undefined"
               :required="form.required?.includes(k) || (op === 'adjustBalance' && k === 'points')"
               :model-value="draft[k]"
               :errors="errors"
@@ -1277,6 +1307,8 @@ onBeforeUnmount(() => {
               v-if="op === 'upsertModel' && k === 'upstreamModelId'"
               v-show="group === '基本信息'"
               :draft="draft"
+              :catalog="catalog"
+              :creating="created"
               @fill="fillQuote"
               @pick="change('upstreamModelId', $event)"
             />

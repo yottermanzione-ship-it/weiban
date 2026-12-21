@@ -4,6 +4,7 @@ import { asText, entity, type Row } from './ops';
 import { fieldValue, cellText, actor, choice, format, tone, brief } from './presentation';
 import { safeImage } from './attachments';
 import Glyph from './Glyph.vue';
+import VendorMark from './VendorMark.vue';
 const props = defineProps<{
   row: Row;
   column: string;
@@ -93,6 +94,14 @@ const showAvatar = computed(
     :title="format(column, value, true)"
   >
     <img v-if="picture" class="face" alt="" :src="picture" />
+    <VendorMark v-else-if="primary && column === 'displayName' && row.modelKey" :model="row">
+      <span class="face" :class="hue">{{ display.slice(0, 1).toUpperCase() }}</span>
+    </VendorMark>
+    <VendorMark
+      v-else-if="column === 'modelKey' || column === 'lastModel'"
+      :model="{ modelKey: value }"
+      compact
+    />
     <span v-else-if="showAvatar" class="face" :class="hue">{{
       display.slice(0, 1).toUpperCase()
     }}</span>

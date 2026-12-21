@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { inferModel } from './brands';
 import { entity, textOf, type Row } from './ops';
 import { editSeed } from './schema';
 const money = z.number().min(0).max(100000);
@@ -15,7 +16,7 @@ const files = z.object({
     .array(
       z.object({
         model: z.string().trim().min(1),
-        vendor: z.string().trim().min(1),
+        vendor: z.string().trim().nullish(),
         retail_prices_cny_per_mtok: tier,
         supplier_lowest_prices_cny_per_mtok: tier.nullish(),
         public_display_official_multiplier: money.nullish(),
@@ -46,7 +47,12 @@ export function parseOffers(t: string) {
     );
   return parsed.data.models.map((item, i) => {
     const name = item.model.trim(),
-      provider = item.vendor
+      guessed = inferModel(name),
+      vendor =
+        item.vendor ||
+        guessed.vendorName ||
+        inferModel(item.supplier_lowest_model ?? '').vendorName,
+      provider = vendor
         .toLowerCase()
         .replace(/[^a-z0-9_.-]+/g, '-')
         .replace(/^[_.-]+/, '')
@@ -59,10 +65,12 @@ export function parseOffers(t: string) {
         .replace(/^[_.:-]+/, '')
         .slice(0, 80) || '';
     return {
-      key: provider + '/' + id,
+      key:
+        (!item.vendor && guessed.modelKey) ||
+        (provider ? provider + '/' + id : inferModel(name, vendor).modelKey),
       name,
       upstreamName: item.supplier_lowest_model?.trim() || name,
-      vendor: item.vendor,
+      vendor,
       rank: item.arena_overall_rank ?? null,
       arena: item.arena_model,
       manual: item.public_display_official_multiplier,

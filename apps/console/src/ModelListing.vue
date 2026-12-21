@@ -12,6 +12,7 @@ import {
   unchangedListing,
 } from './model-listing';
 import Layer from './Layer.vue';
+import VendorMark from './VendorMark.vue';
 import Glyph from './Glyph.vue';
 
 const props = defineProps<{ row: Row }>();
@@ -107,6 +108,7 @@ onBeforeUnmount(() => ac.abort());
 </script>
 <template>
   <Layer :title="action + '模型'" size="sm" :busy="busy" @close="close">
+    <template #leading><VendorMark :model="model" /></template>
     <div class="model-identity">
       <strong>{{ model.displayName }}</strong>
       <code>{{ model.modelKey }}</code>

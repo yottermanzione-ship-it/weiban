@@ -13,6 +13,7 @@ import { dateField, localIso } from './time';
 import { margin } from './pricing';
 import Glyph from './Glyph.vue';
 import Lookup from './Lookup.vue';
+import VendorInput from './VendorInput.vue';
 import { multiplePickers, useNames } from './directory';
 const props = defineProps<{
   op: Op;
@@ -26,6 +27,7 @@ const props = defineProps<{
   readonly?: boolean;
   single?: boolean;
   indexName?: string;
+  vendors?: string[];
 }>();
 const emit = defineEmits<{
   'update:modelValue': [v: unknown];
@@ -714,6 +716,14 @@ onBeforeUnmount(() => {
         :disabled="locked || f.const !== undefined"
         :placeholder="placeholder"
         @input="numInput(($event.target as HTMLInputElement).value)"
+      />
+      <VendorInput
+        v-else-if="vendors && name === 'vendorName' && op === 'upsertModel'"
+        :uid="uid"
+        :value="content"
+        :values="vendors"
+        :disabled="locked"
+        @change="words"
       />
       <textarea
         v-else-if="showLong && !secret(name)"
