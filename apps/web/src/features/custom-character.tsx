@@ -2,11 +2,12 @@
  * 自建角色创建 / 编辑页（2026-10-27 批 U3：资料卡 + 二级编辑页，26 号 §3.2）。
  * - 首屏：大头像（点了直接弹拍照 / 从相册选择）、名字、角色分类、年龄设定、标签；
  * - 其余按人设板块配置（@weiban/client-core persona-sections.ts）的板块分组成白色行，行右侧是摘要（已写 N 字、N 条、N 组…），点进整页编辑器；
- * - 必填不用星号：没填完底部「创建角色」灰色，没填的行右侧灰字「未填写」；
+ * - 试聊、提交时逐项校验。保持原输入，把焦点移到第一项需要修改的内容。
  * - 二级页面挂在地址参数 ?edit=子板块编号 上：安卓返回键 / 浏览器后退只关掉这一层（等同取消）。
  * 行的分组、顺序、编辑器类型都由配置决定；加字段见 docs/handoffs/2026-10-27-ui-u3.md。
  */
 import { LayerHistoryContext } from './layer-history.js';
+import './form-errors.css';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
@@ -179,8 +180,18 @@ function CustomCharacterEditor({
   );
   const patch = (next: Partial<PersonaDraft>) => setDraft((d) => ({ ...d, ...next }));
   const [uploadPending, setUploadPending] = useState(false);
-  const [loading, setLoading] = useState(mode === 'edit');
-  const [loaded, setLoaded] = useState(mode === 'create');
+  const [loading, setLoading] = useState(mode === 'edit' || !!importJobId);
+  const [loaded, setLoaded] = useState(mode === 'create' && !importJobId);
+  const [attempt, setAttempt] = useState(0);
+  const form = useRef<HTMLElement>(null);
+  const [readAttempt, setReadAttempt] = useState(0);
+  const submitting = useRef(false);
+  useEffect(() => {
+    if (!attempt) return;
+    const first = form.current?.querySelector<HTMLButtonElement>('button[aria-invalid=true]');
+    first?.focus({ preventScroll: true });
+    first?.scrollIntoView({ block: 'center', behavior: 'instant' });
+  }, [attempt]);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const [childWarning, setChildWarning] = useState(false);
@@ -257,7 +268,7 @@ function CustomCharacterEditor({
     return () => {
       active = false;
     };
-  }, [mode, characterId]);
+  }, [mode, characterId, readAttempt]);
 
   useEffect(() => {
     if (!importJobId) return;
@@ -271,7 +282,8 @@ function CustomCharacterEditor({
             networkOnly: true,
           }),
         ]);
-        if (!active || result.kind !== 'new_character') return;
+        if (!active) return;
+        if (result.kind !== 'new_character') throw new Error('这份导入没有可用的角色草稿');
         setImportDraft(result);
         const fields = draftFields(result, job.selectedSpeaker);
         setDraft({
@@ -292,24 +304,25 @@ function CustomCharacterEditor({
               .map(([k]) => k),
           ),
         });
+        setLoaded(true);
       } catch (e) {
         if (active) setError(friendlyError(e));
+      } finally {
+        if (active) setLoading(false);
       }
     })();
     return () => {
       active = false;
     };
-  }, [importJobId]);
+  }, [importJobId, readAttempt]);
 
-  // 10-21 G2：编辑已有角色时没改动、或必填（名字、至少 50 字的人设描述）没填好，「保存」保持灰色
+  // 已有角色未改动时不发送 PATCH。
   // 头像地址只是显示用，比较改动看 avatarMediaId
   const snapshot = JSON.stringify({ ...draft, avatarUrl: undefined });
   const [baseline, setBaseline] = useState<string | null>(null);
   if (mode === 'edit' && loaded && baseline === null) setBaseline(snapshot);
   const unchanged = mode === 'edit' && snapshot === baseline;
   const groups = createSections();
-  const required = groups.flatMap((g) => g.rows).filter((sub) => sub.create?.required);
-  const incomplete = required.some((sub) => !isFilled(sub, draft));
   const fromImport = (field: string | undefined) =>
     field && imported?.fields.has(field) ? <span className="tag neutral">来自导入</span> : null;
   const touch = (field: string | undefined) =>
@@ -337,6 +350,61 @@ function CustomCharacterEditor({
     ageSetting: draft.ageSetting,
     childAppearance: draft.childAppearance,
   });
+  const fieldProblems = () => {
+    const errors = new Map<string, string>();
+    for (const { rows } of groups)
+      for (const sub of rows) {
+        if (!sub.field || !sub.create?.required || isFilled(sub, draft)) continue;
+        const editor = sub.create.editor;
+        if (editor.kind === 'longText' && editor.minLength) {
+          const count = String(draft[sub.field] ?? '').trim().length;
+          errors.set(
+            sub.field,
+            count
+              ? `还差 ${editor.minLength - count} 字，至少写 ${editor.minLength} 字`
+              : `请填写至少 ${editor.minLength} 字的${sub.title}`,
+          );
+        } else errors.set(sub.field, `请填写${sub.title}`);
+      }
+    const parsed = UserCustomTrialWrite.safeParse({
+      ...draft,
+      name: draft.name.trim(),
+      sourceCharacterId: characterId,
+      birthday: draft.birthday || null,
+      classification: classification(),
+    });
+    if (!parsed.success)
+      for (const issue of parsed.error.issues) {
+        const key = String(issue.path[0]);
+        const target = key === 'classification' ? 'basis' : key;
+        const tips: Record<string, string> = {
+          name: '名字不能超过 32 个字',
+          description: '人设描述不能超过 2000 字',
+          catchphrases: '最多 10 条口头禅，每条 1 到 50 字',
+          tags: '最多 10 个标签，每个不超过 16 字',
+          speechStyle: '说话方式不能超过 500 字',
+          exampleDialogue: '示例对话不能超过 2000 字',
+          birthday: '请选择有效的生日',
+          basis: '请确认角色分类',
+          voiceId: '请重新选择音色',
+        };
+        if (!errors.has(target)) errors.set(target, tips[target] ?? '请检查这一项');
+      }
+    if (imported && draft.basis !== 'real_person' && !declared)
+      errors.set('basis', '请先确认角色分类声明');
+    return errors;
+  };
+  const issues = attempt ? fieldProblems() : new Map<string, string>();
+  function issueFor(sub: PersonaSubsection) {
+    const message = sub.field && issues.get(sub.field);
+    return message ? { id: `persona-problem-${sub.id}`, message } : undefined;
+  }
+  function validate() {
+    if (!fieldProblems().size) return true;
+    setError('');
+    setAttempt((n) => n + 1);
+    return false;
+  }
 
   async function saveImportDraft() {
     if (!importJobId || !importDraft || !session || pending || uploadPending) return;
@@ -373,7 +441,10 @@ function CustomCharacterEditor({
   }
 
   async function submit() {
-    if (pending || uploadPending) return;
+    if (!session || pending || submitting.current || uploadPending || !loaded || !validate())
+      return;
+    const owner = { userId: session.user.userId, sessionId: session.session.sessionId };
+    submitting.current = true;
     setPending(true);
     setError('');
     try {
@@ -385,12 +456,13 @@ function CustomCharacterEditor({
         catchphrases: draft.catchphrases,
         speechStyle: draft.speechStyle,
         exampleDialogue: draft.exampleDialogue,
-        tags: draft.tags.slice(0, 10),
+        tags: draft.tags,
       };
       if (mode === 'create') {
         const result = await api.call(UserCustomEndpoints.create, {
-          body: { ...body, name: draft.name, description: draft.description },
+          body: { ...body, name: draft.name.trim(), description: draft.description },
         });
+        if (!api.owns(owner)) return;
         if (result.childFeaturesDetected) setChildWarning(true);
         // Lock classification after save
         setOriginalBasis(result.classification.basis);
@@ -401,10 +473,11 @@ function CustomCharacterEditor({
           params: { characterId },
           body: {
             ...body,
-            name: draft.name || undefined,
+            name: draft.name.trim() || undefined,
             description: draft.description || undefined,
           },
         });
+        if (!api.owns(owner)) return;
         if (result.childFeaturesDetected) setChildWarning(true);
         setOriginalBasis(result.classification.basis);
         setOriginalAge(result.classification.ageSetting);
@@ -412,6 +485,7 @@ function CustomCharacterEditor({
         showToast('已保存', 1500, 'success');
       }
     } catch (e) {
+      if (!api.owns(owner)) return;
       const msg = friendlyError(e);
       if (msg.includes('classification_change_forbidden')) {
         setError('此角色分类不能更改（真人 → 其他 或 未满 18 岁 → 成年 不允许）');
@@ -419,12 +493,13 @@ function CustomCharacterEditor({
         setError(msg);
       }
     } finally {
-      setPending(false);
+      submitting.current = false;
+      if (api.owns(owner)) setPending(false);
     }
   }
 
   async function startTrial() {
-    if (!session) return;
+    if (!session || pending || uploadPending || !loaded || !validate()) return;
     const owner = { userId: session.user.userId, sessionId: session.session.sessionId };
     setPending(true);
     setError('');
@@ -434,7 +509,7 @@ function CustomCharacterEditor({
         birthday: draft.birthday || null,
         avatarMediaId: draft.avatarMediaId,
         voiceId: draft.voiceId,
-        name: draft.name,
+        name: draft.name.trim(),
         description: draft.description,
         classification: classification(),
         catchphrases: draft.catchphrases,
@@ -601,13 +676,24 @@ function CustomCharacterEditor({
     return (
       <main>
         <p role="alert">{error || '角色已不可用'}</p>
+        <button
+          type="button"
+          className="primary"
+          onClick={() => {
+            setLoading(true);
+            setError('');
+            setReadAttempt((n) => n + 1);
+          }}
+        >
+          重新读取
+        </button>
         <Link to="/">返回</Link>
       </main>
     );
   const busy = pending || uploadPending;
   const avatarSub = groups[0]?.rows.find((sub) => sub.create?.editor.kind === 'avatar');
   return (
-    <main className="custom-character">
+    <main className="custom-character" ref={form}>
       <NavBar
         title={mode === 'create' ? '创建角色' : '编辑角色'}
         fallback={mode === 'create' ? '/contacts' : `/characters/${characterId}`}
@@ -661,8 +747,9 @@ function CustomCharacterEditor({
               <MenuRow
                 key={sub.id}
                 label={sub.title}
+                issue={issueFor(sub)}
                 badge={fromImport(sub.field)}
-                value={summary(sub) || undefined}
+                value={issueFor(sub) ? undefined : summary(sub) || undefined}
                 disabled={busy}
                 onClick={() => openRow(sub)}
               />
@@ -704,7 +791,7 @@ function CustomCharacterEditor({
         <button
           type="button"
           className="persona-trial"
-          disabled={busy || loading || !!trial || incomplete}
+          disabled={busy || loading || !!trial}
           onClick={() => void startTrial()}
         >
           试聊
@@ -712,7 +799,7 @@ function CustomCharacterEditor({
         <button
           type="button"
           className="primary"
-          disabled={loading || busy || unchanged || incomplete}
+          disabled={loading || busy || unchanged}
           aria-busy={pending}
           onClick={() => void submit()}
         >

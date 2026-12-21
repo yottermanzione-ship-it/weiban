@@ -16,6 +16,7 @@ import { SiteSearchResults, SiteSuggestions } from './site-search.js';
  * 契约：PlazaOfficialEndpoints、RoleRequestEndpoints（3.15）。
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import './form-errors.css';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   CharacterEndpoints,
@@ -959,6 +960,13 @@ export function RoleRequestFormPage() {
   const config = useRemote(RoleRequestEndpoints.getConfig, { networkOnly: true });
   const categories = useRemote(CharacterEndpoints.listCategories);
   const [roleName, setRoleName] = useState('');
+  const [attempted, setAttempted] = useState(false);
+  const roleField = useRef<HTMLInputElement>(null);
+  const invalidName = !roleName.trim()
+    ? '请填写想要制作的角色名'
+    : roleName.trim().length > 32
+      ? '角色名不能超过 32 个字'
+      : '';
   const [basis, setBasis] = useState<'' | CharacterBasis>('');
   const [categoryId, setCategoryId] = useState('');
   const [sourceWork, setSourceWork] = useState('');
@@ -1014,7 +1022,14 @@ export function RoleRequestFormPage() {
     }
   }
   async function submit() {
-    if (!roleName.trim() || !config.data || blockedKey) return;
+    if (pending || uploading || !config.data || config.loading || config.error || blockedKey)
+      return;
+    if (invalidName) {
+      setAttempted(true);
+      roleField.current?.focus({ preventScroll: true });
+      roleField.current?.scrollIntoView({ block: 'center', behavior: 'instant' });
+      return;
+    }
     setPending(true);
     setError('');
     try {
@@ -1082,6 +1097,7 @@ export function RoleRequestFormPage() {
       {params.get('candidate') && <CandidatePrefillNote prefill={prefill} />}
       <form
         className="panel stack"
+        noValidate
         onSubmit={(event) => {
           event.preventDefault();
           void submit();
@@ -1090,12 +1106,20 @@ export function RoleRequestFormPage() {
         <label>
           角色名（必填）
           <input
+            ref={roleField}
+            aria-invalid={attempted && !!invalidName}
+            aria-describedby={attempted && invalidName ? 'role-name-problem' : undefined}
             value={roleName}
             maxLength={32}
             required
             placeholder="想要的角色叫什么"
             onChange={(e) => setRoleName(e.target.value)}
           />
+          {attempted && invalidName && (
+            <small id="role-name-problem" role="alert" className="field-problem">
+              {invalidName}
+            </small>
+          )}
         </label>
         <details
           className="role-request-details"
@@ -1248,7 +1272,7 @@ export function RoleRequestFormPage() {
         <button
           className="primary"
           disabled={
-            pending || uploading || blockedKey || !config.data || config.loading || !roleName.trim()
+            pending || uploading || blockedKey || !config.data || config.loading || !!config.error
           }
         >
           {pending

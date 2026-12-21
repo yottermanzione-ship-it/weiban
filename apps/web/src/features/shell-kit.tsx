@@ -168,6 +168,7 @@ export function Chevron() {
  */
 export function MenuRow({
   guideId,
+  issue,
   to,
   onClick,
   icon,
@@ -190,6 +191,7 @@ export function MenuRow({
   disabled = false,
 }: {
   guideId?: string;
+  issue?: { id: string; message: string };
   to?: string;
   onClick?: () => void;
   icon?: IconSource;
@@ -240,7 +242,13 @@ export function MenuRow({
           {badge}
           {dot && <span className="red-dot" aria-label="有新内容" />}
         </span>
-        {subtitle != null && <small className="menu-subtitle">{subtitle}</small>}
+        {issue ? (
+          <small className="menu-subtitle field-problem" id={issue.id}>
+            {issue.message}
+          </small>
+        ) : (
+          subtitle != null && <small className="menu-subtitle">{subtitle}</small>
+        )}
       </span>
       {extra}
       {value != null && <span className="menu-value">{value}</span>}
@@ -248,7 +256,7 @@ export function MenuRow({
       {chevron && !centered && (to || onClick) && <Chevron />}
     </>
   );
-  const className = `menu-row ${subtitle != null ? 'two-line' : ''} ${danger ? 'danger' : ''}`;
+  const className = `menu-row ${subtitle != null || issue ? 'two-line' : ''} ${danger ? 'danger' : ''}`;
   if (!to && !onClick)
     return (
       <div className={className} data-guide={guideId} aria-disabled={disabled || undefined}>
@@ -264,6 +272,8 @@ export function MenuRow({
       type="button"
       className={className}
       data-guide={guideId}
+      aria-invalid={issue ? true : undefined}
+      aria-describedby={issue?.id}
       onClick={onClick}
       disabled={disabled}
     >
