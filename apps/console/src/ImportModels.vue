@@ -8,7 +8,7 @@ import { parseOffers, quoteImport, importData, discardSuggestion, type Offer } f
 import { useRuntime } from './runtime';
 import Layer from './Layer.vue';
 import VendorMark from './VendorMark.vue';
-import { vendorOptions } from './model-assist';
+import { exactQuote, vendorOptions } from './model-assist';
 import VendorInput from './VendorInput.vue';
 import Glyph from './Glyph.vue';
 const emit = defineEmits<{ done: []; dirty: [v: boolean]; close: [] }>();
@@ -123,7 +123,7 @@ async function resolvePrices(items: Offer[]) {
           continue;
         }
         const candidate = entity(hit.match);
-        if (!candidate.exact || Number(candidate.alternatives || 0) > 0 || o.verify) {
+        if (!exactQuote(o.vendor, candidate) || o.verify) {
           o.hint =
             '候选 · ' +
             asText(candidate, 'providerName') +

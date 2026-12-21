@@ -176,6 +176,66 @@ test('可选用已有型号，保留手改标识，不复制价格和账号', as
   await expect(input(page, 'vendorName')).toHaveValue('Google');
   expect(writes).toEqual([]);
 });
+test('同名时按选中行回填和询价，切换同名厂商时保留手填项', async ({ page }) => {
+  const providers: string[] = [];
+  await page.route('**/admin/model/catalog', async (r) => {
+    const response = await r.fetch();
+    const json = await response.json();
+    const items = [
+      ['google/gemini-same', 'Google', 'Google Standard'],
+      ['partner/relay', 'Partner', 'Partner Chat'],
+      ['legacy/other', '独立厂商', '联营同名'],
+    ].map(([modelKey, vendorName, displayName]) => ({
+      ...json.items[0],
+      modelKey,
+      vendorName,
+      displayName,
+      upstreamModelId: 'gemini-same',
+    }));
+    await r.fulfill({ response, json: { ...json, items } });
+  });
+  await page.route('**/admin/model/models-dev/lookup', async (r) => {
+    const { name, vendor } = r.request().postDataJSON().items[0];
+    providers.push(vendor);
+    await r.fulfill({
+      json: { fetchedAt: '2026-12-20T12:00:00Z', usdCnyRate: 1, items: [{ name, match: null }] },
+    });
+  });
+  await page.getByRole('button', { name: '添加模型' }).click();
+  const choose = async (label: string) => {
+    await press(page, '从已有型号选择').click();
+    await box(page).locator('.quote-models button').filter({ hasText: label }).click();
+  };
+  await choose('Partner Chat');
+  await expect(input(page, 'vendorName')).toHaveValue('Partner');
+  await expect(input(page, 'displayName')).toHaveValue('Partner Chat');
+  await expect(input(page, 'upstreamId')).toHaveValue('');
+  await expect(input(page, 'modelKey')).toHaveValue('');
+  await expect(box(page)).toContainText('已有「Partner Chat」');
+  await expect.poll(() => providers).toEqual(['Partner']);
+  await choose('Google Standard');
+  await expect(input(page, 'displayName')).toHaveValue('Google Standard');
+  await expect.poll(() => providers).toEqual(['Partner', 'Google']);
+  await choose('联营同名');
+  await expect(input(page, 'vendorName')).toHaveValue('');
+  await expect(box(page)).toContainText('已有「联营同名」');
+  await expect(press(page, '查询参考价')).toBeDisabled();
+  await input(page, 'modelKey').fill('my/second');
+  await input(page, 'displayName').fill('My own name');
+  await choose('Partner Chat');
+  await expect(input(page, 'modelKey')).toHaveValue('my/second');
+  await expect(input(page, 'displayName')).toHaveValue('My own name');
+  await expect.poll(() => providers).toEqual(['Partner', 'Google', 'Partner']);
+});
+test('智谱自动补全和中文搜索能选到可保存的英文厂商', async ({ page }) => {
+  await page.route('**/admin/model/models-dev/lookup', (r) => r.abort());
+  await page.getByRole('button', { name: '添加模型' }).click();
+  await input(page, 'upstreamModelId').fill('glm-5.1');
+  await expect(input(page, 'vendorName')).toHaveValue('Zhipu AI');
+  await input(page, 'vendorName').fill('智谱');
+  await box(page).getByRole('option', { name: 'Zhipu AI', exact: true }).click();
+  await expect(input(page, 'vendorName')).toHaveValue('Zhipu AI');
+});
 test('上游账号在手机、平板和桌面都能看到同一行操作', async ({ page }) => {
   await page.goto('/#listUpstreams');
   const line = row(page, account);

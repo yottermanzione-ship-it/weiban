@@ -1,3 +1,4 @@
+import { AdminCatalogEntryWrite } from '@weiban/contracts';
 import abliteration from './abliteration.svg?inline';
 import alibaba from './alibabacloud.svg?inline';
 import anthropic from './anthropic.svg?inline';
@@ -36,7 +37,7 @@ const brands = {
   bytedance: [bytedance, 'ByteDance', '字节跳动', '豆包', 'Doubao', '火山引擎'],
   deepseek: [deepseek, 'DeepSeek', '深度求索'],
   google: [google, 'Google', 'Google AI', 'Google DeepMind', '谷歌', 'Gemini'],
-  hunyuan: [hunyuan, '腾讯混元', '混元', 'Hunyuan', 'Tencent', '腾讯'],
+  hunyuan: [hunyuan, 'Tencent Hunyuan', '腾讯混元', '混元', 'Hunyuan', 'Tencent', '腾讯'],
   meta: [meta, 'Meta', 'Meta AI', 'meta-llama'],
   minimax: [minimax, 'MiniMax', '稀宇科技', '海螺'],
   mistral: [mistral, 'Mistral AI', 'Mistral'],
@@ -46,10 +47,10 @@ const brands = {
   qwen: [qwen, 'Qwen', '通义千问', '千问', '通义'],
   siliconflow: [siliconflow, 'SiliconFlow', '硅基流动', 'SiliconCloud'],
   typesafe: [typesafe, 'TypeSafe AI', 'TypeSafe', 'Jev'],
-  weiban: [weiban, '微伴', 'Weiban'],
+  weiban: [weiban, 'Weiban', '微伴'],
   xai: [xai, 'xAI', 'x.ai', 'Grok'],
   xiaomi: [xiaomi, 'Xiaomi', '小米', 'MiMo', 'Xiaomi MiMo', '小米 MiMo'],
-  zhipu: [zhipu, '智谱 AI', '智谱', 'Zhipu AI', '智谱清言', 'Zhipu', 'Z.ai', 'GLM'],
+  zhipu: [zhipu, 'Zhipu AI', '智谱 AI', '智谱', '智谱清言', 'Zhipu', 'Z.ai', 'GLM'],
 } as const;
 type Brand = keyof typeof brands;
 const normalize = (v: unknown) =>
@@ -74,6 +75,7 @@ const families: [RegExp, Brand][] = [
   [/^glm(?:[.-]|$)/, 'zhipu'],
   [/^jev(?:[.-]|$)/, 'typesafe'],
   [/^doubao(?:[.-]|$)/, 'bytedance'],
+  [/^hunyuan(?:[.-]|$)/, 'hunyuan'],
 ];
 
 function identify(vendor: unknown, key: unknown, upstream: unknown): Brand | undefined {
@@ -103,6 +105,17 @@ export function canonicalVendor(value: string) {
   return known ? brands[known][1] : value.trim();
 }
 
+// 老目录允许中文名称。用于新建的选项应通过写入契约，未知别名不能凭型号猜另一家。
+export function writableVendor(value: string) {
+  const direct = AdminCatalogEntryWrite.shape.vendorName.safeParse(value);
+  if (direct.success) return direct.data;
+  return AdminCatalogEntryWrite.shape.vendorName.safeParse(canonicalVendor(value)).data ?? '';
+}
+
+export function writableDisplayName(value: string) {
+  return AdminCatalogEntryWrite.shape.displayName.safeParse(value).data ?? '';
+}
+
 export function inferModel(raw: string, vendor = '') {
   const value = raw.trim();
   const name = value.split('/').at(-1)?.trim() || '';
@@ -120,7 +133,7 @@ export function inferModel(raw: string, vendor = '') {
     /^[a-z0-9][a-z0-9._-]{0,47}$/.test(prefix) && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,79}$/.test(name)
       ? prefix + '/' + name
       : '';
-  return { vendorName: provider, modelKey: key, displayName: name };
+  return { vendorName: provider, modelKey: key, displayName: writableDisplayName(name) };
 }
 
 export function modelBrand(row: {

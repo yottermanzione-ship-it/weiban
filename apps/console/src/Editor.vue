@@ -343,6 +343,7 @@ watch(reference, (id) => {
 const quotes = quoteHistory();
 const suggest = modelAssist();
 const catalog = ref<Row[]>([]);
+const selectedCatalogKey = ref<string>();
 const vendors = computed(() => vendorOptions(catalog.value));
 const quoteKeys = ['upstreamModelId', 'upstreamId', 'vendorName', 'modelKey'];
 const filledPrice = ref('');
@@ -354,7 +355,7 @@ function fillQuote(k: string, patch: Row) {
   filledPrice.value = k === 'rates' ? '已填入售价' : '已填入采购价';
   acceptedBands.value = false;
 }
-function change(path: string, value: unknown, side: Side = 'body') {
+function change(path: string, value: unknown, side: Side = 'body', catalogKey?: string) {
   if (lockedSubmit.value) return;
   let target = side === 'params' ? ids.value : side === 'query' ? query.value : draft.value;
   if (
@@ -376,7 +377,8 @@ function change(path: string, value: unknown, side: Side = 'body') {
   )
     draft.value.cutoverConfirmed = false;
   if (op === 'upsertModel' && side === 'body' && created.value) {
-    const additions = suggest(draft.value, path, catalog.value);
+    if (path === 'upstreamModelId') selectedCatalogKey.value = catalogKey;
+    const additions = suggest(draft.value, path, catalog.value, selectedCatalogKey.value);
     if (Object.keys(additions).length) {
       quotes.clear(draft.value);
       filledPrice.value = '';
@@ -526,6 +528,7 @@ function structured() {
     for (const k of ['idempotencyKey', 'expectedRevision', 'clientOrderId'])
       if (k in draft.value) copy[k] = draft.value[k];
     if (op === 'upsertModel' && quoteKeys.some((k) => draft.value[k] !== copy[k])) {
+      selectedCatalogKey.value = undefined;
       quotes.clear(copy);
       filledPrice.value = '';
     }
@@ -1308,9 +1311,10 @@ onBeforeUnmount(() => {
               v-show="group === '基本信息'"
               :draft="draft"
               :catalog="catalog"
+              :selected-key="selectedCatalogKey"
               :creating="created"
               @fill="fillQuote"
-              @pick="change('upstreamModelId', $event)"
+              @pick="(id, key) => change('upstreamModelId', id, 'body', key)"
             />
             <div
               v-if="k === 'upstreamModelId' && filledPrice && group === '基本信息'"

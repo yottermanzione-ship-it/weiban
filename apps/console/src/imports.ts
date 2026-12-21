@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { inferModel } from './brands';
+import { inferModel, writableVendor } from './brands';
 import { entity, textOf, type Row } from './ops';
 import { editSeed } from './schema';
 const money = z.number().min(0).max(100000);
@@ -48,10 +48,9 @@ export function parseOffers(t: string) {
   return parsed.data.models.map((item, i) => {
     const name = item.model.trim(),
       guessed = inferModel(name),
-      vendor =
-        item.vendor ||
-        guessed.vendorName ||
-        inferModel(item.supplier_lowest_model ?? '').vendorName,
+      vendor = item.vendor
+        ? writableVendor(item.vendor) || item.vendor
+        : guessed.vendorName || inferModel(item.supplier_lowest_model ?? '').vendorName,
       provider = vendor
         .toLowerCase()
         .replace(/[^a-z0-9_.-]+/g, '-')

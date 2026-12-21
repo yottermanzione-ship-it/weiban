@@ -5,24 +5,38 @@ import { num, explain } from './presentation';
 import { useRuntime } from './runtime';
 import Glyph from './Glyph.vue';
 import VendorMark from './VendorMark.vue';
-const props = defineProps<{ draft: Row; catalog: Row[]; creating: boolean }>();
+import { catalogReference, exactQuote } from './model-assist';
+const props = defineProps<{
+  draft: Row;
+  catalog: Row[];
+  creating: boolean;
+  selectedKey?: string;
+}>();
 const browsing = ref(false);
 const catalogQuery = ref('');
 const catalogModels = computed(() =>
   props.catalog.filter(
     (r) =>
       r.upstreamModelId &&
+      r.modelKey !== 'voice/cascade-call' &&
+      !r.deletedAt &&
       [r.displayName, r.vendorName, r.modelKey, r.upstreamModelId]
         .join(' ')
         .toLowerCase()
         .includes(catalogQuery.value.toLowerCase().trim()),
   ),
 );
-const duplicate = computed(
-  () =>
-    props.creating && props.catalog.find((r) => r.upstreamModelId === props.draft.upstreamModelId),
+const reference = computed(() =>
+  catalogReference(props.catalog, asText(props.draft, 'upstreamModelId').trim(), props.selectedKey),
 );
-const emit = defineEmits<{ fill: [key: string, value: Row]; pick: [id: string] }>();
+const duplicate = computed(() => props.creating && reference.value.row);
+const needsVendor = computed(
+  () => props.creating && reference.value.count > 0 && !asText(props.draft, 'vendorName').trim(),
+);
+const emit = defineEmits<{
+  fill: [key: string, value: Row];
+  pick: [id: string, catalogKey?: string];
+}>();
 const { backend } = useRuntime();
 const source = ref<Row | null>(null),
   error = ref(''),
@@ -30,7 +44,13 @@ const source = ref<Row | null>(null),
   models = ref<Row[]>([]),
   query = ref('');
 const key = computed(() =>
-  JSON.stringify([props.draft.upstreamModelId, props.draft.vendorName, props.draft.upstreamId]),
+  JSON.stringify([
+    props.draft.upstreamModelId,
+    props.draft.vendorName,
+    props.draft.upstreamId,
+    needsVendor.value,
+    props.selectedKey,
+  ]),
 );
 const amounts = computed(() => entity(source.value?.priceCny));
 function use(field: 'rates' | 'costRates') {
@@ -54,7 +74,7 @@ watch(
   key,
   () => {
     reset();
-    if (asText(props.draft, 'upstreamModelId').trim().length >= 2)
+    if (!needsVendor.value && asText(props.draft, 'upstreamModelId').trim().length >= 2)
       autoTimer = window.setTimeout(() => void fetchInfo('rates'), 400);
   },
   { immediate: true, flush: 'sync' },
@@ -102,10 +122,10 @@ async function fetchInfo(mode: 'models' | 'rates') {
     if (!c.signal.aborted) busy.value = false;
   }
 }
-function select(v: string) {
+function select(v: string, catalogKey?: string) {
   browsing.value = false;
   catalogQuery.value = '';
-  emit('pick', v);
+  emit('pick', v, catalogKey);
   models.value = [];
   query.value = '';
 }
@@ -146,7 +166,7 @@ const found = computed(() =>
       ><button
         type="button"
         class="btn"
-        :disabled="!draft.upstreamModelId || busy"
+        :disabled="!draft.upstreamModelId || needsVendor || busy"
         @click="fetchInfo('rates')"
       >
         <Glyph name="Search" />查询参考价
@@ -164,7 +184,7 @@ const found = computed(() =>
           v-for="m in catalogModels"
           :key="String(m.modelKey)"
           type="button"
-          @click="select(String(m.upstreamModelId))"
+          @click="select(String(m.upstreamModelId), String(m.modelKey))"
         >
           <VendorMark :model="m" compact />
           <span class="value-lines"
@@ -175,6 +195,11 @@ const found = computed(() =>
         <small v-if="!catalogModels.length">没有找到。可输入新的上游模型名。</small>
       </div>
     </div>
+    <small v-if="needsVendor" class="caption" role="status">{{
+      duplicate
+        ? '请先选择厂商或输入英文厂商名，再查询参考价。'
+        : '有多个同名型号，请从已有型号中选择，或指定厂商。'
+    }}</small>
     <small v-if="duplicate && !draft.modelKey" class="caption"
       >已有「{{
         duplicate.displayName
@@ -207,7 +232,7 @@ const found = computed(() =>
           >参考型号 {{ source.modelId }}，不更改实际调用名</small
         >
         <small
-          >{{ source.exact && !source.alternatives ? '精确匹配' : '请核对候选' }} · 元 /
+          >{{ exactQuote(asText(draft, 'vendorName'), source) ? '精确匹配' : '请核对候选' }} · 元 /
           百万令牌</small
         >
       </div>

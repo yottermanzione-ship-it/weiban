@@ -1,11 +1,19 @@
 import { describe, expect, it } from 'vitest';
+import { AdminCatalogEntryWrite } from '@weiban/contracts';
 import { modelBrand, inferModel } from './brands';
-import { modelAssist, vendorOptions } from './model-assist';
+import { exactQuote, modelAssist, vendorOptions } from './model-assist';
 import { parseOffers } from './imports';
 import { upstreamFromPage, upstreamMatches } from './upstream-switch';
 import type { Row } from './ops';
 
 describe('后台模型厂商', () => {
+  it('同名但厂商不同的报价不能当作精确匹配自动采用', () => {
+    const row = { exact: true, alternatives: 0, providerId: 'google', providerName: 'Google AI' };
+    expect(exactQuote('Indie', row)).toBe(false);
+    expect(exactQuote('Gemini', row)).toBe(true);
+    expect(exactQuote('Google', { ...row, alternatives: 1 })).toBe(false);
+    expect(exactQuote('Google', { ...row, exact: false })).toBe(false);
+  });
   it('识别已有厂商别名，不把相似字样当成官网地址', () => {
     const names: Record<string, string> = {
       OpenAI: 'openai',
@@ -44,11 +52,135 @@ describe('后台模型厂商', () => {
     expect(modelBrand({ modelKey: 'other/unrelated-gpt-6' })).toBeNull();
     expect(
       vendorOptions([
-        { vendorName: '自定义厂商' },
+        { vendorName: 'Custom Vendor' },
         { vendorName: 'xiaomi' },
         { vendorName: 'Xiaomi' },
-      ]).filter((n) => ['自定义厂商', 'xiaomi', 'Xiaomi'].includes(n)),
-    ).toEqual(['自定义厂商', 'xiaomi']);
+      ]).filter((n) => ['Custom Vendor', 'xiaomi', 'Xiaomi'].includes(n)),
+    ).toEqual(['Custom Vendor', 'xiaomi']);
+  });
+  it('同一上游名按点选的目录项补齐，即使再次选同名或修改标识也不串厂商', () => {
+    const rows = [
+      {
+        modelKey: 'google/gemini-same',
+        upstreamModelId: 'gemini-same',
+        vendorName: 'Google',
+        displayName: 'Google Standard',
+      },
+      {
+        modelKey: 'partner/chat',
+        upstreamModelId: 'gemini-same',
+        vendorName: 'Partner',
+        displayName: 'Partner Chat',
+        upstreamId: 'private',
+        rates: { input: 999 },
+      },
+    ];
+    const draft: Row = { upstreamModelId: 'gemini-same' },
+      suggest = modelAssist();
+    const choose = (key: string, field = 'upstreamModelId') =>
+      Object.assign(draft, suggest(draft, field, rows, key));
+    choose('partner/chat');
+    expect(draft).toMatchObject({ vendorName: 'Partner', displayName: 'Partner Chat' });
+    expect(draft.modelKey).not.toBe('partner/chat');
+    expect(draft.upstreamId).toBeUndefined();
+    expect(draft.rates).toBeUndefined();
+    draft.modelKey = 'my/relay';
+    choose('partner/chat', 'modelKey');
+    expect(draft).toMatchObject({
+      vendorName: 'Partner',
+      displayName: 'Partner Chat',
+      modelKey: 'my/relay',
+    });
+    choose('google/gemini-same');
+    expect(draft).toMatchObject({
+      vendorName: 'Google',
+      displayName: 'Google Standard',
+      modelKey: 'my/relay',
+    });
+    draft.displayName = 'Manual';
+    choose('google/gemini-same', 'displayName');
+    choose('partner/chat');
+    expect(draft).toMatchObject({
+      vendorName: 'Partner',
+      displayName: 'Manual',
+      modelKey: 'my/relay',
+    });
+    draft.upstreamModelId = 'claude-5';
+    Object.assign(draft, suggest(draft, 'upstreamModelId', rows));
+    expect(draft.vendorName).toBe('Anthropic');
+  });
+  it('输入多厂商同名型号不猜，中文历史名和待保存的英文值区分处理', () => {
+    const rows = [
+      {
+        modelKey: 'google/gemini-same',
+        upstreamModelId: 'gemini-same',
+        vendorName: 'Google',
+        displayName: 'Google Standard',
+      },
+      {
+        modelKey: 'legacy/other',
+        upstreamModelId: 'gemini-same',
+        vendorName: '独立厂商',
+        displayName: '联营同名',
+      },
+      {
+        modelKey: 'old/glm',
+        upstreamModelId: 'glm-5.1',
+        vendorName: '智谱 AI',
+        displayName: '历史中文名',
+      },
+    ];
+    const draft: Row = { upstreamModelId: 'gemini-same' },
+      suggest = modelAssist();
+    const pick = (key?: string) =>
+      Object.assign(draft, suggest(draft, 'upstreamModelId', rows, key));
+    pick();
+    expect(draft.vendorName).toBeUndefined();
+    pick('google/gemini-same');
+    expect(draft.vendorName).toBe('Google');
+    pick('legacy/other');
+    expect(draft.vendorName).toBeUndefined();
+    expect(draft.modelKey).toBeUndefined();
+    expect(draft.displayName).toBe('gemini-same');
+    draft.upstreamModelId = 'glm-5.1';
+    pick('old/glm');
+    expect(draft.vendorName).toBe('Zhipu AI');
+    expect(draft.displayName).toBe('glm-5.1');
+  });
+  it('每个厂商选项、自动识别和导入结果均符合新增目录的写入约束', () => {
+    const options = vendorOptions([
+      { vendorName: '自定义厂商' },
+      { vendorName: '智谱' },
+      { vendorName: '谷歌' },
+      { vendorName: 'X'.repeat(41) },
+    ]);
+    expect(options).toEqual(
+      expect.arrayContaining(['Zhipu AI', 'Google', 'Tencent Hunyuan', 'Weiban']),
+    );
+    expect(options).not.toContain('自定义厂商');
+    for (const vendor of options)
+      expect(AdminCatalogEntryWrite.shape.vendorName.safeParse(vendor).success).toBe(true);
+    for (const [name, vendor] of [
+      ['glm-5.1', 'Zhipu AI'],
+      ['hunyuan-pro', 'Tencent Hunyuan'],
+      ['weiban/chat', 'Weiban'],
+    ] as const) {
+      expect(inferModel(name).vendorName).toBe(vendor);
+      const [offer] = parseOffers(
+        JSON.stringify({
+          models: [{ model: name, retail_prices_cny_per_mtok: { input: 1, output: 2 } }],
+        }),
+      );
+      expect(offer?.vendor).toBe(vendor);
+    }
+    const [alias] = parseOffers(
+      JSON.stringify({
+        models: [
+          { model: 'glm-5.1', vendor: '智谱', retail_prices_cny_per_mtok: { input: 1, output: 2 } },
+        ],
+      }),
+    );
+    expect(alias?.vendor).toBe('Zhipu AI');
   });
   it('新增只替换自己补齐的值，手填项不覆盖，重名键不复用', () => {
     const guess = modelAssist(),
