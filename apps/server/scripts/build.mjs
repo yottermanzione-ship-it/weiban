@@ -3,7 +3,7 @@
 // 其他 npm 依赖不打包，运行时从 node_modules 加载（NestJS 有大量可选的动态 require，打包进去会出错）。
 // 产物：dist/main.js（服务器）、dist/migrate.js（迁移命令）、dist/identity.js（账号运维命令）。运行：node dist/main.js。
 import { build } from 'esbuild';
-import { rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 
 rmSync('dist', { recursive: true, force: true });
 
@@ -12,7 +12,8 @@ const externalizeNpm = {
   name: 'externalize-npm',
   setup(b) {
     b.onResolve({ filter: /^[^./]/ }, (args) => {
-      if (args.path.startsWith('@weiban/')) return undefined;
+      // Arena 的纯 JS 列式文件解码器随服务端产物一起交付，无需运行时下载。
+      if (args.path.startsWith('@weiban/') || args.path === 'hyparquet') return undefined;
       return { path: args.path, external: true };
     });
   },
@@ -45,6 +46,15 @@ await build({
   platform: 'node',
   target: 'node24',
   format: 'esm',
+  footer: {
+    js:
+      '/*! hyparquet (MIT)\n' +
+      readFileSync(
+        new URL('../node_modules/hyparquet/LICENSE', import.meta.url),
+        'utf8',
+      ).replaceAll('*/', '* /') +
+      '\n*/',
+  },
   sourcemap: true,
   tsconfig: 'tsconfig.json',
   plugins: [externalizeNpm],

@@ -9,6 +9,41 @@ const MAX_ROWS = 100_000;
 const MAX_PAGE_BYTES = 2_000_000;
 const PAGE_TIMEOUT_MS = 20_000;
 const SYNC_TIMEOUT_MS = 480_000;
+const VIEWER_WAIT_BUDGET_MS = 60_000;
+const VIEWER_POLL_INTERVAL_MS = 10_000;
+
+/** 首屏仍在生成，且当前同步已不能继续等待。其他故障不能触发此分类。 */
+export class ArenaDatasetNotReadyError extends Error {
+  override name = 'ArenaDatasetNotReadyError';
+}
+
+/** 只接受十进制秒或 HTTP 日期。Date.parse 单独使用还会把负数、小数等当成日期。 */
+function retryAfter503(value: string | null, nowMs: number): number | null {
+  if (value === null) return 0;
+  if (value.length > 64) return null;
+  if (/^\d+$/.test(value)) return Number(value) * 1_000;
+  // RFC 9110 §5.6.7：两种旧式日期也按 UTC 解读，归一后再回读核对日期和星期。
+  const rfc850 =
+    /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-([A-Z][a-z]{2})-(\d{2}) (\d{2}:\d{2}:\d{2}) GMT$/.exec(
+      value,
+    );
+  const asctime =
+    /^([A-Z][a-z]{2}) ([A-Z][a-z]{2}) ( [1-9]|[1-3]\d) (\d{2}:\d{2}:\d{2}) (\d{4})$/.exec(value);
+  if (rfc850) {
+    const [, day, date, month, shortYear, time] = rfc850;
+    const cutoff = new Date(nowMs);
+    cutoff.setUTCFullYear(cutoff.getUTCFullYear() + 50);
+    const year = Math.floor(cutoff.getUTCFullYear() / 100) * 100 + Number(shortYear);
+    const format = (y: number) => `${day!.slice(0, 3)}, ${date} ${month} ${y} ${time} GMT`;
+    value = format(Date.parse(format(year)) > cutoff.getTime() ? year - 100 : year);
+  } else if (asctime) {
+    const [, day, month, date, time, year] = asctime;
+    value = `${day}, ${date!.replace(' ', '0')} ${month} ${year} ${time} GMT`;
+  }
+  const time = Date.parse(value);
+  if (!Number.isFinite(time) || new Date(time).toUTCString() !== value) return null;
+  return Math.max(0, time - nowMs);
+}
 
 export interface ArenaDatasetEntry {
   name: string;
@@ -267,7 +302,11 @@ export async function fetchArenaDataset(
   verified?: VerifiedArenaRevision,
 ): Promise<ArenaDataset | 'unchanged'> {
   const clock = options.clock ?? new SystemClock();
-  const deadline = AbortSignal.timeout(options.syncTimeoutMs ?? SYNC_TIMEOUT_MS);
+  const timeoutMs = options.syncTimeoutMs ?? SYNC_TIMEOUT_MS;
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const deadlineMs = clock.nowMs() + timeoutMs;
+  // 只为官方 503 等待信号预留一分钟，全部分页共享。
+  let viewerWaitLeft = VIEWER_WAIT_BUDGET_MS;
   const maxTransientRetries = options.maxTransientRetries ?? 2;
   const transientBackoff = options.transientRetryBackoffMs ?? [2_000, 5_000];
   const entries: ArenaDatasetEntry[] = [];
@@ -400,6 +439,51 @@ export async function fetchArenaDataset(
         }
         continue;
       }
+      const preparing = response.headers.get('x-error-code') === 'ResponseNotReady';
+      if (response.status === 503 && (preparing || response.headers.has('retry-after'))) {
+        void response.body?.cancel().catch(() => undefined);
+        if (preparing) lastError = 'HTTP 503 ResponseNotReady';
+        const now = clock.nowMs();
+        if (deadline.aborted || now >= deadlineMs)
+          throw syncTimeoutFailure(offset, transientRetries, lastElapsedMs, lastError);
+        const retryMs = retryAfter503(response.headers.get('retry-after'), now);
+        if (retryMs === null)
+          throw pageFailure(
+            offset,
+            transientRetries,
+            lastElapsedMs,
+            'Arena Retry-After 无效',
+            lastError,
+          );
+        const backoffMs =
+          transientBackoff[Math.min(transientRetries, transientBackoff.length - 1)] ?? 0;
+        const waitMs = Math.max(retryMs, backoffMs, preparing ? VIEWER_POLL_INTERVAL_MS : 0);
+        const limit = preparing
+          ? (options.maxTransientRetries ?? VIEWER_WAIT_BUDGET_MS / VIEWER_POLL_INTERVAL_MS)
+          : maxTransientRetries;
+        // 已知等待超出预算时直接终止，绝不缩短服务端要求的间隔。
+        if (transientRetries >= limit || waitMs > viewerWaitLeft) {
+          const failure = pageFailure(
+            offset,
+            transientRetries,
+            lastElapsedMs,
+            'Arena 数据集返回 HTTP 503',
+            lastError,
+          );
+          if (preparing && offset === 0) throw new ArenaDatasetNotReadyError(failure.message);
+          throw failure;
+        }
+        if (waitMs >= deadlineMs - now)
+          throw syncTimeoutFailure(offset, transientRetries, lastElapsedMs, lastError);
+        viewerWaitLeft -= waitMs;
+        try {
+          await delay(waitMs, deadline);
+        } catch {
+          throw syncTimeoutFailure(offset, transientRetries, lastElapsedMs, lastError);
+        }
+        transientRetries++;
+        continue;
+      }
       if (response.status >= 500 && transientRetries < maxTransientRetries) {
         void response.body?.cancel().catch(() => undefined);
         transientRetries++;
@@ -459,6 +543,44 @@ export async function fetchArenaDataset(
       throw withPageOffset(e, offset);
     }
   }
+  return validatedSnapshot(entries, total!, revision);
+}
+
+/** 原始文件与 Viewer 共享日期、字段及重复名次校验。只转换 Parquet 的无损整数列。 */
+export function fromArenaRows(
+  rows: readonly Record<string, unknown>[],
+  revision: string,
+): ArenaDataset {
+  if (!/^[a-f0-9]{40}$/.test(revision) || rows.length < 1 || rows.length > MAX_ROWS)
+    throw new Error('Arena 文件版本或行数无效');
+  const entries: ArenaDatasetEntry[] = [];
+  let publishedAt: string | undefined;
+  for (const row of rows) {
+    const category = text(row.category, 'category');
+    const date = publicationDate(row.leaderboard_publish_date);
+    if (publishedAt !== undefined && publishedAt !== date)
+      throw new Error('Arena 榜单存在混合发布日期');
+    publishedAt = date;
+    if (category !== 'overall') continue;
+    entries.push(
+      entry(
+        {
+          ...row,
+          rank: typeof row.rank === 'bigint' ? Number(row.rank) : row.rank,
+          vote_count: typeof row.vote_count === 'bigint' ? Number(row.vote_count) : row.vote_count,
+        },
+        date,
+      ),
+    );
+  }
+  return validatedSnapshot(entries, rows.length, revision);
+}
+
+function validatedSnapshot(
+  entries: ArenaDatasetEntry[],
+  total: number,
+  revision: string | undefined,
+): ArenaDataset {
   // Only publish after the complete latest split has been validated.
   if (!entries.length) throw new Error('Arena 完整数据中没有 overall 榜单');
   // 官方可能为同名模型发布两个不同名次。保留两条原始记录，展示时由领域层取最好名次。
@@ -469,7 +591,7 @@ export async function fetchArenaDataset(
     entries,
     publishedAt: entries[0]!.publishedAt,
     sourceUrl: ARENA_DATASET_SOURCE,
-    totalRows: total!,
+    totalRows: total,
     revision,
   };
 }
