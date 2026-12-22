@@ -70,6 +70,7 @@ import {
   type ProactivePlanHandlerInput,
 } from './proactive-scheduler.js';
 import { CompanionSettingsService } from './settings.js';
+import { reminderStatus } from './personal-reminders.js';
 import { SimulationService } from './simulation.js';
 import { AI_CHARACTER_READ, supplementBlock } from './supplemented-character-read.js';
 import { characterView, rolePersonaSpeechText } from './character-view.js';
@@ -793,6 +794,16 @@ export class PlayAiService {
   }): Promise<void> {
     const contact = await this.contacts.getActiveContact(p.userId, p.characterId);
     if (!contact?.conversationId) return;
+    const profile = await this.identity.getProfile(p.userId);
+    if (!profile) return;
+    const status = await reminderStatus(
+      this.identity,
+      this.db,
+      p.userId,
+      profile.timeZone,
+      this.clock.now(),
+    );
+    if (status !== 'allowed' && status !== 'quiet') return;
     await this.scheduler.request({
       userId: p.userId,
       characterId: p.characterId,
@@ -813,6 +824,12 @@ export class PlayAiService {
   ): Promise<{ ok: true; messageId: string } | { ok: false; reason: string }> {
     const t = await this.target(input.userId, input.characterId);
     if (!t) return { ok: false, reason: 'no_conversation' };
+    if (
+      (await reminderStatus(this.identity, this.db, input.userId, t.timeZone, this.clock.now())) !==
+        'allowed' ||
+      !(await this.settings.get(input.userId, input.characterId)).proactiveMessages
+    )
+      return { ok: false, reason: 'reminder_inactive' };
     const [plan] = await this.db.db
       .select({ brief: proactivePlans.brief })
       .from(proactivePlans)
@@ -838,6 +855,19 @@ export class PlayAiService {
     if (!letter || !this.guardOk(t, letter)) return { ok: false, reason: 'output_guard' };
     try {
       const messageId = await this.db.transaction(async (tx) => {
+        if (
+          (await reminderStatus(
+            this.identity,
+            this.db,
+            input.userId,
+            t.timeZone,
+            this.clock.now(),
+            tx,
+          )) !== 'allowed' ||
+          !(await this.settings.reminderEnabled(tx, input.userId, input.characterId)) ||
+          localParts(this.clock.now(), t.timeZone).date !== input.localDate
+        )
+          throw new Error('reminder_inactive');
         await this.quota.recordSent(
           input.userId,
           input.characterId,

@@ -22,12 +22,14 @@ import {
   type HealthReadScene,
   type IdentityReadPort,
   type PeriodContext,
+  type Tx,
 } from '@weiban/contracts';
 import {
   AUDIT_LOG,
   AppError,
   CLOCK,
   DATABASE,
+  asDbTx,
   parseContract,
   type AuditLog,
   type Clock,
@@ -401,6 +403,7 @@ export class HealthService implements HealthReadPort {
     const body = parseContract(UpdateAuthorizationRequest, input);
     const wanted = [...new Set(body.authorizedCharacterIds)];
     return this.db.transaction(async (tx) => {
+      await this.lockDiary(tx, userId);
       for (const characterId of wanted) {
         const contact = await this.contacts.getActiveContact(userId, characterId, tx);
         if (!contact || contact.status !== 'active')
@@ -499,15 +502,20 @@ export class HealthService implements HealthReadPort {
     return rows.map((r) => r.characterId);
   }
 
-  async getPeriodContext(input: {
-    userId: string;
-    characterId: string;
-    scene: HealthReadScene;
-  }): Promise<PeriodContext | null> {
+  async getPeriodContext(
+    input: {
+      userId: string;
+      characterId: string;
+      scene: HealthReadScene;
+    },
+    transaction?: Tx,
+  ): Promise<PeriodContext | null> {
     if (!ALLOWED_SCENES.has(input.scene)) return null;
     parseContract(Id, input.userId);
     parseContract(Id, input.characterId);
-    return this.db.transaction(async (tx) => {
+    const read = async (tx: DbTx): Promise<PeriodContext | null> => {
+      // 在落消息的事务里再次核对，不能将请求生成之前的旧授权沿用到写入。
+      if (transaction) await this.lockDiary(tx, input.userId);
       // 每次实时查授权（不缓存），撤销立即生效。
       const [grant] = await tx.db
         .select()
@@ -544,6 +552,7 @@ export class HealthService implements HealthReadPort {
         prediction: prediction.confidence,
         cycleKey,
       };
-    });
+    };
+    return transaction ? read(asDbTx(transaction)) : this.db.transaction(read);
   }
 }

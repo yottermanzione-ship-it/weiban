@@ -34,6 +34,14 @@ export { CharacterImageService, type ImageUse } from './application/character-im
 export { MediaAiService } from './application/media-ai.js';
 export { ProactiveSchedulerService } from './application/proactive-scheduler.js';
 export { HealthCareService } from './application/health-care.js';
+export {
+  reminderStatus,
+  recentEnough,
+  localParts,
+  isBirthday,
+  PERSONAL_REMINDER_WINDOW,
+} from './application/personal-reminders.js';
+export { healthCareLedger, simulationStates } from './infra/db/schema.js';
 export { SocialService, stableRandom } from './application/social.js';
 export { EcologySettingsService } from './application/ecology-settings.js';
 export { brainPrefix, brainPromptParts, type BrainInput } from './domain/brain.js';

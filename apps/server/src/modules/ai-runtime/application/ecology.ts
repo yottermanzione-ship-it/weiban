@@ -1530,16 +1530,13 @@ export class EcologyService {
           () => null,
         );
 
-    // 日子：节日、生日、纪念日。
+    // 生日由当天的独立调度负责，纪念日由 growth 的到达事件寄信，避免再随机发一条重复提醒。
     let specialDay = false;
     const holidays = await this.holidays.getUpcomingForUser(userId, 1).catch(() => []);
     for (const h of holidays)
       // 3.27（H1）：恋爱节日只对好感度到「恋人」阶段的角色（不再看手选的关系类型）。
       if (h.daysAhead === 0 && (!h.romantic || level >= ROMANCE_TITLE_STAGE)) specialDay = true;
-    if (profile.birthday && profile.birthday.slice(5) === local.date.slice(5)) specialDay = true;
-    const known = await this.growth.getDaysKnown(userId, characterId).catch(() => null);
-    for (const a of known?.anniversaries ?? [])
-      if (a.nextOccurrence === local.date) specialDay = true;
+    if (profile.birthday && profile.birthday.slice(5) === local.date.slice(5)) specialDay = false;
 
     // 群。
     const groups = await this.groups.ecologyGroups(userId, characterId).catch(() => []);
