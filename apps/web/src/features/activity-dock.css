@@ -1,0 +1,86 @@
+.activity-bounds {
+  --top-space: min(68px, 16dvh);
+  --side: 12px;
+  position: fixed;
+  z-index: calc(var(--wb-z-index-sticky) + 1);
+  pointer-events: none;
+  top: calc(var(--visible-top, 0px) + var(--top-space) + env(safe-area-inset-top));
+  height: max(
+    72px,
+    calc(
+      var(--visible-height, 100dvh) - 2 * var(--top-space) - 14px - env(safe-area-inset-top) -
+        env(safe-area-inset-bottom)
+    )
+  );
+  width: min(
+    calc(var(--visible-width, 100vw) - 2 * var(--side)),
+    calc(var(--wb-size-content-max-width) - 2 * var(--side))
+  );
+  left: calc(var(--visible-left, 0px) + var(--visible-width, 100vw) / 2);
+  transform: translateX(-50%);
+  container-type: size;
+}
+.activity-dock {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  width: max-content;
+  padding: 0;
+  isolation: isolate;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  border-radius: 15px;
+  background: #fff;
+  box-shadow:
+    0 3px 18px #102a361c,
+    0 1px 4px #102a3612;
+  transition: opacity 0.16s ease;
+}
+.activity-dock :is(.play-capsule, .call-capsule) {
+  display: flex;
+  width: 70px;
+  height: 70px;
+  min-height: 0;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  border-radius: 15px;
+  background: transparent;
+  color: #07c160;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  text-decoration: none;
+  touch-action: none;
+  cursor: grab;
+}
+.activity-dock .play-capsule {
+  color: #576b95;
+}
+.activity-dock :is(.play-capsule, .call-capsule) > span:last-child {
+  color: #18372f;
+}
+.activity-dock[data-moving] > * {
+  cursor: grabbing;
+}
+.activity-bounds[data-dim]
+  .activity-dock:not([data-moving]):not(:focus-visible):not(:has(:focus-visible)) {
+  opacity: 0.32;
+}
+@container (height < 148px) {
+  .activity-dock {
+    flex-direction: row;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .activity-dock {
+    transition: none;
+  }
+}

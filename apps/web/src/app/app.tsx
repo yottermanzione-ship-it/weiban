@@ -28,7 +28,7 @@ import { aiStickerSettingsPath } from '../features/ai-sticker-notice.js';
 import { CallProvider } from '../features/call.js';
 import { SnackbarHost, ToastHost } from '../features/toast.js';
 import { AchievementWatcher, useAchievementsDot } from '../features/achievement-watcher.js';
-import { FocusCapsule } from '../features/play-bubbles.js';
+import { ActivityDock } from '../features/activity-dock.js';
 import { useMomentsBadge, useNewFriendsDot } from '../features/tab-badges.js';
 
 function lazyRoute<K extends string, M extends Record<K, ComponentType>>(
@@ -448,7 +448,7 @@ function Shell() {
           className={`app-shell ${showTabs ? 'with-tabs' : ''} ${location.pathname === '/chat' ? 'on-chat-list' : ''}`}
           key={`${auth.session.user.userId}:${auth.session.session.sessionId}`}
         >
-          <FocusCapsule />
+          <ActivityDock />
           {offline && !/^\/chat\/[^/]+\/?$/.test(location.pathname) && (
             <div role="status" className="offline">
               网络暂不可用，正在显示本机保存的内容

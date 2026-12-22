@@ -214,20 +214,6 @@
   font-weight: var(--wb-font-weight-semibold);
   margin: 0;
 }
-.play-capsule {
-  position: sticky;
-  top: 0;
-  z-index: var(--wb-z-index-sticky);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--wb-space-1);
-  padding: var(--wb-space-1) var(--wb-space-3);
-  background: var(--wb-color-brand-soft);
-  color: var(--wb-color-brand-on-soft);
-  font-size: var(--wb-font-size-footnote);
-  text-decoration: none;
-}
 .play-reminder {
   display: grid;
   grid-template-columns: 1fr auto;
