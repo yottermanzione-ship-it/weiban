@@ -23,6 +23,8 @@ import {
   type Tint,
 } from './shell-kit.js';
 import { showToast } from './toast.js';
+import { useCardsDot } from '../data/cards-dot.js';
+import { useAchievementsDot } from './achievement-watcher.js';
 
 export interface MiniApp {
   id: string;
@@ -162,10 +164,31 @@ export function miniAppFor(pathname: string): MiniApp | undefined {
 
 /** 小程序图标（48 圆角 12；聊天信息页一行用 40 圆角 10，由样式缩小）。 */
 export function MiniAppIcon({ app }: { app: MiniApp }) {
-  return app.image ? (
+  const icon = app.image ? (
     <OldImage name={app.image} size={48} className="miniapp-mail" />
   ) : (
     <IconTile icon={app.icon} tint={app.tint} size="lg" />
+  );
+  if (app.id === 'cards') return <CardsEntry>{icon}</CardsEntry>;
+  if (app.id === 'achievements') return <AchievementEntry>{icon}</AchievementEntry>;
+  return icon;
+}
+function CardsEntry({ children }: { children: ReactNode }) {
+  const { any } = useCardsDot();
+  return (
+    <span className="miniapp-notice">
+      {children}
+      {any && <span className="red-dot" role="img" aria-label="有新卡片" />}
+    </span>
+  );
+}
+function AchievementEntry({ children }: { children: ReactNode }) {
+  const { any } = useAchievementsDot();
+  return (
+    <span className="miniapp-notice">
+      {children}
+      {any && <span className="red-dot" role="img" aria-label="有新成就" />}
+    </span>
   );
 }
 
@@ -324,6 +347,8 @@ export function MiniAppCell({
 /** 发现 › 小程序（5.1）：搜索条、最近使用宫格（与我的小程序同为白卡 4 列）、「整理」拖动排序。 */
 export function MiniAppsHomePage() {
   const prefs = useMiniAppPrefs();
+  const achievements = useAchievementsDot();
+  const cards = useCardsDot();
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
   const [sorting, setSorting] = useState(false);
@@ -373,6 +398,7 @@ export function MiniAppsHomePage() {
               image={app.image}
               iconSize={24}
               label={app.name}
+              dot={app.id === 'achievements' ? achievements.any : app.id === 'cards' && cards.any}
               subtitle={app.desc}
             />
           ))}

@@ -36,7 +36,8 @@ import { PRIVATE_MODE_CALL_HINT, useCall, useCallAccess } from './call.js';
 import { PlazaOriginNote, PlazaTab } from './plaza.js';
 import { MediaImg } from './media.js';
 import { OldIcon } from './old-icons.js';
-import { useAchievementsDot, useCardsDot } from './cards.js';
+import { useCardsDot } from '../data/cards-dot.js';
+import { useAchievementsDot } from './achievement-watcher.js';
 import {
   ActionSheet,
   ComingSoonRow,

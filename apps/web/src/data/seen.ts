@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import { useAuth } from '../app/auth.js';
 
 /**
@@ -7,33 +7,49 @@ import { useAuth } from '../app/auth.js';
  */
 const EVENT = 'weiban:seen-changed';
 
-function read<T>(key: string): T | null {
+function snapshot(key: string) {
   try {
-    const raw = localStorage.getItem(key);
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function decode<T>(raw: string | null): T | null {
+  try {
     return raw ? (JSON.parse(raw) as T) : null;
   } catch {
     return null;
   }
 }
-function write(key: string, value: unknown) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    /* 隐私模式等情况下不记，红点不显示即可。 */
-  }
-  window.dispatchEvent(new Event(EVENT));
+function subscribe(refresh: () => void) {
+  window.addEventListener(EVENT, refresh);
+  window.addEventListener('storage', refresh);
+  return () => {
+    window.removeEventListener(EVENT, refresh);
+    window.removeEventListener('storage', refresh);
+  };
 }
 
 export function useSeenRecord<T>(name: string) {
   const { session } = useAuth();
   const key = `wb.seen.${name}.${session?.user.userId ?? 'anon'}`;
-  const [value, setValue] = useState<T | null>(() => read<T>(key));
-  useEffect(() => {
-    const refresh = () => setValue(read<T>(key));
-    refresh();
-    window.addEventListener(EVENT, refresh);
-    return () => window.removeEventListener(EVENT, refresh);
-  }, [key]);
-  const save = useCallback((next: T) => write(key, next), [key]);
+  const raw = useSyncExternalStore(subscribe, () => snapshot(key));
+  const value = useMemo(() => decode<T>(raw), [raw]);
+  const save = useCallback(
+    (next: T | ((current: T | null) => T)) => {
+      const previous = snapshot(key);
+      const updated =
+        typeof next === 'function' ? (next as (current: T | null) => T)(decode<T>(previous)) : next;
+      try {
+        const encoded = JSON.stringify(updated);
+        if (encoded === previous) return;
+        localStorage.setItem(key, encoded);
+      } catch {
+        return;
+      }
+      window.dispatchEvent(new Event(EVENT));
+    },
+    [key],
+  );
   return [value, save] as const;
 }

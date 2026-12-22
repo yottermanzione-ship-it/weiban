@@ -178,6 +178,24 @@ button.tonal {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
+.badge-cell[data-unread] {
+  scroll-margin-block: 86px;
+}
+.badge-cell[data-unread] small {
+  font-weight: 600;
+}
+.badge-cell[data-unread]:focus .badge {
+  outline: 2px solid var(--wb-color-text-primary);
+  outline-offset: 3px;
+}
+.achievement-jump {
+  display: block;
+  margin: 0 auto;
+  border: 0;
+  color: var(--wb-color-text-link);
+  background: none;
+  min-height: 44px;
+}
 .badge-cell {
   display: flex;
   flex-direction: column;

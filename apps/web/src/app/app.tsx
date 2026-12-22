@@ -1,5 +1,12 @@
 import { AccountDeletedPage } from '../features/account-deleted.js';
-import { lazy, useCallback, useEffect, useState, type ComponentType } from 'react';
+import {
+  lazy,
+  useCallback,
+  useEffect,
+  useState,
+  type ComponentType,
+  type PropsWithChildren,
+} from 'react';
 import { loadChunk, RouteBoundary } from './route-boundary.js';
 import { NavLink, Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
 import { RouteMotion } from '../features/route-motion.js';
@@ -20,7 +27,7 @@ import { ReleaseCenter, useAnnouncementUnread } from '../features/release-center
 import { aiStickerSettingsPath } from '../features/ai-sticker-notice.js';
 import { CallProvider } from '../features/call.js';
 import { SnackbarHost, ToastHost } from '../features/toast.js';
-import { AchievementWatcher } from '../features/achievement-watcher.js';
+import { AchievementWatcher, useAchievementsDot } from '../features/achievement-watcher.js';
 import { FocusCapsule } from '../features/play-bubbles.js';
 import { useMomentsBadge, useNewFriendsDot } from '../features/tab-badges.js';
 
@@ -342,6 +349,7 @@ function TabGlyph({ index }: { index: number }) {
 /** 底部标签栏（规格 4.1）：单色线条图标随选中变色，10 号字，角标。 */
 export function TabBar({ hidden }: { hidden: boolean }) {
   const badge = useMomentsBadge();
+  const achievements = useAchievementsDot();
   const friends = useNewFriendsDot();
   const announcements = useAnnouncementUnread();
   const { state } = useChat();
@@ -356,7 +364,7 @@ export function TabBar({ hidden }: { hidden: boolean }) {
       label: '发现',
       index: 2,
       count: badge?.unseenInteractionCount ?? 0,
-      dot: !!badge && badge.unseenPostCount > 0,
+      dot: achievements.any || (!!badge && badge.unseenPostCount > 0),
     },
     { to: '/me', label: '我', index: 3, count: 0, dot: announcements > 0 },
   ];
@@ -430,7 +438,7 @@ function Shell() {
   // 旧版（微信）规则：标签栏只在四个标签页出现（规格 4.1）。
   const showTabs = !onboarding && !miniApp && roots.includes(location.pathname);
   return (
-    <CallProvider>
+    <SessionProviders key={auth.session.session.sessionId}>
       <OnboardingGuideProvider
         key={`${auth.session.user.userId}:${auth.session.session.sessionId}`}
         userId={auth.session.user.userId}
@@ -666,7 +674,6 @@ function Shell() {
             })()}
           </RouteMotion>
           {showTabs && <TabBar hidden={false} />}
-          <AchievementWatcher />
           {!firstProfile && !onboarding && (
             <PermissionsOnboarding onActiveChange={setPermissionPromptActive} />
           )}
@@ -682,6 +689,13 @@ function Shell() {
           )}
         </div>
       </OnboardingGuideProvider>
+    </SessionProviders>
+  );
+}
+function SessionProviders({ children }: PropsWithChildren) {
+  return (
+    <CallProvider>
+      <AchievementWatcher>{children}</AchievementWatcher>
     </CallProvider>
   );
 }

@@ -59,7 +59,8 @@ import {
   stageNameOf,
 } from './growth.js';
 import { openShare } from './share-entry.js';
-export { AchievementWatcher } from './achievement-watcher.js';
+import { useAchievementsDot } from './achievement-watcher.js';
+import { useCardsDot } from '../data/cards-dot.js';
 import { NavBar, useBack, useEscape } from './shell-kit.js';
 
 /*
@@ -102,40 +103,6 @@ function useDisplayName(ids: string[]) {
 function shortDate(date: string) {
   const [, m, d] = date.split('-').map(Number);
   return `${m} 月 ${d} 日`;
-}
-
-// ---------- 卡册红点（只存本机「看过的张数」） ----------
-
-type CardSeen = Record<string, number>;
-
-/** 卡册宫格 / 总览红点：某角色已收集张数比上次查看时多。 */
-export function useCardsDot() {
-  const albums = useRemote(GrowthCardEndpoints.listAlbums);
-  const [seen, save] = useSeenRecord<CardSeen>('cards');
-  const { refresh } = albums;
-  useUpdates((update) => {
-    if (
-      update.type === 'data.changed' &&
-      (update.data as { section?: string })?.section === 'cards'
-    )
-      refresh();
-  });
-  const items = albums.data?.items;
-  useEffect(() => {
-    if (items && seen === null)
-      save(Object.fromEntries(items.map((a) => [a.characterId, a.obtainedCount])));
-  }, [items, seen, save]);
-  const isNew = (characterId: string, count: number) =>
-    seen !== null && count > (seen[characterId] ?? 0);
-  return {
-    albums,
-    isNew,
-    any: !!items?.some((a) => isNew(a.characterId, a.obtainedCount)),
-    markSeen: (characterId: string, count: number) => {
-      if (seen !== null && (seen[characterId] ?? 0) !== count)
-        save({ ...seen, [characterId]: count });
-    },
-  };
 }
 
 // ---------- 卡册总览（服务 › 卡册） ----------
@@ -615,56 +582,84 @@ const badgeIcons: Record<number, IconType> = {
   34: HourglassMedium,
 };
 
-function useAchievementList() {
-  const list = useRemote(GrowthCardEndpoints.listAchievements);
-  const { refresh } = list;
-  useUpdates((update) => {
-    if (
-      update.type === 'data.changed' &&
-      (update.data as { section?: string })?.section === 'achievements'
-    )
-      refresh();
-  });
-  return list;
-}
-
-/** 成就宫格红点：有比上次离开成就页更晚获得的成就。 */
-export function useAchievementsDot() {
-  const list = useAchievementList();
-  const [seen, save] = useSeenRecord<string>('achievements');
-  useEffect(() => {
-    if (list.data && seen === null) save(new Date().toISOString());
-  }, [list.data, seen, save]);
-  const isNew = (a: Achievement) => !!a.unlockedAt && seen !== null && a.unlockedAt > seen;
-  return {
-    list,
-    isNew,
-    any: !!list.data?.items.some(isNew),
-    markSeen: () => save(new Date().toISOString()),
-  };
+function focusBadge(cell: HTMLButtonElement) {
+  cell.focus({ preventScroll: true });
+  cell.scrollIntoView({ block: 'center', inline: 'nearest' });
 }
 
 export function AchievementsPage() {
   const { list, isNew, markSeen } = useAchievementsDot();
   const [open, setOpen] = useState<Achievement | null>(null);
   useEscape(() => setOpen(null));
+  const grid = useRef<HTMLElement>(null);
+  const viewed = useRef(new Map<number, Achievement>());
+  const initialJump = useRef(false);
   const markRef = useRef(markSeen);
+  const items = list.data?.items ?? [];
+  const unread = items.filter(isNew);
+  const next = () => {
+    const cells = Array.from(
+      grid.current?.querySelectorAll<HTMLButtonElement>('[data-unread]') ?? [],
+    );
+    const index = cells.findIndex((cell) => !viewed.current.has(Number(cell.dataset.unread)));
+    const nextCell = cells[index < 0 ? 0 : index];
+    if (nextCell) focusBadge(nextCell);
+  };
   useEffect(() => {
     markRef.current = markSeen;
   });
-  // 离开成就页后红点消失（cards-familiarity.md 5.1）。
-  useEffect(() => () => markRef.current(), []);
-  const items = list.data?.items ?? [];
+  useEffect(() => {
+    const shown = viewed.current;
+    // 只有真正出现在视口中的成就才会在离开时消点。失败、未加载、未看到的项目仍保持未读。
+    return () => {
+      if (shown.size) markRef.current([...shown.values()]);
+    };
+  }, []);
+  useEffect(() => {
+    const cells = grid.current?.querySelectorAll<HTMLButtonElement>('[data-unread]');
+    if (!cells?.length || !list.data || open) return;
+    const byNo = new Map(list.data.items.map((a) => [a.no, a]));
+    const observer =
+      typeof IntersectionObserver === 'function'
+        ? new IntersectionObserver(
+            (entries) => {
+              if (document.hidden || document.querySelector('[role="dialog"]')) return;
+              for (const entry of entries) {
+                if (!entry.isIntersecting || entry.intersectionRatio < 0.65) continue;
+                const a = byNo.get(Number((entry.target as HTMLButtonElement).dataset.unread));
+                if (a) viewed.current.set(a.no, a);
+              }
+            },
+            { threshold: 0.65, rootMargin: '-60px 0px -8px' },
+          )
+        : null;
+    const frame = requestAnimationFrame(() => {
+      if (!initialJump.current && !document.hidden && !document.querySelector('[role="dialog"]')) {
+        initialJump.current = true;
+        if (cells[0]?.isConnected) focusBadge(cells[0]);
+      }
+      cells.forEach((cell) => observer?.observe(cell));
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+    };
+  }, [list.data, open]);
   const unlocked = items.filter((a) => a.unlockedAt).length;
   return (
-    <main>
-      <NavBar title="成就" fallback="/me" />
+    <main ref={grid}>
+      <NavBar title="成就" fallback="/miniapps" />
       <p className="big-count center">
         已获得{' '}
         <strong>
           {list.data ? unlocked : '—'} / {list.data ? items.length : '—'}
         </strong>
       </p>
+      {unread.length > 0 && (
+        <button type="button" className="achievement-jump" onClick={next}>
+          查看新成就 · {unread.length}
+        </button>
+      )}
       {list.loading && !list.data && (
         <div className="badge-grid" role="status" aria-label="正在读取成就">
           {[0, 1, 2, 3].map((i) => (
@@ -698,13 +693,21 @@ export function AchievementsPage() {
               {groupItems.map((a) => {
                 const Icon = badgeIcons[a.no] ?? Sparkle;
                 return (
-                  <button key={a.no} className="badge-cell" onClick={() => setOpen(a)}>
+                  <button
+                    key={a.no}
+                    className="badge-cell"
+                    data-unread={isNew(a) ? a.no : undefined}
+                    onClick={() => {
+                      if (isNew(a)) viewed.current.set(a.no, a);
+                      setOpen(a);
+                    }}
+                  >
                     <span
                       className={`badge ${a.unlockedAt ? '' : 'locked'}`}
                       style={a.unlockedAt ? { background: color } : undefined}
                     >
                       <Icon size={28} weight={a.no === 28 ? 'fill' : 'regular'} />
-                      {isNew(a) && <span className="red-dot" aria-label="新获得" />}
+                      {isNew(a) && <span className="red-dot" role="img" aria-label="新获得" />}
                     </span>
                     <small>{a.name}</small>
                   </button>
