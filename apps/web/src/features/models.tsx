@@ -168,7 +168,7 @@ function choiceUnavailable(e: unknown) {
 export function ModelsPage() {
   const [view, setView] = useState<'scenario' | 'character'>('scenario');
   return (
-    <main>
+    <main className="model-directory">
       <NavBar title="模型配置" fallback="/services" />
       <TextTabs<'scenario' | 'character'>
         items={[
@@ -422,7 +422,9 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
     const selected = current === model.modelKey;
     const label = (
       <>
-        {model.displayName}
+        <span className="model-title" title={model.displayName}>
+          {model.displayName}
+        </span>
         {model.modelKey === recommended && <span className="tag-recommend">推荐</span>}
         {!model.available && <UnavailableTag />}
       </>
@@ -477,7 +479,7 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
     );
   };
   return (
-    <main className={meta.key === 'chat' ? 'model-ranking' : undefined}>
+    <main className={meta.key === 'chat' ? 'model-ranking' : 'model-choices'}>
       <NavBar
         title={meta.label}
         fallback="/models"
@@ -552,6 +554,14 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
       {row?.selection && !row.selection.available && (
         <p className="error page-note">已选模型暂时用不了，请稍后再试，或先换一个</p>
       )}
+      {receipt?.matched && !mismatch && !config.error && !models.error && (
+        <span role="status" className="sr-only">
+          已保存
+          {current
+            ? '，已选中' + (nameOf(models.data?.items, current) ?? '当前模型')
+            : '，已清除选择'}
+        </span>
+      )}
       {mismatch ? (
         <ReadError message="返回的模型与所选不一致，请核对当前配置" retry={refresh} />
       ) : (
@@ -593,7 +603,7 @@ export function CharacterModelPage() {
   const contact = state.contacts.find((c) => c.characterId === characterId);
   const title = contact?.remark || names[characterId] || 'TA';
   return (
-    <main>
+    <main className="model-directory">
       <NavBar title="TA 用的模型" fallback="/models" />
       <p className="hint page-note">{`「${title}」默认跟随你的场景设置。`}</p>
       <MenuGroup>
@@ -706,7 +716,7 @@ function CharacterScenarioPicker({
     }
   }
   return (
-    <main>
+    <main className="model-choices">
       <NavBar title={`TA 的${meta.label}`} />
       {models.loading && (
         <p className="empty" role="status">
@@ -738,7 +748,9 @@ function CharacterScenarioPicker({
               key={model.modelKey}
               label={
                 <>
-                  {model.displayName}
+                  <span className="model-title" title={model.displayName}>
+                    {model.displayName}
+                  </span>
                   {!model.available && <UnavailableTag />}
                 </>
               }

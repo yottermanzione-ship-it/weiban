@@ -386,10 +386,11 @@ function OfficialRow({ card }: { card: PlazaOfficialCard }) {
   const role = card.character;
   const tags = role.tags.slice(0, 3);
   return (
-    <Link to={`/plaza/official/${role.characterId}`} className="plaza-card">
+    <Link to={`/plaza/official/${role.characterId}`} className="plaza-card official-entry">
       <CharacterAvatar id={role.characterId} profile={role} size={52} radius={8} />
       <span className="plaza-card-main">
         <span className="plaza-card-name">{role.name}</span>
+        {role.added && <span className="plaza-already">已添加</span>}
         {role.tagline && <small className="plaza-card-tagline">{role.tagline}</small>}
         {tags.length > 0 && (
           <span className="plaza-card-tags">
@@ -401,11 +402,7 @@ function OfficialRow({ card }: { card: PlazaOfficialCard }) {
           </span>
         )}
       </span>
-      <PlazaHeat
-        count={card.likeCount}
-        icon={<OldIcon name="wechat/like" size={14} />}
-        note={role.added ? '已添加' : undefined}
-      />
+      <PlazaHeat count={card.likeCount} icon={<OldIcon name="wechat/like" size={14} />} />
     </Link>
   );
 }

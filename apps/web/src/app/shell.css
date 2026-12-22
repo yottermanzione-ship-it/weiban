@@ -536,19 +536,10 @@ main > button.danger-row {
   font-size: var(--wb-font-size-callout);
 }
 .text-tabs button[aria-selected='true'] {
+  font-weight: 600;
   color: var(--wb-color-text-primary);
 }
-.text-tabs button[aria-selected='true']::after {
-  content: '';
-  position: absolute;
-  bottom: 4px;
-  left: 50%;
-  width: 20px;
-  height: 2px;
-  margin-left: -10px;
-  border-radius: var(--wb-radius-full);
-  background: var(--wb-color-brand-primary);
-}
+
 .text-tabs-right {
   margin-left: auto;
   color: var(--wb-color-text-secondary);
@@ -1421,6 +1412,7 @@ main > button.danger-row {
   text-decoration: none;
 }
 .miniapp-cell small {
+  line-height: 1.35;
   max-width: 100%;
   overflow: hidden;
   color: inherit;
@@ -1876,12 +1868,54 @@ main.status-page {
 }
 .announcement-item {
   display: grid;
-  gap: var(--wb-space-2);
-  padding: var(--wb-space-4) var(--wb-space-5);
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 24px var(--wb-space-5);
+  overflow-wrap: anywhere;
   border-bottom: 0.5px solid var(--wb-color-border-hairline);
   background: var(--wb-color-bg-surface);
 }
+.announcement-title,
+.release-version {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.release-version {
+  align-items: baseline;
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.announcement-title .tag {
+  flex: none;
+  margin: 2px 0 0;
+  line-height: 1.6;
+  background: var(--wb-color-brand-soft);
+  color: var(--wb-color-brand-on-soft);
+}
+.announcement-item strong {
+  color: var(--wb-color-text-primary);
+  font-size: var(--wb-font-size-headline);
+  line-height: 1.4;
+  font-weight: 600;
+}
+.announcement-item h2 {
+  margin: 4px 0 0;
+  font-size: var(--wb-font-size-callout);
+  font-weight: 500;
+  line-height: 1.5;
+}
+.announcement-item > small,
+.release-version small {
+  margin: 0;
+  line-height: 1.4;
+  font-size: var(--wb-font-size-footnote);
+}
 .announcement-item p {
+  margin: 4px 0 0;
+  line-height: 1.72;
+  font-size: var(--wb-font-size-callout);
   color: var(--wb-color-text-secondary);
   white-space: pre-wrap;
 }

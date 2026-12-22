@@ -15,12 +15,15 @@
   min-height: var(--wb-size-touch-target);
   color: var(--wb-color-text-secondary);
   font-size: var(--wb-font-size-callout);
-  box-shadow: inset 0 -2px 0 transparent;
-  transition: box-shadow var(--wb-motion-duration-base) var(--wb-motion-easing-standard);
+  padding: 0;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  white-space: nowrap;
 }
 .plaza-tabs button[aria-selected='true'] {
   color: var(--wb-color-text-primary);
-  box-shadow: inset 0 -2px 0 var(--wb-color-brand-primary);
+  font-weight: 600;
 }
 /* 返回与个人入口各自保留等宽空间，切换时标签不移动。 */
 .role-plaza-hub .nav-bar-title {

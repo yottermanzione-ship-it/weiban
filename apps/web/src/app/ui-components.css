@@ -211,7 +211,7 @@
   font-weight: var(--wb-font-weight-medium);
 }
 
-/* ---------- 分段 Tab SegmentedTabs（U7 改为通栏下划线页签，与全站页签一致；不加粗） ---------- */
+/* ---------- 分段 Tab SegmentedTabs（同一基线，选中加粗） ---------- */
 .segmented-tabs {
   display: flex;
   margin: var(--wb-space-2) calc(-1 * var(--wb-space-5)) 0;
@@ -235,18 +235,8 @@
   font-size: var(--wb-font-size-callout);
 }
 .segmented-tabs > button[aria-selected='true'] {
+  font-weight: 600;
   color: var(--wb-color-text-primary);
-}
-.segmented-tabs > button[aria-selected='true']::after {
-  content: '';
-  position: absolute;
-  bottom: 0;
-  left: 50%;
-  width: 24px;
-  height: 2px;
-  margin-left: -12px;
-  border-radius: var(--wb-radius-full);
-  background: var(--wb-color-brand-primary);
 }
 
 /* ---------- 页内二级页面 SubPageLayer：整页从右侧推入，盖住当前页 ---------- */

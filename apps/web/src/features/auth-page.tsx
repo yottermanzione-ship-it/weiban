@@ -13,6 +13,7 @@ import { api, localStore } from '../data/client.js';
 import { currentDevice } from '../data/device-info.js';
 import { useWhiteSurface } from '../data/display-prefs.js';
 import { useAuth } from '../app/auth.js';
+import { WelcomeLandscape } from './welcome-landscape.js';
 import { runtimeLogs } from '../data/runtime-logs.js';
 import { authFailureMessage, authFailureReason, type AuthFailureStage } from './auth-errors.js';
 import { OldIcon } from './old-icons.js';
@@ -67,6 +68,7 @@ export function AuthPage() {
   if (welcome)
     return (
       <main className="auth-page wx-welcome">
+        <WelcomeLandscape />
         <div className="wx-welcome-brand">
           <img src="/assets/old-ui/brand/icon.png" alt="" width={72} height={72} />
           <strong>微伴</strong>

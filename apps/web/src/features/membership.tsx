@@ -148,9 +148,14 @@ export function MembershipPage() {
               : '免费用户'}
         </strong>
         <p>
-          {pro && member?.expiresAt
-            ? `有效期至 ${dateText(member.expiresAt)}`
-            : '所有 AI 回复按积分计费，开通即送积分'}
+          {pro && member?.expiresAt ? (
+            `有效期至 ${dateText(member.expiresAt)}`
+          ) : (
+            <>
+              <span className="phrase">所有 AI 回复按积分计费，</span>
+              <span className="phrase">开通即送积分</span>
+            </>
+          )}
         </p>
       </section>
 
@@ -177,7 +182,7 @@ export function MembershipPage() {
                   ¥{yuan(first ? plan.firstPriceFen : plan.priceFen)}
                 </span>
                 {first && <s className="hint">¥{yuan(plan.priceFen)}</s>}
-                {first && <small className="hint">首次价，每档各一次</small>}
+                {first && <small className="hint">每档首购价</small>}
               </span>
             </button>
           );
@@ -201,8 +206,11 @@ export function MembershipPage() {
           )}
         </div>
       )}
-      <p className="hint page-note">
-        <span>会员可叠加续期。</span>赠送积分开通即到账，会员到期后也能继续用，扣费时先用赠送积分。
+      <p className="hint page-note membership-notes">
+        <span>会员可叠加续期。</span>
+        <span>赠送积分开通即到账，</span>
+        <span>会员到期后仍可使用。</span>
+        <span>扣费时优先使用赠送积分。</span>
       </p>
 
       <p className="recharge-section">权益对照</p>

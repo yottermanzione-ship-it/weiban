@@ -108,7 +108,7 @@ export function ServicesPage() {
   useAutoGuide('ecology-services', servicesGuideWanted(membership.data?.tier));
 
   return (
-    <main>
+    <main className="services-page">
       <NavBar title="服务" fallback="/me" />
       <GroupHeader>钱包</GroupHeader>
       <MenuGroup>
@@ -125,7 +125,7 @@ export function ServicesPage() {
           icon="wechat/star"
           tint="orange"
           label="PRO+ 会员"
-          value={membership.data?.tier === 'pro_plus' ? 'PRO+' : '免费'}
+          value={membership.data?.tier === 'pro_plus' ? '赠积分' : membership.data ? '免费' : '—'}
         />
       </MenuGroup>
       <GroupHeader>消费记录</GroupHeader>
@@ -145,7 +145,9 @@ export function ServicesPage() {
             chatModel
               ? (models.data?.items.find((m) => m.modelKey === chatModel)?.displayName ??
                 chatModel.split('/').pop())
-              : '未配置'
+              : scenarios.data
+                ? '未配置'
+                : '—'
           }
         />
         <MenuRow to="/prices" icon="wechat/tag" tint="green" label="AI 模型价格" />
@@ -163,7 +165,6 @@ export function ServicesPage() {
         <MenuRow to="/settings/plugins" icon="wechat/grid" tint="indigo" label="插件" />
         <MenuRow to="/services/familiarity" icon="wechat/heart" tint="red" label="好感度总览" />
       </MenuGroup>
-      <p className="hint page-note center">卡册、宠物、每日一问等玩法在「发现 › 小程序」</p>
     </main>
   );
 }

@@ -68,26 +68,10 @@ for (const width of [320, 335, 356, 390, 1280]) {
     const checkIndicator = async (selected: Locator, other: Locator) => {
       await expect(selected).toHaveCSS('font-weight', '600');
       await expect(other).toHaveCSS('font-weight', '400');
-      const underline = await selected.evaluate((element) => {
-        const style = getComputedStyle(element, '::after');
-        return {
-          center:
-            parseFloat(style.left) + parseFloat(style.marginLeft) + parseFloat(style.width) / 2,
-          bottom: style.bottom,
-          width: style.width,
-          height: style.height,
-          visible:
-            style.backgroundColor !== 'rgba(0, 0, 0, 0)' &&
-            style.backgroundColor !== getComputedStyle(element).color,
-        };
-      });
-      expect(underline.center).toBeCloseTo((await box(selected)).width / 2, 0);
-      expect(underline).toMatchObject({
-        bottom: '1px',
-        width: '26px',
-        height: '3px',
-        visible: true,
-      });
+      expect(await selected.evaluate((el) => getComputedStyle(el, '::after').content)).toBe('none');
+      const active = await box(selected.locator('.role-plaza-tab-label'));
+      const idle = await box(other.locator('.role-plaza-tab-label'));
+      expect(active.y + active.height / 2).toBeCloseTo(idle.y + idle.height / 2, 0);
       expect(await other.evaluate((el) => getComputedStyle(el, '::after').content)).toBe('none');
     };
     await checkIndicator(tabs.nth(0), tabs.nth(1));

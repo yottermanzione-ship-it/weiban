@@ -1718,7 +1718,7 @@ html[data-apple-standalone]
   padding: 0;
   border: 0;
   background: none;
-  color: var(--ui-text-action);
+  color: var(--wb-color-text-link);
   font-size: var(--wb-font-size-subhead);
 }
 .wx-auth-error {
@@ -1777,7 +1777,7 @@ button.primary.wx-auth-submit {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--ui-text-action);
+  color: var(--wb-color-text-link);
   font-size: var(--wb-font-size-footnote);
 }
 .wx-auth-foot i {
@@ -2626,11 +2626,14 @@ button.primary.wx-auth-submit {
 
 /* ---------- 欢迎页（10-14 确认 Q12：照微信「登录 / 注册」两按钮） ---------- */
 .wx-welcome {
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   min-height: 100vh;
   min-height: 100dvh;
-  padding: env(safe-area-inset-top) var(--wb-space-6) calc(env(safe-area-inset-bottom) + 48px);
+  padding: env(safe-area-inset-top) 20px
+    calc(env(safe-area-inset-bottom) + clamp(28px, 8.3dvh, 78px));
   background: var(--wb-color-bg-surface);
 }
 .wx-welcome-brand {
@@ -2639,21 +2642,24 @@ button.primary.wx-auth-submit {
   align-content: center;
   justify-items: center;
   gap: var(--wb-space-3);
-  padding-bottom: 10vh;
+  padding-bottom: clamp(56px, 16dvh, 210px);
 }
 .wx-welcome-brand img {
-  border-radius: var(--ui-radius-app-icon);
+  width: clamp(68px, 10dvh, 84px);
+  height: auto;
+  border-radius: 24%;
 }
 .wx-welcome-brand strong {
   margin-top: var(--wb-space-2);
   color: var(--wb-color-text-primary);
-  font-size: var(--wb-font-size-title2);
+  font-size: clamp(23px, calc(24px * var(--wb-font-scale)), 31px);
   font-weight: var(--wb-font-weight-medium);
-  letter-spacing: 0.2em;
+  letter-spacing: 0.05em;
 }
 .wx-welcome-brand span {
   color: var(--wb-color-text-secondary);
-  font-size: var(--wb-font-size-footnote);
+  font-size: var(--wb-font-size-subhead);
+  letter-spacing: 0.08em;
 }
 .wx-welcome-actions {
   display: grid;
@@ -2664,14 +2670,14 @@ button.primary.wx-auth-submit {
   margin: 0 auto;
 }
 .wx-welcome-actions button {
-  min-height: 48px;
-  border-radius: var(--wb-radius-md);
+  min-height: max(48px, 2.55em);
+  border-radius: 8px;
   font-size: var(--wb-font-size-body);
   font-weight: var(--wb-font-weight-medium);
 }
 .wx-welcome-actions .wx-welcome-secondary {
   border: 0;
-  background: var(--wb-color-bg-page);
+  background: var(--wb-color-bg-surface);
   color: var(--wb-color-brand-primary);
 }
 
@@ -2735,25 +2741,69 @@ button.primary.wx-auth-submit {
 /* 3.17 会员 v5：PRO+ 价格与权益对照（features/membership.tsx） */
 .membership-status {
   display: grid;
-  gap: var(--wb-space-1);
+  gap: 10px;
   margin: var(--wb-size-group-gap) calc(-1 * var(--wb-space-5)) 0;
   padding: var(--wb-space-6) var(--wb-space-5);
   background: var(--wb-color-bg-surface);
   text-align: center;
 }
 .membership-status strong {
-  font-size: var(--wb-font-size-callout);
+  font-size: var(--wb-font-size-headline);
   font-weight: var(--wb-font-weight-semibold);
 }
 .membership-status p {
   margin: 0;
+  line-height: 1.6;
   color: var(--wb-color-text-secondary);
   font-size: var(--wb-font-size-footnote);
+}
+.membership-notes {
+  margin: 14px 0 22px;
+  line-height: 1.75;
+}
+.membership-notes span {
+  display: inline-block;
+  max-width: 100%;
+}
+.membership-notes span:first-child {
+  display: block;
 }
 .membership-price {
   display: grid;
   justify-items: end;
-  gap: 2px;
+  gap: 4px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.membership-page .recharge-tier {
+  padding: 16px;
+  gap: 12px;
+  opacity: 1;
+  line-height: 1.5;
+}
+.membership-page .recharge-tier:disabled {
+  color: var(--wb-color-text-secondary);
+  opacity: 1;
+}
+.membership-page .recharge-tier:disabled .recharge-points small {
+  color: var(--wb-color-text-secondary);
+}
+.membership-page .recharge-points {
+  gap: 6px;
+}
+.membership-page .recharge-points small {
+  word-break: keep-all;
+  white-space: nowrap;
+}
+@media (max-width: 360px) {
+  .membership-page .recharge-tier {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-inline: 12px;
+  }
+  .membership-page .membership-price {
+    margin-left: auto;
+  }
 }
 .membership-price s,
 .membership-price small {

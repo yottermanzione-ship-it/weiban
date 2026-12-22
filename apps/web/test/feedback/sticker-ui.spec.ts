@@ -51,13 +51,16 @@ test('表情商店保留搜索、切换网格，管理单表情和系列只用�
   await expect(featured).toHaveCSS('border-top-width', '0px');
   await expect(featured).toHaveCSS('border-bottom-width', '0px');
   await expect(featured).toHaveCSS('border-radius', '0px');
-  expect(await featured.evaluate((el) => getComputedStyle(el, '::after').height)).toBe('2px');
+  expect(await featured.evaluate((el) => getComputedStyle(el, '::after').content)).toBe('none');
+  await expect(featured).toHaveCSS('font-weight', '600');
+  const inactive = page.getByRole('tab', { name: '更多表情' });
+  expect((await featured.boundingBox())!.y).toBeCloseTo((await inactive.boundingBox())!.y, 0);
   const more = page.getByRole('button', { name: '我的表情', exact: true });
   await expect(more).toHaveCSS('color', 'rgb(17, 17, 17)');
   await expect(more.locator('svg')).toHaveAttribute('width', '20');
   await expect(more.locator('circle')).toHaveCount(3);
   await expect(page.locator('.sticker-store-row')).toHaveCount(2);
-  // 只保留顶部两个带下划线的页签；推荐横幅与「精选/更多表情」小标题都已去掉。
+  // 顶部只留两枚页签，选中仅加粗。推荐横幅与「精选/更多表情」小标题都已去掉。
   await expect(page.locator('.sticker-store-heading')).toHaveCount(0);
   await expect(page.locator('.sticker-store-banners')).toHaveCount(0);
   await expect(page.getByText('精选', { exact: true })).toHaveCount(0);

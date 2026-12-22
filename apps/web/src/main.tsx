@@ -19,6 +19,7 @@ import './app/edit-pages.css';
 import './app/ui-components.css';
 import './app/persona-card.css';
 import './app/selection-pages.css';
+import './app/reading.css';
 // 先执行兼容补丁，再求值依赖现代 API 的共享分块，避免旧 WebView 白屏。
 // 刷新时先让离线版本交接，避免下载分块的请求重新唤醒旧 worker。
 void adoptWaitingWorker()

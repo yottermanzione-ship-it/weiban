@@ -59,9 +59,9 @@
   color: var(--wb-color-brand-primary);
 }
 .play-tabs {
-  display: flex;
-  justify-content: center;
-  gap: var(--wb-space-8);
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
   border-bottom: 0.5px solid var(--wb-color-border-hairline);
   margin: 0 calc(-1 * var(--wb-space-5)) var(--wb-space-3);
   background: var(--wb-color-bg-surface);
@@ -72,11 +72,15 @@
   border-radius: 0;
   min-height: var(--wb-size-touch-target);
   color: var(--wb-color-text-secondary);
-  box-shadow: inset 0 -2px 0 transparent;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
 }
 .play-tabs button[aria-selected='true'] {
   color: var(--wb-color-text-primary);
-  box-shadow: inset 0 -2px 0 var(--wb-color-brand-primary);
+  font-weight: 600;
 }
 .play-letter-row {
   display: grid;

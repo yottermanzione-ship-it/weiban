@@ -81,19 +81,6 @@
   color: var(--wb-color-text-primary);
   font-weight: 600;
 }
-.role-plaza-tabs > button[aria-selected='true']::after,
-.model-ranking .text-tabs > button[aria-selected='true']::after,
-.ecology-page .segmented-tabs > button[aria-selected='true']::after {
-  content: '';
-  position: absolute;
-  bottom: 1px;
-  left: 50%;
-  width: 26px;
-  height: 3px;
-  margin-left: -13px;
-  background: var(--wb-color-brand-primary);
-  border-radius: var(--wb-radius-full);
-}
 .selection-help {
   padding: var(--wb-space-5);
   color: var(--wb-color-text-primary);
@@ -236,6 +223,36 @@
   color: inherit;
   font-size: inherit;
 }
+.role-plaza-hub .official-entry {
+  min-height: 78px;
+  row-gap: 0;
+}
+.role-plaza-hub .official-entry .plaza-card-name {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: center;
+}
+.role-plaza-hub .official-entry .plaza-already {
+  grid-column: 3;
+  grid-row: 1;
+  align-self: center;
+  justify-self: end;
+  color: var(--selection-muted);
+  font-size: min(var(--wb-font-size-subhead), 17px);
+  margin-left: 8px;
+}
+.role-plaza-hub .official-entry .plaza-card-tagline {
+  grid-row: 2;
+  grid-column: 2 / -1;
+}
+.role-plaza-hub .official-entry:not(:has(.plaza-card-tags)) .plaza-card-tagline {
+  grid-column: 2;
+}
+.role-plaza-hub .official-entry:not(:has(.plaza-card-tags)) .plaza-card-side {
+  grid-row: 2;
+  align-self: center;
+  margin-top: 3px;
+}
 
 /* 文本聊天榜单。保留可变长的厂商、价格及折扣信息，不让它们挤掉选中标记。 */
 .model-ranking .text-tabs,
@@ -247,9 +264,6 @@
 .model-ranking .text-tabs {
   top: var(--selection-header-height);
 }
-.model-ranking .text-tabs > button[aria-selected='true']::after {
-  bottom: 4px;
-}
 .model-ranking .rank-row {
   display: grid;
   grid-template-columns: minmax(20px, auto) minmax(0, 1fr) 24px;
@@ -257,7 +271,7 @@
   column-gap: clamp(9px, 3.4vw, 15px);
   min-height: max(79px, calc(65px * var(--wb-font-scale)));
   padding: 12px var(--page-edge);
-  overflow-wrap: anywhere;
+  overflow-wrap: normal;
 }
 .model-ranking .rank-position {
   text-align: center;
@@ -274,10 +288,14 @@
 }
 .rank-content {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   gap: 5px;
 }
 .rank-name {
+  display: flex;
+  align-items: center;
+  min-width: 0;
   font-weight: 500;
   font-size: min(var(--wb-font-size-body), 21px);
   line-height: 1.35;
@@ -288,6 +306,11 @@
 .rank-name .tag-unavailable,
 .rank-name .tag-recommend {
   margin-inline-start: 6px;
+}
+.rank-summary:not([role='alert']) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .rank-summary {
   color: var(--selection-muted);
@@ -302,7 +325,7 @@
   color: var(--selection-muted);
 }
 .model-ranking .page-note a {
-  color: var(--selection-accent);
+  color: var(--wb-color-text-link);
 }
 .model-ranking .page-note {
   margin: 8px 0;

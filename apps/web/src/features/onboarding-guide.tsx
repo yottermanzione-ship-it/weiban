@@ -530,8 +530,7 @@ export function OnboardingGuidePage() {
     <main className="onboarding-guide-page">
       <NavBar title="新手引导" fallback="/settings" />
       <div className="onboarding-guide-intro">
-        <h2>跟着点几下，认识微伴。</h2>
-        <p>想学哪个就点哪个。跟着提示走一遍，下次就知道去哪里找了。</p>
+        <h2>认识微伴</h2>
       </div>
       {guide.paused && (
         <MenuGroup>
@@ -558,7 +557,6 @@ export function OnboardingGuidePage() {
           />
         ))}
       </MenuGroup>
-      <p className="hint page-note">学习记录保存在这台设备上，随时可以回来再看。</p>
       <MenuGroup>
         <MenuRow label="重新学习全部教程" onClick={guide.reset} />
       </MenuGroup>

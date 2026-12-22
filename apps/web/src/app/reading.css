@@ -1,0 +1,207 @@
+/* 一行里不可拆分的日期、数值和简短操作。长段落继续适应系统字号。 */
+.phrase {
+  display: inline-block;
+  max-width: 100%;
+}
+:where(main, .dialog, .sheet-panel, .subpage-layer) {
+  line-break: strict;
+}
+:where(
+  .edit-hint,
+  .page-note,
+  .form-description,
+  .dialog-body p,
+  .empty p,
+  .sheet-panel p,
+  .menu-subtitle,
+  .hint,
+  .switch-text small
+) {
+  text-wrap: pretty;
+}
+:where(.edit-hint, .notice-bar, .page-note, .empty p, .help-content, .dialog-body)
+  :where(button, a) {
+  word-break: keep-all;
+}
+.alias-format {
+  line-height: 1.75;
+}
+.about-information {
+  color: var(--wb-color-text-secondary);
+  font-size: var(--wb-font-size-footnote);
+  line-height: 1.7;
+  margin: 24px auto;
+  max-width: 32rem;
+}
+.about-information summary {
+  cursor: pointer;
+  text-align: center;
+  padding: 10px;
+}
+.about-information a {
+  color: var(--wb-color-text-link);
+}
+.about-information p {
+  margin: 6px 0;
+}
+.menu-row.two-line,
+.switch-row.with-subtitle {
+  min-height: max(var(--wb-size-setting-row), 64px);
+  height: auto;
+  padding-block: 12px;
+}
+.menu-row.two-line .menu-subtitle,
+.switch-text small {
+  font-size: var(--wb-font-size-footnote);
+  line-height: 1.48;
+  margin-top: 4px;
+}
+.menu-text {
+  grid-template-columns: minmax(0, 1fr);
+}
+.menu-row.two-line:not(.rank-row) .menu-subtitle {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+:is(.services-page, .model-directory) .menu-row:has(.menu-value) .menu-text {
+  flex: none;
+  max-width: 58%;
+}
+:is(.services-page, .model-directory) .menu-row .menu-value {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: none;
+  text-align: right;
+}
+:is(.services-page, .model-directory) .menu-row .menu-label-text {
+  line-height: 1.5;
+}
+.model-title {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+:is(.rank-name, .menu-label) :is(.tag-unavailable, .tag-recommend) {
+  flex: none;
+}
+.model-choices .menu-row.two-line .menu-subtitle:has(.price-was),
+.model-choices .menu-row.two-line:has(.model-title) .menu-subtitle {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.model-choices .menu-label {
+  line-height: 1.4;
+}
+.model-choices .menu-label:has(.model-title) {
+  gap: 6px;
+}
+.model-choices .menu-text {
+  padding-right: 8px;
+}
+.text-tabs button,
+.segmented-tabs button,
+.play-tabs button,
+.plaza-tabs button {
+  line-height: 1.3;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.text-tabs {
+  min-height: 46px;
+  gap: clamp(14px, 5vw, 24px);
+}
+.text-tabs-right {
+  white-space: nowrap;
+}
+.miniapp-cell small {
+  max-width: 100%;
+  letter-spacing: normal;
+}
+@media (max-width: 359px) {
+  .text-tabs {
+    gap: 12px;
+    padding-inline: 14px;
+  }
+  .text-tabs-right {
+    font-size: var(--wb-font-size-footnote);
+  }
+  .miniapp-grid .miniapp-cell small {
+    font-size: min(var(--wb-font-size-caption1), 15px);
+  }
+}
+.services-page .group-header {
+  min-height: 40px;
+  padding-bottom: 8px;
+}
+.onboarding-guide-page .menu-row .menu-text {
+  flex: 1;
+  max-width: none;
+}
+.onboarding-guide-page .menu-row .menu-value {
+  flex: none;
+}
+.onboarding-guide-page .group-header {
+  margin-top: 10px;
+}
+.onboarding-guide-page .onboarding-guide-intro {
+  padding: 24px 0 4px;
+}
+.onboarding-guide-page .onboarding-guide-intro h2 {
+  line-height: 1.35;
+}
+.welcome-landscape {
+  position: absolute;
+  pointer-events: none;
+  overflow: hidden;
+  inset: auto 0 0;
+  z-index: -1;
+  --paper: var(--wb-color-bg-surface);
+  --dusk: #cfefec;
+  --sea: #238b85;
+  --mutedCloud: #fff;
+  --grass: #9cc5bb;
+  --pines: #1c7472;
+  --shim: #e9fbef;
+  --sun: #fff6dc;
+  --silt: #e1f6f5;
+  --ridge: #67aba2;
+  --deep: #105755;
+  --foam: #edfaf5;
+  --wave: #47aba5;
+  --air: #9eccc5;
+}
+:root[data-scheme='dark'] .welcome-landscape {
+  --dusk: #163e45;
+  --sea: #165856;
+  --mutedCloud: #f3fff9;
+  --grass: #498881;
+  --pines: #113f45;
+  --shim: #0e242c;
+  --sun: #ffe9b8;
+  --silt: #192f35;
+  --ridge: #2f6464;
+  --deep: #092c36;
+  --foam: #398684;
+  --wave: #1b6e70;
+  --air: #477874;
+}
+.welcome-landscape svg {
+  display: block;
+  width: 100%;
+  height: clamp(250px, 53dvh, 540px);
+}
+@media (max-height: 470px) {
+  .wx-welcome-brand {
+    padding-block: 16px 74px;
+    gap: 5px;
+  }
+  .wx-welcome-brand img {
+    width: 56px;
+  }
+  .welcome-landscape svg {
+    height: 200px;
+  }
+}

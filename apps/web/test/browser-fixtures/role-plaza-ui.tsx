@@ -19,6 +19,7 @@ import '../../src/app/common-fixes.css';
 import '../../src/app/ui-components.css';
 import '../../src/app/persona-card.css';
 import '../../src/app/selection-pages.css';
+import '../../src/app/reading.css';
 import { AuthProvider } from '../../src/app/auth.js';
 import { ChatProvider } from '../../src/app/chat.js';
 import { api } from '../../src/data/client.js';

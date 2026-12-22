@@ -215,9 +215,11 @@ function BirthdayEditor({ initial }: { initial: string }) {
           onChange={draft.setValue}
         />
       </div>
-      <p className="edit-hint">
-        {today && draft.value > today ? '生日不能晚于今天' : 'TA 会在你生日那天记得你'}
-      </p>
+      {today && draft.value > today && (
+        <p role="alert" className="edit-hint">
+          生日不能晚于今天
+        </p>
+      )}
       <ErrorLine error={error} />
     </EditPage>
   );
@@ -483,7 +485,6 @@ function AboutEditor({ initial }: { initial: string }) {
         disabled={pending}
         onChange={draft.setValue}
       />
-      <p className="edit-hint">所有角色都会看到这段话</p>
       <ErrorLine error={error} />
     </EditPage>
   );
@@ -503,7 +504,13 @@ export function AliasInfoPage() {
     <InfoPage
       icon={<WeibanMark />}
       title={`微伴号：${username ?? '—'}`}
-      description="微伴号是账号的唯一凭证，可用来登录，每 7 天可修改一次。"
+      description={
+        <>
+          微伴号可用于登录。
+          <br />
+          <span className="phrase">每 7 天可修改一次。</span>
+        </>
+      }
       actionLabel="修改微伴号"
       actionDisabled={!remote.data}
       onAction={() => navigate('/profile/alias/edit')}
@@ -591,7 +598,14 @@ function AliasEditor({ initial, nextChangeAt }: { initial: string; nextChangeAt:
       fallback="/profile/alias"
       description={
         <>
-          <p>4～32 位字母、数字或下划线，每 7 天可修改一次。原微伴号仍可登录。</p>
+          <p className="alias-format">
+            <span className="phrase">长度为 4～32 位。</span>
+            <br />
+            <span className="phrase">可用字母、数字或下划线。</span>
+            <br />
+            <span className="phrase">每 7 天可修改一次，</span>
+            <span className="phrase">原微伴号仍可登录。</span>
+          </p>
           {limited && next && <p>下次可改：{new Date(next).toLocaleString('zh-CN')}</p>}
           {changed && value.trim() !== '' && !valid && <p className="error">格式不对</p>}
           {error && (
@@ -642,12 +656,7 @@ function NudgeEditor({ initial }: { initial: string }) {
       pending={pending}
       onSubmit={() => void save({ nudgeSuffix: preview || null })}
       fallback={FALLBACK}
-      description={
-        <>
-          <p>角色拍了拍你时，会显示「TA 拍了拍我{preview}」。留空就不显示后缀。</p>
-          <ErrorLine error={error} />
-        </>
-      }
+      description={error ? <ErrorLine error={error} /> : null}
     />
   );
 }
