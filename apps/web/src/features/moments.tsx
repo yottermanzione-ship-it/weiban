@@ -21,6 +21,7 @@ import { ApiFailure } from '@weiban/client-core';
 import { useChat } from '../app/chat.js';
 import { api } from '../data/client.js';
 import { MomentsHeader, MomentsTimeline, useCoverStrip } from './moments-timeline.js';
+import { landscape } from './moment-landscape.js';
 import { prepareImage } from '../data/picked-image.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import { useUpdates } from '../data/updates.js';
@@ -35,6 +36,7 @@ import { CachedPicture } from './avatar-cache.js';
 import { Lightbox } from './lightbox.js';
 import { AlertDialog, showToast, Dialog } from './toast.js';
 import { OldIcon } from './old-icons.js';
+import { LikeHeart, MomentActions } from './moment-actions.js';
 import {
   ActionSheet,
   useBack,
@@ -50,6 +52,7 @@ import {
   FEED_CACHE,
   feedRequest,
   firstPages,
+  updateFeedSnapshot,
   preloadMomentsFeed,
   type PostPage,
 } from './moments-cache.js';
@@ -126,24 +129,47 @@ function usePostList(
   fetchPage: (cursor: string | undefined) => Promise<PostPage>,
   cacheKey?: string,
 ) {
-  const scoped = cacheKey ? `${api.ownerKey()}|${cacheKey}` : null;
+  const owner = api.ownerKey();
+  const scoped = cacheKey ? `${owner}|${cacheKey}` : null;
+  const details = useRef(new Map<string, AbortController>());
+  const edits = useRef(new Map<string, MomentsPost | null>());
+  useEffect(() => {
+    const pending = details.current;
+    return () => {
+      pending.forEach((request) => request.abort());
+      pending.clear();
+    };
+  }, []);
   const [seed] = useState(() => (scoped ? firstPages.get(scoped) : undefined));
   const [items, setItems] = useState<MomentsPost[]>(() => seed?.items ?? []);
   const [cursor, setCursor] = useState<string | null | undefined>(() =>
     seed ? seed.nextCursor : undefined,
   );
-  /** 内存快照跟着本页的删改走，切回来不会先闪出已删掉的动态。 */
-  const editCache = (change: (page: PostPage) => PostPage) => {
-    const cached = scoped ? firstPages.get(scoped) : undefined;
-    if (scoped && cached) firstPages.set(scoped, change(cached));
-  };
+  function commit(id: string, next: MomentsPost | null) {
+    if (owner !== api.ownerKey() || edits.current.get(id) === null || (next && next.postId !== id))
+      return;
+    details.current.get(id)?.abort();
+    details.current.delete(id);
+    edits.current.set(id, next);
+    updateFeedSnapshot(owner, id, next);
+    setItems((prev) =>
+      next ? prev.map((p) => (p.postId === id ? next : p)) : prev.filter((p) => p.postId !== id),
+    );
+  }
   useEffect(() => {
     if (!seed || !scoped) return;
     let alive = true;
     void fetchPage(undefined)
-      .then((page) => {
-        firstPages.set(scoped, page);
+      .then((response) => {
         if (!alive) return;
+        const page = {
+          ...response,
+          items: response.items.flatMap((p) => {
+            const newer = edits.current.get(p.postId);
+            return newer === null ? [] : [newer ?? p];
+          }),
+        };
+        firstPages.set(scoped, page);
         // 只换掉第一页那一段；已经往下翻出来的保留。
         setItems((previous) => {
           const fresh = new Set(page.items.map((post) => post.postId));
@@ -187,12 +213,34 @@ function usePostList(
     if (update.type !== 'moments.post_changed') return;
     const data = update.data as { postId: string; deleted: boolean };
     if (!items.some((p) => p.postId === data.postId)) return;
-    if (data.deleted) setItems((prev) => prev.filter((p) => p.postId !== data.postId));
-    else
-      void api
-        .call(MomentsEndpoints.getPost, { params: { postId: data.postId } })
-        .then((post) => setItems((prev) => prev.map((p) => (p.postId === post.postId ? post : p))))
-        .catch(() => {});
+    const { postId } = data;
+    if (data.deleted) {
+      commit(postId, null);
+      return;
+    }
+    details.current.get(postId)?.abort();
+    const request = new AbortController();
+    details.current.set(postId, request);
+    void api
+      .call(MomentsEndpoints.getPost, {
+        params: { postId },
+        networkOnly: true,
+        signal: request.signal,
+      })
+      .then((post) => {
+        if (!request.signal.aborted) commit(postId, post);
+      })
+      .catch((error) => {
+        if (
+          !request.signal.aborted &&
+          error instanceof ApiFailure &&
+          (error.status === 404 || error.status === 403)
+        )
+          commit(postId, null);
+      })
+      .finally(() => {
+        if (details.current.get(postId) === request) details.current.delete(postId);
+      });
   });
   return {
     items,
@@ -200,21 +248,8 @@ function usePostList(
     error,
     done: cursor === null,
     load,
-    replace: (post: MomentsPost) => {
-      editCache((page) => ({
-        ...page,
-        items: page.items.map((p) => (p.postId === post.postId ? post : p)),
-      }));
-      setItems((prev) => prev.map((p) => (p.postId === post.postId ? post : p)));
-    },
-    remove: (postId: string) => {
-      editCache((page) => ({ ...page, items: page.items.filter((p) => p.postId !== postId) }));
-      setItems((prev) => prev.filter((p) => p.postId !== postId));
-    },
-    prepend: (post: MomentsPost) => {
-      editCache((page) => ({ ...page, items: [post, ...page.items] }));
-      setItems((prev) => [post, ...prev]);
-    },
+    replace: (post: MomentsPost) => commit(post.postId, post),
+    remove: (postId: string) => commit(postId, null),
   };
 }
 
@@ -338,7 +373,9 @@ export function MomentCard({
   }
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
-  const [menu, setMenu] = useState(false);
+  const pendingComment = useRef<{ requestId: string; text: string; replyTo: string | null } | null>(
+    null,
+  );
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [commentMenu, setCommentMenu] = useState<MomentsComment | null>(null);
   const [imageIndex, setImageIndex] = useState<number | null>(null);
@@ -420,7 +457,7 @@ export function MomentCard({
               className="moment-visibility"
               aria-label="部分可见"
               onClick={() =>
-                showToast(`仅 ${post.visibility?.characterIds.length ?? 0} 个角色可见`)
+                showToast(`仅 ${post.visibility?.characterIds.length ?? 0} 位好友可见`)
               }
             >
               <OldIcon name="drawn/people" size={14} />
@@ -436,77 +473,21 @@ export function MomentCard({
               删除
             </button>
           )}
-          {!full && (
-            <span className="moment-more-host">
-              {menu && (
-                <span className="moment-pop" role="menu">
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={pending}
-                    onClick={() => {
-                      setMenu(false);
-                      like();
-                    }}
-                  >
-                    <OldIcon
-                      name={post.likedByMe ? 'wechat/like_filled' : 'wechat/like'}
-                      size={18}
-                    />
-                    {post.likedByMe ? '取消' : '赞'}
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={pending}
-                    onClick={() => {
-                      setMenu(false);
-                      openReply(null);
-                    }}
-                  >
-                    <OldIcon name="wechat/chat" size={18} />
-                    评论
-                  </button>
-                </span>
-              )}
-              <button
-                type="button"
-                className="moment-dots"
-                disabled={pending}
-                aria-label="赞和评论"
-                aria-expanded={menu}
-                onClick={() => setMenu((v) => !v)}
-              >
-                <i />
-                <i />
-              </button>
-            </span>
-          )}
+          <MomentActions
+            liked={post.likedByMe}
+            pending={pending}
+            onLike={like}
+            onComment={() => {
+              setError('');
+              openReply(null);
+            }}
+          />
         </div>
-        {full && (
-          <div className="moment-detail-actions" aria-label="动态操作">
-            <button type="button" disabled={pending} aria-pressed={post.likedByMe} onClick={like}>
-              <OldIcon name={post.likedByMe ? 'wechat/like_filled' : 'wechat/like'} size={18} />
-              {post.likedByMe ? '取消赞' : '赞'}
-            </button>
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() => {
-                setError('');
-                openReply(null);
-              }}
-            >
-              <OldIcon name="wechat/chat" size={18} />
-              评论
-            </button>
-          </div>
-        )}
         {(post.likes.length > 0 || post.comments.length > 0) && (
           <div className="moment-feedback">
             {post.likes.length > 0 && (
               <p className="moment-likes">
-                <OldIcon name="wechat/like" size={14} />
+                <LikeHeart size={15} />
                 <span>
                   {post.likes.map((actor, index) => (
                     <Fragment key={`${actor.kind}:${actor.refId}`}>
@@ -551,14 +532,21 @@ export function MomentCard({
                 e.preventDefault();
                 if (pending || !text.trim()) return;
                 void run(async () => {
+                  const replyTo = replying?.commentId ?? null;
+                  let draft = pendingComment.current;
+                  if (!draft || draft.text !== text.trim() || draft.replyTo !== replyTo) {
+                    draft = { requestId: crypto.randomUUID(), text: text.trim(), replyTo };
+                    pendingComment.current = draft;
+                  }
                   const next = await api.call(MomentsEndpoints.comment, {
                     params: { postId: post.postId },
                     body: {
-                      clientRequestId: crypto.randomUUID(),
-                      text: text.trim(),
-                      replyToCommentId: replying?.commentId ?? null,
+                      clientRequestId: draft.requestId,
+                      text: draft.text,
+                      replyToCommentId: draft.replyTo,
                     },
                   });
+                  pendingComment.current = null;
                   setText('');
                   setReplying(undefined);
                   return next;
@@ -591,7 +579,7 @@ export function MomentCard({
             </form>
           </KeyboardBar>
         )}
-        {error && <small role="alert">{error}</small>}
+        {error && replying === undefined && <small role="alert">{error}</small>}
       </div>
       {confirmDelete && onDeleted && (
         <AlertDialog
@@ -653,15 +641,17 @@ function MomentsCover({
   avatar,
   to,
   coverId,
+  characterId,
   editable = false,
 }: {
   name: string;
   avatar: ReactNode;
   to: string;
   coverId?: string | null;
+  characterId?: string;
   editable?: boolean;
 }) {
-  const [top, bottom] = coverFor(name);
+  const [top, bottom] = coverFor(characterId ?? name);
   const [open, setOpen] = useState(false);
   const { assertOwner } = useChat();
   const strip = useCoverStrip(top, bottom, coverId ?? null);
@@ -679,9 +669,13 @@ function MomentsCover({
           className={`moments-cover ${coverId ? '' : 'is-default'}`}
           style={{ backgroundImage: `linear-gradient(${top}, ${bottom})` }}
         >
-          {coverId && (
+          {coverId ? (
             <div className="moments-cover-image">
               <MediaImg key={coverId} mediaId={coverId} thumbnail={false} alt="朋友圈封面" />
+            </div>
+          ) : (
+            <div className="moments-cover-image" aria-hidden="true">
+              <img src={landscape(characterId)} alt="" draggable={false} />
             </div>
           )}
           <i className="moments-cover-shade" />
@@ -833,6 +827,9 @@ export function MomentsFeedPage() {
 /** 角色朋友圈（资料页 › 朋友圈；聊天信息 › 成员 › 资料页 › 朋友圈）：与发现页同一套 feed 形态，当页可点赞/评论。 */
 export function CharacterMomentsPage() {
   const { characterId = '' } = useParams();
+  return <CharacterTimeline key={characterId} characterId={characterId} />;
+}
+function CharacterTimeline({ characterId }: { characterId: string }) {
   const { state } = useChat();
   const actors = useActorName();
   const names = useCharacterNames([characterId]);
@@ -864,7 +861,7 @@ export function CharacterMomentsPage() {
     <MomentsTimeline
       title={name}
       fallback={`/characters/${characterId}`}
-      coverTop={coverFor(name)[0]}
+      coverTop={coverFor(characterId)[0]}
     >
       <VirtualList
         feedHeader={<MomentsHeader />}
@@ -877,6 +874,7 @@ export function CharacterMomentsPage() {
             <>
               <MomentsCover
                 editable={false}
+                characterId={characterId}
                 name={name}
                 avatar={<CharacterAvatar id={characterId} size={70} radius={8} />}
                 to={`/characters/${characterId}`}
@@ -997,38 +995,57 @@ export function MyMomentsPage() {
 /** 动态详情页（4.11 详情页）。 */
 export function MomentDetailPage() {
   const { postId = '' } = useParams();
+  return <MomentDetail key={postId} postId={postId} />;
+}
+function MomentDetail({ postId }: { postId: string }) {
   const actors = useActorName();
   const [post, setPost] = useState<MomentsPost | null>();
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const current = useRef<AbortController | null>(null);
+  const owner = api.ownerKey();
+  const deleted = useRef(false);
+  const accept = useCallback(
+    (next: MomentsPost | null) => {
+      if (api.ownerKey() !== owner || deleted.current || (next && next.postId !== postId)) return;
+      current.current?.abort();
+      if (!next) deleted.current = true;
+      setError('');
+      setPost(next);
+      updateFeedSnapshot(owner, postId, next);
+    },
+    [owner, postId],
+  );
   useEffect(() => {
-    let active = true;
+    if (deleted.current) return;
+    const controller = new AbortController();
+    current.current = controller;
     setError('');
-    setLoading(true);
-    setPost(undefined);
     void api
-      .call(MomentsEndpoints.getPost, { params: { postId }, networkOnly: true })
-      .then((p) => active && setPost(p))
-      .catch((e) => {
-        if (!active) return;
-        if (e instanceof ApiFailure && e.status === 404) setPost(null);
-        else setError(friendlyError(e));
+      .call(MomentsEndpoints.getPost, {
+        params: { postId },
+        networkOnly: true,
+        signal: controller.signal,
       })
-      .finally(() => {
-        if (active) setLoading(false);
+      .then((next) => {
+        if (!controller.signal.aborted) accept(next);
+      })
+      .catch((e) => {
+        if (controller.signal.aborted || api.ownerKey() !== owner) return;
+        if (e instanceof ApiFailure && (e.status === 404 || e.status === 403)) accept(null);
+        else setError(friendlyError(e));
       });
-    return () => {
-      active = false;
-    };
-  }, [postId, revision]);
+    return () => controller.abort();
+  }, [postId, revision, owner, accept]);
   useUpdates((update) => {
     if (update.type !== 'moments.post_changed') return;
     const data = update.data as { postId: string; deleted: boolean };
     if (data.postId !== postId) return;
-    if (data.deleted) setPost(null);
+    current.current?.abort();
+    if (data.deleted) accept(null);
     else setRevision((v) => v + 1);
   });
+  const loading = post === undefined && !error;
   return (
     <main className="moment-detail">
       <NavBar title="详情" fallback="/moments" />
@@ -1051,8 +1068,8 @@ export function MomentDetailPage() {
           post={post}
           actors={actors}
           full
-          onChange={setPost}
-          onDeleted={() => setPost(null)}
+          onChange={accept}
+          onDeleted={() => accept(null)}
         />
       )}
     </main>
@@ -1095,7 +1112,7 @@ export function ComposeMomentPage() {
     }
   }, []);
   const nameOf = (id: string) =>
-    contacts.find((c) => c.characterId === id)?.remark || names[id] || '角色';
+    contacts.find((c) => c.characterId === id)?.remark || names[id] || '好友';
   async function pick(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files ?? []);
     event.target.value = '';
@@ -1246,7 +1263,7 @@ export function ComposeMomentPage() {
         >
           <span className="menu-text">
             <span className="menu-label">公开</span>
-            <small className="menu-subtitle">所有角色可见</small>
+            <small className="menu-subtitle">所有好友可见</small>
           </span>
           <CheckCircle checked={visibility === 'all'} />
         </button>
@@ -1263,7 +1280,7 @@ export function ComposeMomentPage() {
           <span className="menu-text">
             <span className="menu-label">部分可见</span>
             <small className="menu-subtitle">
-              {selected.length ? selected.map(nameOf).join('、') : '选中的角色可见'}
+              {selected.length ? selected.map(nameOf).join('、') : '选中的好友可见'}
             </small>
           </span>
           <CheckCircle checked={visibility === 'selected'} />
@@ -1305,7 +1322,6 @@ export function ComposeMomentPage() {
           })}
         </MenuGroup>
       )}
-      <p className="hint page-note">看不到的角色不会点赞评论，也不会在聊天里提起这条动态</p>
       {error && (
         <p role="alert" className="notice-bar">
           {error}
@@ -1387,7 +1403,7 @@ export function MomentsNotificationsPage() {
               <b>{actors.name(n.actor)}</b>
               <span>
                 {n.kind === 'like' ? (
-                  <OldIcon name="wechat/like" size={16} label="赞" />
+                  <LikeHeart size={16} label="赞" />
                 ) : (
                   (n.text ?? verb[n.kind] ?? '')
                 )}

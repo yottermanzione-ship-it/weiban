@@ -610,10 +610,6 @@ button:where(:not([class])):where(:active) {
     transform: none;
   }
 }
-.moment-detail-actions button[aria-pressed='true'] .old-image,
-.moment-detail-actions button[aria-pressed='true'] svg {
-  animation: plaza-pop var(--ui-motion-pop) var(--ui-ease-spring);
-}
 
 /* ---------- 全屏看图 Lightbox ---------- */
 .lightbox {
@@ -705,9 +701,6 @@ button:where(:not([class])):where(:active) {
   font-size: var(--wb-font-size-subhead);
   cursor: pointer;
 }
-.moment-card-detail .moment-comment-text {
-  font-size: var(--wb-font-size-callout);
-}
 .moment-comment-bar textarea:focus-visible {
   outline: none;
 }
@@ -783,8 +776,7 @@ button:where(:not([class])):where(:active) {
   .wx-jump-latest,
   .typing-dots i,
   .wx-avatar-link.nudging,
-  .keyboard-bar,
-  .moment-detail-actions button[aria-pressed='true'] .old-image {
+  .keyboard-bar {
     animation: none;
   }
   .lightbox-image,
