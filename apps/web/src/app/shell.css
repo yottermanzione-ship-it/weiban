@@ -141,6 +141,8 @@
 }
 .nav-bar-side {
   display: flex;
+  position: relative;
+  z-index: 1;
   align-items: center;
   min-width: 0;
   height: 100%;
@@ -150,12 +152,13 @@
 }
 .nav-bar-title {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   min-width: 0;
 }
 .nav-bar-title h1 {
   margin: 0;
-  max-width: 60vw;
+  max-width: min(100%, 60vw);
   overflow: hidden;
   font-size: var(--wb-font-size-headline);
   font-weight: var(--wb-font-weight-medium);
@@ -1494,7 +1497,43 @@ main > button.danger-row {
   min-height: 100dvh;
   animation: rise-in var(--wb-motion-duration-page) var(--wb-motion-easing-standard);
 }
-.miniapp-frame .nav-bar,
+.miniapp-frame .nav-bar {
+  --mini-side: 104px;
+  grid-template-columns: var(--mini-side) minmax(0, 1fr) var(--mini-side);
+  padding-inline: 0;
+}
+.miniapp-frame .nav-bar .nav-bar-title h1 {
+  max-width: 100%;
+}
+.miniapp-frame .nav-bar-side.end {
+  position: absolute;
+  right: 104px;
+  white-space: nowrap;
+}
+.miniapp-frame .nav-bar-side.end:empty {
+  display: none;
+}
+@media (min-width: 398px) {
+  .miniapp-frame .nav-bar:has(.nav-bar-side.end:not(:empty)) {
+    --mini-side: 150px;
+  }
+}
+@media (max-width: 397px) {
+  .miniapp-frame .nav-bar-side.end {
+    left: 48px;
+    right: auto;
+    max-width: 54px;
+    justify-content: flex-start;
+  }
+  .miniapp-frame .nav-bar-back {
+    min-width: 48px;
+  }
+  .miniapp-frame .nav-bar-side.end .hint {
+    font-size: var(--wb-font-size-caption1);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
 .miniapp-frame .page-header {
   padding-right: calc(88px + var(--wb-space-5));
 }

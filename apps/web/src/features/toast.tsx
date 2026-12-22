@@ -170,12 +170,14 @@ const toneClass: Record<ButtonTone, string> = { primary: 'confirm', danger: 'dan
 export function Dialog({
   title,
   children,
+  warning,
   actions,
   onDismiss,
   manageFocus = false,
 }: {
   title?: string;
   children?: ReactNode;
+  warning?: string;
   actions: DialogAction[];
   onDismiss?(): void;
   manageFocus?: boolean;
@@ -223,11 +225,33 @@ export function Dialog({
         aria-modal="true"
         aria-labelledby={title ? titleId : undefined}
         onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          if (!manageFocus || event.key !== 'Tab') return;
+          const available = Array.from(
+            event.currentTarget.querySelectorAll<HTMLElement>(
+              'a[href], button:enabled, input:enabled, textarea:enabled, select:enabled, [tabindex="0"]',
+            ),
+          ).filter((el) => el.getClientRects().length > 0 && !el.closest('[hidden],[inert]'));
+          const first = available[0],
+            last = available.at(-1);
+          if (!first || !last) {
+            event.preventDefault();
+            return;
+          }
+          if (
+            event.target === event.currentTarget ||
+            (event.shiftKey ? event.target === first : event.target === last)
+          ) {
+            event.preventDefault();
+            (event.shiftKey ? last : first).focus();
+          }
+        }}
       >
         <div className="dialog-body">
           {title && <strong id={titleId}>{title}</strong>}
           {children}
         </div>
+        {warning && <strong className="dialog-warning">{warning}</strong>}
         <div className="dialog-actions">
           {actions.map((action) => (
             <button
@@ -255,6 +279,7 @@ export function Dialog({
 export function AlertDialog({
   title,
   message,
+  warning,
   confirmLabel,
   onConfirm,
   onCancel,
@@ -263,6 +288,7 @@ export function AlertDialog({
 }: {
   title: string;
   message?: ReactNode;
+  warning?: string;
   /** 写清后果的动作，如「删除作品」「清空聊天记录」。 */
   confirmLabel: string;
   onConfirm(): void;
@@ -280,6 +306,8 @@ export function AlertDialog({
   return (
     <Dialog
       title={title}
+      warning={warning}
+      manageFocus
       actions={[
         { label: cancelLabel, disabled: pending, onClick: onCancel },
         { label: confirmLabel, tone: 'danger', busy: pending, onClick: onConfirm },

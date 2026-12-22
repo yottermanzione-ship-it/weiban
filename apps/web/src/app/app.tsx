@@ -273,7 +273,7 @@ const ownHeader = [
   /^\/(sticker-store|support)(\/|$)/,
   /^\/me\/status$/,
   /^\/settings\/plugins$/,
-  /^\/characters\/[^/]+\/(timeline|anniversaries|moments|relations|voice|cards|supplement|memories|murmurs)$/,
+  /^\/characters\/[^/]+\/(timeline|anniversaries|moments|relations|voice|cards|supplement|memories|murmurs|persona)\/?$/,
   /^\/(imports|pets|plaza|play|roles|role-requests)(\/|$)/,
   /^\/settings\/delete-account$/,
   /^\/(share|search)(\/|$)/,
@@ -449,7 +449,7 @@ function Shell() {
           key={`${auth.session.user.userId}:${auth.session.session.sessionId}`}
         >
           <FocusCapsule />
-          {offline && (
+          {offline && !/^\/chat\/[^/]+\/?$/.test(location.pathname) && (
             <div role="status" className="offline">
               网络暂不可用，正在显示本机保存的内容
             </div>

@@ -658,12 +658,13 @@ export function ConversationSearchPage() {
     () => () => {
       dateRequestRef.current++;
     },
-    [conversationId],
+    [conversationId, mode],
   );
   useEffect(() => {
     setMessages([]);
     setQuickMore(false);
     setQuickError('');
+    setQuickLoading(false);
     if (mode !== 'images' && mode !== 'links') return;
     const controller = new AbortController();
     setQuickLoading(true);
@@ -753,6 +754,13 @@ export function ConversationSearchPage() {
         className="wx-search-head"
         onSubmit={(e) => {
           e.preventDefault();
+          if (!input.trim()) {
+            inputRef.current?.focus();
+            return;
+          }
+          dateRequestRef.current++;
+          setMode('none');
+          inputRef.current?.blur();
           setKeyword(input.trim().slice(0, 50));
         }}
       >
@@ -763,16 +771,19 @@ export function ConversationSearchPage() {
           maxLength={50}
           placeholder="搜索"
           onClear={() => {
+            dateRequestRef.current++;
             setInput('');
+            setKeyword('');
             setMode('none');
           }}
           onChange={(e) => {
+            dateRequestRef.current++;
             setInput(e.target.value);
             setMode('none');
           }}
         />
-        <button type="button" className="wx-search-cancel" onClick={back}>
-          取消
+        <button type="submit" className="wx-search-cancel">
+          搜索
         </button>
       </form>
       {conversation?.type === 'group' && (
@@ -816,7 +827,14 @@ export function ConversationSearchPage() {
         </div>
       ) : (
         <section>
-          <button className="text-button" onClick={() => setMode('none')}>
+          <button
+            className="text-button"
+            onClick={() => {
+              dateRequestRef.current++;
+              setDateHint('');
+              setMode('none');
+            }}
+          >
             ‹ 快速查找
           </button>
           {mode === 'date' && (

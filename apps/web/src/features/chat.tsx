@@ -407,6 +407,11 @@ export function ConversationPage({
           <ChatHeading name="聊天" active={false} group={false} typing={false} />
           <span />
         </header>
+        {!chat.online && (
+          <p className="offline" role="status">
+            网络暂不可用，正在显示本机保存的内容
+          </p>
+        )}
         <p role="status" className="empty">
           {!chat.state.initialized ? '正在打开聊天…' : '会话不存在、已解散或已被删除'}
         </p>
@@ -1825,7 +1830,11 @@ function ConversationView({
           <Link to="/models">去配置 ›</Link>
         </p>
       )}
-      {!chat.online && <p className="notice-bar">网络暂不可用，消息保存在本机，联网后继续发送</p>}
+      {!chat.online && (
+        <p className="notice-bar offline" role="status">
+          网络暂不可用，消息保存在本机，联网后继续发送
+        </p>
+      )}
       {privateMode && platformPrivate.data && !platformPrivate.data.model?.available && (
         <p className="notice-bar" role="status">
           私密模型暂时不可用，当前消息仍保留在私密范围。请在「+ › 情景预设」里手动切换到其他模式。
