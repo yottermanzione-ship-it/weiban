@@ -133,7 +133,7 @@ export function RelationsPage() {
         </div>
       )}
       {relations.data && mine.length === 0 && (
-        <p className="hint">
+        <p className="relation-empty">
           还没有设置关系{' '}
           {!relations.loading && candidates.length > 0 && (
             <button
@@ -179,8 +179,9 @@ export function RelationsPage() {
           ))}
         </div>
       )}
-      <p className="hint">
-        只有你创建的角色之间可以设置关系。设置后 TA 们会在群聊、朋友圈里互相认识。
+      <p className="hint relation-instructions">
+        <span>只可为自己创建的角色设置关系。</span>
+        <span>设置后，TA 们就能在群聊和朋友圈里认出彼此。</span>
       </p>
       {customs?.includes(characterId) && customs.length < 2 && (
         <p className="hint">需要至少两个自己创建的角色才能添加关系。</p>

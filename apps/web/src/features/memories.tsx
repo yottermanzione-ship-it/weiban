@@ -118,11 +118,17 @@ function MemoryList({ characterId }: { characterId: string }) {
               <small>你和 TA 共同记下的事</small>
             </span>
           </Link>
-          <p className="hint page-note">
-            你可以修改、删除，或告诉 TA
-            想记住的事。删除后旧消息不会再被用来记下它；再次主动提起时可以重新记下。
-          </p>
-          {tier.data && <MemoryRange status={tier.data} />}
+          {tier.data && (
+            <details className="memory-explainer">
+              <summary>查看 TA 能记住的范围</summary>
+              <MemoryRange status={tier.data} />
+            </details>
+          )}
+          {tier.error && !tier.data && (
+            <button className="text-button" onClick={tier.refresh}>
+              重新读取记忆范围
+            </button>
+          )}
           {records.loading && (
             <p role="status" className="empty">
               正在读取…
@@ -195,6 +201,16 @@ function MemoryList({ characterId }: { characterId: string }) {
               </button>
             </nav>
           )}
+          <details className="memory-explainer">
+            <summary>如何编辑和删除记忆</summary>
+            <div className="memory-help">
+              <p>点一条记忆，可以修改内容，或把它标为过去的事。右上角的「＋」可以添加记忆。</p>
+              <p>
+                要删除，打开这条记忆，点「删除这条记忆」并确认。删除后不会再从旧消息中记下它，你再次提起时，TA
+                仍可重新记住。
+              </p>
+            </div>
+          </details>
         </>
       )}
       {editing && (

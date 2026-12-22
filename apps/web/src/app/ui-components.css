@@ -374,10 +374,10 @@
   width: 100%;
   min-width: 0;
   min-height: var(--wb-size-touch-target);
-  padding: 10px var(--wb-space-4);
-  border: 0.5px solid var(--wb-color-border-hairline);
-  border-radius: var(--wb-radius-xs);
-  background: var(--wb-color-bg-input-field);
+  padding: 12px var(--wb-space-4);
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: var(--selection-fill);
   color: var(--wb-color-text-primary);
   font-size: var(--wb-font-size-body);
   font-weight: var(--wb-font-weight-regular);
@@ -400,6 +400,13 @@
 }
 .picker-field:disabled {
   color: var(--wb-color-text-tertiary);
+}
+.picker-field:focus-visible {
+  outline: 2px solid var(--wb-color-brand-primary);
+  outline-offset: -2px;
+}
+.picker-field:not(:disabled):active {
+  background: var(--wb-color-bg-pressed);
 }
 /* 白色通栏行里（field-row / 资料行）：无边框透明，值右对齐 */
 .field-row .picker-field,

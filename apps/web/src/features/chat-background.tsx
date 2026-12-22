@@ -125,14 +125,20 @@ function BackgroundEditor({
     <main className="chat-info-page chat-background-page" aria-busy={busy}>
       <NavBar title="聊天背景" fallback={`/chat/${conversationId}/settings`} />
       <div className={`chat-bg-preview ${shown ? '' : 'is-default'}`}>
-        {shown ? <img src={shown} alt="当前聊天背景" /> : <span>默认背景</span>}
+        {shown && <img src={shown} alt="当前聊天背景" />}
+        <div className="chat-bg-sample" aria-hidden="true">
+          <span>今天天气真好</span>
+          <span>一起出去走走吧</span>
+        </div>
       </div>
       <p className="hint" role="status">
         {busy
           ? progress === null
             ? '正在保存…'
             : `正在上传 ${progress}%`
-          : '只对这个会话生效，其他聊天仍是默认背景。'}
+          : shown
+            ? '只对当前聊天生效'
+            : '默认背景'}
       </p>
       <MenuGroup>
         <MenuRow label="从相册选择" disabled={busy} onClick={() => picker.current?.click()} />

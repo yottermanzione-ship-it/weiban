@@ -143,9 +143,13 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
   const chatKey = ownChat?.selection?.modelKey ?? ownChat?.effective?.modelKey;
   const modelName = chatKey
     ? `${models.data?.items.find((m) => m.modelKey === chatKey)?.displayName ?? chatKey.split('/').pop()}${ownChat?.selection ? '' : '（跟随）'}`
-    : '未配置';
+    : scenarios.data
+      ? '未配置'
+      : scenarios.error
+        ? '读取失败'
+        : '—';
   return (
-    <main className="chat-info-page">
+    <main className="chat-info-page direct-settings">
       <NavBar title="聊天信息" fallback={`/chat/${id}`} />
       <div className="member-panel">
         <Link className="member-cell" to={`/characters/${characterId}`}>
@@ -215,8 +219,8 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
           <MenuGroup>
             <MenuRow
               to={`/characters/${characterId}/model`}
-              label="TA 用的模型"
-              value={modelName}
+              label="聊天模型"
+              value={<span title={modelName}>{modelName}</span>}
             />
             <MenuRow
               label="聊天记忆"
@@ -234,7 +238,8 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
             />
             <SwitchRow
               label="消息拆分"
-              subtitle="一次回复拆成几条，一句一个气泡"
+              subtitle="一句一条"
+              inline
               checked={switchValues.splitBubbles ?? data.splitBubbles}
               disabled={!!switchBusy.splitBubbles}
               onChange={(splitBubbles) =>

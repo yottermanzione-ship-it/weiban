@@ -81,7 +81,10 @@ export function FamiliarityLine({ characterId }: { characterId: string }) {
   return (
     <>
       <button className="subline" onClick={() => setOpen(true)}>
-        {dayText} · {moons[level - 1]} {stageName}
+        <span className="phrase">{dayText}</span>
+        <span className="friend-stage">
+          {moons[level - 1]} {stageName}
+        </span>
         <CaretRight size={14} aria-hidden />
       </button>
       <dialog

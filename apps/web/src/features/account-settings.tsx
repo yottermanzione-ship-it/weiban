@@ -132,7 +132,7 @@ const sharingNames = {
 } as const;
 
 const sharingHints = {
-  friends: '互相认识的角色会转述和你有关的事',
+  friends: '互相认识的好友会聊到你的事',
   basic: '只共享称呼、生日这类信息',
   off: '谁都不会从别的角色那里听说你',
 } as const;

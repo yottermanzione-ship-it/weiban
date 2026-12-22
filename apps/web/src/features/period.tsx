@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useBlocker, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { CaretLeft, CaretRight, Lock } from './old-icons.js';
+import { CaretLeft, CaretRight } from './old-icons.js';
 import {
   HealthEndpoints,
   HealthTagEndpoints,
@@ -128,9 +128,28 @@ function conflictMessage(e: unknown): string {
 function Intro({ onStart }: { onStart(): void }) {
   return (
     <div className="period-intro stack">
-      <p>
-        经期记录会加密保存，只有你授权的角色知道；不会出现在朋友圈、群聊、分享图里，也不会随角色发布到人设广场。预测仅供参考，不能用于避孕或医疗判断。
-      </p>
+      <div className="period-emblem" aria-hidden="true">
+        <svg
+          width="56"
+          height="56"
+          viewBox="0 0 56 56"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.7"
+          strokeLinecap="round"
+        >
+          <rect x="6" y="10" width="44" height="40" rx="9" />
+          <path d="M6 21h44M17 6v9M39 6v9" />
+          <path
+            fill="currentColor"
+            stroke="none"
+            d="M28 44a7 7 0 0 1-7-7c0-4 4-8 7-12 3 4 7 8 7 12a7 7 0 0 1-7 7"
+          />
+        </svg>
+      </div>
+      <h2>记录你的周期</h2>
+      <p>记录加密保存，只与获授权的好友分享。不会出现在朋友圈、群聊、分享图或人设广场。</p>
+      <p className="hint">预测仅供参考，不能用于避孕或医疗判断。</p>
       <button className="primary" onClick={onStart}>
         开始记录
       </button>
@@ -314,7 +333,6 @@ export function PeriodPage() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
-  const [privacyOpen, setPrivacyOpen] = useState(false);
   async function run(operation: () => Promise<unknown>) {
     setBusy(true);
     setError('');
@@ -398,14 +416,6 @@ export function PeriodPage() {
           </div>
           {message && <p role="status">{message}</p>}
           {error && <p role="alert">{error}</p>}
-          <button className="text-button period-privacy" onClick={() => setPrivacyOpen((v) => !v)}>
-            <Lock size={14} aria-hidden /> 加密保存，只有你授权的角色知道
-          </button>
-          {privacyOpen && (
-            <p className="hint">
-              经期记录会加密保存，只有你授权的角色知道；不会出现在朋友圈、群聊、分享图里，也不会随角色发布到人设广场。预测仅供参考，不能用于避孕或医疗判断。
-            </p>
-          )}
         </>
       )}
     </main>
@@ -609,7 +619,7 @@ function PeriodDayEditor({ date }: { date: string }) {
   return (
     <main className="period-day">
       <NavBar
-        title={monthDay(date)}
+        title={monthDay(date).replaceAll(' ', '')}
         fallback="/services/period"
         onBack={() => navigate(back, { replace: true })}
         right={
@@ -634,7 +644,7 @@ function PeriodDayEditor({ date }: { date: string }) {
           </p>
         )
       ) : (
-        <div className="stack">
+        <div className="stack day-record">
           {error && (
             <div className="panel stack">
               <p role="alert">{error}</p>
@@ -885,10 +895,13 @@ export function PeriodAuthorizationPage() {
     nameOf(a.characterId).localeCompare(nameOf(b.characterId), 'zh-CN'),
   );
   return (
-    <main>
+    <main className="period-sharing">
       <NavBar title="与 TA 分享" fallback="/services/period" />
-      <p className="hint">
-        你授权的角色会知道你现在是否在经期、第几天、预计下次开始日，以及当天记录的痛感和症状；不知道流量、备注和历史记录。
+      <p className="hint period-sharing-note">
+        <span>
+          TA 可了解经期状态、天数、<span className="phrase">下次预计日期</span>和当天的痛感与症状。
+        </span>
+        <span>流量、备注和历史记录仅自己可见。</span>
       </p>
       {auth.error && !auth.data && (
         <div className="empty">
@@ -896,10 +909,10 @@ export function PeriodAuthorizationPage() {
           <button onClick={auth.refresh}>重试</button>
         </div>
       )}
-      {auth.data && sorted.length === 0 && <p className="empty">还没有角色</p>}
+      {auth.data && sorted.length === 0 && <p className="empty">还没有好友</p>}
       {auth.data && sorted.length > 0 && (
         <>
-          <h2 className="group-label">通讯录里的角色</h2>
+          <h2 className="group-label">通讯录好友</h2>
           <div className="panel rows">
             {sorted.map((c) => (
               <div key={c.characterId}>
@@ -929,18 +942,19 @@ export function PeriodAuthorizationPage() {
       {/* U2：授权不是危险操作 → 普通对话框，主按钮绿字（审计 #42） */}
       {asking && (
         <Dialog
-          title={`让 ${nameOf(asking)} 知道？`}
+          title={`与 ${nameOf(asking)} 分享经期状态？`}
+          manageFocus
           onDismiss={() => setAsking(null)}
           actions={[
             { label: '取消', disabled: busy, onClick: () => setAsking(null) },
             {
-              label: '让 TA 知道',
+              label: '确认分享',
               tone: 'primary',
               disabled: busy,
               onClick: () => {
                 const id = asking;
                 setAsking(null);
-                void save([...current, id], `${nameOf(id)} 会知道`);
+                void save([...current, id], `已与 ${nameOf(id)} 分享`);
               },
             },
           ]}
@@ -984,7 +998,7 @@ export function PeriodSettingsPage() {
     }
   }
   return (
-    <main>
+    <main className="cycle-settings">
       <NavBar title="周期设置" fallback="/services/period" />
       {settings.error && !settings.data && (
         <div className="empty">
@@ -993,36 +1007,39 @@ export function PeriodSettingsPage() {
         </div>
       )}
       {current && (
-        <div className="panel stack">
-          {/* U2：原生下拉换成滚轮（选项多于 10 个） */}
-          <label>
-            平时的周期长度
-            <SelectField<number>
-              title="平时的周期长度"
-              disabled={busy}
-              value={current.cycleLengthDays}
-              options={Array.from({ length: 46 }, (_, i) => i + 15).map((n) => ({
-                value: n,
-                label: `${n} 天`,
-              }))}
-              onChange={(cycleLengthDays) => void update({ cycleLengthDays })}
-            />
-          </label>
-          <label>
-            平时经期天数
-            <SelectField<number>
-              title="平时经期天数"
-              disabled={busy}
-              value={current.periodLengthDays}
-              options={Array.from({ length: 15 }, (_, i) => i + 1).map((n) => ({
-                value: n,
-                label: `${n} 天`,
-              }))}
-              onChange={(periodLengthDays) => void update({ periodLengthDays })}
-            />
-          </label>
-          <small>记录不足 2 个周期时，用这里的数字预测</small>
-        </div>
+        <>
+          <div className="setting-choices">
+            <div className="choice-line">
+              <span>周期长度</span>
+              <SelectField<number>
+                title="平时的周期长度"
+                disabled={busy}
+                value={current.cycleLengthDays}
+                options={Array.from({ length: 46 }, (_, i) => i + 15).map((n) => ({
+                  value: n,
+                  label: `${n} 天`,
+                }))}
+                onChange={(cycleLengthDays) => void update({ cycleLengthDays })}
+              />
+            </div>
+            <div className="choice-line">
+              <span>经期天数</span>
+              <SelectField<number>
+                title="平时经期天数"
+                disabled={busy}
+                value={current.periodLengthDays}
+                options={Array.from({ length: 15 }, (_, i) => i + 1).map((n) => ({
+                  value: n,
+                  label: `${n} 天`,
+                }))}
+                onChange={(periodLengthDays) => void update({ periodLengthDays })}
+              />
+            </div>
+          </div>
+          <p className="hint cycle-fallback">
+            不足 <span className="phrase">2 个周期</span>时按此预测。
+          </p>
+        </>
       )}
       <button className="danger danger-row" disabled={busy} onClick={() => setConfirming(true)}>
         清空经期日记

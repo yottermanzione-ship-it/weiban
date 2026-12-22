@@ -868,7 +868,9 @@ export function CharacterPage({
             )}
           </h2>
           {contact?.remark && data && <p>昵称：{data.name}</p>}
-          {/* v5 角色生态：角色在生态里改过的状态 / 签名（只对自己可见）。 */}
+        </div>
+        <div className="profile-details">
+          {/* 生态里的状态和签名只对自己可见。 */}
           {!onboarding && active ? (
             <EcologySignatureLine characterId={characterId} tagline={data?.tagline} enabled />
           ) : (

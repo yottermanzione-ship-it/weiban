@@ -1018,14 +1018,6 @@ a.button.primary {
   width: auto;
   min-height: auto;
 }
-.period-privacy {
-  display: flex;
-  align-items: center;
-  gap: var(--wb-space-1);
-  margin: 0 auto;
-  color: var(--wb-color-text-tertiary);
-  font-size: var(--wb-font-size-caption1);
-}
 
 /* ---------- L4：群聊、朋友圈、新的朋友、名片（T-067） ---------- */
 .red-dot {

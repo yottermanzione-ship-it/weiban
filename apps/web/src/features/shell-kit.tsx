@@ -349,6 +349,7 @@ export function SwitchRow({
   label,
   ariaLabel,
   subtitle,
+  inline,
   checked,
   disabled,
   onChange,
@@ -357,13 +358,17 @@ export function SwitchRow({
   ariaLabel?: string;
   guideId?: string;
   subtitle?: ReactNode;
+  inline?: boolean;
   checked: boolean;
   disabled?: boolean;
   onChange(value: boolean): void;
 }) {
   const subtitleId = useId();
   return (
-    <div className={`switch-row ${subtitle ? 'with-subtitle' : ''}`} data-guide={guideId}>
+    <div
+      className={`switch-row ${subtitle ? 'with-subtitle' : ''} ${inline ? 'inline-hint' : ''}`}
+      data-guide={guideId}
+    >
       <span className="switch-text">
         <span>{label}</span>
         {subtitle && <small id={subtitleId}>{subtitle}</small>}
