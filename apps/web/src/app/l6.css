@@ -592,9 +592,7 @@ mark.keyword {
   gap: var(--wb-space-2);
   padding: 0 var(--wb-space-5);
 }
-.share-actions > button {
-  flex: 1;
-}
+
 .ios-save-scrim {
   position: fixed;
   inset: 0;

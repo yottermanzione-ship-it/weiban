@@ -76,8 +76,13 @@ export function AvatarEditor({
     image.onload = () => {
       if (!active || !canvas.current) return;
       if (image.width * image.height > 40_000_000) {
-        setError('图片尺寸过大，请选择较小的照片');
+        const message = '图片尺寸过大，请选择较小的照片';
+        setError(message);
         setSource('');
+        if (sheet) {
+          showToast(message, 2500, 'warning');
+          onCloseRef.current?.();
+        }
         return;
       }
       setDimensions((old) =>

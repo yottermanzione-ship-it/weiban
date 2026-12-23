@@ -607,7 +607,7 @@ export function ShareEditorPage() {
           />
         </label>
       </div>
-      <div className="button-row share-actions">
+      <div className="action-footer">
         <button
           className="primary"
           disabled={!preview || rendering || failed || busy}
@@ -617,6 +617,7 @@ export function ShareEditorPage() {
         </button>
         {canShare && (
           <button
+            className="action-note text-button text-action"
             disabled={!preview || rendering || failed || busy}
             onClick={() => void shareImage()}
           >

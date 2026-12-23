@@ -277,19 +277,21 @@ export function AnniversariesPage() {
               </div>
             ))}
           </div>
-          <button
-            className="primary full"
-            disabled={pending || customs.length >= 10}
-            onClick={() => {
-              setLabel('');
-              setDate('');
-              setError('');
-              setAdding(true);
-            }}
-          >
-            {customs.length >= 10 ? '最多 10 个纪念日' : '添加纪念日'}
-          </button>
-          <p className="hint">纪念日当天，TA 会记得给你发消息。</p>
+          <div className="action-footer">
+            <button
+              className="primary full"
+              disabled={pending || customs.length >= 10}
+              onClick={() => {
+                setLabel('');
+                setDate('');
+                setError('');
+                setAdding(true);
+              }}
+            >
+              {customs.length >= 10 ? '最多 10 个纪念日' : '添加纪念日'}
+            </button>
+            <p className="hint action-note">纪念日当天，TA 会记得给你发消息。</p>
+          </div>
         </>
       )}
       {/* U2：添加纪念日改整页二级页面，日期用滚轮 */}

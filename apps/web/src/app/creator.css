@@ -140,24 +140,12 @@ main.author-works {
   line-height: 1.7;
   text-wrap: pretty;
 }
-.plaza-author-editor > .primary,
-.publish-persona > button.primary,
-.work-report > .primary,
-.role-requests .request-intro .button.primary {
-  align-self: center;
-  justify-self: center;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: min(100%, 228px);
-  min-height: 48px;
-  margin: 24px auto calc(20px + env(safe-area-inset-bottom));
-}
+
 .publish-persona .panel.stack {
   gap: 6px;
   padding: 16px var(--wb-space-5);
 }
-.publish-persona .panel.stack > label:not(.check),
+.publish-persona .panel.stack > label:not(.check, .switch-row),
 .role-request-form .panel label:not(.request-image) {
   display: grid;
   gap: 10px;
@@ -274,19 +262,54 @@ main.author-works {
 .report-description textarea {
   grid-column: 1/-1;
 }
-:is(.work-page, .official-page) .persona-head-main:has(.persona-head-aside) {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  row-gap: 8px;
-}
 :is(.work-page, .official-page) .persona-head-aside {
-  grid-column: 2;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
   margin: 0;
-  padding: 0;
-  justify-self: start;
+  max-width: 32%;
 }
-:is(.work-page, .official-page) .persona-head-aside > :first-child {
-  padding-left: 0;
+.persona-head-aside .persona-count {
+  justify-content: flex-start;
+  padding: 0 0 0 4px;
+  overflow-wrap: anywhere;
+  min-width: 44px;
+  font-variant-numeric: tabular-nums;
+}
+.persona-count .old-icon {
+  flex: none;
+}
+.publish-persona .panel.stack:has(.publish-avatar-choice) {
+  padding-block: 8px;
+  gap: 0;
+}
+.publish-persona .action-footer {
+  padding-top: 12px;
+}
+.publish-persona .panel.stack .switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.publish-persona .role-row img {
+  flex: none;
+  border-radius: var(--wb-radius-md);
+}
+.publish-avatar-choice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.publish-avatar-choice button {
+  color: var(--wb-color-text-link);
+  min-height: 44px;
+  padding: 0;
+}
+.publish-avatar-choice small {
+  flex: 1 1 9em;
+  line-height: 1.5;
 }
 :is(.work-page, .official-page) .persona-head-text {
   gap: 6px;
@@ -307,21 +330,17 @@ main.author-works {
   text-wrap: pretty;
 }
 .role-requests .request-intro {
-  padding: 22px var(--wb-space-5);
-  margin: 10px calc(-1 * var(--wb-space-5));
-  background: var(--wb-color-bg-surface);
-  line-height: 1.65;
+  text-align: center;
+  line-height: 1.6;
 }
 .role-requests .request-intro p:first-child {
   font-size: var(--wb-font-size-body);
   color: var(--wb-color-text-primary);
 }
-.role-requests .request-intro .button.primary {
-  margin: 10px auto 0;
-}
+
 .role-request-form .panel.stack {
   gap: 18px;
-  padding: 20px var(--wb-space-5) calc(24px + env(safe-area-inset-bottom));
+  padding: 20px var(--wb-space-5) 0;
 }
 .role-request-details {
   border-block: 0.5px solid var(--wb-color-border-hairline);
@@ -370,11 +389,7 @@ main.author-works {
 .request-cost > .cost-overview:nth-child(2) strong {
   font-weight: 600;
 }
-.role-request-form form > .primary {
-  min-height: 48px;
-  line-height: 1.45;
-  text-wrap: balance;
-}
+
 .role-request-detail .request-message,
 .role-request-detail .request-image-grid.readonly {
   margin: 12px calc(-1 * var(--wb-space-5));
@@ -412,7 +427,7 @@ main.coming-soon {
   display: flex;
   align-items: center;
   flex-direction: column;
-  padding: clamp(54px, 16dvh, 144px) 0 calc(16px + env(safe-area-inset-bottom));
+  padding: clamp(54px, 16dvh, 144px) 0 16px;
 }
 .coming-soon .empty-title {
   font-size: var(--wb-font-size-title3);
@@ -422,14 +437,8 @@ main.coming-soon {
 }
 .coming-soon .empty-desc {
   line-height: 1.65;
-  max-width: 19em;
+  max-width: 100%;
   color: var(--wb-color-text-secondary);
-  font-size: var(--wb-font-size-callout);
-  text-wrap: balance;
-  margin-bottom: 28px;
-}
-.coming-soon .empty-state > button.primary {
-  margin-top: auto;
-  min-height: 48px;
-  width: min(100%, 228px);
+  font-size: min(var(--wb-font-size-callout), calc((100vw - 36px) / 16));
+  margin-bottom: 16px;
 }

@@ -37,7 +37,8 @@ import { friendlyError, useRemote } from '../data/use-remote.js';
 import { useUpdates } from '../data/updates.js';
 import { uploadMedia, prepareImage } from '../data/upload.js';
 import { CharacterAvatar } from './character-avatar.js';
-import { SignedPicture, useMediaUrl } from './avatar-cache.js';
+import { AvatarEditor } from './avatar-editor.js';
+import { CachedPicture, SignedPicture, useMediaUrl } from './avatar-cache.js';
 import { VirtualList } from './virtual-list.js';
 import { AlertDialog, Dialog, showSnackbar, showToast } from './toast.js';
 import { ActionSheet, MenuGroup, NavBar, Sheet, SwitchRow } from './shell-kit.js';
@@ -497,11 +498,8 @@ function WorkRow({ work, search }: { work: PlazaWorkCard; search?: string }) {
           <span className="plaza-card-author">{authorName(work.author)}</span>
         </span>
       </span>
-      <PlazaHeat
-        label="人添加"
-        count={work.adoptCount}
-        note={work.adoptedByMe ? '已添加' : undefined}
-      />
+      {work.adoptedByMe && <span className="plaza-already">已添加</span>}
+      <PlazaHeat label="人添加" count={work.adoptCount} />
     </Link>
   );
 }
@@ -511,12 +509,10 @@ export function PlazaHeat({
   count,
   label,
   icon,
-  note,
 }: {
   count: number;
   label?: string;
   icon?: ReactNode;
-  note?: string;
 }) {
   return (
     <span className="plaza-card-side">
@@ -527,7 +523,6 @@ export function PlazaHeat({
           {label}
         </span>
       )}
-      {note && <small>{note}</small>}
     </span>
   );
 }
@@ -1328,13 +1323,15 @@ export function ReportPage() {
       </div>
       {error && <p role="alert">{error}</p>}
       {!workId && !commentId && <p role="alert">找不到举报对象，请从作品或评论重新进入。</p>}
-      <button
-        className="primary"
-        disabled={!reason || pending || (!workId && !commentId)}
-        onClick={() => void submit()}
-      >
-        提交
-      </button>
+      <div className="action-footer">
+        <button
+          className="primary"
+          disabled={!reason || pending || (!workId && !commentId)}
+          onClick={() => void submit()}
+        >
+          提交
+        </button>
+      </div>
     </main>
   );
 }
@@ -1498,13 +1495,15 @@ function AuthorForm({ onDone }: { onDone(profile: NonNullable<MyProfile>): void 
         广场会展示你的昵称和头像，<span className="phrase">不会公开通讯录、朋友圈或聊天。</span>
       </p>
       {error && <p role="alert">{error}</p>}
-      <button
-        className="primary"
-        disabled={pending || length === 0 || length > 12}
-        onClick={() => void save()}
-      >
-        下一步
-      </button>
+      <div className="action-footer">
+        <button
+          className="primary"
+          disabled={pending || length === 0 || length > 12}
+          onClick={() => void save()}
+        >
+          下一步
+        </button>
+      </div>
     </div>
   );
 }
@@ -1693,6 +1692,9 @@ type Step = 'form' | 'nickname' | 'checking' | 'check_failed' | 'confirm';
 
 export function PublishPage() {
   const [params] = useSearchParams();
+  return <PublishForm key={params.toString()} params={params} />;
+}
+function PublishForm({ params }: { params: URLSearchParams }) {
   const navigate = useNavigate();
   const characterId = params.get('characterId');
   const presetId = params.get('presetId');
@@ -1715,7 +1717,10 @@ export function PublishPage() {
   const [allowRemix, setAllowRemix] = useState(true);
   const [commentsOpen, setCommentsOpen] = useState(true);
   const [useAvatar, setUseAvatar] = useState(true);
-  const [rights, setRights] = useState(false);
+  const [approvedImage, setApprovedImage] = useState<string | null>(null);
+  const [editingAvatar, setEditingAvatar] = useState(false);
+  const [preparing, setPreparing] = useState(false);
+  const profileId = profile.data?.characterId;
   const [changeNote, setChangeNote] = useState('');
   const [existing, setExisting] = useState<PlazaWorkDetail | null>(null);
   const [draft, setDraft] = useState<PlazaPublishDraft | null>(null);
@@ -1731,7 +1736,7 @@ export function PublishPage() {
 
   // 已发布过时预填上一版的设置（发布新版本，PLZ-05 第 1 条）。
   useEffect(() => {
-    if (!source || !profile.data) return;
+    if (!source || !profileId) return;
     let active = true;
     void api
       .call(PlazaEndpoints.listMyWorks, { networkOnly: true })
@@ -1753,7 +1758,7 @@ export function PublishPage() {
     return () => {
       active = false;
     };
-  }, [source, profile.data]);
+  }, [source, profileId]);
 
   useEffect(() => {
     if (step !== 'checking') return;
@@ -1771,34 +1776,65 @@ export function PublishPage() {
     );
   const classification = profile.data?.classification;
   const isReal = profile.data?.basis === 'real_person';
-  const hasAvatar = source.kind === 'custom_character' && !!profile.data?.avatar.image;
+  const image = source.kind === 'custom_character' ? profile.data?.avatar.image : null;
+  const rights = !!image && approvedImage === image.mediaId;
+  // 仅向当前草稿传递对同一张图片的授权。角色头像可能已在另一台设备上变更。
+  const publishImage =
+    !isReal &&
+    useAvatar &&
+    rights &&
+    draft?.snapshot.kind === 'custom_character' &&
+    draft.snapshot.avatarMediaId === approvedImage
+      ? image
+      : null;
   const newVersion = !!(draft?.workId ?? existing);
   const formReady =
     chars(tagline.trim()) > 0 &&
     chars(tagline) <= 30 &&
     chars(note) <= 300 &&
     (!newVersion || (chars(changeNote.trim()) > 0 && chars(changeNote) <= 100)) &&
-    (!hasAvatar || isReal || !useAvatar || rights);
+    (source.kind !== 'custom_character' || !!profile.data) &&
+    !editingAvatar &&
+    !preparing &&
+    (!image || isReal || !useAvatar || rights);
 
   async function next() {
-    setError('');
-    setBalanceShort(false);
+    if (!formReady) return;
+    setPreparing(true);
     try {
-      const mine = await api.call(PlazaEndpoints.getMyProfile, { networkOnly: true });
-      if (!mine) {
-        setStep('nickname');
-        return;
+      setError('');
+      setBalanceShort(false);
+      try {
+        const mine = await api.call(PlazaEndpoints.getMyProfile, { networkOnly: true });
+        if (!mine) {
+          setStep('nickname');
+          return;
+        }
+      } catch {
+        /* 读不到时交给生成草稿判断 */
       }
-    } catch {
-      /* 读不到时交给生成草稿判断 */
+      await check();
+    } finally {
+      setPreparing(false);
     }
-    await check();
   }
   async function check() {
     if (!source) return;
     setStep('checking');
     try {
       const value = await api.call(PlazaEndpoints.createPublishDraft, { body: { source } });
+      if (
+        value.snapshot.kind === 'custom_character' &&
+        useAvatar &&
+        !isReal &&
+        value.snapshot.avatarMediaId !== (image?.mediaId ?? null)
+      ) {
+        setApprovedImage(null);
+        profile.refresh();
+        setError('头像已变更，请重新确认后再继续');
+        setStep('form');
+        return;
+      }
       if (value.needsAuthorProfile) {
         setDraft(value);
         setStep('nickname');
@@ -1834,7 +1870,7 @@ export function PublishPage() {
         body: {
           settings: { tagline: tagline.trim(), publishNote: note, allowRemix, commentsOpen },
           keptSpanIds: kept,
-          avatarRightsConfirmed: hasAvatar && !isReal && useAvatar && rights,
+          avatarRightsConfirmed: !!publishImage,
           changeNote: draft.workId ? changeNote.trim() || null : null,
         },
       });
@@ -1989,6 +2025,25 @@ export function PublishPage() {
           {loosened && <dd className="error">新版本的分类不能比上一版更宽</dd>}
         </ContentPreview>
         <dl className="panel content-preview">
+          {draft.snapshot.kind === 'custom_character' && (
+            <>
+              <dt>广场头像</dt>
+              <dd>
+                {publishImage ? (
+                  <CachedPicture
+                    mediaId={publishImage.mediaId}
+                    hintUrl={publishImage.url}
+                    width={40}
+                    height={40}
+                    alt="将公开的角色头像"
+                    fallback={<span>已选角色头像，图片暂时无法显示</span>}
+                  />
+                ) : (
+                  '默认头像'
+                )}
+              </dd>
+            </>
+          )}
           <dt>一句话介绍</dt>
           <dd>{tagline}</dd>
           {note && (
@@ -2019,9 +2074,9 @@ export function PublishPage() {
           <small>›</small>
         </button>
         {error && <p role="alert">{error}</p>}
-        <div className="work-action-bar">
+        <div className="action-footer">
           <button
-            className="primary grow"
+            className="primary"
             disabled={
               publishing ||
               loosened ||
@@ -2122,11 +2177,19 @@ export function PublishPage() {
           <div className="panel stack">
             {isReal ? (
               <p className="hint">真人角色的头像不会发布，广场上显示默认头像</p>
-            ) : hasAvatar ? (
+            ) : image ? (
               <>
                 <label className="switch-row">
                   <span className="role-row">
-                    <CharacterAvatar id={source.characterId} size={40} />
+                    <CachedPicture
+                      key={image.mediaId}
+                      mediaId={image.mediaId}
+                      hintUrl={image.url}
+                      width={40}
+                      height={40}
+                      alt="角色头像"
+                      fallback={<span>头像加载失败</span>}
+                    />
                     使用这张头像
                   </span>
                   <input
@@ -2141,14 +2204,52 @@ export function PublishPage() {
                     <input
                       type="checkbox"
                       checked={rights}
-                      onChange={(e) => setRights(e.target.checked)}
+                      onChange={(e) => setApprovedImage(e.target.checked ? image.mediaId : null)}
                     />
                     我有权使用这张图片
                   </label>
                 )}
               </>
             ) : (
-              <p className="hint">这个角色没有上传头像，广场上显示默认头像</p>
+              <p className="hint">
+                {profile.error || (profile.data ? '未设置时，广场将显示默认头像' : '正在读取头像…')}
+              </p>
+            )}
+            {profile.error && (
+              <button className="text-button" onClick={profile.refresh}>
+                重新读取角色资料
+              </button>
+            )}
+            {!isReal && profile.data?.kind === 'custom' && (
+              <>
+                <div className="publish-avatar-choice">
+                  <button
+                    type="button"
+                    className="text-button"
+                    disabled={preparing || editingAvatar || !!blocked}
+                    onClick={() => setEditingAvatar(true)}
+                  >
+                    {image ? '更换头像' : '上传头像'}
+                  </button>
+                  <small className="hint">保存后也会更新角色资料中的头像</small>
+                </div>
+                {editingAvatar && (
+                  <AvatarEditor
+                    sheet
+                    purpose="custom_character_avatar"
+                    onClose={() => setEditingAvatar(false)}
+                    onSaved={async (mediaId) => {
+                      const saved = await api.call(UserCustomEndpoints.update, {
+                        params: { characterId: source.characterId },
+                        body: { avatarMediaId: mediaId },
+                      });
+                      setApprovedImage(null);
+                      setUseAvatar(true);
+                      profile.reconcile(() => saved);
+                    }}
+                  />
+                )}
+              </>
             )}
           </div>
         </>
@@ -2165,9 +2266,11 @@ export function PublishPage() {
         </p>
       )}
       {error && <p role="alert">{error}</p>}
-      <button className="primary" disabled={!formReady || !!blocked} onClick={() => void next()}>
-        下一步
-      </button>
+      <div className="action-footer">
+        <button className="primary" disabled={!formReady || !!blocked} onClick={() => void next()}>
+          下一步
+        </button>
+      </div>
     </main>
   );
 }

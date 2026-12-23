@@ -13,7 +13,6 @@ import {
   HandTap,
   Plant,
   UsersThree,
-  CaretLeft,
   CaretRight,
   DotsThree,
   Hand,
@@ -211,13 +210,17 @@ export function PetsPage() {
         </div>
       )}
       {pets.data && active.length === 0 && memories.length === 0 ? (
-        <div className="empty">
-          <PawPrint size={48} aria-hidden />
-          <p>和 TA 一起养一只小家伙吧</p>
-          <Link className="button primary" to="/pets/adopt">
-            开始领养
-          </Link>
-        </div>
+        <>
+          <div className="empty">
+            <PawPrint size={48} aria-hidden />
+            <p>和 TA 一起养一只小家伙吧</p>
+          </div>
+          <div className="action-footer">
+            <Link className="button primary" to="/pets/adopt">
+              开始领养
+            </Link>
+          </div>
+        </>
       ) : (
         pets.data && (
           <>
@@ -297,19 +300,21 @@ function PetGuide({ onStart }: { onStart(): void }) {
             </span>
           </p>
         </div>
-        {hasContacts ? (
-          <button className="primary" onClick={onStart}>
-            开始领养
-          </button>
-        ) : (
-          <Link className="button primary" to="/contacts/add">
-            先去添加一个 TA
-          </Link>
-        )}
-        <p className="hint center">
-          <span className="phrase">每位好友可合养 1 只，</span>
-          <span className="phrase">最多 {PET_LIMITS.activeTotal} 只</span>
-        </p>
+        <div className="action-footer">
+          {hasContacts ? (
+            <button className="primary" onClick={onStart}>
+              开始领养
+            </button>
+          ) : (
+            <Link className="button primary" to="/contacts/add">
+              先去添加一个 TA
+            </Link>
+          )}
+          <p className="hint center action-note">
+            <span className="phrase">每位好友可合养 1 只，</span>
+            <span className="phrase">最多 {PET_LIMITS.activeTotal} 只</span>
+          </p>
+        </div>
       </section>
     </main>
   );
@@ -605,7 +610,7 @@ function AdoptForm() {
         )}
       </div>
       {error && <p role="alert">{error}</p>}
-      <div className="adopt-footer">
+      <div className="action-footer">
         <button className="primary" disabled={pending || !!missing} onClick={() => void adopt()}>
           {missing ?? `和 ${name(characterId!)} 一起领养「${petName.trim()}」`}
         </button>
@@ -770,13 +775,7 @@ function PetDetailPage({ petId }: { petId: string }) {
   }
 
   const header = (title: string, onBack: () => void, right?: ReactNode) => (
-    <header className="page-header">
-      <button className="text-button" aria-label="返回" onClick={onBack}>
-        <CaretLeft size={24} />
-      </button>
-      <h1>{title}</h1>
-      {right ?? <span />}
-    </header>
+    <NavBar title={title} onBack={onBack} right={right} />
   );
 
   if (view === 'timeline')
@@ -1094,24 +1093,22 @@ function PetAlbum({
   }
   return (
     <main>
-      <header className="page-header">
-        <button className="text-button" aria-label="返回" onClick={onBack}>
-          <CaretLeft size={24} />
-        </button>
-        <h1>相册</h1>
-        {readOnly ? (
-          <span />
-        ) : (
-          <button
-            className="icon-button"
-            aria-label="上传照片"
-            disabled={uploading}
-            onClick={() => input.current?.click()}
-          >
-            <Plus size={22} />
-          </button>
-        )}
-      </header>
+      <NavBar
+        title="相册"
+        onBack={onBack}
+        right={
+          !readOnly && (
+            <button
+              className="icon-button"
+              aria-label="上传照片"
+              disabled={uploading}
+              onClick={() => input.current?.click()}
+            >
+              <Plus size={22} />
+            </button>
+          )
+        }
+      />
       <input ref={input} type="file" accept="image/*" hidden onChange={(e) => void pick(e)} />
       {uploading && <span className="spinner" role="status" aria-label="正在上传" />}
       {album.loading && !album.data && (

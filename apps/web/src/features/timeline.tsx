@@ -284,15 +284,10 @@ export function TimelinePage() {
     : undefined;
   return (
     <main>
-      <NavBar
-        title="TA 的动态"
-        subtitle={
-          <small className="nav-subtitle">
-            <CharacterName id={characterId} fallback={contact?.remark} />
-          </small>
-        }
-        fallback={`/characters/${characterId}`}
-      />
+      <NavBar title="TA 的动态" fallback={`/characters/${characterId}`} />
+      <h2 className="timeline-friend">
+        <CharacterName id={characterId} fallback={contact?.remark} />
+      </h2>
       {ecology.data && !ecology.error && (
         <TimelineEcologyNotice
           settings={ecology.data}

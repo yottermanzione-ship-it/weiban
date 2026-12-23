@@ -4,7 +4,6 @@
 .ecology-page {
   --page-edge: clamp(14px, calc(8vw - 12px), 19px);
   --tab-size: min(var(--wb-font-size-headline), 19.5px);
-  --wb-size-nav-bar: 48px;
   --selection-header-height: calc(var(--wb-size-nav-bar) + env(safe-area-inset-top, 0px));
   --wb-color-bg-surface: var(--selection-surface);
   --wb-color-text-primary: var(--selection-ink);
@@ -21,17 +20,9 @@
 .model-ranking > .nav-bar,
 .ecology-page > .nav-bar {
   grid-template-columns: 48px minmax(0, 1fr) 48px;
-  /* 这三页没有底栏，外层不会代为避让状态栏。操作区仍保留完整的 48px。 */
+  /* 这三页没有底栏，外层不会代为避让状态栏。操作区仍保留完整的 56px。 */
   height: var(--selection-header-height);
   padding: env(safe-area-inset-top, 0px) 0 0;
-}
-.role-plaza-hub .nav-bar-back,
-.model-ranking .nav-bar-back,
-.ecology-page .nav-bar-back {
-  min-width: 0;
-  justify-content: center;
-  width: 100%;
-  padding: 0;
 }
 .role-plaza-hub .nav-bar-icon,
 .model-ranking .nav-bar-icon,
@@ -232,23 +223,43 @@
   grid-row: 1;
   align-self: center;
 }
-.role-plaza-hub .official-entry .plaza-already {
-  grid-column: 3;
-  grid-row: 1;
+.role-plaza-hub .official-entry .plaza-card-tagline {
+  grid-row: 2;
+}
+/* 已添加独占右栏。中栏文字和热度一起居中，避免热度把状态顶到第一行。 */
+.role-plaza-hub .plaza-card:has(.plaza-already) {
+  grid-template-rows: 1fr auto auto 1fr;
+}
+.role-plaza-hub .plaza-card:has(.plaza-already) > :first-child,
+.role-plaza-hub .plaza-already {
+  grid-row: 1 / 5;
   align-self: center;
-  justify-self: end;
+}
+.role-plaza-hub .plaza-already {
+  grid-column: 3;
   color: var(--selection-muted);
   font-size: min(var(--wb-font-size-subhead), 17px);
   margin-left: 8px;
 }
-.role-plaza-hub .official-entry .plaza-card-tagline {
+.role-plaza-hub .plaza-card:has(.plaza-already) .plaza-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  grid-column: 2;
   grid-row: 2;
-  grid-column: 2 / -1;
 }
-.role-plaza-hub .official-entry:not(:has(.plaza-card-tags)) .plaza-card-tagline {
+.role-plaza-hub .plaza-card:has(.plaza-already) .plaza-card-name {
+  align-self: stretch;
+}
+.role-plaza-hub .plaza-card:has(.plaza-already) .plaza-card-side {
+  grid-column: 2;
+  grid-row: 3;
+  justify-self: start;
+}
+.role-plaza-hub .official-entry:not(:has(.plaza-card-tags, .plaza-already)) .plaza-card-tagline {
   grid-column: 2;
 }
-.role-plaza-hub .official-entry:not(:has(.plaza-card-tags)) .plaza-card-side {
+.role-plaza-hub .official-entry:not(:has(.plaza-card-tags, .plaza-already)) .plaza-card-side {
   grid-row: 2;
   align-self: center;
   margin-top: 3px;

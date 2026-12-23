@@ -260,7 +260,7 @@ export function RechargePage() {
           )}
         </div>
         {options.loading && <p className="empty">正在读取档位…</p>}
-        <div className="recharge-bottom">
+        <div className="action-footer">
           <button
             type="submit"
             className="primary full"
@@ -280,7 +280,7 @@ export function RechargePage() {
               重新查询
             </button>
           )}
-          <p className="recharge-note">
+          <p className="recharge-note action-note">
             积分仅用于本应用内的 AI 对话、通话等消耗，不可提现、不可转让。1 元 = 100 积分。
           </p>
         </div>

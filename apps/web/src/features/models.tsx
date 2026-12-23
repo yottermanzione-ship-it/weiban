@@ -244,10 +244,10 @@ function ScenarioView() {
         })}
       </MenuGroup>
       {canRecommend && (
-        <div className="page-actions">
+        <div className="action-footer">
           <button
             type="button"
-            className="primary wide"
+            className="primary"
             disabled={pending}
             onClick={() => void recommend()}
           >

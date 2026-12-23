@@ -81,6 +81,13 @@
   background: var(--wb-color-bg-surface);
   min-height: 100dvh;
 }
+.play-letter-page .letter-cancel {
+  min-height: 44px;
+  padding-left: 16px;
+}
+.play-paper > p {
+  overflow-wrap: anywhere;
+}
 .play-paper {
   display: grid;
   gap: var(--wb-space-3);
@@ -193,12 +200,7 @@
 .play-focus-setup .play-focus-note small {
   color: var(--wb-color-text-secondary);
 }
-.play-focus-setup > .primary {
-  display: block;
-  width: calc(100% - 2 * var(--wb-space-4));
-  min-height: 48px;
-  margin-top: var(--wb-space-6);
-}
+
 @media (max-width: 420px) {
   /* 窄屏放不下 5 个：改成居中换行，最后一行不会孤零零靠左 */
   .play-focus-setup .chip-row {
@@ -370,9 +372,7 @@
   border-color: var(--wb-color-brand-primary);
   outline: none;
 }
-.daily-play .page-bottom {
-  padding-block: 16px;
-}
+
 .wish-list .play-person {
   margin-top: 12px;
 }
@@ -467,10 +467,7 @@
 .play-focus-setup .play-focus-note input {
   background: var(--wb-color-bg-surface);
 }
-.play-focus-setup > .primary:not(.nav-bar) {
-  width: min(228px, calc(100% - 32px));
-  margin: 30px auto 12px;
-}
+
 .reminders-page .panel:has(.play-reminder) {
   padding: 0;
   margin-top: 12px;
@@ -566,15 +563,6 @@
 .reminder-form .medicine-note {
   margin-top: 10px;
   line-height: 1.55;
-}
-.reminder-form .reminder-save {
-  display: block;
-  width: min(100%, 228px);
-  margin: 28px auto 18px;
-  min-height: 48px;
-}
-.reminder-form > .danger-row {
-  margin-top: 12px;
 }
 @media (max-width: 360px) {
   .reminder-form .switch-row {

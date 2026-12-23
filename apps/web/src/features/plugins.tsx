@@ -114,7 +114,7 @@ function MyPlugins() {
     <main className="plugins-page">
       <NavBar title="插件" fallback="/settings" />
       {error && (
-        <div className="state-retry plugin-retry">
+        <div className="action-footer state-retry plugin-retry">
           <WarningCircle size={44} aria-hidden />
           <p role="alert">暂时读不到绑定状态</p>
           <button className="primary" disabled={loading} type="button" onClick={() => void load()}>
@@ -157,7 +157,7 @@ function MyPlugins() {
             })}
           </MenuGroup>
           <p className="page-note">
-            各渠道需分别绑定，<span className="phrase">旧版绑定不会自动同步。</span>
+            各渠道需分别绑定。
             <span className="phrase">角色回复按积分计费。</span>
           </p>
           {CHANNEL_ROWS.some((row) => !items.some((i) => i.channel === row.id)) && (
@@ -199,6 +199,7 @@ function ChannelSheet({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [confirming, setConfirming] = useState(false);
+  const clearPendingQq = state.channel === 'qq' && state.status === 'pending';
   const [attempt, setAttempt] = useState<WechatQrAttempt | null>(null);
   const [characterId, setCharacterId] = useState(state.characterId ?? '');
   const [appId, setAppId] = useState('');
@@ -419,7 +420,7 @@ function ChannelSheet({
                 disabled={busy}
                 onClick={() => setConfirming(true)}
               >
-                解除新站绑定
+                解除绑定
               </button>
             </div>
             {live && (
@@ -438,7 +439,7 @@ function ChannelSheet({
               {channelLabel}。<span className="phrase">暂不支持图片、语音和表情。</span>
             </p>
             <p className="page-note">
-              解绑只会停止当前微伴的收发。新旧版共用同一份授权，
+              解绑后微伴将停止收发消息。多处共用同一份授权，
               <span className="phrase">可能导致原连接失效。</span>
             </p>
           </>
@@ -546,7 +547,7 @@ function ChannelSheet({
               分钟有效；重新生成会让上一张码作废，换角色后也需要重新生成。
             </p>
             <p className="page-note">
-              保留旧连接时，请用新测试微信号；不要去旧版解绑。同一个微信号在新站重新授权，平台可能让旧授权失效。
+              同一个微信号重新授权，可能导致原连接失效。如需保留原连接，请换用其他微信号。
             </p>
             {state.lastError && <p className="page-note">{state.lastError}</p>}
           </>
@@ -754,7 +755,7 @@ function ChannelSheet({
                 <p className="page-note">
                   凭据保存后，回到同一个龙虾助手私信发一句普通文字测试，服务器会自动取得回信目标，不需要再填
                   UID。
-                  支持日常文字消息，私密模式的内容不会发送到站外；旧版绑定不会自动同步，请勿同时让旧站使用同一份凭据。
+                  支持日常文字消息，私密模式的内容不会发送到站外。请勿在多处同时使用同一份凭据。
                 </p>
               </>
             ) : (
@@ -771,9 +772,13 @@ function ChannelSheet({
       </div>
       {confirming && (
         <AlertDialog
-          title="解除绑定？"
-          message={`只解除当前新站的${channelLabel}连接，不操作旧版服务器或旧绑定。之后可以${channel === 'wechat' ? '重新生成二维码扫码' : channel === 'qq' ? '重新填写QQ凭据并发送绑定码' : '重新填写助手凭据'}，再次测试绑定。`}
-          confirmLabel="解除绑定"
+          title={clearPendingQq ? '清除 QQ 凭据？' : '解除绑定？'}
+          message={
+            clearPendingQq
+              ? '清除后，当前绑定码将失效。可重新填写 QQ 凭据进行绑定。'
+              : `只解除当前的${channelLabel}连接。之后可以${channel === 'wechat' ? '重新生成二维码扫码' : channel === 'qq' ? '重新填写QQ凭据并发送绑定码' : '重新填写助手凭据'}。`
+          }
+          confirmLabel={clearPendingQq ? '确认清除' : '确认解绑'}
           onCancel={() => setConfirming(false)}
           onConfirm={() => void unbind()}
         />
@@ -837,7 +842,7 @@ function QqSetupGuide({ pending }: { pending: boolean }) {
             </li>
           </ol>
           <p className="page-note">
-            请用独立机器人保留旧连接。AppSecret 只填在下方表单里，不要发到聊天里。
+            请使用独立的机器人。AppSecret 只填在下方表单里，不要发到聊天里。
             <span className="phrase">无需个人QQ密码。</span>
           </p>
         </>

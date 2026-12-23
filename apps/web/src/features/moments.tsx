@@ -731,7 +731,7 @@ function MomentsRetry({ initial, load }: { initial: boolean; load: () => Promise
       </button>
     );
   return (
-    <div className="moments-retry">
+    <div className="action-footer moments-retry">
       <p role="alert">暂时读不到朋友圈</p>
       <button type="button" className="primary" onClick={() => void load()}>
         重试

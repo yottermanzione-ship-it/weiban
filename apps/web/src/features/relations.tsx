@@ -261,7 +261,16 @@ export function RelationsPage() {
               </button>
             ))}
           </div>
-          <div className="button-row">
+          <div className="action-footer">
+            {editing.relation && (
+              <button
+                type="button"
+                className="danger danger-row"
+                onClick={() => setConfirmDelete(true)}
+              >
+                删除关系
+              </button>
+            )}
             <button
               className="primary"
               disabled={
@@ -277,19 +286,14 @@ export function RelationsPage() {
             >
               完成
             </button>
-            <button type="button" onClick={() => setEditing(null)}>
+            <button
+              className="text-button action-note text-action"
+              type="button"
+              onClick={() => setEditing(null)}
+            >
               取消
             </button>
           </div>
-          {editing.relation && (
-            <button
-              type="button"
-              className="danger danger-row"
-              onClick={() => setConfirmDelete(true)}
-            >
-              删除关系
-            </button>
-          )}
         </form>
       )}
       {/* U2：页面内嵌确认块 → Alert Dialog（审计 #44） */}

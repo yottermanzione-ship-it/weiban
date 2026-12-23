@@ -290,7 +290,19 @@ function StickerStoreDetail({ packId }: { packId: string }) {
       {p && (
         <>
           <p className="page-note">{p.intro}</p>
-          <div className="page-bottom">
+          <div className="sticker-grid manage">
+            {p.stickers.map((s) => (
+              <button
+                className="sticker-cell"
+                key={s.stickerId}
+                aria-label={`查看${s.description || '表情'}`}
+                onClick={() => setPreview(s.url)}
+              >
+                <SignedPicture url={s.url} alt={s.description ?? '表情'} eager={false} />
+              </button>
+            ))}
+          </div>
+          <div className="action-footer">
             <button
               className="primary full"
               disabled={busy || p.builtIn || (!p.enabled && !p.added)}
@@ -304,20 +316,8 @@ function StickerStoreDetail({ packId }: { packId: string }) {
                     ? '移除表情包'
                     : !p.enabled
                       ? '已停用'
-                      : '免费添加'}
+                      : '添加表情'}
             </button>
-          </div>
-          <div className="sticker-grid manage">
-            {p.stickers.map((s) => (
-              <button
-                className="sticker-cell"
-                key={s.stickerId}
-                aria-label={`查看${s.description || '表情'}`}
-                onClick={() => setPreview(s.url)}
-              >
-                <SignedPicture url={s.url} alt={s.description ?? '表情'} eager={false} />
-              </button>
-            ))}
           </div>
         </>
       )}

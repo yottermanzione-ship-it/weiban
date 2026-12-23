@@ -310,7 +310,7 @@ export function DailyQuestionPage() {
               </Link>
             )
           ) : (
-            <div className="page-bottom">
+            <div className="action-footer">
               <button
                 className="primary full"
                 disabled={pending || !answer.trim() || over}
@@ -609,12 +609,14 @@ function CharacterWishlist({ characterId }: { characterId: string }) {
         </p>
       )}
       {items && all.length === 0 && !adding && (
-        <div className="empty">
-          <p>和 TA 一起列下想做的事吧</p>
-          <button className="primary" onClick={() => setAdding(true)}>
-            添加第一件
-          </button>
-        </div>
+        <>
+          <p className="empty">和 TA 一起列下想做的事吧</p>
+          <div className="action-footer">
+            <button className="primary" onClick={() => setAdding(true)}>
+              添加第一件
+            </button>
+          </div>
+        </>
       )}
       {open.length > 0 && <div className="panel">{open.map(row)}</div>}
       {items &&
@@ -1079,19 +1081,14 @@ function LetterEditor({ characterId }: { characterId: string }) {
   }
   return (
     <main className="play-letter-page">
-      <header className="page-header">
-        <button className="text-button" disabled={!!pending} onClick={back}>
-          取消
-        </button>
-        <h1>给 {name} 的信</h1>
-        <button
-          className="text-button primary-text"
-          disabled={!!pending || draftLoading || !!draftError || !body.trim() || over}
-          onClick={() => void send()}
-        >
-          {pending === 'sending' ? '正在寄出…' : '寄出'}
-        </button>
-      </header>
+      <NavBar
+        title="写信"
+        left={
+          <button className="text-button letter-cancel" disabled={!!pending} onClick={back}>
+            取消
+          </button>
+        }
+      />
       {draftLoading && (
         <p className="page-note" role="status">
           正在恢复草稿…
@@ -1129,6 +1126,15 @@ function LetterEditor({ characterId }: { characterId: string }) {
           ? 'TA 今天已经回过一封信了，这封的回信会晚一些到'
           : `回信会在 ${PLAY_LIMITS.letterReplyDelayMinHours}–${PLAY_LIMITS.letterReplyDelayMaxHours} 小时后寄到`}
       </p>
+      <div className="action-footer">
+        <button
+          className="primary"
+          disabled={!!pending || draftLoading || !!draftError || !body.trim() || over}
+          onClick={() => void send()}
+        >
+          {pending === 'sending' ? '正在寄出…' : '寄出'}
+        </button>
+      </div>
       {/* U2：离开写信页改微信式 Action Sheet（保存草稿 / 红字不保存 / 继续写） */}
       {blocker.state === 'blocked' && pending !== 'sending' && (
         <ActionSheet
@@ -1311,13 +1317,15 @@ export function FocusPage() {
     const done = left <= 0;
     return (
       <main className="play-focus">
-        <header className="page-header">
-          <span />
-          <span />
-          <button className="text-button" onClick={() => navigate(-1)}>
-            收起
-          </button>
-        </header>
+        <NavBar
+          title="陪你专注"
+          back={false}
+          right={
+            <button className="text-button" onClick={() => navigate(-1)}>
+              收起
+            </button>
+          }
+        />
         <div className="play-focus-body">
           <CharacterAvatar id={running.characterId} size={64} />
           <p className="hint">
@@ -1330,9 +1338,11 @@ export function FocusPage() {
         </div>
         {done ? (
           chatOf(running.characterId) && (
-            <Link className="button primary" to={`/chat/${chatOf(running.characterId)}`}>
-              去和 {name} 聊聊
-            </Link>
+            <div className="action-footer">
+              <Link className="button primary" to={`/chat/${chatOf(running.characterId)}`}>
+                去和 {name} 聊聊
+              </Link>
+            </div>
           )
         ) : (
           <button disabled={pending} aria-busy={pending} onClick={() => setConfirmEnd(true)}>
@@ -1362,9 +1372,11 @@ export function FocusPage() {
           <p>这次专注结束了</p>
         </div>
         {chatOf(finished.characterId) && (
-          <Link className="button primary" to={`/chat/${chatOf(finished.characterId)}`}>
-            去和 {name} 聊聊
-          </Link>
+          <div className="action-footer">
+            <Link className="button primary" to={`/chat/${chatOf(finished.characterId)}`}>
+              去和 {name} 聊聊
+            </Link>
+          </div>
         )}
       </main>
     );
@@ -1437,14 +1449,16 @@ export function FocusPage() {
         <small className="hint">TA 可能会记住这件事</small>
       </label>
       {error && <p role="alert">{error}</p>}
-      <button
-        className="primary"
-        disabled={pending || !characterId || !validMinutes}
-        aria-busy={pending}
-        onClick={() => void start()}
-      >
-        {pending ? '正在开始…' : '开始专注'}
-      </button>
+      <div className="action-footer">
+        <button
+          className="primary"
+          disabled={pending || !characterId || !validMinutes}
+          aria-busy={pending}
+          onClick={() => void start()}
+        >
+          {pending ? '正在开始…' : '开始专注'}
+        </button>
+      </div>
     </main>
   );
 }
@@ -1521,12 +1535,14 @@ export function RemindersPage() {
         </p>
       )}
       {items && all.length === 0 && (
-        <div className="empty">
-          <p>设一个提醒，让 TA 来叫你</p>
-          <Link className="button primary" to="/play/reminders/new">
-            新建提醒
-          </Link>
-        </div>
+        <>
+          <p className="empty">设一个提醒，让 TA 来叫你</p>
+          <div className="action-footer">
+            <Link className="button primary" to="/play/reminders/new">
+              新建提醒
+            </Link>
+          </div>
+        </>
       )}
       {all.length > 0 && (
         <div className="panel">
@@ -1815,22 +1831,24 @@ function ReminderForm({ reminder, onDone }: { reminder?: Reminder; onDone(): voi
         <p className="hint medicine-note">吃药类提醒建议归类为健康</p>
       )}
       {error && <p role="alert">{error}</p>}
-      <button
-        className="primary reminder-save"
-        disabled={pending || !valid || unchanged}
-        onClick={() => void save()}
-      >
-        {pending ? '正在保存…' : '保存'}
-      </button>
-      {reminder && (
+      <div className="action-footer">
+        {reminder && (
+          <button
+            className="danger danger-row"
+            disabled={pending}
+            onClick={() => setConfirmDelete(true)}
+          >
+            删除提醒
+          </button>
+        )}
         <button
-          className="danger danger-row"
-          disabled={pending}
-          onClick={() => setConfirmDelete(true)}
+          className="primary"
+          disabled={pending || !valid || unchanged}
+          onClick={() => void save()}
         >
-          删除提醒
+          {pending ? '正在保存…' : '保存'}
         </button>
-      )}
+      </div>
       {confirmDelete && (
         <AlertDialog
           title="删除这条提醒？"

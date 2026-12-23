@@ -22,7 +22,7 @@ export function AccountDeletedPage() {
           <br />
           <span className="phrase">所有设备都已退出登录。</span>
         </p>
-        <div className="completion-actions">
+        <div className="action-footer">
           <button className="primary" disabled={finishing} onClick={() => void finish()}>
             好的
           </button>

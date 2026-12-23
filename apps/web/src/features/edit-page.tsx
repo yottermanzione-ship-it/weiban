@@ -4,7 +4,7 @@
  * - ClearInput：白色通栏输入行 + 右侧圆形清除按钮；
  * - CountTextarea：多行输入 + 右下角剩余字数；
  * - FormPage：白底，左上「×」、大标题、上下细线输入框、说明、底部灰 → 绿「确定」（微信「设置拍一拍」）；
- * - InfoPage：白底，左上返回、大图标、标题、说明、底部灰色按钮（微信「微信号」页）。
+ * - InfoPage：白底，左上返回、大图标、标题、说明、底部主按钮（微信「微信号」页）。
  * 这些页面都是独立路由，进入 / 返回沿用 RouteMotion 的整页推入转场。
  */
 import { isImeEnter } from './ime.js';
@@ -400,7 +400,7 @@ export function FormPage({
       </div>
       {description && <div className="form-page-desc">{description}</div>}
       {children}
-      <div className="form-page-bottom">
+      <div className="action-footer">
         <button
           type="button"
           className="primary form-page-submit"
@@ -448,13 +448,8 @@ export function InfoPage({
       <h1 className="info-page-title">{title}</h1>
       {description && <div className="info-page-desc">{description}</div>}
       {children}
-      <div className="form-page-bottom info">
-        <button
-          type="button"
-          className="secondary-button"
-          disabled={actionDisabled}
-          onClick={onAction}
-        >
+      <div className="action-footer">
+        <button type="button" className="primary" disabled={actionDisabled} onClick={onAction}>
           {actionLabel}
         </button>
       </div>

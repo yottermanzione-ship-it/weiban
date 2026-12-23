@@ -450,7 +450,7 @@ export function EmptyState({
 }
 
 /**
- * 分段 Tab（U2 建立，U7 改样子）：左右通栏白底、两三个等宽页签，选中只变深色 + 绿色短下划线、字重不变；
+ * 分段 Tab（U2 建立，U7 改样子）：左右通栏白底、两三个等宽页签，选中加深并加粗；
  * 用于同一页内容的两种看法（角色生态「按角色 / 按动作」）。和 TextTabs（顶部一排靠左的文字页签）区分：这里等宽平分。
  */
 export function SegmentedTabs<T extends string>({
@@ -1240,20 +1240,25 @@ export function ComingSoonPage() {
   const { feature = '' } = useParams();
   const item = (comingSoon as Record<string, (typeof comingSoon)[ComingSoonKey]>)[feature];
   const back = useBack('/discover');
-  const name = item?.name ?? '这个功能';
   return (
     <main className="coming-soon">
-      <NavBar title={name} fallback="/discover" />
+      <NavBar title="暂未开放" fallback="/discover" />
       <EmptyState
         icon={item && !/\.(png|webp)$/.test(item.icon) ? item.icon : 'wechat/info'}
-        title={`${name}暂未开放`}
-        desc="微伴还在长大，这个功能以后再见。先去和 TA 聊聊吧。"
-        action={
-          <button type="button" className="primary" onClick={back}>
-            返回
-          </button>
+        title="该功能暂未开放"
+        desc={
+          <>
+            微伴还在长大，该功能以后再见。
+            <br />
+            先去和 TA 聊聊吧。
+          </>
         }
       />
+      <div className="action-footer">
+        <button type="button" className="primary" onClick={back}>
+          返回
+        </button>
+      </div>
     </main>
   );
 }

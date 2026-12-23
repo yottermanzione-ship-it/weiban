@@ -46,7 +46,7 @@
 .sticker-store-page .sticker-store-tabs > button {
   position: relative;
   align-self: stretch;
-  min-height: 42px;
+  min-height: 44px;
   padding: 0 2px;
   appearance: none;
   border: 0;
@@ -56,6 +56,7 @@
   color: var(--wb-color-text-secondary);
   white-space: nowrap;
   font-size: inherit;
+  font-weight: var(--wb-font-weight-regular);
 }
 .sticker-store-page .sticker-store-tabs > button[aria-selected='true'] {
   font-weight: 600;

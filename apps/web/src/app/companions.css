@@ -63,9 +63,9 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: clamp(32px, 10dvh, 132px) 12px calc(32px + env(safe-area-inset-bottom));
+  padding: clamp(32px, 10dvh, 132px) 12px 0;
   gap: 14px;
-  min-height: calc(100dvh - var(--wb-size-nav-bar) - 24px);
+
   text-wrap: pretty;
 }
 .period-intro h2 {
@@ -79,11 +79,7 @@
   text-align: left;
   margin: 0;
 }
-.period-intro .primary {
-  min-width: min(100%, 210px);
-  margin-top: auto;
-  min-height: 48px;
-}
+
 .period-emblem {
   display: grid;
   place-items: center;

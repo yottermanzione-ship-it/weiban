@@ -584,7 +584,8 @@ export function RolePlazaPage({ onboarding = false }: { onboarding?: boolean }) 
                     onClick={() => void draft.choose(role.characterId)}
                     leading={<CharacterAvatar id={role.characterId} profile={role} size={40} />}
                     label={role.name}
-                    subtitle={`${role.tagline}${role.added ? ' · 已添加' : ''}`}
+                    subtitle={role.tagline}
+                    value={role.added ? '已添加' : undefined}
                   />
                 ) : (
                   <MenuRow
@@ -592,7 +593,8 @@ export function RolePlazaPage({ onboarding = false }: { onboarding?: boolean }) 
                     to={`/characters/${role.characterId}`}
                     leading={<CharacterAvatar id={role.characterId} profile={role} size={40} />}
                     label={role.name}
-                    subtitle={`${role.tagline}${role.added ? ' · 已添加' : ''}`}
+                    subtitle={role.tagline}
+                    value={role.added ? '已添加' : undefined}
                   />
                 ),
               )}

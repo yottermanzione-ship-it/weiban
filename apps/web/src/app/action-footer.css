@@ -1,0 +1,85 @@
+/* 短页将空白留给内容区，长页随正文滚动。安全区只由最下方一层处理。 */
+main:has(> .action-footer),
+main:has(> :is(form, .stack, .completion-body) > .action-footer) {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+  padding-bottom: 0;
+}
+main > :is(form, .stack, .completion-body):has(> .action-footer) {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  padding-bottom: 0;
+  margin-bottom: 0;
+}
+main:has(.action-footer) > :is(.nav-bar, .form-page-bar) {
+  flex: none;
+}
+.action-footer {
+  --note-height: 44px;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  align-self: stretch;
+  margin-top: auto;
+  padding: 24px 0 calc(20px + env(safe-area-inset-bottom, 0px));
+  gap: 12px;
+}
+.action-footer > :is(button, a).primary {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  width: 184px;
+  max-width: calc(100% - 24px);
+  min-width: 0;
+  min-height: 48px;
+  height: auto;
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: var(--wb-radius-md);
+  font-size: var(--wb-font-size-body);
+  font-weight: var(--wb-font-weight-medium);
+  line-height: 1.4;
+  white-space: normal;
+  text-align: center;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.action-footer > .primary:last-child {
+  margin-bottom: calc(var(--note-height) + 12px);
+}
+.action-footer > .action-note {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  min-height: var(--note-height);
+  margin: 0;
+  font-size: var(--wb-font-size-footnote);
+  line-height: 1.45;
+  text-align: center;
+  text-wrap: balance;
+}
+.action-note :is(a, button) {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--wb-color-text-link);
+}
+.action-footer > .text-button {
+  min-height: 44px;
+}
+.action-footer > .danger-row {
+  min-height: 44px;
+  margin: 0;
+  padding: 0 16px;
+  border: none;
+  background: none;
+  color: var(--wb-color-text-danger);
+}
+:is(.adopt-page, .role-request-form, .model-directory, .play-focus) .action-footer > .primary {
+  width: fit-content;
+  min-width: min(184px, 100%);
+}

@@ -150,9 +150,11 @@ function Intro({ onStart }: { onStart(): void }) {
       <h2>记录你的周期</h2>
       <p>记录加密保存，只与获授权的好友分享。不会出现在朋友圈、群聊、分享图或人设广场。</p>
       <p className="hint">预测仅供参考，不能用于避孕或医疗判断。</p>
-      <button className="primary" onClick={onStart}>
-        开始记录
-      </button>
+      <div className="action-footer">
+        <button className="primary" onClick={onStart}>
+          开始记录
+        </button>
+      </div>
     </div>
   );
 }

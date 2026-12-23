@@ -187,7 +187,7 @@ function OnboardingProfilePage() {
         </MenuGroup>
         <p className="profile-note">这些信息所有角色都会知道。</p>
         {firstUse && (
-          <div className="profile-submit-bar">
+          <div className="action-footer">
             <button className="primary full" disabled={!loaded || pending}>
               下一步
             </button>

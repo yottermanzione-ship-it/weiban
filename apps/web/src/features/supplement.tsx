@@ -258,7 +258,7 @@ function SupplementEditor({ characterId }: { characterId: string }) {
         </button>
       )}
       {!editing && failure && (
-        <div className="state-retry">
+        <div className="action-footer state-retry">
           <p role="alert">{failure}</p>
           <button className="primary" onClick={profile.error ? profile.refresh : retry}>
             重新加载

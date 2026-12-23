@@ -130,6 +130,9 @@ test('320px 大字号分栏保持单行，热度不挤占作品名，搜索随�
   );
   const items = page.locator('.plaza-card');
   await expect(items.nth(1).locator('.plaza-heat')).toContainText('12,345');
+  const added = await box(items.nth(1).getByText('已添加', { exact: true }));
+  const row = await box(items.nth(1));
+  expect(added.y + added.height / 2).toBeCloseTo(row.y + row.height / 2, 0);
   for (const [i, text] of ['原创', '原创', '作品角色'].entries()) {
     const tag = items.nth(i).locator('.tag');
     await expect(tag).toHaveText(text);
@@ -167,7 +170,7 @@ test('顶部安全区留在广场操作区上方，列表底部避开手势条',
   const list = await box(page.locator('.virtual-list'));
   expect(list.y + list.height).toBeCloseTo(844 - 34, 0);
   await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: {} });
-  await expect(bar).toHaveCSS('height', '48px');
+  await expect(bar).toHaveCSS('height', '56px');
   await cdp.detach();
 });
 

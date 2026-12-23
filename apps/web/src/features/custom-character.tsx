@@ -787,10 +787,10 @@ function CustomCharacterEditor({
           {error}
         </p>
       )}
-      <div className="persona-actions">
+      <div className="action-footer">
         <button
           type="button"
-          className="persona-trial"
+          className="text-button text-action"
           disabled={busy || loading || !!trial}
           onClick={() => void startTrial()}
         >

@@ -44,7 +44,15 @@ test('窄屏提醒选择、保存、重读和删除保留各项含义', async ({
   await save.click();
   await entry.click();
   await expect(quiet).toBeChecked();
-  await page.getByRole('button', { name: '删除提醒', exact: true }).click();
+  const remove = page.getByRole('button', { name: '删除提醒', exact: true });
+  await save.scrollIntoViewIfNeeded();
+  const deleteBox = (await remove.boundingBox())!;
+  const saveBox = (await save.boundingBox())!;
+  expect(deleteBox.y + deleteBox.height).toBeLessThan(saveBox.y);
+  expect(saveBox.x + saveBox.width / 2).toBe(160);
+  expect(saveBox.width).toBe(184);
+  expect(saveBox.height).toBeGreaterThanOrEqual(48);
+  await remove.click();
   await page.getByRole('dialog').getByRole('button', { name: '删除提醒', exact: true }).click();
   await expect(page).toHaveURL(/\/play\/reminders$/);
   await page.reload();

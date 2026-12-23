@@ -62,7 +62,7 @@ for (const width of [320, 390]) {
       await cdp.send('Emulation.setSafeAreaInsetsOverride', {
         insets: { top, bottom: top ? 34 : 0 },
       });
-      await expect(bar).toHaveCSS('height', `${48 + top}px`);
+      await expect(bar).toHaveCSS('height', `${56 + top}px`);
       await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
       await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(100);
       const bottom = await bar.evaluate((el) => el.getBoundingClientRect().bottom);

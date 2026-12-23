@@ -1,11 +1,13 @@
 /* 历史记录和补充资料。导航只放操作和标题，内容主体从姓名开始。 */
 .history-context,
-.supplement-owner {
+.supplement-owner,
+.timeline-friend {
   margin: 24px 0 14px;
   overflow-wrap: anywhere;
 }
 .history-context h2,
-.supplement-owner {
+.supplement-owner,
+.timeline-friend {
   font-size: var(--wb-font-size-title3);
   font-weight: 600;
   line-height: 1.45;
@@ -51,14 +53,12 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0;
-  background: var(--wb-color-bg-surface);
-  border-radius: 12px;
 }
 .chat-search .quick-find .plain {
   min-height: 52px;
   padding: 6px 0;
   position: relative;
-  color: var(--wb-color-text-primary);
+  color: var(--wb-color-text-link);
 }
 .chat-search .quick-find .plain + .plain::before {
   content: '';
@@ -203,7 +203,7 @@ main.completion-page {
   flex-direction: column;
   min-height: 100vh;
   min-height: 100dvh;
-  padding: clamp(50px, 18dvh, 160px) 24px calc(32px + env(safe-area-inset-bottom));
+  padding: clamp(50px, 18dvh, 160px) 24px 0;
   align-items: center;
   text-align: center;
   gap: 14px;
@@ -214,6 +214,11 @@ main.completion-page {
 .import-page .completion-body {
   min-height: calc(100dvh - var(--wb-size-nav-bar));
   padding-inline: 0;
+}
+.import-failure {
+  align-items: center;
+  text-align: center;
+  padding-top: clamp(40px, 12dvh, 120px);
 }
 .completion-body > svg {
   color: var(--wb-color-brand-primary);
@@ -232,40 +237,11 @@ main.completion-page {
   text-wrap: balance;
   line-height: 1.65;
 }
-.completion-actions {
-  display: grid;
-  width: min(100%, 228px);
-  margin-top: auto;
-  padding-top: 26px;
-  gap: 6px;
-}
-.completion-actions > :is(button, a) {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 48px;
-  line-height: 1.4;
-  margin: 0;
-}
-.completion-actions > a {
-  color: var(--wb-color-text-link);
-}
-:is(.supplement-page, .plugins-page, .favorites-list):has(> .state-retry) {
-  display: flex;
-  flex-direction: column;
-}
-:is(.supplement-page, .plugins-page, .favorites-list) > .state-retry {
-  margin-top: auto;
-  text-align: center;
-  padding: 28px 0 calc(24px + env(safe-area-inset-bottom));
-}
-:is(.supplement-page, .plugins-page, .favorites-list) > .state-retry p {
+.state-retry p {
   color: var(--wb-color-text-secondary);
+  text-align: center;
   line-height: 1.65;
-  margin: 0 auto 22px;
-}
-:is(.supplement-page, .plugins-page, .favorites-list) > .state-retry button {
-  width: min(100%, 228px);
+  margin: 0;
 }
 :is(.plugins-page, .favorites-list):has(> .state-retry) {
   background: var(--wb-color-bg-surface);
@@ -275,19 +251,10 @@ main.completion-page {
   color: var(--wb-color-text-tertiary);
 }
 .moments-retry {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
   justify-content: flex-end;
   min-height: max(174px, calc(100dvh - 423px - env(safe-area-inset-top)));
-  padding: 22px 18px calc(40px + env(safe-area-inset-bottom));
-  gap: 20px;
   color: var(--wb-color-text-secondary);
   text-align: center;
-}
-.moments-retry button.primary {
-  width: min(100%, 228px);
-  min-height: 48px;
 }
 .dialog-body > strong:first-child {
   text-wrap: balance;

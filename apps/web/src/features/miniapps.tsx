@@ -1,18 +1,18 @@
 import { SearchField } from './search-field.js';
 /*
- * 微伴小程序（docs/refactor/02 第 4 节；视觉按 06-old-ui-spec 5.1）：11 个专属功能共用一个外壳。
+ * 微伴小程序（docs/refactor/02 第 4 节；视觉按 06-old-ui-spec 5.1）：10 个专属功能共用一个外壳。
  * - 外壳：右上胶囊（··· 更多 | ◯ 回到打开前的位置），从底部升起，不显示标签栏。
  * - 入口：发现 › 小程序（主页）、会话列表下拉、聊天「+」› 小程序、聊天信息「和 TA 一起用」。
  * - 最近使用 / 我的小程序只存本机（首版不跨设备同步）；经期日记默认不进最近使用。
- * - 图标：48×48 圆角 12 点缀色方块 + 白色线框图标；慢信直接用原图 mail.png。
+ * - 图标：各入口共用 MiniAppArt。
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { OldIcon, OldImage } from './old-icons.js';
+import { MiniAppArt, type MiniAppId } from './miniapp-art.js';
+import { OldIcon } from './old-icons.js';
 import {
   ActionSheet,
   GroupHeader,
-  IconTile,
   LongPressMenu,
   MenuGroup,
   MenuRow,
@@ -20,20 +20,15 @@ import {
   Sheet,
   useLongPress,
   type ActionItem,
-  type Tint,
 } from './shell-kit.js';
 import { showToast } from './toast.js';
 import { useCardsDot } from '../data/cards-dot.js';
 import { useAchievementsDot } from './achievement-watcher.js';
 
 export interface MiniApp {
-  id: string;
+  id: MiniAppId;
   name: string;
   desc: string;
-  /** 白色线框图标（old-ui 素材名）；image = 原色图标（慢信）。 */
-  icon: string;
-  image?: string;
-  tint: Tint;
   home: string;
   /** 按 TA：从聊天里打开时直接进入当前 TA 那一页。 */
   taPath?: (characterId: string) => string;
@@ -51,8 +46,6 @@ export const miniApps: MiniApp[] = [
     id: 'cards',
     name: '卡册',
     desc: '和 TA 的每一个特别时刻',
-    icon: 'drawn/cards',
-    tint: 'red',
     home: '/services/cards',
     taPath: (id) => `/characters/${id}/cards`,
     match: [/^\/services\/cards$/, /^\/characters\/[^/]+\/cards$/],
@@ -62,8 +55,6 @@ export const miniApps: MiniApp[] = [
     id: 'achievements',
     name: '成就',
     desc: '一起走过的里程碑',
-    icon: 'wechat/star',
-    tint: 'gold',
     home: '/services/achievements',
     match: [/^\/services\/achievements$/],
     data: '你的成就进度',
@@ -72,8 +63,6 @@ export const miniApps: MiniApp[] = [
     id: 'pets',
     name: '宠物',
     desc: '和 TA 一起领养、照顾宠物',
-    icon: 'drawn/paw',
-    tint: 'orange',
     home: '/services/pets',
     taPath: petWithPath,
     match: [/^\/services\/pets$/, /^\/pets(\/|$)/],
@@ -83,8 +72,6 @@ export const miniApps: MiniApp[] = [
     id: 'daily',
     name: '每日一问',
     desc: '每天一个问题，说给 TA 听',
-    icon: 'wechat/chat',
-    tint: 'gold',
     home: '/play/daily',
     match: [/^\/play\/daily(\/|$)/],
     data: '你的回答，以及你选择发给哪个 TA',
@@ -93,8 +80,6 @@ export const miniApps: MiniApp[] = [
     id: 'wishlist',
     name: '心愿清单',
     desc: '想和 TA 一起做的事',
-    icon: 'wechat/check',
-    tint: 'green',
     home: '/play/wishlists',
     taPath: (id) => `/play/wishlists/${id}`,
     match: [/^\/play\/wishlists(\/|$)/],
@@ -104,9 +89,6 @@ export const miniApps: MiniApp[] = [
     id: 'letters',
     name: '慢信',
     desc: '写一封慢慢寄到的信',
-    icon: 'drawn/letter',
-    image: 'wechat/mail.png',
-    tint: 'orange',
     home: '/play/letters',
     taPath: (id) => `/play/letters/new?characterId=${id}`,
     match: [/^\/play\/letters(\/|$)/],
@@ -116,8 +98,6 @@ export const miniApps: MiniApp[] = [
     id: 'focus',
     name: '陪你专注',
     desc: '让 TA 陪你专心一会儿',
-    icon: 'drawn/hourglass',
-    tint: 'purple',
     home: '/play/focus',
     taPath: (id) => `/play/focus?characterId=${id}`,
     match: [/^\/play\/focus$/],
@@ -127,8 +107,6 @@ export const miniApps: MiniApp[] = [
     id: 'reminders',
     name: 'TA 的提醒',
     desc: '让 TA 到点叫你',
-    icon: 'wechat/bell',
-    tint: 'blue',
     home: '/play/reminders',
     taPath: (id) => `/play/reminders/new?characterId=${id}`,
     match: [/^\/play\/reminders(\/|$)/],
@@ -138,8 +116,6 @@ export const miniApps: MiniApp[] = [
     id: 'period',
     name: '经期日记',
     desc: '记录身体，也让 TA 懂你',
-    icon: 'drawn/flower',
-    tint: 'red',
     home: '/services/period',
     match: [/^\/services\/period(\/|$)/],
     data: '加密保存的经期记录，只有你授权的 TA 知道',
@@ -149,8 +125,6 @@ export const miniApps: MiniApp[] = [
     id: 'import',
     name: '导入角色',
     desc: '用聊天记录生成一个 TA',
-    icon: 'drawn/import',
-    tint: 'cyan',
     home: '/imports',
     match: [/^\/imports(\/|$)/],
     data: '你上传的聊天记录（生成完成后可删除）',
@@ -162,13 +136,9 @@ export function miniAppFor(pathname: string): MiniApp | undefined {
   return miniApps.find((app) => app.match.some((pattern) => pattern.test(pathname)));
 }
 
-/** 小程序图标（48 圆角 12；聊天信息页一行用 40 圆角 10，由样式缩小）。 */
+/** 小程序图标（48 圆角 13；聊天信息页一行用 40 圆角 10，由样式缩小）。 */
 export function MiniAppIcon({ app }: { app: MiniApp }) {
-  const icon = app.image ? (
-    <OldImage name={app.image} size={48} className="miniapp-mail" />
-  ) : (
-    <IconTile icon={app.icon} tint={app.tint} size="lg" />
-  );
+  const icon = <MiniAppArt id={app.id} />;
   if (app.id === 'cards') return <CardsEntry>{icon}</CardsEntry>;
   if (app.id === 'achievements') return <AchievementEntry>{icon}</AchievementEntry>;
   return icon;
@@ -392,11 +362,7 @@ export function MiniAppsHomePage() {
             <MenuRow
               key={app.id}
               onClick={() => open(app)}
-              icon={app.image ?? app.icon}
-              tint={app.tint}
-              tile={!app.image}
-              image={app.image}
-              iconSize={24}
+              leading={<MiniAppIcon app={app} />}
               label={app.name}
               dot={app.id === 'achievements' ? achievements.any : app.id === 'cards' && cards.any}
               subtitle={app.desc}

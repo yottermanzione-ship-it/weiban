@@ -94,7 +94,7 @@ main {
   align-items: center;
   height: var(--wb-size-nav-bar);
   margin: calc(-1 * var(--wb-space-5)) calc(-1 * var(--wb-space-5)) var(--wb-space-3);
-  padding: 0 var(--wb-space-3) 0 var(--wb-space-5);
+  padding: 0 var(--wb-space-5);
   background: var(--wb-color-bg-nav-bar);
 }
 .page-header h1 {

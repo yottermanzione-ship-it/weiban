@@ -284,7 +284,11 @@ test.describe('苹果网页顶部', () => {
     });
     expect(geometry.top).toBe(0);
     expect(geometry.back).toEqual([0, 0]);
-    expect(geometry.camera).toEqual([4, 4]);
+    expect(geometry.camera).toEqual([6, 4]);
+    await expect(page.locator('.moments-feed .nav-bar-side.end .old-icon')).toHaveCSS(
+      'color',
+      'rgb(255, 255, 255)',
+    );
     await expect(page.locator('meta[name="theme-color"]').first()).toHaveAttribute(
       'content',
       geometry.edge,
@@ -332,6 +336,7 @@ test('朋友圈的同一封面随列表滚动，过分界才显示标题，深�
   await expect(list.getByText('合成滚动测试 0', { exact: true })).toBeVisible();
   const camera = nav.getByRole('button', { name: '发朋友圈' });
   const button = await camera.boundingBox();
+  await expect(camera).toHaveCSS('color', 'rgb(255, 255, 255)');
   const edge = () => page.locator('meta[name="theme-color"]').first().getAttribute('content');
   await expect(page.locator('html')).not.toHaveAttribute('data-boot', /.*/);
   await expect.poll(edge).toMatch(/^rgb\(/);
@@ -351,6 +356,7 @@ test('朋友圈的同一封面随列表滚动，过分界才显示标题，深�
   await expect(title).toBeVisible();
   await expect(nav).toHaveCSS('background-color', 'rgb(255, 255, 255)');
   await expect.poll(edge).toBe('#FFFFFF');
+  await expect(camera).not.toHaveCSS('color', 'rgb(255, 255, 255)');
   await scroll(3500);
   await expect(cover).not.toBeInViewport();
   await expect(title).toBeVisible();

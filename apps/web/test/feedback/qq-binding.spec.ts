@@ -29,7 +29,7 @@ test('QQ只收新机器人凭据，配对前不显示已绑定，密钥不回填
   await page.evaluate(() =>
     (window as unknown as TestWindow).wechatFixture.providerStatus('confirmed'),
   );
-  await expect(page.getByRole('button', { name: '解除新站绑定', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '解除绑定', exact: true })).toBeVisible();
 });
 
 test('待配对凭据可由本人确认清除，取消操作不会调用解绑接口', async ({ page }) => {
@@ -51,7 +51,7 @@ test('待配对凭据可由本人确认清除，取消操作不会调用解绑�
     ),
   ).toBe(0);
   await clear.click();
-  await page.getByRole('button', { name: '解除绑定', exact: true }).click();
+  await page.getByRole('button', { name: '确认清除', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'QQ接入' })).toHaveCount(0);
   await page.getByRole('button', { name: 'QQ接入', exact: false }).click();
   await expect(page.getByPlaceholder('只在本页填写新密钥，不要发到聊天里')).toHaveValue('');

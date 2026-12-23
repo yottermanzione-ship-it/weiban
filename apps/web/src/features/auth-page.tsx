@@ -155,7 +155,7 @@ export function AuthPage() {
             {error}
           </p>
         )}
-        <div className="wx-auth-bottom">
+        <div className="action-footer">
           {!register && (
             <button
               type="button"
@@ -171,7 +171,7 @@ export function AuthPage() {
           <button className="primary wx-auth-submit" disabled={pending}>
             {pending ? '请稍候…' : register ? '同意并注册' : '同意并登录'}
           </button>
-          <p className="wx-auth-foot">
+          <p className="wx-auth-foot action-note">
             <button
               type="button"
               onClick={() =>

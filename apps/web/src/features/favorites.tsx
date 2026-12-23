@@ -237,7 +237,7 @@ export function FavoritesPage() {
         <EmptyState icon="wechat/star" title="还没有收藏" desc="在聊天里长按消息，选择「收藏」" />
       )}
       {remote.error && !items.length ? (
-        <div className="state-retry">
+        <div className="action-footer state-retry">
           <p role="alert">{remote.error}</p>
           <button
             className="primary"

@@ -56,9 +56,7 @@ body {
   padding: 0 var(--wb-space-1);
   line-height: 1.5;
 }
-.page-bottom {
-  margin: var(--wb-space-6) 0 var(--wb-space-5);
-}
+
 .pager-row {
   display: flex;
   justify-content: center;
@@ -316,9 +314,7 @@ label.field-row {
   --profile-caret-slot: 24px;
 }
 /* 两侧留白一致，让原有等宽列将标题居中，保留右侧保存按钮的位置。 */
-.profile-edit .nav-bar {
-  padding: 0 var(--wb-space-2);
-}
+
 .profile-edit .nav-bar-title h1 {
   max-width: min(60vw, calc(100vw - 176px));
 }
@@ -485,13 +481,6 @@ label.profile-field.multiline {
   text-align: center;
 }
 /* 底部「下一步」：全站主按钮规格（48 高 / 10 圆角 / 品牌绿 / 16 号白字 / 禁用变灰）+ 底部安全区 */
-.profile-submit-bar {
-  margin: var(--wb-space-6) 0 calc(var(--wb-space-4) + env(safe-area-inset-bottom));
-}
-.profile-submit-bar > button.primary {
-  width: 100%;
-}
-
 /* ---------- 通讯录（4.6） ---------- */
 .contacts-page {
   position: relative;
@@ -1089,18 +1078,18 @@ html[data-apple-standalone]
 .moments-feed[data-controls='body'] > .virtual-list > .nav-bar :is(.nav-bar-back, .nav-bar-icon) {
   color: var(--wb-color-text-primary);
 }
-.moments-feed[data-controls='dark'] > .virtual-list > .nav-bar :is(.nav-bar-back, .nav-bar-icon) {
-  color: var(--wb-wx-ink);
+.moments-feed[data-header='cover']
+  > .virtual-list
+  > .nav-bar.transparent
+  :is(.nav-bar-back, .nav-bar-icon) {
+  color: var(--ui-text-on-color);
 }
 /* The two ends of a photo can have opposite brightness. Outline the glyphs alone;
    zero blur keeps the arrow and camera sharp even when their fill matches the photo. */
-.moments-feed[data-controls='light'] {
-  --moments-icon-outline: rgba(0, 0, 0, 0.7);
+.moments-feed[data-header='cover'] {
+  --moments-icon-outline: rgba(0, 0, 0, 0.42);
 }
-.moments-feed[data-controls='dark'] {
-  --moments-icon-outline: rgba(255, 255, 255, 0.8);
-}
-.moments-feed:is([data-controls='light'], [data-controls='dark'])
+.moments-feed[data-header='cover']
   > .virtual-list
   > .nav-bar.transparent
   :is(.nav-bar-back, .nav-bar-icon) {
@@ -1707,7 +1696,7 @@ html[data-apple-standalone]
   display: flex;
   flex-direction: column;
   min-height: 100dvh;
-  padding: env(safe-area-inset-top) 0 calc(env(safe-area-inset-bottom) + var(--wb-space-6));
+  padding: env(safe-area-inset-top) 0 0;
   background: var(--wb-color-bg-surface);
   text-align: left;
 }
@@ -1810,13 +1799,7 @@ html[data-apple-standalone]
   color: var(--wb-color-text-danger);
   font-size: var(--wb-font-size-footnote);
 }
-.wx-auth-bottom {
-  display: grid;
-  justify-items: center;
-  gap: var(--wb-space-5);
-  margin-top: auto;
-  padding-top: var(--wb-space-8);
-}
+
 .wx-auth-check {
   display: inline-flex;
   align-items: center;
@@ -1842,14 +1825,7 @@ html[data-apple-standalone]
   width: 12px !important;
   height: 12px !important;
 }
-.wx-auth-submit,
-button.primary.wx-auth-submit {
-  width: 184px;
-  min-height: 48px;
-  border-radius: var(--wb-radius-md);
-  font-size: var(--wb-font-size-body);
-  font-weight: var(--wb-font-weight-medium);
-}
+
 .wx-auth-foot {
   display: flex;
   align-items: center;
@@ -2038,9 +2014,7 @@ button.primary.wx-auth-submit {
   border-color: var(--wb-color-brand-primary);
   background: var(--wb-color-brand-primary);
 }
-.recharge-bottom {
-  margin-top: var(--wb-space-8);
-}
+
 .recharge-note {
   margin-top: var(--wb-space-3);
   color: var(--wb-color-text-secondary);
@@ -2530,7 +2504,7 @@ button.primary.wx-auth-submit {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--ui-text-action);
+  color: var(--wb-color-text-link);
   font-size: inherit;
 }
 .wx-search-scopes button:not(:nth-child(3n + 1))::before {

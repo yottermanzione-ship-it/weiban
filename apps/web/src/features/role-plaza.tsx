@@ -38,7 +38,7 @@ import { useUpdates } from '../data/updates.js';
 import { prepareImage, uploadMedia } from '../data/upload.js';
 import { CharacterAvatar } from './character-avatar.js';
 import { PersonaCard } from './persona-card.js';
-import { OldIcon } from './old-icons.js';
+import { Heart, OldIcon } from './old-icons.js';
 import {
   PagedVirtualList,
   PlazaAvatar,
@@ -390,7 +390,6 @@ function OfficialRow({ card }: { card: PlazaOfficialCard }) {
       <CharacterAvatar id={role.characterId} profile={role} size={52} radius={8} />
       <span className="plaza-card-main">
         <span className="plaza-card-name">{role.name}</span>
-        {role.added && <span className="plaza-already">已添加</span>}
         {role.tagline && <small className="plaza-card-tagline">{role.tagline}</small>}
         {tags.length > 0 && (
           <span className="plaza-card-tags">
@@ -402,7 +401,8 @@ function OfficialRow({ card }: { card: PlazaOfficialCard }) {
           </span>
         )}
       </span>
-      <PlazaHeat count={card.likeCount} icon={<OldIcon name="wechat/like" size={14} />} />
+      {role.added && <span className="plaza-already">已添加</span>}
+      <PlazaHeat count={card.likeCount} icon={<Heart size={14} />} />
     </Link>
   );
 }
@@ -488,10 +488,7 @@ export function OfficialRolePage() {
                   }
                   onClick={() => void toggleLike()}
                 >
-                  <OldIcon
-                    name={liked?.likedByMe ? 'wechat/like_filled' : 'wechat/like'}
-                    size={20}
-                  />
+                  <Heart weight={liked?.likedByMe ? 'fill' : 'regular'} size={20} />
                   {liked?.likeCount ?? 0}
                 </button>
                 <button
@@ -831,7 +828,7 @@ function dateText(iso: string) {
   });
 }
 
-/** 我的申请（进入即清全部红点）+ 右上「新申请」。 */
+/** 我的申请（进入即清全部红点）和底部申请入口。 */
 export function RoleRequestListPage() {
   const config = useRemote(RoleRequestEndpoints.getConfig, { networkOnly: true });
   const [items, setItems] = useState<RoleRequest[]>([]);
@@ -871,30 +868,6 @@ export function RoleRequestListPage() {
   return (
     <main className="role-requests">
       <NavBar title="申请制作" fallback="/roles/create" />
-      <div className="request-intro">
-        <p>
-          说说你想要的角色。制作完成后，<span className="phrase">可在通讯录中找到 TA。</span>
-        </p>
-        {config.data && (
-          <p className="hint">
-            <span className="phrase">还剩 {config.data.quota.remaining} 次免费申请，</span>
-            <span className="phrase">用完后每次 {config.data.pointsCost} 积分。</span>
-          </p>
-        )}
-        <Link
-          className={`button primary ${enabled ? '' : 'disabled'}`}
-          to={enabled ? '/role-requests/new' : '#'}
-          aria-disabled={!enabled}
-          onClick={(event) => {
-            if (!enabled) {
-              event.preventDefault();
-              showToast('暂未开放', 2000, 'info');
-            }
-          }}
-        >
-          提交新申请
-        </Link>
-      </div>
       <GroupHeader>我的申请</GroupHeader>
       {state === 'loading' && items.length === 0 && (
         <p role="status" className="empty">
@@ -949,6 +922,31 @@ export function RoleRequestListPage() {
           </button>
         </div>
       )}
+      <div className="request-intro action-footer">
+        <p>
+          <span className="phrase">角色制作完成后，</span>
+          <span className="phrase">可在通讯录中找到 TA。</span>
+        </p>
+        {config.data && (
+          <p className="hint">
+            <span className="phrase">还剩 {config.data.quota.remaining} 次免费申请，</span>
+            <span className="phrase">用完后每次 {config.data.pointsCost} 积分。</span>
+          </p>
+        )}
+        <Link
+          className={`button primary ${enabled ? '' : 'disabled'}`}
+          to={enabled ? '/role-requests/new' : '#'}
+          aria-disabled={!enabled}
+          onClick={(event) => {
+            if (!enabled) {
+              event.preventDefault();
+              showToast('暂未开放', 2000, 'info');
+            }
+          }}
+        >
+          提交新申请
+        </Link>
+      </div>
     </main>
   );
 }
@@ -1278,18 +1276,20 @@ export function RoleRequestFormPage() {
             更换新编号
           </button>
         )}
-        <button
-          className="primary"
-          disabled={
-            pending || uploading || blockedKey || !config.data || config.loading || !!config.error
-          }
-        >
-          {pending
-            ? '正在提交…'
-            : (config.data?.quota.nextPointsCost ?? 0) > 0
-              ? `确认冻结${config.data?.quota.nextPointsCost}积分并提交`
-              : '免费提交申请'}
-        </button>
+        <div className="action-footer">
+          <button
+            className="primary"
+            disabled={
+              pending || uploading || blockedKey || !config.data || config.loading || !!config.error
+            }
+          >
+            {pending
+              ? '正在提交…'
+              : (config.data?.quota.nextPointsCost ?? 0) > 0
+                ? `确认冻结${config.data?.quota.nextPointsCost}积分并提交`
+                : '免费提交申请'}
+          </button>
+        </div>
       </form>
     </main>
   );
