@@ -111,6 +111,18 @@ const CharacterRemarkPage = lazyRoute(
   'CharacterRemarkPage',
 );
 const SettingsPage = lazyRoute(() => import('../features/settings.js'), 'SettingsPage');
+const NotificationSettingsPage = lazyRoute(
+  () => import('../features/settings.js'),
+  'NotificationSettingsPage',
+);
+const ChatPreferencesPage = lazyRoute(
+  () => import('../features/settings.js'),
+  'ChatPreferencesPage',
+);
+const BackgroundListPage = lazyRoute(
+  () => import('../features/chat-background.js'),
+  'BackgroundListPage',
+);
 const AiStickerSettingsPage = lazyRoute(
   () => import('../features/ai-sticker-settings.js'),
   'AiStickerSettingsPage',
@@ -287,7 +299,7 @@ const ownHeader = [
   // 含「某场景用哪个模型」子页：它自己也挂了 NavBar，漏登记会出现两条返回箭头
   /^\/characters\/[^/]+\/model(\/[^/]+)?$/,
   // 旧版界面（06-old-ui-spec）改用 NavBar 的页面
-  /^\/settings\/(security|privacy|general|ai-stickers)$/,
+  /^\/settings\/(security|privacy|general|ai-stickers|notifications|chat|backgrounds)$/,
   /^\/services\/proactive$/,
   /^\/services\/ecology$/,
   // 10-25：好感度总览自带 NavBar；漏登记时通用顶栏会再画一条返回箭头（截图的「两个 <」）
@@ -509,6 +521,9 @@ function Shell() {
                     <Route path="/profile/alias" element={<AliasInfoPage />} />
                     <Route path="/profile/alias/edit" element={<AliasEditPage />} />
                     <Route path="/settings" element={<SettingsPage />} />
+                    <Route path="/settings/notifications" element={<NotificationSettingsPage />} />
+                    <Route path="/settings/chat" element={<ChatPreferencesPage />} />
+                    <Route path="/settings/backgrounds" element={<BackgroundListPage />} />
                     <Route path="/help/guide" element={<OnboardingGuidePage />} />
                     <Route path="/services" element={<ServicesPage />} />
                     <Route path="/wallet" element={<WalletPage />} />

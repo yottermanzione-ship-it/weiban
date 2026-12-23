@@ -79,6 +79,7 @@ test('安卓设置通过原生桥开启和关闭通知，并提供系统设置�
   });
   await login(page);
   await page.goto('/settings');
+  await page.getByRole('link', { name: /新消息通知/ }).click();
   const toggle = page.getByRole('switch', { name: '新消息通知', exact: true });
   await expect(toggle).not.toBeChecked();
   await toggle.click();

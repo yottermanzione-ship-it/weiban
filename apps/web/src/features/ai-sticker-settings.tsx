@@ -62,7 +62,7 @@ export function AiStickerSettingsPage() {
 
   return (
     <main>
-      <NavBar title="角色表情包" fallback="/settings" />
+      <NavBar title="角色表情包" fallback="/settings/chat" />
       {remote.loading && !current && (
         <p className="empty" role="status">
           正在读取表情包设置…

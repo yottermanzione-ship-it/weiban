@@ -7,12 +7,55 @@ import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { ChatEndpoints } from '@weiban/contracts';
 import { useChat } from '../app/chat.js';
+import { Name } from './chat.js';
+import { CharacterAvatar } from './character-avatar.js';
+import { GroupAvatar } from './groups.js';
 import { api } from '../data/client.js';
 import { friendlyError } from '../data/use-remote.js';
 import { prepareImage, uploadMedia } from '../data/upload.js';
 import { useMediaUrl } from './avatar-cache.js';
 import { MenuGroup, MenuRow, NavBar, SyncPendingState } from './shell-kit.js';
 import { showToast } from './toast.js';
+
+/** 背景按会话保存。在设置里先选聊天，复用已有的编辑与预览。 */
+export function BackgroundListPage() {
+  const { state } = useChat();
+  const chats = state.conversations
+    .filter((c) => !c.state.hidden)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return (
+    <main>
+      <NavBar title="选择聊天" fallback="/settings/chat" />
+      {chats.length > 0 ? (
+        <MenuGroup>
+          {chats.map((conversation) => {
+            const ids = conversation.participants
+              .filter((p) => p.kind === 'character')
+              .map((p) => p.refId);
+            return (
+              <MenuRow
+                key={conversation.conversationId}
+                leading={
+                  conversation.type === 'group' ? (
+                    <GroupAvatar ids={ids} mediaId={conversation.group?.avatarMediaId} />
+                  ) : (
+                    <CharacterAvatar size={40} id={ids[0] ?? conversation.conversationId} />
+                  )
+                }
+                label={<Name conversation={conversation} />}
+                to={`/chat/${conversation.conversationId}/background`}
+              />
+            );
+          })}
+        </MenuGroup>
+      ) : state.initialized ? (
+        <p className="empty">还没有聊天</p>
+      ) : (
+        <SyncPendingState icon="wechat/chat" label="正在读取会话…" />
+      )}
+    </main>
+  );
+}
 
 export function ChatBackgroundPage() {
   const { conversationId = '' } = useParams();

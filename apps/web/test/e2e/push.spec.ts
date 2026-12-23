@@ -112,6 +112,7 @@ test('设置页先申请通知；未配置通道时明确说明且开关保持�
   });
   await login(page);
   await page.goto('/settings');
+  await page.getByRole('link', { name: /新消息通知/ }).click();
   await page.getByRole('switch', { name: '新消息通知', exact: true }).click();
   await expect(page.getByRole('dialog', { name: '通知设置未完成' })).toContainText(
     '通知权限已允许，但通知服务暂时不可用',
@@ -140,6 +141,7 @@ test('苹果普通网页解释主屏幕要求，不冒充已开启通知', async
   });
   await login(page);
   await page.goto('/settings');
+  await page.getByRole('link', { name: /新消息通知/ }).click();
   await page.getByRole('switch', { name: '新消息通知', exact: true }).click();
   await expect(page.getByRole('dialog', { name: '通知设置未完成' })).toContainText('添加到主屏幕');
   await page

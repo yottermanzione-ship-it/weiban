@@ -1,8 +1,9 @@
 import { AliasRow } from './profile-edit.js';
 import { HistoryRecoveryRow } from './history-recovery.js';
+import { MicrophoneSettingsRow } from './microphone-settings.js';
 /*
  * 设置子页（docs/refactor/06-old-ui-spec.md 4.10）：账号与安全、隐私、通用、主动消息与免打扰。
- * 同样用 GroupHeader + MenuRow / SwitchRow。粉色主题已删除（tokens v3），通用页只留深色模式与字体大小（本机）。
+ * 字体大小、深色模式保存在本机。账号权限仍由各功能自己的设置页管理。
  */
 import { useEffect, useState } from 'react';
 import { IdentityEndpoints, MemorySharingEndpoints } from '@weiban/contracts';
@@ -18,7 +19,7 @@ import {
   type Scheme,
 } from '../data/display-prefs.js';
 import { OldIcon } from './old-icons.js';
-import { GroupHeader, MenuGroup, MenuRow, NavBar, SwitchRow } from './shell-kit.js';
+import { ComingSoonRow, GroupHeader, MenuGroup, MenuRow, NavBar, SwitchRow } from './shell-kit.js';
 import { ChoiceSheet } from './settings.js';
 import { AlertDialog, showToast } from './toast.js';
 import { TimeField } from './wheel-picker.js';
@@ -171,6 +172,10 @@ export function PrivacySettingsPage() {
     <main>
       <NavBar title="隐私" fallback="/settings" />
       <MenuGroup>
+        <MicrophoneSettingsRow />
+        <MenuRow to="/services/period/settings" label="经期日记相关" />
+      </MenuGroup>
+      <MenuGroup>
         {['朋友权限', '黑名单', '不让TA看我的朋友圈', '不看TA的朋友圈'].map((label) => (
           <MenuRow key={label} label={label} onClick={() => showToast('暂未开放', 2000, 'info')} />
         ))}
@@ -248,6 +253,10 @@ export function GeneralSettingsPage() {
         />
       </MenuGroup>
       <p className="hint page-note">深色模式和字体大小只对这台设备生效。</p>
+      <MenuGroup>
+        <ComingSoonRow id="teen" withIcon={false} />
+        <ComingSoonRow id="care" withIcon={false} />
+      </MenuGroup>
       {choice === 'scheme' && (
         <ChoiceSheet
           title="深色模式"
