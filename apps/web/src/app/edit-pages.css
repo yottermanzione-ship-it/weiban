@@ -411,6 +411,20 @@ main.info-page {
 .info-page .page-note {
   margin: var(--wb-space-4) var(--wb-space-6) 0;
 }
+.info-page .form-page-bottom {
+  align-self: stretch;
+}
+.info-page-title .alias-label {
+  display: block;
+  margin-bottom: 7px;
+  font-size: var(--wb-font-size-subhead);
+  font-weight: var(--wb-font-weight-regular);
+  color: var(--wb-color-text-secondary);
+}
+.info-page-title bdi {
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
 
 /* ---------- 2026-10-27 批 U3：自建角色「资料卡 + 二级编辑页」 ---------- */
 /* 首屏大头像：88 方形圆角 8、居中，右下角相机小角标；点了直接弹「拍照 / 从相册选择」 */

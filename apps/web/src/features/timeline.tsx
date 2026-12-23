@@ -175,7 +175,10 @@ function TimelineEcologyNotice({
   } else return null;
   return (
     <p className="inline-tip">
-      {message} <Link to={to}>查看生态设置</Link>
+      {message}{' '}
+      <Link className="phrase" to={to}>
+        查看生态设置
+      </Link>
     </p>
   );
 }

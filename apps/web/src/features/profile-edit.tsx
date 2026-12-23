@@ -503,7 +503,12 @@ export function AliasInfoPage() {
   return (
     <InfoPage
       icon={<WeibanMark />}
-      title={`微伴号：${username ?? '—'}`}
+      title={
+        <>
+          <span className="alias-label">微伴号</span>
+          <bdi>{username ?? '—'}</bdi>
+        </>
+      }
       description={
         <>
           微伴号可用于登录。

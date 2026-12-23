@@ -3,6 +3,55 @@ import { setAdminVisibility as setPageVisibility } from './admin-visibility.js';
 import { expect, test } from './fixtures.js';
 import { loginUser } from './persona-ui.js';
 
+test('窄屏大字下，八字宠物名、成长状态和三位数天数都不遮住入口箭头', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.addInitScript(() => localStorage.setItem('weiban:font-scale', '1.35'));
+  await loginUser(page, 'browser_pet');
+  await page.route(
+    (url) => url.pathname === PetEndpoints.listPets.path,
+    async (route) => {
+      const response = await route.fetch();
+      const { items } = PetEndpoints.listPets.response.parse(await response.json());
+      await route.fulfill({
+        response,
+        json: {
+          items: items.map((pet) => ({
+            ...pet,
+            name: '可爱的毛绒小团子',
+            stage: 'adult',
+            daysAdopted: 366,
+          })),
+        },
+      });
+    },
+  );
+  await page.goto('/services/pets');
+  const info = page.locator('.pet-list-info').first();
+  await expect(info).toContainText('可爱的毛绒小团子');
+  await expect(info).toContainText('成年');
+  await expect(info).toContainText('第 366 天');
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [320, 360, 375, 390]) {
+    await page.setViewportSize({ width, height: 568 });
+    const fits = await info.evaluate((el) => {
+      const bounds = el.getBoundingClientRect();
+      const arrow = el.nextElementSibling!.getBoundingClientRect();
+      const lines = Array.from(el.querySelectorAll('.pet-list-name, .pet-list-owner'));
+      return (
+        lines.length === 2 &&
+        arrow.left >= bounds.right &&
+        arrow.right <= window.innerWidth &&
+        lines.every(
+          (line) =>
+            line.getBoundingClientRect().right <= bounds.right + 1 &&
+            line.scrollWidth <= line.clientWidth + 1,
+        )
+      );
+    });
+    expect(fits, `宽度 ${width}`).toBe(true);
+  }
+});
+
 test('收到的宠物邀请能反复打开同一只宠物，不会自动照顾或写入卡片选择', async ({ page }) => {
   const contacts = page.waitForResponse(
     (res) => new URL(res.url()).pathname === ContactsEndpoints.list.path && res.ok(),

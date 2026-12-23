@@ -65,7 +65,7 @@ export function AccountSecurityPage() {
           正在读取登录设备…
         </p>
       )}
-      <MenuGroup>
+      <MenuGroup className="signed-in-devices">
         {sessions.data?.items.map((s) => (
           <MenuRow
             key={s.sessionId}

@@ -250,6 +250,15 @@
 .menu-row.two-line {
   min-height: var(--wb-size-two-line-row);
 }
+.signed-in-devices .menu-row {
+  padding-block: 12px;
+}
+.signed-in-devices .menu-row .menu-label-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+  text-wrap: balance;
+}
 /* 行尾多项（音量图标 + 对勾）排成一行，避免对勾位置忽左忽右 */
 .choice-right {
   display: inline-flex;
@@ -1720,7 +1729,8 @@ main.status-page {
 }
 .status-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  font-size: var(--wb-font-size-footnote);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(20%, 4.45em)), 1fr));
 }
 .status-cell {
   display: grid;
@@ -1935,6 +1945,7 @@ main.status-page {
 /* ---------- 宠物列表 / 引导页 / 单页领养（5.2） ---------- */
 .pet-list-info {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   flex: 1;
   gap: 6px;
@@ -1943,11 +1954,13 @@ main.status-page {
 .pet-list-name,
 .pet-list-owner {
   display: flex;
+  min-width: 0;
   gap: 8px;
   align-items: center;
 }
 .pet-list-name strong,
 .pet-list-owner > :first-child {
+  min-width: 0;
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;

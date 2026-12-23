@@ -224,7 +224,15 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
             />
             <MenuRow
               label="聊天记忆"
-              value={memoryModes[data.memoryMode ?? 'model_window']}
+              value={
+                data.memoryMode === 'recent_summary' ? (
+                  memoryModes.recent_summary
+                ) : (
+                  <>
+                    长期记忆<span className="setting-detail">（按模型容量）</span>
+                  </>
+                )
+              }
               disabled={pending}
               onClick={() => setSheet('memory')}
             />

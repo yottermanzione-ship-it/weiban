@@ -59,6 +59,34 @@
 .menu-text {
   grid-template-columns: minmax(0, 1fr);
 }
+/* 选项面板始终展示全称，窄屏菜单只显示能识别设置的短名称。 */
+@media (max-width: 400px) {
+  .menu-value .setting-detail {
+    display: none;
+  }
+}
+.friend-row .conversation-copy > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  line-height: 1.45;
+}
+.friend-row .conversation-copy small {
+  line-height: 1.45;
+  margin-top: 3px;
+}
+.rows .friend-row > small,
+.rows .friend-row > button {
+  flex: none;
+}
+@media (max-width: 360px) {
+  .rows .friend-row {
+    gap: 9px;
+  }
+  .friend-row .role-row {
+    gap: 8px;
+  }
+}
 .menu-row.two-line:not(.rank-row) .menu-subtitle {
   white-space: normal;
   overflow-wrap: anywhere;

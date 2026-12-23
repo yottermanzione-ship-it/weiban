@@ -33,7 +33,12 @@ function subscribe(refresh: () => void) {
 export function useSeenRecord<T>(name: string) {
   const { session } = useAuth();
   const key = `wb.seen.${name}.${session?.user.userId ?? 'anon'}`;
-  const raw = useSyncExternalStore(subscribe, () => snapshot(key));
+  // 在浏览器接管前没有本机已读记录，避免从其他会话继承红点。
+  const raw = useSyncExternalStore(
+    subscribe,
+    () => snapshot(key),
+    () => null,
+  );
   const value = useMemo(() => decode<T>(raw), [raw]);
   const save = useCallback(
     (next: T | ((current: T | null) => T)) => {

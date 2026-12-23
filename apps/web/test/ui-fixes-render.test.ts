@@ -164,8 +164,9 @@ import { SelectField } from '../src/features/wheel-picker.js';
 import { RoleRequestDetailPage, RoleRequestFormPage } from '../src/features/role-plaza.js';
 import { formatScanCountdown } from '../src/features/scan-checkout.js';
 import { RechargePage } from '../src/features/wallet.js';
-import { SettingsPage } from '../src/features/settings.js';
+import { NotificationSettingsPage, SettingsPage } from '../src/features/settings.js';
 import { ConversationListPage } from '../src/features/conversation-list.js';
+import { AchievementWatcher } from '../src/features/achievement-watcher.js';
 import { clearOwnerDrafts, setChatDraft } from '../src/features/chat-drafts.js';
 import { VirtualList } from '../src/features/virtual-list.js';
 import { ChatComposer } from '../src/features/chat-composer.js';
@@ -428,7 +429,11 @@ it('W-P1-7 & W-P1-9: 会话列表展示红色 [草稿] 前缀，VirtualList 在�
   };
   setChatDraft('u-1:s-1', 'conv-draft', { text: '尚未发送的回复', quoteId: null });
   const listHtml = renderToStaticMarkup(
-    createElement(MemoryRouter, { initialEntries: ['/chat'] }, createElement(ConversationListPage)),
+    createElement(
+      MemoryRouter,
+      { initialEntries: ['/chat'] },
+      createElement(AchievementWatcher, { children: createElement(ConversationListPage) }),
+    ),
   );
   expect(listHtml).toContain('conv-draft-tag');
   expect(listHtml).toContain('[草稿]');
@@ -449,7 +454,7 @@ it('W-P1-7 & W-P1-9: 会话列表展示红色 [草稿] 前缀，VirtualList 在�
   expect(renderSpy).toHaveBeenCalledTimes(2);
 });
 
-it('W-P1-10: 设置页冷缓存 GET /me/notification-settings 失败时展示错误提示与重试按钮', () => {
+it('W-P1-10: 设置页可进入新消息通知，冷缓存 GET /me/notification-settings 失败时展示错误提示与重试按钮', () => {
   remoteMap.set(IdentityEndpoints.getNotificationSettings, {
     data: undefined,
     error: '通知接口 500 失败',
@@ -457,8 +462,17 @@ it('W-P1-10: 设置页冷缓存 GET /me/notification-settings 失败时展示错
     loading: false,
     refresh: vi.fn(),
   });
-  const html = renderToStaticMarkup(
+  const menu = renderToStaticMarkup(
     createElement(MemoryRouter, { initialEntries: ['/settings'] }, createElement(SettingsPage)),
+  );
+  expect(menu).toContain('href="/settings/notifications"');
+  expect(menu).toContain('新消息通知');
+  const html = renderToStaticMarkup(
+    createElement(
+      MemoryRouter,
+      { initialEntries: ['/settings/notifications'] },
+      createElement(NotificationSettingsPage),
+    ),
   );
   expect(html).toContain('role="alert"');
   expect(html).toContain('通知设置读取失败');

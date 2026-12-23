@@ -563,7 +563,7 @@ function CustomCharacterEditor({
         const n = typeof value === 'string' ? value.trim().length : 0;
         if (!n) return missing ? '未填写' : '';
         return editor.minLength && n < editor.minLength
-          ? `已写 ${n} 字，至少 ${editor.minLength} 字`
+          ? `还差 ${editor.minLength - n} 字`
           : `已写 ${n} 字`;
       }
       case 'dialogue': {

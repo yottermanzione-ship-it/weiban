@@ -146,7 +146,15 @@ export function ConversationStickerFrequency({
       {enabled ? (
         <MenuRow
           label="角色表情包频率"
-          value={label}
+          value={
+            frequency === 'follow' ? (
+              <>
+                跟随全局<span className="setting-detail">设置</span>
+              </>
+            ) : (
+              label
+            )
+          }
           disabled={pending}
           onClick={() => setPicking(true)}
         />
