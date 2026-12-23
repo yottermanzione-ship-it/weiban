@@ -872,11 +872,13 @@ export function RoleRequestListPage() {
     <main className="role-requests">
       <NavBar title="申请制作" fallback="/roles/create" />
       <div className="request-intro">
-        <p>说说你想要的角色，官方会为你制作，做好后自动加到你的通讯录。</p>
+        <p>
+          说说你想要的角色。制作完成后，<span className="phrase">可在通讯录中找到 TA。</span>
+        </p>
         {config.data && (
           <p className="hint">
-            还剩 {config.data.quota.remaining} 次免费申请，用完后每次 {config.data.pointsCost}{' '}
-            积分。
+            <span className="phrase">还剩 {config.data.quota.remaining} 次免费申请，</span>
+            <span className="phrase">用完后每次 {config.data.pointsCost} 积分。</span>
           </p>
         )}
         <Link
@@ -1169,7 +1171,7 @@ export function RoleRequestFormPage() {
               value={referenceText}
               maxLength={3000}
               rows={6}
-              placeholder="人物介绍、性格、说话方式、你希望 TA 怎样和你相处……也可以贴链接"
+              placeholder="介绍 TA 的性格和说话方式，或粘贴参考链接"
               onChange={(e) => setReferenceText(e.target.value)}
             />
             <span className="hint char-count">{chars(referenceText)} / 3000</span>
@@ -1227,23 +1229,33 @@ export function RoleRequestFormPage() {
           />
         </label>
         {config.data && (
-          <div className="hint">
-            <p>
-              {config.data.quota.tier === 'pro_plus'
-                ? `PRO+ 每周免费 ${config.data.proPlusWeeklyFreeCount} 次，本周还剩 ${config.data.quota.remaining} 次`
-                : `终身免费 ${config.data.lifetimeFreeCount} 次，还剩 ${config.data.quota.remaining} 次`}
-              。本次{' '}
-              {config.data.quota.nextPointsCost === 0
-                ? '免费'
-                : `冻结${config.data.quota.nextPointsCost}积分`}
-              。
-            </p>
-            <p>
-              免费用户终身 {config.data.lifetimeFreeCount} 次；PRO+ 每周{' '}
-              {config.data.proPlusWeeklyFreeCount} 次，按北京时间周一 0
-              点重置、不累积，不与终身次数叠加。
-              被拒绝或撤回的申请会退还次数；免费次数用完后每次按配置价格收费，收费申请完成时扣除，拒绝或撤回退回冻结积分。
-            </p>
+          <div className="request-cost">
+            <div className="cost-overview">
+              <span>{config.data.quota.tier === 'pro_plus' ? '本周免费次数' : '免费次数'}</span>
+              <strong className="phrase">还剩 {config.data.quota.remaining} 次</strong>
+            </div>
+            <div className="cost-overview">
+              <span>本次申请</span>
+              <strong className="phrase">
+                {config.data.quota.nextPointsCost === 0
+                  ? '免费'
+                  : `冻结 ${config.data.quota.nextPointsCost} 积分`}
+              </strong>
+            </div>
+            <details>
+              <summary>免费次数与扣费规则</summary>
+              <p>
+                免费用户终身可申请
+                <span className="phrase"> {config.data.lifetimeFreeCount} 次。</span>
+                <span className="phrase">PRO+ 每周 {config.data.proPlusWeeklyFreeCount} 次，</span>
+                不与终身次数叠加。每周一<span className="phrase">北京时间 0 点</span>
+                重置，未用次数不累积。
+              </p>
+              <p>
+                免费次数用完后，<span className="phrase">每次 {config.data.pointsCost} 积分。</span>
+                提交时冻结，制作完成后扣除。申请被拒绝或撤回时，退回免费次数或解冻积分。
+              </p>
+            </details>
           </div>
         )}
         {error && (
@@ -1281,6 +1293,17 @@ export function RoleRequestFormPage() {
       </form>
     </main>
   );
+}
+
+function requestFeeLabel(data: RoleRequest): string {
+  if (data.pointsCharged > 0) return `已扣 ${data.pointsCharged} 积分`;
+  if (data.freeQuotaApplied) {
+    return ['cancelled', 'rejected'].includes(data.status) ? '免费次数已退回' : '使用免费次数';
+  }
+  if (!data.pointsCost) return '免费';
+  if (data.status === 'pending' || data.status === 'in_progress')
+    return `冻结 ${data.pointsCost} 积分`;
+  return '未扣积分';
 }
 
 /** 申请详情（推送 deepLink /role-requests/{id} 打开这里；查看即清该条红点）。 */
@@ -1389,16 +1412,7 @@ export function RoleRequestDetailPage() {
             />
             {data.sourceWork && <MenuRow label="出处" chevron={false} value={data.sourceWork} />}
             <MenuRow label="提交时间" chevron={false} value={dateText(data.createdAt)} />
-            {data.freeQuotaApplied && (
-              <MenuRow label="申请费用" chevron={false} value="使用免费次数" />
-            )}
-            {data.pointsCost > 0 && (
-              <MenuRow
-                label="积分"
-                chevron={false}
-                value={`${data.pointsCharged} / ${data.pointsCost}`}
-              />
-            )}
+            <MenuRow label="申请费用" chevron={false} value={requestFeeLabel(data)} />
           </MenuGroup>
           {data.referenceText && (
             <div className="request-message">

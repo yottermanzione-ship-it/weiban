@@ -3,7 +3,7 @@ import { SearchField } from './search-field.js';
 import { WebCharacterSearch } from './web-character-search.js';
 import { SiteSearchResults, SiteSuggestions } from './site-search.js';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { CaretLeft, ChatCircle, DotsThree, Heart, Storefront, UserList } from './old-icons.js';
+import { ChatCircle, DotsThree, Heart, Storefront, UserList } from './old-icons.js';
 import { z } from 'zod';
 import {
   CharacterEndpoints,
@@ -40,7 +40,7 @@ import { CharacterAvatar } from './character-avatar.js';
 import { SignedPicture, useMediaUrl } from './avatar-cache.js';
 import { VirtualList } from './virtual-list.js';
 import { AlertDialog, Dialog, showSnackbar, showToast } from './toast.js';
-import { ActionSheet, Sheet } from './shell-kit.js';
+import { ActionSheet, MenuGroup, NavBar, Sheet, SwitchRow } from './shell-kit.js';
 
 /*
  * 人设广场（PLZ-01～PLZ-07；设计 persona-plaza.md；契约 PlazaEndpoints）。
@@ -63,10 +63,10 @@ const realKindNames: Record<string, string> = {
   private_person: '身边真人',
 };
 const reasonNames = {
-  rights: '侵犯他人权益（肖像、隐私、版权）',
-  hard_boundary: '违反底线规则（例如儿童角色被标成成年、真人角色被标成原创）',
-  inappropriate: '不适宜的内容',
-  other: '其他',
+  rights: { name: '侵犯他人权益', hint: '肖像、隐私或版权受到侵犯' },
+  hard_boundary: { name: '角色信息违规', hint: '如把未成年角色标为成年，或将真人标为原创' },
+  inappropriate: { name: '不适宜的内容', hint: '' },
+  other: { name: '其他', hint: '' },
 } as const;
 const privacyNames: Record<string, string> = {
   phone: '手机号',
@@ -181,16 +181,7 @@ function KindTag({ work, highlight = false }: { work: PlazaWorkCard; highlight?:
   return <span className="tag neutral">{basisWord(work.basis) || '自定义'}</span>;
 }
 function PageHeader({ title, right }: { title: ReactNode; right?: ReactNode }) {
-  const navigate = useNavigate();
-  return (
-    <header className="page-header">
-      <button className="text-button" aria-label="返回" onClick={() => navigate(-1)}>
-        <CaretLeft size={24} />
-      </button>
-      <h1>{title}</h1>
-      {right ?? <span />}
-    </header>
-  );
+  return <NavBar title={title} right={right} fallback="/plaza" />;
 }
 
 /** 广场红点（PLZ-03 第 4 条：只有红点，不推送）。收到 data.changed(plaza_badge) 时重拉。 */
@@ -1243,8 +1234,8 @@ export function AuthorPage() {
   const { authorId = '' } = useParams();
   const author = useRemote(PlazaEndpoints.getAuthor, { params: { authorId }, networkOnly: true });
   return (
-    <main>
-      <PageHeader title="" />
+    <main className="author-works">
+      <PageHeader title="作者主页" />
       {author.error && <p className="empty">{author.error}</p>}
       {author.data && (
         <div className="work-header">
@@ -1274,7 +1265,7 @@ export function ReportPage() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   async function submit() {
-    if (!reason) return;
+    if (!reason || pending || (!workId && !commentId)) return;
     setPending(true);
     setError('');
     const key = workId ? `work:${workId}` : `comment:${commentId}`;
@@ -1301,29 +1292,47 @@ export function ReportPage() {
     }
   }
   return (
-    <main>
+    <main className="work-report">
       <PageHeader title="举报" />
-      <fieldset className="panel rows">
-        <legend className="section-label">举报原因</legend>
+      <h2 id="report-reasons" className="section-label">
+        举报原因
+      </h2>
+      <fieldset className="report-reasons" aria-labelledby="report-reasons">
         {(Object.keys(reasonNames) as Array<keyof typeof reasonNames>).map((key) => (
-          <label key={key} className="check">
+          <label key={key} className="reason-choice">
             <input
               type="radio"
               name="reason"
               checked={reason === key}
               onChange={() => setReason(key)}
             />
-            {reasonNames[key]}
+            <span>
+              {reasonNames[key].name}
+              {reasonNames[key].hint && <small>{reasonNames[key].hint}</small>}
+            </span>
           </label>
         ))}
       </fieldset>
-      <label className="stack">
-        补充说明（选填）
-        <textarea value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} />
-        <small className="char-count hint">{chars(note)}/200</small>
-      </label>
+      <div className="report-description">
+        <label htmlFor="report-comment">
+          补充说明<span className="hint">（选填）</span>
+        </label>
+        <small className="hint">{chars(note)}/200</small>
+        <textarea
+          id="report-comment"
+          placeholder="描述你遇到的问题"
+          value={note}
+          maxLength={200}
+          onChange={(e) => setNote(e.target.value)}
+        />
+      </div>
       {error && <p role="alert">{error}</p>}
-      <button className="primary full" disabled={!reason || pending} onClick={() => void submit()}>
+      {!workId && !commentId && <p role="alert">找不到举报对象，请从作品或评论重新进入。</p>}
+      <button
+        className="primary"
+        disabled={!reason || pending || (!workId && !commentId)}
+        onClick={() => void submit()}
+      >
         提交
       </button>
     </main>
@@ -1485,7 +1494,9 @@ function AuthorForm({ onDone }: { onDone(profile: NonNullable<MyProfile>): void 
       <small className={length > 12 ? 'char-count over-limit' : 'char-count hint'}>
         {length}/12
       </small>
-      <p className="hint">ⓘ 其他用户会看到你的广场昵称和头像，不会看到你的通讯录、朋友圈和聊天</p>
+      <p className="hint">
+        广场会展示你的昵称和头像，<span className="phrase">不会公开通讯录、朋友圈或聊天。</span>
+      </p>
       {error && <p role="alert">{error}</p>}
       <button
         className="primary"
@@ -1515,7 +1526,7 @@ export function MyWorksPage() {
   const badge = usePlazaBadge();
   const unseen = (badge?.myWorksUnseen ?? 0) + (badge?.reportResultsUnseen ?? 0);
   return (
-    <main>
+    <main className="my-works">
       <PageHeader title="我发布的" />
       <Link to="/plaza/profile" className="panel row-link">
         <span className="role-row">
@@ -2061,7 +2072,7 @@ export function PublishPage() {
 
   // 第 1 步：填写发布信息
   return (
-    <main>
+    <main className="publish-persona">
       <PageHeader
         title={newVersion ? '发布新版本' : '发布到人设广场'}
         right={<span className="plaza-step">1/2</span>}
@@ -2080,14 +2091,22 @@ export function PublishPage() {
       <div className="panel stack">
         <label>
           一句话介绍
-          <input value={tagline} onChange={(e) => setTagline(e.target.value)} />
+          <input
+            placeholder="用一句话介绍 TA"
+            value={tagline}
+            onChange={(e) => setTagline(e.target.value)}
+          />
         </label>
         <small className={chars(tagline) > 30 ? 'char-count over-limit' : 'char-count hint'}>
           {chars(tagline)}/30
         </small>
         <label>
           发布说明（选填）
-          <textarea value={note} onChange={(e) => setNote(e.target.value)} />
+          <textarea
+            placeholder="写给想要添加 TA 的人"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+          />
         </label>
         <small className={chars(note) > 300 ? 'char-count over-limit' : 'char-count hint'}>
           {chars(note)}/300
@@ -2131,30 +2150,10 @@ export function PublishPage() {
         </>
       )}
       <h2 className="section-label">设置</h2>
-      <div className="panel stack">
-        <label className="switch-row">
-          <span>
-            允许改编后再发布
-            <br />
-            <small className="hint">别人添加后修改，可以再发布为新作品，并标注改编自你</small>
-          </span>
-          <input
-            type="checkbox"
-            role="switch"
-            checked={allowRemix}
-            onChange={(e) => setAllowRemix(e.target.checked)}
-          />
-        </label>
-        <label className="switch-row">
-          开放评论
-          <input
-            type="checkbox"
-            role="switch"
-            checked={commentsOpen}
-            onChange={(e) => setCommentsOpen(e.target.checked)}
-          />
-        </label>
-      </div>
+      <MenuGroup>
+        <SwitchRow label="允许改编后再发布" checked={allowRemix} onChange={setAllowRemix} />
+        <SwitchRow label="开放评论" checked={commentsOpen} onChange={setCommentsOpen} />
+      </MenuGroup>
       {classification && <p className="hint">分类：{classificationText(classification)}</p>}
       {balanceShort && (
         <p role="alert">

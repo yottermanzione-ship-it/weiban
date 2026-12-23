@@ -20,7 +20,7 @@ import {
   type MemoryTierLimits,
 } from '@weiban/contracts';
 import { useRemote } from '../data/use-remote.js';
-import { NavBar } from './shell-kit.js';
+import { MenuGroup, MenuRow, NavBar } from './shell-kit.js';
 import { ScanCheckout, paymentBlocker } from './scan-checkout.js';
 import { formatPoints } from './points.js';
 
@@ -122,7 +122,6 @@ export function MembershipPage() {
       pro: `${mp.retrieveLimit} 条`,
     },
     { label: '角色生态', free: false, pro: true },
-    { label: '接入 QQ / 微信', free: false, pro: true },
     { label: '好感度加成', free: false, pro: true },
     // 3.25（G1-7）：从未充值且非会员的账号，好感度最高到「亲密好友」；充值或开通会员后解除。
     { label: '好感度最高阶段', free: '亲密好友', pro: '伴侣' },
@@ -235,6 +234,13 @@ export function MembershipPage() {
         ))}
       </div>
 
+      <MenuGroup>
+        <MenuRow
+          to="/settings/plugins"
+          label="微信与 QQ 接入"
+          subtitle="公开渠道免费账号也能绑定，聊天按积分计费"
+        />
+      </MenuGroup>
       {roleConfig.error && (
         <p role="alert" className="notice-bar">
           {roleConfig.error}

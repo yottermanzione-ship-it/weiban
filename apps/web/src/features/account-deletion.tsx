@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { NavBar } from './shell-kit.js';
 import { BillingEndpoints, IdentityEndpoints, LoginPassword } from '@weiban/contracts';
 import { ApiFailure, sameOwner, sessionOwner } from '@weiban/client-core';
-import { pointsText } from './points.js';
+import { formatPoints } from './points.js';
 import { useAuth } from '../app/auth.js';
 import { api, localStore } from '../data/client.js';
 import { deletionAttemptEnded, holdDeletionAttempt } from '../data/deletion-attempt.js';
@@ -216,8 +216,8 @@ export function AccountDeletionPage() {
           ))}
         {canConfirm && balance > 0 && (
           <p>
-            剩余 <strong className="numeric phrase">{pointsText(balance)}</strong>{' '}
-            <span className="phrase">将作废</span>
+            剩余积分 <strong className="numeric phrase">{formatPoints(balance)}</strong>，
+            <span className="phrase">注销后将作废</span>
           </p>
         )}
         <p className="hint">
