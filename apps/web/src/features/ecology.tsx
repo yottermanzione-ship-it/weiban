@@ -17,16 +17,10 @@ import { api } from '../data/client.js';
 import { useCharacterNames } from '../data/character-names.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import { CharacterAvatar } from './character-avatar.js';
-import {
-  CheckCircle,
-  GroupHeader,
-  MenuGroup,
-  MenuRow,
-  NavBar,
-  SegmentedTabs,
-  SwitchRow,
-} from './shell-kit.js';
+import { GroupHeader, MenuGroup, MenuRow, NavBar, SegmentedTabs, SwitchRow } from './shell-kit.js';
 import { Dialog, showToast } from './toast.js';
+import { SelectionHelp } from './selection-help.js';
+import { OldIcon } from './old-icons.js';
 
 const GROUP_NAMES: Record<EcologyActionGroup, string> = {
   chat: '和你聊天',
@@ -118,7 +112,18 @@ export function EcologyPage() {
 
   return (
     <main className="ecology-page">
-      <NavBar title="角色生态" fallback="/me" />
+      <NavBar
+        title="角色生态"
+        fallback="/me"
+        right={
+          <SelectionHelp title="生态如何运作">
+            <p>角色会参考聊天间隔、未回复的消息和时段，决定是否找你、发私人朋友圈或更新状态。</p>
+            <p>活跃程度决定每天唤醒角色的次数，不代表一定收到同样多的消息。</p>
+            <p>判断和碎碎念也可能扣积分。到角色资料页的「TA 的碎碎念」可以查看本次行动和花费。</p>
+            <p>你在聊天里让角色做的事，例如发朋友圈，不受这里的开关限制。</p>
+          </SelectionHelp>
+        }
+      />
       {remote.error && !data && (
         <div className="notice-bar" role="alert">
           <p>{remote.error}</p>
@@ -134,19 +139,16 @@ export function EcologyPage() {
       )}
       {data && (
         <>
-          <p className="ecology-lead">
-            打开后，角色会像真人一样隔一阵子「想一想」：根据最近多久聊过天、有没有未回复的消息和今天的时段，自己决定要不要找你、发私人朋友圈、更新状态，或者什么也不做。
-          </p>
-          <MenuGroup>
+          <MenuGroup className="ecology-master">
             <SwitchRow
-              label="角色生态"
+              label="允许角色主动互动"
               guideId="ecology-master"
               subtitle={
                 !data.eligible
                   ? 'PRO+ 会员专属'
                   : !data.runnable
                     ? '平台暂未开放，开启后会在开放时自动生效'
-                    : '角色用当前聊天模型判断，按实际用量消耗积分'
+                    : '使用当前聊天模型，按用量扣积分'
               }
               checked={data.enabled}
               disabled={busy || (!data.eligible && !data.enabled)}
@@ -159,28 +161,54 @@ export function EcologyPage() {
           {data.enabled && (
             <>
               <GroupHeader>活跃程度</GroupHeader>
-              <MenuGroup>
-                {data.levels.map((l) => (
-                  <MenuRow
-                    key={l.level}
-                    label={l.label}
-                    subtitle={`约每天 ${l.minPerDay === l.maxPerDay ? l.minPerDay : `${l.minPerDay}～${l.maxPerDay}`} 次 · ${points(l.pointsPerCharacterPerDay)}/角色`}
-                    chevron={false}
-                    right={<CheckCircle checked={data.activityLevel === l.level} />}
-                    onClick={() =>
-                      data.activityLevel !== l.level &&
-                      void patch({ activityLevel: l.level as EcologyActivityLevel })
-                    }
-                  />
-                ))}
+              <MenuGroup className="ecology-levels">
+                {data.levels.map((l) => {
+                  const active = data.activityLevel === l.level;
+                  const range =
+                    l.minPerDay === l.maxPerDay ? l.minPerDay : `${l.minPerDay}–${l.maxPerDay}`;
+                  return (
+                    <button
+                      type="button"
+                      key={l.level}
+                      className="menu-row ecology-level"
+                      aria-pressed={active}
+                      disabled={busy}
+                      onClick={() => {
+                        if (!active) void patch({ activityLevel: l.level as EcologyActivityLevel });
+                      }}
+                    >
+                      <span>{l.label}</span>
+                      <span className="ecology-frequency">每天约 {range} 次</span>
+                      <span className="ecology-check">
+                        {active && <OldIcon name="wechat/check" size={23} className="ink-brand" />}
+                      </span>
+                    </button>
+                  );
+                })}
               </MenuGroup>
-              {/* 用分组容器承载：和其它分组同一套通栏、同一左边界。 */}
               <MenuGroup className="ecology-total">
-                <span>按现在的设置，预计每天</span>
-                <strong>{points(data.estimatedPointsPerDay)}</strong>
-                <small>
-                  参考你最近七天的实际唤醒费用。判断按角色当前模型的价目扣积分，最后没有行动也可能产生判断和碎碎念费用。
-                </small>
+                <div className="ecology-estimate" aria-live="polite">
+                  <span>预计每日消耗</span>
+                  <strong>{points(data.estimatedPointsPerDay)}</strong>
+                </div>
+                <div className="ecology-cost-note">
+                  <span>未行动也可能扣积分</span>
+                  <SelectionHelp title="计费说明" inline>
+                    <p>参考近 7 天唤醒费用，未行动也可能扣积分。</p>
+                    <p>每个角色每天预计消耗</p>
+                    <dl className="ecology-costs">
+                      {data.levels.map((level) => (
+                        <div key={level.level}>
+                          <dt>{level.label}</dt>
+                          <dd className="ecology-unit">
+                            {points(level.pointsPerCharacterPerDay)}
+                            {level.pointsPerCharacterPerDay != null && '/角色'}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </SelectionHelp>
+                </div>
               </MenuGroup>
 
               <SegmentedTabs
@@ -190,21 +218,24 @@ export function EcologyPage() {
                 items={[
                   {
                     value: 'characters',
-                    label: `按角色${data.characters.length ? ` · ${data.characters.filter((c) => c.enabled).length}/${data.characters.length}` : ''}`,
+                    label: '按角色',
                   },
                   { value: 'actions', label: '按动作' },
                 ]}
               />
               {tab === 'characters' && (
                 <section role="tabpanel" aria-label="按角色">
-                  <GroupHeader>哪些角色参与</GroupHeader>
-                  <MenuGroup>
+                  <span className="sr-only">
+                    已开启 {data.characters.filter((c) => c.enabled).length}/
+                    {data.characters.length} 个角色
+                  </span>
+                  <MenuGroup className="ecology-characters">
                     {data.characters.length === 0 && (
                       <MenuRow label="还没有好友角色" chevron={false} disabled />
                     )}
                     {data.characters.map((c) => (
                       <div key={c.characterId} className="ecology-character">
-                        <CharacterAvatar id={c.characterId} size={36} />
+                        <CharacterAvatar id={c.characterId} size={38} radius={6} />
                         <SwitchRow
                           label={nameOf(c.characterId)}
                           checked={c.enabled}
@@ -249,11 +280,6 @@ export function EcologyPage() {
                   })}
                 </section>
               )}
-              <p className="ecology-footnote">
-                每次角色「想一想」都会写一两句碎碎念，在角色资料页「TA
-                的碎碎念」里能看到，附带这次做了什么、花了多少积分。 你在聊天里让 TA
-                去做的事（比如「去发个朋友圈」）不受这里的开关限制。
-              </p>
             </>
           )}
         </>

@@ -39,12 +39,16 @@ test('真实生态页面：免费用户可以完成了解，全程不改变开�
   await page.locator('[data-guide="services-entry"]').click();
   await page.locator('[data-guide="ecology-entry"]').click();
   await at(page, 'live-ecology-master');
-  await expect(page.getByRole('switch', { name: '角色生态', exact: true })).not.toBeChecked();
+  await expect(
+    page.getByRole('switch', { name: '允许角色主动互动', exact: true }),
+  ).not.toBeChecked();
   await page.getByRole('button', { name: '继续' }).click();
   await at(page, 'live-ecology-cost');
   await page.getByRole('button', { name: '了解了' }).click();
   await expect(page.getByRole('dialog', { name: '这一节完成了' })).toBeVisible();
-  await expect(page.getByRole('switch', { name: '角色生态', exact: true })).not.toBeChecked();
+  await expect(
+    page.getByRole('switch', { name: '允许角色主动互动', exact: true }),
+  ).not.toBeChecked();
   await noWrites(page);
 });
 test('真实私聊与情景面板：本人选择会话，不发送消息也不切换模式', async ({ page }) => {
