@@ -35,6 +35,9 @@ const CHANNEL_ROWS: ReadonlyArray<{ id: 'wechat' | 'qq' | 'weibo'; label: string
   { id: 'qq', label: 'QQ接入' },
   { id: 'weibo', label: '微博接入' },
 ];
+const qqManagerDirectory = 'https://q.qq.com/qqbot/openclaw/';
+const qqManagerFile = 'index.html';
+const qqManagerUrl = qqManagerDirectory + qqManagerFile;
 
 function statusText(state: ChannelState | null): string {
   if (!state) return '未绑定';
@@ -348,6 +351,9 @@ function ChannelSheet({
         {state.status === 'active' ? (
           <>
             <MenuGroup>
+              {state.channel === 'qq' && (
+                <MenuRow label="绑定状态" value="已绑定" chevron={false} />
+              )}
               <MenuRow label="出口角色" value={state.characterName ?? '—'} chevron={false} />
               <MenuRow
                 label="账号"
@@ -508,9 +514,7 @@ function ChannelSheet({
           </>
         ) : state.channel === 'qq' ? (
           <>
-            <p className="page-note">
-              使用QQ官方平台创建的独立机器人，不是个人QQ密码或Cookie；不要复用旧版正在使用的机器人。只接收本人配对后的私聊日常文字，不接群聊、图片或语音；机器人的可用范围仍以QQ平台的审核和发布状态为准。
-            </p>
+            <QqSetupGuide pending={state.status === 'pending'} />
             {state.status === 'pending' ? (
               <>
                 <div className="channel-bound-actions">
@@ -564,34 +568,27 @@ function ChannelSheet({
                 <p className="page-note">
                   到QQ官方管理页点「扫码聊天」，用你自己的QQ添加这只机器人，把绑定命令发到它的私聊，然后返回本页等待「已绑定」。绑定码不会送给AI，也不计聊天费用；确认前的普通消息不会触发角色回复。
                 </p>
-                <a
-                  className="channel-action-button"
-                  href="https://q.qq.com/qqbot/openclaw/index.html"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  前往QQ官方管理页
-                </a>
+                <GroupHeader>选择在QQ里回复你的角色</GroupHeader>
+                <CharacterPicker
+                  characters={characters}
+                  selectedId={characterId}
+                  disabled={busy}
+                  onSelect={(id) => {
+                    setCharacterId(id);
+                    if (id !== characterId) setQqPair(null);
+                  }}
+                />
+                <p className="page-note">更换待配对角色后，请重新生成绑定码。</p>
               </>
             ) : (
               <>
-                <div className="wechat-bind-toolbar">
-                  <p className="wechat-bind-selection">
-                    出口角色：
-                    <strong>
-                      {characters.find((item) => item.characterId === characterId)?.name ??
-                        '请先选择角色'}
-                    </strong>
-                  </p>
-                  <button
-                    className="channel-action-button full"
-                    type="button"
-                    disabled={busy || !characterId || !appId.trim() || !appSecret.trim()}
-                    onClick={() => void connectQq()}
-                  >
-                    {busy ? '正在校验…' : '连接QQ并生成绑定码'}
-                  </button>
-                </div>
+                <GroupHeader>选择在QQ里回复你的角色</GroupHeader>
+                <CharacterPicker
+                  characters={characters}
+                  selectedId={characterId}
+                  disabled={busy}
+                  onSelect={setCharacterId}
+                />
                 <div className="wx-auth-fields">
                   <label className="wx-auth-field">
                     <span>AppID</span>
@@ -617,23 +614,25 @@ function ChannelSheet({
                 </div>
               </>
             )}
-            <GroupHeader>选择在QQ里回复你的角色</GroupHeader>
-            <CharacterPicker
-              characters={characters}
-              selectedId={characterId}
-              disabled={busy}
-              onSelect={(id) => {
-                setCharacterId(id);
-                if (id !== characterId) setQqPair(null);
-              }}
-            />
             <p className="page-note">
-              更换待配对角色后请重新生成绑定码。QQ使用最近私聊的被动回复窗口，不尝试主动群发；长时间未说话时请先在QQ发一句日常文字。
+              配对后只收本人私聊文字，不接群聊、图片或语音。可用范围以QQ的审核和发布状态为准。长时间未聊，请先在QQ发一句日常文字。
             </p>
             {state.lastError && (
               <p className="page-note" role="alert">
                 {state.lastError}
               </p>
+            )}
+            {state.status !== 'pending' && (
+              <div className="qq-bind-submit">
+                <button
+                  className="channel-action-button full"
+                  type="button"
+                  disabled={busy || !characterId || !appId.trim() || !appSecret.trim()}
+                  onClick={() => void connectQq()}
+                >
+                  {busy ? '正在校验…' : '连接QQ并生成绑定码'}
+                </button>
+              </div>
             )}
           </>
         ) : (
@@ -737,6 +736,60 @@ function ChannelSheet({
         />
       )}
     </Sheet>
+  );
+}
+
+function QqSetupGuide({ pending }: { pending: boolean }) {
+  const linkRef = useRef<HTMLAnchorElement>(null);
+  async function copyManagerUrl() {
+    if (await copyText(qqManagerUrl)) return;
+    const link = linkRef.current;
+    const selection = window.getSelection();
+    if (link && selection) {
+      link.focus();
+      const range = document.createRange();
+      range.selectNodeContents(link);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+    showToast('可长按网址手动复制', 3000, 'info');
+  }
+
+  return (
+    <section className="qq-setup-guide" aria-label="QQ绑定引导">
+      <h3>QQ官方管理页</h3>
+      <a
+        ref={linkRef}
+        className="qq-manager-link"
+        href={qqManagerUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        {qqManagerDirectory}
+        <wbr />
+        {qqManagerFile}
+      </a>
+      <button
+        type="button"
+        className="channel-action-button full"
+        onClick={() => void copyManagerUrl()}
+      >
+        复制网址
+      </button>
+      {!pending && (
+        <>
+          <ol role="list">
+            <li>在管理页创建自己的机器人，获取 AppID 和 AppSecret。</li>
+            <li>回到微伴选择角色，填入这两项，生成绑定码。</li>
+            <li>回管理页点「扫码聊天」，用QQ扫码后，在机器人私聊发送绑定命令。</li>
+            <li>返回微伴，等状态变为「已绑定」。</li>
+          </ol>
+          <p className="page-note">
+            请用独立机器人，保留旧连接。AppSecret 只填在下方表单里，不要发到聊天里。无需个人QQ密码。
+          </p>
+        </>
+      )}
+    </section>
   );
 }
 

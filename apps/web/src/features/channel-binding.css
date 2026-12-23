@@ -105,3 +105,40 @@
   min-width: 0;
   max-width: 100%;
 }
+.qq-setup-guide {
+  display: grid;
+  gap: var(--wb-space-2);
+  padding: var(--wb-space-3);
+  border: 1px solid var(--wb-color-border-hairline);
+  border-radius: var(--wb-radius-md);
+  background: var(--wb-color-bg-page);
+}
+.qq-setup-guide h3,
+.qq-setup-guide .page-note {
+  margin: 0;
+}
+.qq-setup-guide h3 {
+  font-size: var(--wb-font-size-headline);
+}
+.qq-manager-link {
+  color: var(--wb-color-text-link);
+  overflow-wrap: anywhere;
+  text-decoration: underline;
+}
+.qq-setup-guide ol {
+  display: grid;
+  gap: var(--wb-space-1);
+  margin: var(--wb-space-1) 0;
+  padding-inline-start: 1.5em;
+  font-size: var(--wb-font-size-subhead);
+}
+.channel-sheet-content .qq-setup-guide .channel-action-button {
+  background: var(--wb-color-bg-surface);
+}
+.qq-bind-submit {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding: var(--wb-space-2) 0;
+  background: var(--wb-color-bg-surface);
+}

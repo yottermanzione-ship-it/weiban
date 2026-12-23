@@ -47,6 +47,8 @@ export function RouteMotion({ children }: { children: ReactNode }) {
         const scrollTop = oldElements[index]?.scrollTop ?? 0;
         if (scrollTop) element.scrollTop = scrollTop;
       });
+      // Returning from chat closes the tutorial. Don't leave a copy over the next prompt.
+      picture.querySelector('dialog.home-screen-guide[open]')?.remove();
       outgoing.current = picture;
       node.classList.add(returning ? 'route-enter-left' : 'route-enter-right');
       timer.current = window.setTimeout(() => {
