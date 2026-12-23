@@ -150,3 +150,37 @@ test('顶部 47px 和底部 34px 安全区只计算一次，短页操作不遮�
     }
   }
 });
+
+test('聊天首屏大字昵称居中，安全区不占用操作高度', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', '使用 Chromium 安全区模拟');
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.addInitScript(() => localStorage.setItem('weiban:font-scale', '1.35'));
+  await loginUser(page, 'browser_avatar');
+  const client = await page.context().newCDPSession(page);
+  await client.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 47, bottom: 34 } });
+  await page
+    .getByRole('link', { name: /测试陪伴角色/ })
+    .first()
+    .click();
+  const header = page.locator('.wx-chat-head');
+  const name = header.locator('.wx-chat-name');
+  await expect(name).toHaveText('测试陪伴角色');
+  await page.evaluate(() => document.fonts.ready);
+  await expect(header).toHaveCSS('height', '103px');
+  // 列表进入私聊是横向推入，等整条顶栏归位后再量文字和箭头。
+  await expect
+    .poll(async () => {
+      const position = await header.boundingBox();
+      return [position?.x, position?.y];
+    })
+    .toEqual([0, 0]);
+  const box = (await header.locator('h1').boundingBox())!;
+  expect(box.x + box.width / 2).toBeCloseTo(160, 0);
+  expect(box.y + box.height / 2).toBeCloseTo(75, 0);
+  expect(await name.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  const arrow = (await header.locator('.back-arrow').boundingBox())!;
+  expect(arrow.x).toBe(16);
+  expect(arrow.y + arrow.height / 2).toBeCloseTo(75, 0);
+  await header.getByRole('link', { name: '聊天信息' }).click();
+  await expect(page).toHaveURL(/\/chat\/[^/]+\/settings$/);
+});

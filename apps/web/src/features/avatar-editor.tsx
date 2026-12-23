@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
+import { createPortal } from 'react-dom';
 import type { z } from 'zod';
 import { MediaEndpoints, type UserMediaPurpose } from '@weiban/contracts';
 import { ApiFailure } from '@weiban/client-core';
@@ -193,11 +194,14 @@ export function AvatarEditor({
   };
   return (
     <section className={sheet ? 'avatar-editor-sheet' : 'stack'}>
-      {pending && !source && (
-        <p className="hint" role="status">
-          正在读取图片…
-        </p>
-      )}
+      {pending &&
+        !source &&
+        createPortal(
+          <div className="toast long avatar-reading" role="status">
+            正在读取图片…
+          </div>,
+          document.body,
+        )}
       {!sheet && (
         <button
           type="button"

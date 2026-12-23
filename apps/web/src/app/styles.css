@@ -291,6 +291,11 @@ textarea {
 .avatar-crop-dialog::backdrop {
   background: var(--wb-color-bg-scrim);
 }
+/* 选图通常立即完成，较慢时才浮出提示，不改变原页面布局。 */
+.toast.avatar-reading {
+  animation-delay: var(--wb-motion-duration-fast);
+  animation-fill-mode: backwards;
+}
 /* 头像裁剪（U2）：全屏黑底，裁剪框居中，底部「取消 / 完成」（微信） */
 .avatar-crop-dialog {
   inset: 0;
@@ -353,6 +358,10 @@ textarea {
   padding: 0 var(--wb-space-4);
   border: 0;
   border-radius: var(--wb-radius-xs);
+}
+.avatar-crop-dialog .primary.avatar-crop-done:disabled {
+  background: var(--ui-on-dark-fill-3);
+  color: var(--ui-on-dark-text-2);
 }
 
 .user-avatar {

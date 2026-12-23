@@ -309,6 +309,12 @@ test('发布页等头像预览绘制后才能保存，等待时可取消且不�
   await expect(choose).toBeEnabled();
   await page.evaluate(() => {
     // 暂存裁剪图片的加载事件，模拟解码较慢的手机。其它图片照常加载。
+    const read = FileReader.prototype.readAsArrayBuffer;
+    FileReader.prototype.readAsArrayBuffer = function (blob) {
+      if (blob.size !== 12) return read.call(this, blob);
+      FileReader.prototype.readAsArrayBuffer = read;
+      window.addEventListener('allowRead', () => read.call(this, blob), { once: true });
+    };
     const NativeImage = window.Image;
     window.Image = class extends NativeImage {
       override set src(value: string) {
@@ -341,7 +347,8 @@ test('发布页等头像预览绘制后才能保存，等待时可取消且不�
     uploads++;
     return route.abort();
   });
-  const launch = async () => {
+  const launch = async (delayHeader = false) => {
+    const height = await page.evaluate(() => document.documentElement.scrollHeight);
     await choose.click();
     const [picker] = await Promise.all([
       page.waitForEvent('filechooser'),
@@ -352,13 +359,27 @@ test('发布页等头像预览绘制后才能保存，等待时可取消且不�
       mimeType: 'image/png',
       buffer: Buffer.from(png, 'base64'),
     });
+    if (delayHeader) {
+      const hint = page.getByText('正在读取图片…', { exact: true });
+      await expect(hint).toHaveCSS('position', 'fixed');
+      await expect(hint).toBeInViewport();
+      expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBe(height);
+      await page.evaluate(() => window.dispatchEvent(new Event('allowRead')));
+    }
     await expect(page.getByLabel('头像裁剪预览')).toBeVisible();
   };
   const done = page.getByRole('button', { name: '完成', exact: true });
   const cancel = page.getByRole('button', { name: '取消', exact: true });
-  await launch();
+  await launch(true);
   await expect(done).toBeDisabled();
   await expect(cancel).toBeEnabled();
+  for (const scheme of ['light', 'dark']) {
+    await page.evaluate((value) => {
+      document.documentElement.dataset.scheme = value;
+    }, scheme);
+    await expect(done).toHaveCSS('background-color', 'rgba(255, 255, 255, 0.16)');
+    await expect(done).toHaveCSS('color', 'rgba(255, 255, 255, 0.7)');
+  }
   await cancel.click();
   await expect(choose).toBeEnabled();
   await launch();
