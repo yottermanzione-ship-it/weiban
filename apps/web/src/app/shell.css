@@ -152,6 +152,13 @@ main > .nav-bar:not(.transparent) {
   min-width: 0;
   height: 100%;
 }
+.nav-bar-side:first-child > :is(.text-button, .edit-cancel) {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 0 0 16px;
+  white-space: nowrap;
+}
 .nav-bar-side.end {
   justify-content: flex-end;
 }
@@ -330,7 +337,10 @@ div.menu-row {
   margin-right: var(--wb-space-4);
 }
 .menu-group:has(.menu-leading) .menu-row + .menu-row::before {
-  left: calc(var(--wb-space-5) + 40px + var(--wb-space-4));
+  left: calc(var(--wb-space-5) + var(--menu-leading-size, 40px) + var(--wb-space-4));
+}
+.menu-row:has(> .menu-leading > .miniapp-art) {
+  --menu-leading-size: var(--wb-size-mini-app-icon);
 }
 .menu-text {
   display: grid;
@@ -564,7 +574,7 @@ main > button.danger-row {
   font-size: var(--wb-font-size-callout);
 }
 .text-tabs button[aria-selected='true'] {
-  font-weight: 600;
+  font-weight: var(--wb-font-weight-semibold);
   color: var(--wb-color-text-primary);
 }
 
@@ -1542,13 +1552,17 @@ main > button.danger-row {
   .miniapp-frame .nav-bar-side.end {
     left: 48px;
     right: auto;
-    max-width: 54px;
+    max-width: 48px;
     justify-content: flex-start;
+  }
+  .miniapp-frame .nav-bar:has(.nav-bar-side:first-child:empty) .nav-bar-side.end {
+    left: 12px;
   }
   .miniapp-frame .nav-bar-back {
     min-width: 48px;
   }
   .miniapp-frame .nav-bar-side.end > :is(a, button):not(.nav-bar-icon) {
+    font-size: min(var(--wb-font-size-callout), 16px);
     padding-inline: 4px;
     min-width: 44px;
   }

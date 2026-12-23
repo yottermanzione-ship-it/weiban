@@ -9,7 +9,7 @@
 .supplement-owner,
 .timeline-friend {
   font-size: var(--wb-font-size-title3);
-  font-weight: 600;
+  font-weight: var(--wb-font-weight-semibold);
   line-height: 1.45;
 }
 .history-context .hint {
@@ -136,7 +136,7 @@
   padding: 10px 4px;
   border-radius: 0;
   min-height: 52px;
-  font-weight: 500;
+  font-weight: var(--wb-font-weight-medium);
   font-size: var(--wb-font-size-body);
   color: var(--wb-color-text-link);
 }
@@ -229,7 +229,7 @@ main.completion-page {
   color: var(--wb-color-text-primary);
   font-size: var(--wb-font-size-title3);
   line-height: 1.45;
-  font-weight: 600;
+  font-weight: var(--wb-font-weight-semibold);
   text-wrap: balance;
 }
 .completion-body .hint {

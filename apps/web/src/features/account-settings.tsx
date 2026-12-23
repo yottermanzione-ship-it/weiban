@@ -70,7 +70,7 @@ export function AccountSecurityPage() {
           <MenuRow
             key={s.sessionId}
             label={s.current ? describeDevice().name : s.device.name}
-            subtitle={`${devicePlatformLabel(s.current ? describeDevice().platform : s.device.platform)}${!s.current && !s.device.installationId && s.device.name === '网页版' ? '（旧版记录，设备未识别）' : ''} · 最近活跃 ${new Date(s.lastActiveAt).toLocaleDateString('zh-CN')}`}
+            subtitle={`${devicePlatformLabel(s.current ? describeDevice().platform : s.device.platform)}${!s.current && !s.device.installationId && s.device.name === '网页版' ? '（未识别设备）' : ''} · 最近活跃 ${new Date(s.lastActiveAt).toLocaleDateString('zh-CN')}`}
             value={s.current ? '本设备' : undefined}
             chevron={false}
             right={

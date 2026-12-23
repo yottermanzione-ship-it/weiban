@@ -18,7 +18,8 @@
 .role-plaza-hub > .nav-bar,
 .model-ranking > .nav-bar,
 .ecology-page > .nav-bar {
-  grid-template-columns: 48px minmax(0, 1fr) 48px;
+  /* 48px 的个人入口和 6px 外侧留白，不可侵入中间标签的点击范围。 */
+  grid-template-columns: 54px minmax(0, 1fr) 54px;
 }
 .role-plaza-hub .nav-bar-icon,
 .model-ranking .nav-bar-icon,
@@ -28,7 +29,7 @@
 .model-ranking .nav-bar h1,
 .ecology-page .nav-bar h1 {
   font-size: var(--tab-size);
-  font-weight: 600;
+  font-weight: var(--wb-font-weight-medium);
 }
 .role-plaza-hub .role-plaza-tabs,
 .model-ranking .text-tabs,
@@ -66,7 +67,7 @@
 .model-ranking .text-tabs > button[aria-selected='true'],
 .ecology-page .segmented-tabs > button[aria-selected='true'] {
   color: var(--wb-color-text-primary);
-  font-weight: 600;
+  font-weight: var(--wb-font-weight-semibold);
 }
 .selection-help {
   padding: var(--wb-space-5);
@@ -137,7 +138,7 @@
   grid-column: 2 / -1;
 }
 .role-plaza-hub .plaza-card-name {
-  font-weight: 600;
+  font-weight: var(--wb-font-weight-semibold);
   line-height: 1.3;
 }
 .role-plaza-hub .plaza-card-tagline {
@@ -234,7 +235,6 @@
 .role-plaza-hub .plaza-already {
   grid-column: 3;
   color: var(--selection-muted);
-  font-size: min(var(--wb-font-size-subhead), 17px);
   margin-left: 8px;
 }
 .role-plaza-hub .plaza-card:has(.plaza-already) .plaza-card-main {
@@ -303,12 +303,12 @@
   display: flex;
   align-items: center;
   min-width: 0;
-  font-weight: 500;
+  font-weight: var(--wb-font-weight-medium);
   font-size: min(var(--wb-font-size-body), 21px);
   line-height: 1.35;
 }
 .rank-row[aria-pressed='true'] .rank-name {
-  font-weight: 600;
+  font-weight: var(--wb-font-weight-semibold);
 }
 .rank-name .tag-unavailable,
 .rank-name .tag-recommend {

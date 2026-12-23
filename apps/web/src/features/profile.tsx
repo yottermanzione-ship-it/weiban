@@ -8,7 +8,7 @@ import { AvatarEditor } from './avatar-editor.js';
 import { ProfileAvatar } from './profile-avatar.js';
 import { useAuth } from '../app/auth.js';
 import { AliasRow, NudgeRow, RegionPickerLayer } from './profile-edit.js';
-import { GroupHeader, MenuGroup, MenuRow, NavBar } from './shell-kit.js';
+import { BackArrow, GroupHeader, MenuGroup, MenuRow, NavBar } from './shell-kit.js';
 import { DateField, PickerTrigger, SelectField } from './wheel-picker.js';
 
 /** 首次填写页「性别」选项（U2 起用 Choice Sheet 选择）。 */
@@ -93,10 +93,13 @@ function OnboardingProfilePage() {
           firstUse ? (
             <button
               type="button"
-              className="text-button text-action"
+              className="nav-bar-back"
+              aria-label="返回登录"
+              title="返回登录"
+              disabled={pending}
               onClick={() => void auth.logout()}
             >
-              返回登录
+              <BackArrow />
             </button>
           ) : undefined
         }
@@ -186,13 +189,6 @@ function OnboardingProfilePage() {
           </label>
         </MenuGroup>
         <p className="profile-note">这些信息所有角色都会知道。</p>
-        {firstUse && (
-          <div className="action-footer">
-            <button className="primary full" disabled={!loaded || pending}>
-              下一步
-            </button>
-          </div>
-        )}
         {!loaded && remote.error && (
           <div role="alert" className="profile-note center">
             <p>{remote.error}</p>
@@ -215,6 +211,13 @@ function OnboardingProfilePage() {
           <p role="alert" className="profile-note center">
             {remote.error}
           </p>
+        )}
+        {firstUse && (
+          <div className="action-footer">
+            <button className="primary full" disabled={!loaded || pending}>
+              下一步
+            </button>
+          </div>
         )}
       </form>
       {regionOpen && (

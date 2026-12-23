@@ -119,11 +119,11 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-scheme='light']) {
     --wb-font-weight-medium: 400;
-    --ui-pressed-strong: #2c2c2c;
     --mini-cat: #fec86c;
     --mini-cat-eye: #443021;
     --mini-nose: #885523;
     --mini-blue: #56a7ff;
+    --ui-pressed-strong: #2c2c2c;
     --selection-surface: #1c1d1f;
     --selection-ink: #f0f1f2;
     --selection-muted: #b9bdc1;
@@ -141,13 +141,17 @@
     --ui-float-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
   }
 }
-:root[data-scheme='dark'] {
-  --wb-font-weight-medium: 400;
-  --ui-pressed-strong: #2c2c2c;
+/* 首页下拉面板在浅色模式下也使用深色背景。 */
+:root[data-scheme='dark'],
+.pull-panel {
   --mini-cat: #fec86c;
   --mini-cat-eye: #443021;
   --mini-nose: #885523;
   --mini-blue: #56a7ff;
+}
+:root[data-scheme='dark'] {
+  --wb-font-weight-medium: 400;
+  --ui-pressed-strong: #2c2c2c;
   --selection-surface: #1c1d1f;
   --selection-ink: #f0f1f2;
   --selection-muted: #b9bdc1;

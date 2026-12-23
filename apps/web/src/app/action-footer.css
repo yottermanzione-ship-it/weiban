@@ -31,9 +31,9 @@ main:has(.action-footer) > :is(.nav-bar, .form-page-bar) {
   display: inline-flex;
   justify-content: center;
   align-items: center;
-  width: 184px;
+  width: fit-content;
   max-width: calc(100% - 24px);
-  min-width: 0;
+  min-width: min(184px, 100%);
   min-height: 48px;
   height: auto;
   margin: 0;
@@ -78,8 +78,4 @@ main:has(.action-footer) > :is(.nav-bar, .form-page-bar) {
   border: none;
   background: none;
   color: var(--wb-color-text-danger);
-}
-:is(.adopt-page, .role-request-form, .model-directory, .play-focus) .action-footer > .primary {
-  width: fit-content;
-  min-width: min(184px, 100%);
 }

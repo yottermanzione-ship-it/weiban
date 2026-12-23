@@ -91,6 +91,25 @@ async function drag(session: CDPSession, x: number, fromY: number, toY: number) 
 
 test.use({ hasTouch: true, viewport: { width: 402, height: 812 }, deviceScaleFactor: 1 });
 
+test('相机和返回在封面上是白色，跨入正文后跟随正文颜色', async ({ page }) => {
+  const { nav } = await prepareTimeline(page);
+  const feed = page.locator('.moments-feed');
+  const back = nav.getByRole('button', { name: '返回' });
+  const camera = nav.getByRole('button', { name: '发朋友圈' });
+  await expect(back).toHaveCSS('color', 'rgb(255, 255, 255)');
+  await expect(camera).toHaveCSS('color', 'rgb(255, 255, 255)');
+  await feed.evaluate((el) => {
+    const cover = el.querySelector('.moments-cover')!;
+    const scroller = el.querySelector('.virtual-list')!;
+    scroller.scrollTop = cover.getBoundingClientRect().height - 10;
+  });
+  await expect(feed).toHaveAttribute('data-controls', 'body');
+  await expect(feed).toHaveAttribute('data-header', 'cover');
+  await expect(back).not.toHaveCSS('color', 'rgb(255, 255, 255)');
+  await expect(camera).toHaveCSS('color', await back.evaluate((el) => getComputedStyle(el).color));
+  await expect(camera).toHaveCSS('filter', 'none');
+});
+
 test('朋友圈来回甩动，手指从标题与导航留白开始也能正常带动列表', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', '触摸输入使用 Chromium CDP');
   const { list, nav, lastPage } = await prepareTimeline(page);

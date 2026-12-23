@@ -39,8 +39,6 @@ export function AvatarEditor({
     ? { userId: session.user.userId, sessionId: session.session.sessionId }
     : null;
   const [choosing, setChoosing] = useState(sheet);
-  /** 已点「拍照 / 从相册选择」：Action Sheet 关掉不算放弃，等系统选图结果。 */
-  const picking = useRef(false);
   const onCloseRef = useRef(onClose);
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -61,7 +59,7 @@ export function AvatarEditor({
   });
   const canvas = useRef<HTMLCanvasElement>(null);
   const groupUpload = useRef<{ key: string; mediaId: string } | null>(null);
-  // 系统选图界面点了取消（浏览器支持 cancel 事件时）：直接弹出模式下整个流程结束
+  // 系统选图器可能发 cancel、返回空文件列表，或直接关闭。最后一种情形保留来源菜单供重选或取消。
   useEffect(() => {
     if (!sheet) return;
     const inputs = [gallery.current, camera.current];
@@ -127,13 +125,16 @@ export function AvatarEditor({
   async function select(event: ChangeEvent<HTMLInputElement>) {
     if (pending) return;
     const file = event.target.files?.[0];
-    if (!file) return;
+    setChoosing(false);
+    if (!file) {
+      if (sheet) onCloseRef.current?.();
+      return;
+    }
     event.target.value = '';
     setPending(true);
     try {
       const { blob } = await prepareImage(file, { resize: false });
       if (!gallery.current) return;
-      setChoosing(false);
       setSource(URL.createObjectURL(blob));
       setZoom(1);
       setX(0);
@@ -227,26 +228,18 @@ export function AvatarEditor({
         <ActionSheet
           onClose={() => {
             setChoosing(false);
-            // Action Sheet 先关闭再执行所点的项：等这一轮点击处理完，再判断是不是直接取消
-            window.setTimeout(() => {
-              if (!picking.current) close();
-              picking.current = false;
-            }, 0);
+            close();
           }}
           items={[
             {
               label: '拍照',
-              onClick: () => {
-                picking.current = true;
-                camera.current?.click();
-              },
+              keepOpen: sheet,
+              onClick: () => camera.current?.click(),
             },
             {
               label: '从相册选择',
-              onClick: () => {
-                picking.current = true;
-                gallery.current?.click();
-              },
+              keepOpen: sheet,
+              onClick: () => gallery.current?.click(),
             },
             ...(onRestore
               ? [

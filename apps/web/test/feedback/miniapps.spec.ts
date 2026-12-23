@@ -57,6 +57,15 @@ for (const [width, scheme] of [
     await page.getByRole('button', { name: '整理', exact: true }).click();
     await expect(mine.first()).toHaveClass(/wiggle/);
     await page.getByRole('button', { name: '完成', exact: true }).click();
+    await page.getByLabel('搜索小程序').fill('TA');
+    const row = page.locator('.menu-row:has(.miniapp-art)').nth(1);
+    await expect(row).toBeVisible();
+    const offset = await row.evaluate((el) => {
+      const label = el.querySelector('.menu-text')!.getBoundingClientRect();
+      const inset = parseFloat(getComputedStyle(el, '::before').left);
+      return label.x - el.getBoundingClientRect().x - inset;
+    });
+    expect(offset).toBeCloseTo(0, 1);
     await page.getByLabel('搜索小程序').fill('宠物');
     const match = page.locator('.menu-group .miniapp-art');
     await expect(match).toHaveCount(1);

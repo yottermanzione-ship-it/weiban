@@ -46,8 +46,6 @@ main.edit-page {
   margin: 0;
 }
 .edit-page .edit-cancel {
-  min-height: 44px;
-  padding: 0 0 0 16px;
   border: 0;
   border-radius: 0;
   background: none;

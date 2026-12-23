@@ -52,8 +52,9 @@ for (const width of [320, 335, 356, 390, 1280]) {
     // 两颗紧接着铺满「返回箭头到个人入口」之间的整段
     expect(Math.abs(first.x + first.width - second.x)).toBeLessThanOrEqual(1);
     expect(Math.abs(second.x + second.width - right.x)).toBeLessThanOrEqual(1);
-    expect(first.x - nav.x).toBeCloseTo(48, 0);
-    expect(right.width).toBeCloseTo(48, 0);
+    // 两侧各给 48px 热区和 6px 外边距，切到个人入口后不能盖住标签。
+    expect(first.x - nav.x).toBeCloseTo(54, 0);
+    expect(right.width).toBeCloseTo(54, 0);
     expect(first.height).toBeGreaterThanOrEqual(44);
     const label = page.locator(
       '.role-plaza-tabs > button[aria-selected="true"] .role-plaza-tab-label',
@@ -79,6 +80,10 @@ for (const width of [320, 335, 356, 390, 1280]) {
     // 切到自定义角色：个人入口出现，两颗 tab 的位置与宽度不变
     await page.getByRole('tab', { name: '自定义角色' }).click();
     await expect(page.getByRole('link', { name: '我发布的' })).toBeVisible();
+    const profileIcon = await box(page.getByRole('link', { name: '我发布的' }));
+    expect(profileIcon.width).toBeGreaterThanOrEqual(48);
+    expect(profileIcon.x).toBeGreaterThanOrEqual(second.x + second.width);
+    expect(nav.x + nav.width - profileIcon.x - profileIcon.width).toBeCloseTo(6, 0);
     const selectedCustomLabel = await box(label);
     expect(selectedCustomLabel.x + selectedCustomLabel.width / 2).toBeCloseTo(
       second.x + second.width / 2,
@@ -108,6 +113,7 @@ test('320px 大字号分栏保持单行，热度不挤占作品名，搜索随�
   await page.goto(fixture('custom') + '&longName=1');
   const custom = page.getByRole('tab', { name: '自定义角色' });
   await expect(custom).toHaveAttribute('aria-selected', 'true');
+  await expect(custom).toHaveCSS('font-weight', '500');
   await page.evaluate(() => document.documentElement.style.setProperty('--wb-font-scale', '1.35'));
   const tabs = page.getByRole('tablist', { name: '角色广场分类' }).getByRole('tab');
   const nav = await box(page.locator('.nav-bar'));

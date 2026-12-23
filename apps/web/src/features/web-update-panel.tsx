@@ -12,12 +12,12 @@ import {
   installedAndroidBuild,
   type AndroidPackageUpdate,
 } from '../data/android-update.js';
-import { MenuGroup, MenuRow } from './shell-kit.js';
+import { BackArrow, MenuGroup, MenuRow } from './shell-kit.js';
 import { Link } from 'react-router-dom';
 import { ReleaseEndpoints, type ReleaseNote } from '@weiban/contracts';
 import { shellVersion } from '../data/device-info.js';
 import { useRemote } from '../data/use-remote.js';
-import { CaretLeft, CaretRight } from './old-icons.js';
+import { CaretRight } from './old-icons.js';
 import './version-sheet.css';
 
 interface CheckedUpdates {
@@ -184,7 +184,7 @@ export function WebUpdatePanel() {
                 disabled={busy}
                 onClick={close}
               >
-                <CaretLeft size={24} aria-hidden />
+                <BackArrow />
               </button>
               <h1 ref={message} tabIndex={-1} id="version-sheet-heading">
                 版本更新

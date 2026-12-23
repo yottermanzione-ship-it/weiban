@@ -59,7 +59,7 @@
 }
 .play-tabs button[aria-selected='true'] {
   color: var(--wb-color-text-primary);
-  font-weight: 600;
+  font-weight: var(--wb-font-weight-semibold);
 }
 .play-letter-row {
   display: grid;
@@ -80,10 +80,6 @@
 .play-letter-page {
   background: var(--wb-color-bg-surface);
   min-height: 100dvh;
-}
-.play-letter-page .letter-cancel {
-  min-height: 44px;
-  padding-left: 16px;
 }
 .play-paper > p {
   overflow-wrap: anywhere;

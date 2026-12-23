@@ -3,7 +3,8 @@ import { SearchField } from './search-field.js';
 import { WebCharacterSearch } from './web-character-search.js';
 import { SiteSearchResults, SiteSuggestions } from './site-search.js';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ChatCircle, DotsThree, Heart, Storefront, UserList } from './old-icons.js';
+import { ChatCircle, DotsThree, Storefront, UserList } from './old-icons.js';
+import { LikeHeart } from './moment-actions.js';
 import { z } from 'zod';
 import {
   CharacterEndpoints,
@@ -527,6 +528,56 @@ export function PlazaHeat({
   );
 }
 
+const shortCount = new Intl.NumberFormat('zh-CN', {
+  notation: 'compact',
+  maximumSignificantDigits: 3,
+});
+
+/** 详情页保留可读的两行，万位以上仅缩短可见数字，读屏与悬停仍给出完整数值。 */
+export function PlazaReactions({
+  liked,
+  likes,
+  comments,
+  onLike,
+  commentsId,
+}: {
+  liked: boolean;
+  likes: number;
+  comments: number;
+  onLike(): void;
+  commentsId: string;
+}) {
+  return (
+    <>
+      <button
+        type="button"
+        className={`persona-count${liked ? ' on' : ''}`}
+        aria-pressed={liked}
+        aria-label={`${liked ? '取消点赞' : '点赞'}，${likes} 个赞`}
+        title={`${likes} 个赞`}
+        onClick={onLike}
+      >
+        <LikeHeart size={20} filled={liked} />
+        {likes < 10000 ? likes : shortCount.format(likes)}
+      </button>
+      <button
+        className="persona-count"
+        type="button"
+        onClick={() =>
+          document
+            .getElementById(commentsId)
+            ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        }
+        aria-label={`${comments} 条评论`}
+        title={`${comments} 条评论`}
+      >
+        <ChatCircle size={20} />
+        {comments < 10000 ? comments : shortCount.format(comments)}
+      </button>
+    </>
+  );
+}
+
 // ---------- 作品页（PLZ-01 第 6 条、PLZ-03、PLZ-04） ----------
 
 /** 公开快照里已遮盖的「▢」高亮显示（C 18.4）。 */
@@ -823,33 +874,13 @@ export function WorkPage() {
         avatar={<WorkAvatar work={w} size={64} />}
         renderText={(text) => <MaskedPublic text={text} />}
         headAside={
-          <>
-            <button
-              type="button"
-              className={`persona-count${w.likedByMe ? ' on' : ''}`}
-              aria-pressed={w.likedByMe}
-              aria-label={
-                w.likedByMe ? `取消点赞，${w.likeCount} 个赞` : `点赞，${w.likeCount} 个赞`
-              }
-              onClick={() => void toggleLike()}
-            >
-              <Heart size={20} weight={w.likedByMe ? 'fill' : 'regular'} />
-              {w.likeCount}
-            </button>
-            <button
-              className="persona-count"
-              type="button"
-              onClick={() =>
-                document
-                  .getElementById('work-comments')
-                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-              }
-              aria-label={`${w.commentCount} 条评论`}
-            >
-              <ChatCircle size={20} />
-              {w.commentCount}
-            </button>
-          </>
+          <PlazaReactions
+            liked={w.likedByMe}
+            likes={w.likeCount}
+            comments={w.commentCount}
+            onLike={() => void toggleLike()}
+            commentsId="work-comments"
+          />
         }
         headExtra={
           <>
@@ -1431,7 +1462,7 @@ function AuthorForm({ onDone }: { onDone(profile: NonNullable<MyProfile>): void 
   const length = chars(current.trim());
   if (mine.error)
     return (
-      <div className="state-retry">
+      <div className="action-footer state-retry">
         <p role="alert">广场资料读取失败</p>
         <button className="primary" onClick={mine.refresh}>
           重新加载

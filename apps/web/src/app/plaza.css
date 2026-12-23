@@ -23,7 +23,7 @@
 }
 .plaza-tabs button[aria-selected='true'] {
   color: var(--wb-color-text-primary);
-  font-weight: 600;
+  font-weight: var(--wb-font-weight-semibold);
 }
 /* 返回与个人入口各自保留等宽空间，切换时标签不移动。 */
 .role-plaza-hub .nav-bar-title {

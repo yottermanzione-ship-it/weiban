@@ -59,7 +59,7 @@
   font-weight: var(--wb-font-weight-regular);
 }
 .sticker-store-page .sticker-store-tabs > button[aria-selected='true'] {
-  font-weight: 600;
+  font-weight: var(--wb-font-weight-semibold);
   color: var(--wb-color-text-primary);
 }
 

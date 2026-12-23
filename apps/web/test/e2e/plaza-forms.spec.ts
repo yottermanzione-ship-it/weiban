@@ -51,3 +51,30 @@ test('会员表不把公开渠道写成付费专属，链接进入真实的插�
   await expect(page).toHaveURL(/\/settings\/plugins$/);
   await expect(page.getByRole('button', { name: /微信接入/ })).toBeVisible();
 });
+
+test('微伴角色详情点赞后变实心，取消后恢复空心，评论入口可以跳转', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.addInitScript(() => localStorage.setItem('weiban:font-scale', '1.35'));
+  await loginUser(page, 'browser_avatar');
+  await page.goto('/plaza');
+  await page.locator('.official-entry').first().click();
+  const side = page.locator('.official-page .persona-head-aside');
+  const like = side.getByRole('button', { name: /点赞/ });
+  const comments = side.getByRole('button', { name: /条评论/ });
+  const heart = like.locator('svg');
+  await expect(heart).toHaveAttribute('fill', 'none');
+  const start = (await like.boundingBox())!;
+  const end = (await comments.boundingBox())!;
+  expect(start.height).toBeGreaterThanOrEqual(44);
+  expect(end.height).toBeGreaterThanOrEqual(44);
+  expect(start.x).toBe(end.x);
+  expect(start.y + start.height).toBeLessThanOrEqual(end.y);
+  await like.click();
+  await expect(like).toHaveAttribute('aria-pressed', 'true');
+  await expect(heart).toHaveAttribute('fill', 'currentColor');
+  await like.click();
+  await expect(like).toHaveAttribute('aria-pressed', 'false');
+  await expect(heart).toHaveAttribute('fill', 'none');
+  await comments.click();
+  await expect(page.locator('#official-comments')).toBeInViewport();
+});

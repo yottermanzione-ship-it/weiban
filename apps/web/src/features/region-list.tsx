@@ -39,7 +39,7 @@ export function RegionList({ code, ...props }: Selection & { code?: string }) {
   }, [code, index, rev]);
   if (failed)
     return (
-      <div className="state-retry">
+      <div className="action-footer state-retry">
         <p role="alert">地区列表读取失败</p>
         <button className="primary" onClick={() => retry((x) => x + 1)}>
           重新加载

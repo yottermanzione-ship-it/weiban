@@ -63,7 +63,15 @@ test('首次填写地区，选区和返回均不提前写入', async ({ page, re
     },
   });
   expect(res.ok()).toBeTruthy();
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.addInitScript(() => localStorage.setItem('weiban:font-scale', '1.35'));
   await login(page, username);
+  const heading = page.getByRole('heading', { name: 'TA 该怎么称呼你？' });
+  await expect(heading).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  expect(await heading.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  const arrow = page.getByRole('button', { name: '返回登录' }).locator('.back-arrow');
+  expect((await arrow.boundingBox())!.x).toBe(16);
   await page.getByLabel('昵称', { exact: true }).fill('星星');
   const writes: string[] = [];
   page.on('request', (r) => {

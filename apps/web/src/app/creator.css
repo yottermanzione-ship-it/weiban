@@ -14,7 +14,7 @@ main.author-works {
   gap: 12px;
 }
 .author-works .work-header h2 {
-  font-weight: 600;
+  font-weight: var(--wb-font-weight-semibold);
   overflow-wrap: anywhere;
   line-height: 1.45;
 }
@@ -36,9 +36,28 @@ main.author-works {
   min-width: 0;
   gap: 4px;
 }
+.author-works .plaza-card:has(.plaza-already) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  row-gap: 4px;
+}
+.author-works .plaza-card:has(.plaza-already) > :first-child,
+.author-works .plaza-already {
+  grid-row: 1 / 3;
+}
+.author-works .plaza-already {
+  grid-column: 3;
+}
+.author-works .plaza-card:has(.plaza-already) .plaza-card-side {
+  grid-column: 2;
+  justify-items: start;
+}
+.author-works .plaza-card-side:empty {
+  display: none;
+}
 .author-works .plaza-card-name {
   font-size: var(--wb-font-size-body);
-  font-weight: 500;
+  font-weight: var(--wb-font-weight-medium);
 }
 .author-works .plaza-card-tagline {
   line-height: 1.45;
@@ -272,9 +291,9 @@ main.author-works {
 .persona-head-aside .persona-count {
   justify-content: flex-start;
   padding: 0 0 0 4px;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
   min-width: 44px;
-  font-variant-numeric: tabular-nums;
+  font-size: min(var(--wb-font-size-subhead), 16px);
 }
 .persona-count .old-icon {
   flex: none;
@@ -384,10 +403,10 @@ main.author-works {
   justify-content: space-between;
 }
 .cost-overview strong {
-  font-weight: 500;
+  font-weight: var(--wb-font-weight-medium);
 }
 .request-cost > .cost-overview:nth-child(2) strong {
-  font-weight: 600;
+  font-weight: var(--wb-font-weight-semibold);
 }
 
 .role-request-detail .request-message,
@@ -432,7 +451,7 @@ main.coming-soon {
 .coming-soon .empty-title {
   font-size: var(--wb-font-size-title3);
   color: var(--wb-color-text-primary);
-  font-weight: 600;
+  font-weight: var(--wb-font-weight-semibold);
   margin-top: 22px;
 }
 .coming-soon .empty-desc {

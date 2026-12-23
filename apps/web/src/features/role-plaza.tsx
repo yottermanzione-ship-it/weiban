@@ -38,11 +38,13 @@ import { useUpdates } from '../data/updates.js';
 import { prepareImage, uploadMedia } from '../data/upload.js';
 import { CharacterAvatar } from './character-avatar.js';
 import { PersonaCard } from './persona-card.js';
-import { Heart, OldIcon } from './old-icons.js';
+import { OldIcon } from './old-icons.js';
+import { LikeHeart } from './moment-actions.js';
 import {
   PagedVirtualList,
   PlazaAvatar,
   PlazaHeat,
+  PlazaReactions,
   PlazaTab,
   authorName,
   timeText,
@@ -402,7 +404,7 @@ function OfficialRow({ card }: { card: PlazaOfficialCard }) {
         )}
       </span>
       {role.added && <span className="plaza-already">已添加</span>}
-      <PlazaHeat count={card.likeCount} icon={<Heart size={14} />} />
+      <PlazaHeat count={card.likeCount} icon={<LikeHeart size={14} />} />
     </Link>
   );
 }
@@ -476,35 +478,13 @@ export function OfficialRolePage() {
               <CharacterAvatar id={characterId} profile={data.character} size={64} radius={8} />
             }
             headAside={
-              <>
-                <button
-                  type="button"
-                  className={`persona-count${liked?.likedByMe ? ' on' : ''}`}
-                  aria-pressed={liked?.likedByMe}
-                  aria-label={
-                    liked?.likedByMe
-                      ? `取消点赞，${liked.likeCount} 个赞`
-                      : `点赞，${liked?.likeCount ?? 0} 个赞`
-                  }
-                  onClick={() => void toggleLike()}
-                >
-                  <Heart weight={liked?.likedByMe ? 'fill' : 'regular'} size={20} />
-                  {liked?.likeCount ?? 0}
-                </button>
-                <button
-                  className="persona-count"
-                  type="button"
-                  onClick={() =>
-                    document
-                      .getElementById('official-comments')
-                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                  }
-                  aria-label={`${comments ?? data.commentCount} 条评论`}
-                >
-                  <OldIcon name="wechat/chat" size={20} />
-                  {comments ?? data.commentCount}
-                </button>
-              </>
+              <PlazaReactions
+                liked={liked?.likedByMe ?? false}
+                likes={liked?.likeCount ?? 0}
+                comments={comments ?? data.commentCount}
+                onLike={() => void toggleLike()}
+                commentsId="official-comments"
+              />
             }
           />
           {data.character.showPublicSourceNotice && (

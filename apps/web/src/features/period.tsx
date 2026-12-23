@@ -634,7 +634,7 @@ function PeriodDayEditor({ date }: { date: string }) {
       />
       {!confirmed ? (
         error ? (
-          <div className="state-retry">
+          <div className="action-footer state-retry">
             <p role="alert">{error}</p>
             <button className="primary" onClick={() => reload((r) => r + 1)}>
               重新加载

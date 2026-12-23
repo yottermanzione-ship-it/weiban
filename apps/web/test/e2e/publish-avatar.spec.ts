@@ -2,6 +2,14 @@ import { PlazaEndpoints } from '@weiban/contracts';
 import { test, expect } from './fixtures.js';
 import { loginUser, editText } from './persona-ui.js';
 
+function deferredSignal() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 test('发布页上传只保存角色头像，换图重新确认版权，取消保留原图和文案', async ({ page }) => {
   test.setTimeout(90000);
   await loginUser(page, 'browser_avatar');
@@ -80,6 +88,23 @@ test('发布页上传只保存角色头像，换图重新确认版权，取消�
   await page.getByRole('button', { name: '取消', exact: true }).click();
   await expect(rights).toBeChecked();
   await expect(next).toBeEnabled();
+  // 相册取消可能返回空文件、发出 cancel，或根本没有回调。
+  for (const action of ['empty', 'cancel', 'silent']) {
+    await choose.click();
+    const [picker] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.getByRole('menuitem', { name: action === 'cancel' ? '拍照' : '从相册选择' }).click(),
+    ]);
+    if (action === 'empty') await picker.setFiles([]);
+    else if (action === 'cancel') await picker.element().dispatchEvent('cancel');
+    else await page.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await expect(choose).toBeEnabled();
+    await expect(next).toBeEnabled();
+    await expect(intro).toHaveValue('雨天和你读书');
+    await expect(note).toHaveValue('合成测试的发布说明');
+    await expect(rights).toBeChecked();
+  }
   await rights.uncheck();
   await page.getByRole('switch', { name: /使用这张头像/ }).click();
   await expect(rights).toHaveCount(0);
@@ -165,7 +190,7 @@ test('发布页上传只保存角色头像，换图重新确认版权，取消�
   await expect.poll(() => approvals).toEqual([true, false]);
 
   // 旧作品慢响应只补没填的字段，不覆盖新内容及用户手动关闭的开关。
-  const waitForInput = Promise.withResolvers<void>();
+  const waitForInput = deferredSignal();
   await page.route('**' + PlazaEndpoints.listMyWorks.path, async (route) => {
     await waitForInput.promise;
     await route.fulfill({
@@ -236,8 +261,8 @@ test('发布页上传只保存角色头像，换图重新确认版权，取消�
   await expect(remix).not.toBeChecked();
   await expect(page.getByRole('switch', { name: '开放评论' })).not.toBeChecked();
 
-  const uploaded = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
+  const uploaded = deferredSignal();
+  const release = deferredSignal();
   await page.route('**/api/v1/media?purpose=custom_character_avatar', async (route) => {
     const response = await route.fetch();
     uploaded.resolve();

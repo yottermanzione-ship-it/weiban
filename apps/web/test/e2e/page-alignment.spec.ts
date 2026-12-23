@@ -25,13 +25,45 @@ for (const [width, height, scale] of [
     await expect(feedback).toHaveCSS('padding-right', '16px');
     await feedback.click();
     await expect(page).toHaveURL(/\/support\/new$/);
+    for (const path of ['/groups/new', '/moments/new']) {
+      await page.goto(path);
+      const cancel = nav.getByRole('button', { name: '取消', exact: true });
+      await expect(cancel).toBeVisible();
+      const leftText = await cancel.evaluate((el) => {
+        const text = document.createRange();
+        text.selectNodeContents(el);
+        return { x: text.getBoundingClientRect().x, height: el.getBoundingClientRect().height };
+      });
+      expect(leftText.x).toBe(16);
+      expect(leftText.height).toBeGreaterThanOrEqual(44);
+    }
+    await page.goto('/plaza');
+    const custom = nav.getByRole('tab', { name: '自定义角色' });
+    await custom.click();
+    const works = nav.getByRole('link', { name: '我发布的' });
+    await expect(works).toBeVisible();
+    const tab = (await custom.boundingBox())!;
+    expect(tab.x + tab.width).toBeLessThanOrEqual((await works.boundingBox())!.x);
+    await page.goto('/search');
+    const records = page.getByRole('button', { name: '聊天记录', exact: true });
+    await expect(records).toBeVisible();
+    const spacing = await records.evaluate((el) => {
+      const text = document.createRange();
+      text.selectNodeContents(el);
+      return text.getBoundingClientRect().x - el.getBoundingClientRect().x;
+    });
+    expect(spacing).toBeGreaterThanOrEqual(8);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
     await page.goto('/sticker-store');
     const tabs = nav.getByRole('tab');
     await expect(tabs).toHaveCount(2);
     await page.evaluate(() => document.fonts.ready);
     for (const i of [0, 1]) {
+      await page.evaluate(() => (document.documentElement.dataset.scheme = 'light'));
       await tabs.nth(i).click();
       await expect(tabs.nth(i)).toHaveCSS('font-weight', '600');
+      await page.evaluate(() => (document.documentElement.dataset.scheme = 'dark'));
+      await expect(tabs.nth(i)).toHaveCSS('font-weight', '500');
       await expect(tabs.nth(1 - i)).toHaveCSS('font-weight', '400');
       const lines = await tabs.evaluateAll((buttons) =>
         buttons.map((b) => {
@@ -75,6 +107,7 @@ for (const [width, height, scale] of [
     await page.goto('/role-requests');
     const start = page.getByRole('link', { name: '提交新申请' });
     await expect(start).toBeVisible();
+    expect((await start.boundingBox())!.width).toBe(184);
     expect((await start.boundingBox())!.y).toBeGreaterThan(
       (await page.getByText('我的申请', { exact: true }).boundingBox())!.y,
     );

@@ -133,6 +133,9 @@ test('自动弹出：第一次下拉打开小程序面板弹面板版引导，�
   }
   await pullOpen();
   await at(page, 'live-pull-grid');
+  // 下拉面板始终是深底，系统浅色时猫的轮廓也必须清晰。
+  const cat = panel.locator('[data-app="pets"] .miniapp-art path').first();
+  await expect(cat).toHaveCSS('fill', 'rgb(254, 200, 108)');
   await page.getByRole('button', { name: '继续' }).click();
   await at(page, 'live-pull-cards');
   await page.locator('[data-guide="pull-cards"]').click();
