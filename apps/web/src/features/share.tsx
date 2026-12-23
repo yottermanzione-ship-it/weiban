@@ -39,6 +39,7 @@ import {
 import { showToast } from './toast.js';
 import { EmptyState, NavBar } from './shell-kit.js';
 import { readSignedPicture, signedMediaId } from './avatar-cache.js';
+import { keepsakeName, keepsakePicture } from './keepsake.js';
 
 /*
  * 分享图编辑页（share-templates.md 第 5、7 节；EXP-01、EXP-02）。
@@ -313,10 +314,10 @@ export function ShareEditorPage() {
           const face =
             faceId && detail.face.url
               ? await readSignedPicture(faceId, loadImage, detail.face.url)
-              : await loadImage(detail.face.url);
+              : await loadImage(detail.face.url ?? keepsakePicture(detail));
           if (detail.face.url && !face) missing += 1;
           card = {
-            title: detail.title,
+            title: keepsakeName(detail),
             line: detail.line,
             serialNo: detail.serialNo,
             obtainedOn: detail.obtainedOn,

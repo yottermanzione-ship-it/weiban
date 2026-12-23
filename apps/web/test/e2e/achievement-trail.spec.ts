@@ -107,3 +107,67 @@ test('只消除确实出现在屏幕上的新成就，保留当前屏幕外的�
   await page.goto('/services/achievements');
   await expect(page.locator('.badge-cell[data-unread="34"]')).toBeFocused();
 });
+test('纪念卡保留条件和日期，点开卡面、原图失败回退和时间线切换', async ({ page }) => {
+  await loginUser(page, 'browser_avatar');
+  await page.goto('/contacts');
+  const url = await page.locator('a[href^="/characters/"]').first().getAttribute('href');
+  await page.route('**/api/v1/growth/*/cards', async (r) => {
+    const response = await r.fetch(),
+      album = await response.json();
+    const card = {
+      characterId: album.characterId,
+      kind: 'anniversary',
+      title: '认识第 7 天',
+      line: '还有许多新的清晨。',
+      obtainedOn: '2026-10-11',
+      sourceMessageIds: [],
+      createdAt: '2026-10-11T08:00:00Z',
+    };
+    const items = [
+      {
+        ...card,
+        cardId: 'f7777777-7777-4777-8777-777777777771',
+        serialNo: 1,
+        face: { url: null, templateId: null, mediaId: null },
+      },
+      {
+        ...card,
+        cardId: 'f7777777-7777-4777-8777-777777777772',
+        serialNo: 2,
+        kind: 'moment',
+        title: '今天的来信',
+        face: {
+          url: new URL('/broken-picture.png', page.url()).href,
+          templateId: null,
+          mediaId: null,
+        },
+      },
+    ];
+    await r.fulfill({
+      response,
+      json: {
+        ...album,
+        obtained: items,
+        locked: album.locked.filter((c: { title: string }) => c.title !== card.title),
+      },
+    });
+  });
+  await page.route('**/broken-picture.png', (r) => r.fulfill({ status: 404 }));
+  await page.goto(url + '/cards');
+  await expect(page.getByText('满月来信', { exact: true })).toBeVisible();
+  await expect(page.getByText('认识满 30 天', { exact: true })).toBeVisible();
+  await expect(page.locator('time[datetime="2026-11-03"]')).toHaveCSS('white-space', 'nowrap');
+  const first = page.getByRole('button', { name: 'No.001 初寄春风' });
+  await first.click();
+  const dialog = page.getByRole('dialog', { name: '卡片详情' });
+  const image = dialog.locator('.card-face img');
+  await expect(image).toHaveAttribute('src', /19-paper-plane/);
+  await dialog.getByRole('button', { name: '下一张' }).click();
+  await expect(image).toHaveAttribute('src', /\.svg/);
+  await expect
+    .poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth))
+    .toBeGreaterThan(0);
+  await dialog.getByRole('button', { name: '关闭' }).click();
+  await page.getByRole('tab', { name: '我们的瞬间' }).click();
+  await expect(page.getByRole('button', { name: '初寄春风', exact: true })).toBeVisible();
+});

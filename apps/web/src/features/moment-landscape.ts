@@ -14,5 +14,8 @@ export function landscapeIndex(id: string) {
 }
 export function landscape(characterId?: string) {
   const slot = characterId ? landscapeIndex(characterId) % 20 : 0;
+  return landscapeAt(slot);
+}
+export function landscapeAt(slot: number) {
   return bySlot.get(slot) ?? bySlot.get(0);
 }
