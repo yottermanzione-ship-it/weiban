@@ -27,10 +27,10 @@ import {
 } from '../domain/leaderboard.js';
 import {
   ARENA_DATASET_SOURCE,
-  fetchArenaDataset,
   type ArenaDataset,
   type VerifiedArenaRevision,
 } from '../infra/arena-dataset.js';
+import { fetchArenaOfficial } from '../infra/arena-official.js';
 import { modelAccessSettings, modelCatalog } from '../infra/db/schema.js';
 import { CatalogService, LEADERBOARD_SNAPSHOT_KEY, type LeaderboardSnapshot } from './catalog.js';
 
@@ -40,7 +40,7 @@ export type LeaderboardFetcher = (
   verified?: VerifiedArenaRevision,
 ) => Promise<ArenaDataset | 'unchanged'>;
 export const defaultLeaderboardFetcher: LeaderboardFetcher = async (_url, verified) =>
-  fetchArenaDataset(fetch, {}, verified);
+  fetchArenaOfficial(fetch, verified);
 export const LEADERBOARD_FETCHER = Symbol('weiban.model-access.leaderboard-fetcher');
 const LOCK_ID = 7261022;
 const REFRESH_LEASE_KEY = 'leaderboard_refresh_lease';

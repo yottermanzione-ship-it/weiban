@@ -33,6 +33,7 @@
     "@weiban/contracts": "workspace:*",
     "drizzle-orm": "^0.45.3",
     "express": "5.2.1",
+    "hyparquet": "1.35.3",
     "pg": "^8.23.1",
     "pg-boss": "^12.36.0",
     "pino": "^10.4.0",

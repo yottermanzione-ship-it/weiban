@@ -22,13 +22,15 @@ import { WECHAT_BIND_URL_HOST } from '@weiban/contracts';
 
 export const DEFAULT_ILINK_BASE_URL = 'https://ilinkai.weixin.qq.com';
 
-/** 与官方 openclaw-weixin@2.4.9 对齐（channel_version / 请求头 / bot_agent）。 */
-export const CHANNEL_VERSION = '2.4.9';
+/** 跟随 @tencent-weixin/openclaw-weixin 稳定版。请求体和请求头共用一个版本。 */
+const [major, minor, patch] = [2, 4, 10] as const;
+export const CHANNEL_VERSION = `${major}.${minor}.${patch}`;
 export const ILINK_APP_ID = 'bot';
-/** uint32：0x00MMNNPP → 2.4.9 = (2<<16)|(4<<8)|9 = 132105。 */
-export const ILINK_APP_CLIENT_VERSION = ((2 & 0xff) << 16) | ((4 & 0xff) << 8) | (9 & 0xff);
-/** 自定义 Name/Version。不要写成 OpenClaw/…，否则微信会来审 OpenClaw 运行环境。 */
-export const BOT_AGENT = 'Weiban/2.4.9';
+/** iLink 使用 0x00MMNNPP，每段占一个字节。 */
+export const ILINK_APP_CLIENT_VERSION =
+  ((major & 0xff) << 16) | ((minor & 0xff) << 8) | (patch & 0xff);
+/** 微伴直接接入 iLink，保留自己的客户端标识。 */
+export const BOT_AGENT = `Weiban/${CHANNEL_VERSION}`;
 
 export const ILINK_POLL_TIMEOUT_MS = 38_000;
 export const ILINK_QR_STATUS_TIMEOUT_MS = 8_000;
