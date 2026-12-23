@@ -394,7 +394,8 @@ main.info-page {
   opacity: 0.18;
 }
 .info-page-title {
-  margin: 44px 24px 0;
+  margin: 44px 16px 0;
+  max-width: calc(100% - 32px);
   color: var(--wb-color-text-primary);
   font-size: calc(21px * var(--wb-font-scale));
   font-weight: var(--wb-font-weight-semibold);
@@ -422,8 +423,10 @@ main.info-page {
   color: var(--wb-color-text-secondary);
 }
 .info-page-title bdi {
-  word-break: normal;
+  display: block;
+  word-break: break-all;
   overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 
 /* ---------- 2026-10-27 批 U3：自建角色「资料卡 + 二级编辑页」 ---------- */
