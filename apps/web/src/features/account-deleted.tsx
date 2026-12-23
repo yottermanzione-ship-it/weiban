@@ -1,0 +1,25 @@
+import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useAuth } from '../app/auth.js';
+import { CheckCircle } from './old-icons.js';
+
+export function AccountDeletedPage() {
+  const auth = useAuth();
+  const navigate = useNavigate();
+  const [finishing, setFinishing] = useState(false);
+  async function finish() {
+    setFinishing(true);
+    await auth.dismissDeletion();
+    navigate('/', { replace: true });
+  }
+  return (
+    <main className="empty deletion-done">
+      <CheckCircle size={64} aria-hidden />
+      <h1>账号已注销</h1>
+      <p className="hint">这个账号的数据正在删除，所有设备都已退出登录</p>
+      <button className="primary" disabled={finishing} onClick={() => void finish()}>
+        好的
+      </button>
+    </main>
+  );
+}

@@ -1,4 +1,16 @@
-import { AuthResponse, type ClientPendingSend, type ClientSyncState } from '@weiban/contracts';
+import { AuthResponse, Id, type ClientPendingSend, type ClientSyncState } from '@weiban/contracts';
+import { z } from 'zod';
+export const DeletionIntent = z.object({
+  userId: Id,
+  sessionId: Id,
+  attempt: Id,
+  invalidated: z.boolean(),
+  pushPaused: z.boolean(),
+  cleaned: z.boolean(),
+  active: z.boolean().default(false),
+});
+export type DeletionIntent = z.infer<typeof DeletionIntent>;
+const deletionKey = 'account-deletion-intent';
 /** 数据按应用和账号隔离；退出登录删除本机令牌、缓存及待发队列。 */
 export interface LocalStore {
   get(key: string): Promise<unknown>;
@@ -7,10 +19,18 @@ export interface LocalStore {
   set(key: string, value: unknown): Promise<void>;
   setAndGet?(key: string, value: unknown): Promise<unknown>;
   clear(): Promise<void>;
+  clearSession?(owner: StoreOwner): Promise<boolean>;
+  refreshSession?(owner: StoreOwner, auth: AuthResponse): Promise<boolean>;
 }
 export interface StoreOwner {
   userId: string;
   sessionId: string;
+}
+export function sessionOwner(auth: AuthResponse): StoreOwner {
+  return { userId: auth.user.userId, sessionId: auth.session.sessionId };
+}
+export function sameOwner(left: StoreOwner | undefined, right: StoreOwner): boolean {
+  return left?.userId === right.userId && left.sessionId === right.sessionId;
 }
 /** 事务失败时带上浏览器原始错误（如 QuotaExceededError），便于上层判断是不是空间不足。 */
 function storeError(message: string, tx: IDBTransaction, failure?: unknown): unknown {
@@ -274,6 +294,162 @@ export class IndexedLocalStore implements LocalStore {
           for (const name of ['records', 'outbox', 'sync']) tx.objectStore(name).clear();
           tx.oncomplete = () => resolve();
           tx.onabort = tx.onerror = () => reject(storeError('清理本机数据失败', tx));
+        }),
+    );
+  }
+  async deletionIntent(): Promise<DeletionIntent | undefined> {
+    return DeletionIntent.safeParse(await this.get(deletionKey)).data;
+  }
+  /** Compare the checked attempt and current session within the same transaction as the claim. */
+  async beginDeletion(
+    owner: StoreOwner,
+    attempt: string,
+    checkedAttempt?: string,
+  ): Promise<'started' | 'pending' | 'session_changed'> {
+    return this.transaction(
+      'records',
+      'readwrite',
+      (tx) =>
+        new Promise((resolve, reject) => {
+          const records = tx.objectStore('records');
+          const session = records.get('session');
+          let result: 'started' | 'pending' | 'session_changed' = 'session_changed';
+          let writeError: unknown;
+          session.onsuccess = () => {
+            const auth = AuthResponse.safeParse(session.result).data;
+            if (!auth || !sameOwner(sessionOwner(auth), owner)) return;
+            const pending = records.get(deletionKey);
+            pending.onsuccess = () => {
+              const previous = DeletionIntent.safeParse(pending.result).data;
+              const current = previous && sameOwner(previous, owner) ? previous : undefined;
+              if (current?.invalidated || current?.active || current?.attempt !== checkedAttempt) {
+                result = 'pending';
+                return;
+              }
+              try {
+                records.put(
+                  {
+                    ...owner,
+                    attempt,
+                    invalidated: false,
+                    pushPaused: false,
+                    cleaned: false,
+                    active: true,
+                  },
+                  deletionKey,
+                );
+                result = 'started';
+              } catch (error) {
+                writeError = error;
+                tx.abort();
+              }
+            };
+          };
+          tx.oncomplete = () => resolve(result);
+          tx.onabort = tx.onerror = () => reject(storeError('保存注销状态失败', tx, writeError));
+        }),
+    );
+  }
+  /** Run cross-tab work while a transaction on a dedicated lock database is active. */
+  async exclusive<T>(work: () => Promise<T>): Promise<T> {
+    return this.transaction(
+      'records',
+      'readwrite',
+      (tx) =>
+        new Promise((resolve, reject) => {
+          const records = tx.objectStore('records');
+          let result: Promise<T> | undefined;
+          let settled = false;
+          function keepAlive() {
+            records.get('lock').onsuccess = () => {
+              if (!result) {
+                result = Promise.resolve().then(work);
+                void result
+                  .finally(() => {
+                    settled = true;
+                  })
+                  .catch(() => {});
+              }
+              if (!settled) keepAlive();
+            };
+          }
+          keepAlive();
+          tx.oncomplete = () => {
+            void result?.then(resolve, reject);
+          };
+          tx.onabort = tx.onerror = () => reject(storeError('本机会话锁不可用', tx));
+        }),
+    );
+  }
+  async updateDeletion(
+    attempt: string,
+    change: Partial<Pick<DeletionIntent, 'pushPaused' | 'cleaned' | 'active'>> | null,
+  ): Promise<boolean> {
+    return this.transaction(
+      'records',
+      'readwrite',
+      (tx) =>
+        new Promise((resolve, reject) => {
+          const records = tx.objectStore('records');
+          const read = records.get(deletionKey);
+          let changed = false;
+          read.onsuccess = () => {
+            const intent = DeletionIntent.safeParse(read.result).data;
+            if (intent?.attempt !== attempt) return;
+            if (change) records.put({ ...intent, ...change }, deletionKey);
+            else if (!intent.invalidated) records.delete(deletionKey);
+            else return;
+            changed = true;
+          };
+          tx.oncomplete = () => resolve(changed);
+          tx.onabort = tx.onerror = () => reject(storeError('保存注销状态失败', tx));
+        }),
+    );
+  }
+  async clearSession(owner: StoreOwner): Promise<boolean> {
+    const names = ['records', 'outbox', 'sync'];
+    return this.transaction(
+      names,
+      'readwrite',
+      (tx) =>
+        new Promise((resolve, reject) => {
+          const records = tx.objectStore('records');
+          const session = records.get('session');
+          let cleared = false;
+          session.onsuccess = () => {
+            const auth = AuthResponse.safeParse(session.result).data;
+            if (!auth || !sameOwner(sessionOwner(auth), owner)) return;
+            const pending = records.get(deletionKey);
+            pending.onsuccess = () => {
+              const intent = DeletionIntent.safeParse(pending.result).data;
+              for (const name of names) tx.objectStore(name).clear();
+              if (intent && sameOwner(intent, owner))
+                records.put({ ...intent, invalidated: true }, deletionKey);
+              cleared = true;
+            };
+          };
+          tx.oncomplete = () => resolve(cleared);
+          tx.onabort = tx.onerror = () => reject(storeError('清理本机数据失败', tx));
+        }),
+    );
+  }
+  async refreshSession(owner: StoreOwner, auth: AuthResponse): Promise<boolean> {
+    return this.transaction(
+      'records',
+      'readwrite',
+      (tx) =>
+        new Promise((resolve, reject) => {
+          const records = tx.objectStore('records');
+          const read = records.get('session');
+          let written = false;
+          read.onsuccess = () => {
+            const current = AuthResponse.safeParse(read.result).data;
+            if (!current || !sameOwner(sessionOwner(current), owner)) return;
+            records.put(auth, 'session');
+            written = true;
+          };
+          tx.oncomplete = () => resolve(written);
+          tx.onabort = tx.onerror = () => reject(storeError('保存登录状态失败', tx));
         }),
     );
   }

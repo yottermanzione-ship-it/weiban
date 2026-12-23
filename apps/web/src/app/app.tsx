@@ -1,3 +1,4 @@
+import { AccountDeletedPage } from '../features/account-deleted.js';
 import { lazy, useCallback, useEffect, useState, type ComponentType } from 'react';
 import { loadChunk, RouteBoundary } from './route-boundary.js';
 import { NavLink, Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
@@ -409,6 +410,7 @@ function Shell() {
   }, []);
   // 加载中由上层的启动页盖住
   if (auth.loading) return null;
+  if (auth.accountDeleted) return <AccountDeletedPage />;
   if (!auth.session)
     return (
       <>
