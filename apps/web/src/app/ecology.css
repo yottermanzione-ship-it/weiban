@@ -286,7 +286,7 @@
   font-size: var(--wb-font-size-caption1);
 }
 .murmur-text {
-  margin: 4px 0;
+  margin: 8px 0;
   color: var(--wb-color-text-primary);
   font-size: var(--wb-font-size-callout);
   line-height: 1.6;
@@ -300,4 +300,14 @@
 .murmur-more {
   display: block;
   margin: 12px auto;
+}
+.murmurs-page .ecology-footnote {
+  margin: 12px 16px;
+  color: var(--wb-color-text-secondary);
+  font-size: var(--wb-font-size-footnote);
+  line-height: 1.65;
+}
+.murmurs-page .ecology-footnote a {
+  white-space: nowrap;
+  color: var(--wb-color-text-link);
 }

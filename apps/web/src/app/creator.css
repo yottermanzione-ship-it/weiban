@@ -54,8 +54,32 @@ main.author-works {
 .my-works .role-row > :first-child {
   flex: none;
 }
+.work-publisher {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  line-height: 1.4;
+}
+.work-publisher small {
+  max-width: none;
+  color: var(--wb-color-text-secondary);
+  font-size: var(--wb-font-size-caption1);
+}
+.my-works .work-name,
+.work-publisher > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.my-works .work-row-title > :is(.red-dot, .tag) {
+  flex: none;
+  white-space: nowrap;
+}
 .my-works .work-row {
   width: 100%;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  height: auto;
+  padding-block: 12px;
   border-radius: 0;
   min-height: 78px;
   line-height: 1.55;

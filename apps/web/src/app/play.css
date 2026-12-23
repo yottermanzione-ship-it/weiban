@@ -104,8 +104,33 @@
   color: var(--wb-color-brand-primary);
   font-weight: var(--wb-font-weight-semibold);
 }
+.button-row.play-letter-actions {
+  display: grid;
+  grid-template-columns: 1fr minmax(max-content, 1.55fr) 1fr;
+  margin: 14px 0;
+}
 .play-letter-actions button {
-  flex: 1;
+  min-height: 44px;
+  padding: 9px 8px;
+  white-space: nowrap;
+  font-size: var(--wb-font-size-callout);
+}
+@media (max-width: 360px) {
+  .button-row.play-letter-actions {
+    gap: 6px;
+  }
+}
+.daily-history .row-button {
+  padding-block: 16px;
+}
+.daily-history .overview-name {
+  white-space: normal;
+  line-height: 1.5;
+}
+.daily-history .overview-name .hint {
+  display: block;
+  margin-top: 6px;
+  line-height: 1.5;
 }
 .play-focus {
   display: grid;
@@ -474,6 +499,9 @@
 .reminder-title strong {
   font-size: var(--wb-font-size-title3);
   font-weight: 600;
+}
+.reminder-title > span {
+  text-wrap: balance;
 }
 .reminder-person {
   display: grid;

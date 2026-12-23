@@ -205,7 +205,7 @@ function SupplementEditor({ characterId }: { characterId: string }) {
       {!custom && !failure && data === undefined && (
         <span className="spinner" role="status" aria-label="正在读取补充设定" />
       )}
-      {!custom && data !== undefined && (
+      {!custom && !failure && data !== undefined && (
         <>
           {lines.length ? (
             <>
@@ -246,7 +246,7 @@ function SupplementEditor({ characterId }: { characterId: string }) {
         </div>
       )}
       {ready && lines.length > 0 && <VariantPublishLink characterId={characterId} />}
-      {!custom && original.source && personaHasBody(original.source) && (
+      {!custom && !failure && original.source && personaHasBody(original.source) && (
         <>
           <h2 className="section-label">TA 的原设定</h2>
           <PersonaCard source={original.source} hideHead />

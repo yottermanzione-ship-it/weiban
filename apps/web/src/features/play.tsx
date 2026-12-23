@@ -364,8 +364,8 @@ export function DailyHistoryPage() {
     void load();
   }, [load]);
   return (
-    <main>
-      <Header title="答过的问题" back="/play/daily" />
+    <main className="daily-history">
+      <Header title="问答记录" back="/play/daily" />
       {loading && items.length === 0 && (
         <p className="empty" role="status">
           正在读取答题记录…
@@ -1180,7 +1180,7 @@ export function LetterPage() {
   }
   return (
     <main className="play-letter-page">
-      <Header title="" back="/play/letters" />
+      <Header title="信件" back="/play/letters" />
       {letter.error && <p className="empty">{letter.error}</p>}
       {letter.loading && !l && <div className="skeleton-card" role="status" />}
       {l && (

@@ -1536,12 +1536,16 @@ export function MyWorksPage() {
             url={profile.data?.avatarUrl ?? null}
             size={40}
           />
-          广场昵称：
-          {profile.error
-            ? '读取失败'
-            : profile.data === undefined
-              ? '正在读取…'
-              : (profile.data?.nickname ?? '未设置')}
+          <span className="work-publisher">
+            <small>广场昵称</small>
+            <span>
+              {profile.error
+                ? '读取失败'
+                : profile.data === undefined
+                  ? '正在读取…'
+                  : (profile.data?.nickname ?? '未设置')}
+            </span>
+          </span>
         </span>
         <small>›</small>
       </Link>
@@ -1587,7 +1591,7 @@ export function MyWorksPage() {
                   <WorkAvatar work={w} />
                   <span className="work-row-main">
                     <span className="work-row-title">
-                      {w.name}
+                      <span className="work-name">{w.name}</span>
                       {(w.unreadCount ?? 0) > 0 && (
                         <span className="red-dot" aria-label={`${w.unreadCount} 条未读`} />
                       )}

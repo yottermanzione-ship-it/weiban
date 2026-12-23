@@ -172,23 +172,30 @@ export function PetsPage() {
     return (
       <Link key={pet.petId} to={`/pets/${pet.petId}`} className={memory || deleted ? 'muted' : ''}>
         <PetArt image={pet.image} alt={pet.name} size={56} />
-        <span className="overview-name">
-          {pet.name}
+        <span className="pet-list-info">
+          <span className="pet-list-name">
+            <strong>{pet.name}</strong>
+            {!memory && <span className="tag">{stageNames[pet.stage] ?? ''}</span>}
+          </span>
           <small className="hint">
-            {deleted
-              ? `${name(pet.characterId)} 已删除，恢复 TA 时${pet.name}会回来`
-              : memory
-                ? `和 ${name(pet.characterId)} · 养了 ${pet.daysAdopted} 天`
-                : `和 ${name(pet.characterId)} 一起养 · 第 ${pet.daysAdopted} 天`}
+            {deleted ? (
+              `${name(pet.characterId)} 已删除，恢复 TA 时${pet.name}会回来`
+            ) : (
+              <span className="pet-list-owner">
+                <span>和 {name(pet.characterId)}</span>
+                <span>
+                  {memory ? '养了' : '第'} {pet.daysAdopted} 天
+                </span>
+              </span>
+            )}
           </small>
-          {!memory && <span className="tag">{stageNames[pet.stage] ?? ''}</span>}
         </span>
         <CaretRight />
       </Link>
     );
   };
   return (
-    <main>
+    <main className="pet-list">
       <NavBar title="宠物" fallback="/miniapps" />
       {pets.loading && !pets.data && (
         <p className="page-note" role="status">
@@ -214,7 +221,7 @@ export function PetsPage() {
       ) : (
         pets.data && (
           <>
-            <p className="hint">
+            <p className="section-label">
               在养 {active.length} 只（最多 {PET_LIMITS.activeTotal} 只）
             </p>
             <div className="panel rows">{active.map((p) => row(p, false))}</div>
