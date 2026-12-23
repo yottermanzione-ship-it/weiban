@@ -293,6 +293,7 @@ textarea {
 }
 /* 选图通常立即完成，较慢时才浮出提示，不改变原页面布局。 */
 .toast.avatar-reading {
+  width: max-content;
   animation-delay: var(--wb-motion-duration-fast);
   animation-fill-mode: backwards;
 }

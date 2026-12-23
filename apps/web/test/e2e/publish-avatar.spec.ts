@@ -302,6 +302,8 @@ test('发布页上传只保存角色头像，换图重新确认版权，取消�
 });
 
 test('发布页等头像预览绘制后才能保存，等待时可取消且不会误传空白图片', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.addInitScript(() => localStorage.setItem('weiban:font-scale', '1.35'));
   await openPublish(page, '林间书屋');
   const intro = page.getByPlaceholder('用一句话介绍 TA');
   await intro.fill('午后的书屋');
@@ -363,6 +365,13 @@ test('发布页等头像预览绘制后才能保存，等待时可取消且不�
       const hint = page.getByText('正在读取图片…', { exact: true });
       await expect(hint).toHaveCSS('position', 'fixed');
       await expect(hint).toBeInViewport();
+      await page.evaluate(() => document.fonts.ready);
+      const lines = await hint.evaluate((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return range.getClientRects().length;
+      });
+      expect(lines).toBe(1);
       expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBe(height);
       await page.evaluate(() => window.dispatchEvent(new Event('allowRead')));
     }
