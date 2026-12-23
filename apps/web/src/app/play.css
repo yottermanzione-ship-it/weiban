@@ -1,25 +1,4 @@
 /* 五个玩法（T-099；设计 play.md、components.md C 19）。只用设计令牌。 */
-.play-pick {
-  flex: none;
-  display: grid;
-  justify-items: center;
-  gap: var(--wb-space-1);
-  background: none;
-  border: 0;
-  padding: var(--wb-space-1);
-  border-radius: var(--wb-radius-md);
-}
-.play-pick .character-avatar {
-  box-shadow: 0 0 0 2px transparent;
-  transition: box-shadow var(--wb-motion-duration-fast) var(--wb-motion-easing-standard);
-}
-.play-pick.selected .character-avatar {
-  box-shadow: 0 0 0 2px var(--wb-color-brand-primary);
-}
-.play-pick small {
-  font-size: var(--wb-font-size-caption1);
-  color: var(--wb-color-text-secondary);
-}
 .chip.selected {
   background: var(--wb-color-brand-soft);
   color: var(--wb-color-brand-on-soft);
@@ -240,6 +219,340 @@
   min-height: 44px;
   padding: 4px;
 }
-.reminder-save {
+
+/* 和谁一起参与：头像、姓名和当前选项在同一行。 */
+.play-people {
+  display: grid;
+  max-height: min(19rem, 42dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--wb-color-bg-surface);
+  scroll-padding-block: 4px;
+}
+.play-pick,
+.play-person {
+  display: flex;
+  gap: 14px;
   width: 100%;
+  min-width: 0;
+  padding: 14px var(--wb-space-5);
+  align-items: center;
+  border: none;
+  background: var(--wb-color-bg-surface);
+  border-radius: 0;
+  color: var(--wb-color-text-primary);
+  text-align: left;
+}
+.play-pick {
+  position: relative;
+}
+.play-pick + .play-pick::before {
+  position: absolute;
+  left: calc(var(--wb-space-5) + 54px);
+  right: 0;
+  top: 0;
+  border-top: 0.5px solid var(--wb-color-border-hairline);
+  content: '';
+}
+.play-pick:active {
+  background: var(--wb-color-bg-pressed);
+}
+.play-pick:focus-visible {
+  outline-offset: -3px;
+}
+.play-pick[aria-checked='true']::after {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 16px;
+  margin: -4px 6px 0 auto;
+  transform: rotate(45deg);
+  border: solid var(--wb-color-brand-primary);
+  border-width: 0 2px 2px 0;
+}
+.play-name {
+  min-width: 0;
+  font-size: var(--wb-font-size-headline);
+  line-height: 1.45;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.play-person > :first-child,
+.play-pick > :first-child {
+  flex: none;
+}
+.play-person > div {
+  min-width: 0;
+}
+.play-person .hint {
+  margin-top: 3px;
+  line-height: 1.5;
+}
+:is(.daily-play, .letter-recipient, .wish-list, .reminder-form) > :is(.play-people, .play-person),
+.play-focus-setup > :is(.play-people, .play-person) {
+  width: auto;
+  margin-inline: calc(-1 * var(--wb-space-5));
+}
+.play-focus-setup > :is(.play-people, .play-person):not(.nav-bar) {
+  margin-inline: 0;
+}
+.play-focus-setup > .play-person {
+  margin-top: 14px;
+}
+:is(.daily-play, .letter-recipient, .reminder-form) > .section-label {
+  margin: 20px 0 9px;
+  padding: 0;
+  height: auto;
+  line-height: 1.5;
+}
+.daily-play .play-card {
+  margin-top: 14px;
+  gap: 14px;
+  padding: 20px var(--wb-space-5);
+}
+.daily-play .play-card .section-label {
+  padding: 0;
+  height: auto;
+  margin: 6px 0 0;
+  line-height: 1.5;
+}
+.daily-play .play-question {
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+.daily-play textarea,
+.reminder-message input,
+.wish-list form input,
+.play-focus-setup .play-focus-note input {
+  border: 1px solid transparent;
+  background: var(--ui-fill-1);
+  border-radius: 10px;
+  padding: 13px 14px;
+  font-size: var(--wb-font-size-body);
+  line-height: 1.5;
+  min-height: 48px;
+}
+.daily-play textarea {
+  min-height: 110px;
+}
+:is(
+  .daily-play textarea,
+  .reminder-message input,
+  .wish-list form input,
+  .play-focus-setup .play-focus-note input
+):focus {
+  border-color: var(--wb-color-brand-primary);
+  outline: none;
+}
+.daily-play .page-bottom {
+  padding-block: 16px;
+}
+.wish-list .play-person {
+  margin-top: 12px;
+}
+.wish-list .play-wish {
+  grid-template-columns: 44px minmax(0, 1fr);
+  border-bottom: none;
+  padding: 3px 12px 3px 6px;
+  gap: 2px;
+}
+.wish-list .panel:has(.play-wish) {
+  padding: 0;
+  margin-top: 12px;
+}
+.wish-list .play-wish + .play-wish {
+  border-top: 0.5px solid var(--wb-color-border-hairline);
+}
+.wish-list .play-wish .icon-button {
+  min-height: 48px;
+}
+.wish-list .play-wish .row-button {
+  min-height: 54px;
+  padding: 8px 0;
+  line-height: 1.55;
+}
+.wish-list .play-wish .overview-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.play-wish .tag {
+  display: inline-block;
+  margin: 3px 0 0 6px;
+}
+.wish-list :is(.wish-add, .wish-done) {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% + 2 * var(--wb-space-5));
+  margin-inline: calc(-1 * var(--wb-space-5));
+  min-height: 52px;
+  border-radius: 0;
+  padding-inline: var(--wb-space-5);
+  color: var(--wb-color-text-link);
+  background: var(--wb-color-bg-surface);
+  font-size: var(--wb-font-size-body);
+}
+.wish-list .wish-add {
+  margin-top: 0;
+  border-top: 0.5px solid var(--wb-color-border-hairline);
+}
+.wish-list .wish-done {
+  justify-content: space-between;
+  align-items: center;
+  border: 0;
+  text-align: left;
+  margin-top: 12px;
+  color: var(--wb-color-text-secondary);
+}
+.wish-list .wish-add svg {
+  flex: none;
+}
+.letter-inbox .play-tabs button {
+  position: relative;
+}
+.letter-inbox .play-tabs .red-dot {
+  position: absolute;
+  margin-left: 3.65em;
+  top: 8px;
+}
+.letter-inbox .play-letter-row {
+  padding-block: 15px;
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.letter-inbox .play-letter-row .hint {
+  line-height: 1.55;
+  margin-top: 4px;
+}
+.play-focus-setup .chip-row > .chip,
+.reminder-form .chip {
+  border: 1px solid var(--wb-color-border-strong);
+  border-radius: 999px;
+  font-size: var(--wb-font-size-subhead);
+  font-weight: 400;
+}
+.play-focus-setup .chip-row .chip.selected,
+.reminder-form .chip[aria-pressed='true'] {
+  border-color: var(--wb-color-brand-primary);
+  color: var(--wb-color-brand-on-soft);
+  background: var(--wb-color-brand-soft);
+  font-weight: 600;
+}
+.play-focus-setup .play-focus-note input {
+  background: var(--wb-color-bg-surface);
+}
+.play-focus-setup > .primary:not(.nav-bar) {
+  width: min(228px, calc(100% - 32px));
+  margin: 30px auto 12px;
+}
+.reminders-page .panel:has(.play-reminder) {
+  padding: 0;
+  margin-top: 12px;
+}
+.play-reminder {
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding: 15px var(--wb-space-5);
+  gap: 12px;
+}
+.play-reminder:last-child {
+  border: 0;
+}
+.play-reminder .overview-name {
+  overflow: visible;
+  white-space: normal;
+}
+.reminder-title {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.reminder-title strong {
+  font-size: var(--wb-font-size-title3);
+  font-weight: 600;
+}
+.reminder-person {
+  display: grid;
+  align-items: center;
+  margin-top: 10px;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 10px;
+}
+.reminder-person > :first-child {
+  grid-row: 1/3;
+}
+.reminder-person .play-name {
+  font-size: var(--wb-font-size-body);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.reminder-person .hint {
+  line-height: 1.5;
+  font-size: var(--wb-font-size-footnote);
+}
+.reminders-page > .hint {
+  margin-top: 10px;
+  text-align: right;
+}
+.reminder-form .reminder-message {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 12px;
+  padding: 16px var(--wb-space-5);
+}
+.reminder-message input,
+.reminder-prompts {
+  grid-column: 1/-1;
+}
+.reminder-prompts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.reminder-form .reminder-prompts .chip {
+  padding: 6px 12px;
+  min-height: 36px;
+  background-color: transparent;
+}
+.reminder-form .reminder-prompts .chip[aria-pressed='true'] {
+  background: var(--wb-color-brand-soft);
+}
+.reminder-form .reminder-weekdays {
+  padding: 10px var(--wb-space-5) 14px 0;
+}
+.reminder-form .switch-row.with-subtitle {
+  padding-block: 13px;
+}
+.reminder-form .switch-row small {
+  line-height: 1.5;
+  margin-top: 4px;
+  text-wrap: pretty;
+}
+.reminder-form .medicine-note {
+  margin-top: 10px;
+  line-height: 1.55;
+}
+.reminder-form .reminder-save {
+  display: block;
+  width: min(100%, 228px);
+  margin: 28px auto 18px;
+  min-height: 48px;
+}
+.reminder-form > .danger-row {
+  margin-top: 12px;
+}
+@media (max-width: 360px) {
+  .reminder-form .switch-row {
+    gap: 8px;
+  }
+  .reminder-form .switch-row small {
+    font-size: min(var(--wb-font-size-footnote), 15px);
+  }
 }

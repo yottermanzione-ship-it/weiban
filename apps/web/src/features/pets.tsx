@@ -260,7 +260,7 @@ function PetGuide({ onStart }: { onStart(): void }) {
   return (
     <main>
       <NavBar title="宠物" fallback="/miniapps" />
-      <section className="pet-guide" aria-label="宠物是什么">
+      <section className="pet-guide adoption-guide" aria-label="宠物是什么">
         <div className="pet-guide-art" aria-hidden>
           {[guideCat, guideDog, guideRabbit].map((src) => (
             <img key={src} src={src} alt="" />
@@ -299,7 +299,10 @@ function PetGuide({ onStart }: { onStart(): void }) {
             先去添加一个 TA
           </Link>
         )}
-        <p className="hint center">每个 TA 可以一起养 1 只，最多 {PET_LIMITS.activeTotal} 只</p>
+        <p className="hint center">
+          <span className="phrase">每位好友可合养 1 只，</span>
+          <span className="phrase">最多 {PET_LIMITS.activeTotal} 只</span>
+        </p>
       </section>
     </main>
   );
@@ -970,29 +973,43 @@ function PetDetailPage({ petId }: { petId: string }) {
           </>
         )}
       </section>
-      <p className="hint pet-with">
-        <Link to={`/characters/${pet.characterId}`} aria-label="查看资料">
-          <CharacterAvatar id={pet.characterId} size={20} />
-        </Link>
-        {deleted
-          ? `${who} 已删除，恢复 TA 时${pet.name}会回来`
-          : `和 ${who} 一起养 · 领养第 ${pet.daysAdopted} 天`}
-      </p>
-      <p className="pet-intimacy">
-        亲密值 <strong className="numeric">{pet.intimacy}</strong>
-      </p>
-      <ol className="growth-steps" aria-label="成长阶段">
-        {stages.map((stage, i) => (
-          <li key={stage} className={i <= stageIndex ? 'done' : ''}>
-            <span aria-hidden />
-            <small>{stageNames[stage]}</small>
-          </li>
-        ))}
-      </ol>
-      <p className="hint center">
-        第 {PET_LIMITS.stageStartDay.junior} 天长成少年 · 第 {PET_LIMITS.stageStartDay.adult}{' '}
-        天长成成年
-      </p>
+      <section className="pet-growth" aria-label="成长记录摘要">
+        <div className="pet-with">
+          <Link to={`/characters/${pet.characterId}`} aria-label="查看资料">
+            <CharacterAvatar id={pet.characterId} size={42} />
+          </Link>
+          <div className="pet-companion">
+            <h2 className="play-name">{who}</h2>
+            <p className="hint">
+              {deleted ? (
+                <>好友已删除，恢复后{pet.name}会回来</>
+              ) : (
+                <>
+                  共同领养<span className="phrase">第 {pet.daysAdopted} 天</span>
+                </>
+              )}
+            </p>
+          </div>
+          <p className="pet-intimacy">
+            亲密值 <strong className="numeric">{pet.intimacy}</strong>
+          </p>
+        </div>
+        <ol className="growth-steps" aria-label="成长阶段">
+          {stages.map((stage, i) => (
+            <li
+              key={stage}
+              className={i <= stageIndex ? 'done' : ''}
+              aria-current={i === stageIndex ? 'step' : undefined}
+            >
+              <span aria-hidden />
+              <small>{stageNames[stage]}</small>
+              <small className="hint phrase">
+                第 {stage === 'baby' ? 1 : PET_LIMITS.stageStartDay[stage]} 天
+              </small>
+            </li>
+          ))}
+        </ol>
+      </section>
       <div className="panel rows">
         <button className="row-button" onClick={() => setView('timeline')}>
           成长记录 <small>›</small>
