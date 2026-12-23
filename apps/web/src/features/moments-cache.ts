@@ -22,14 +22,30 @@ export function updateFeedSnapshot(
     : page.items.filter((p) => p.postId !== id);
   firstPages.set(key, { ...page, items });
 }
-export const feedRequest = (cursor: string | undefined) =>
-  api.call(MomentsEndpoints.listFeed, { query: { cursor, limit: 10 }, networkOnly: true });
+// 启动预读与页面首次打开可能重合，只共享本会话仍在途的首屏读取。
+let pendingFeed: { owner: ReturnType<typeof api.ownerKey>; page: Promise<PostPage> } | undefined;
+export const feedRequest = (cursor: string | undefined): Promise<PostPage> => {
+  const owner = api.ownerKey();
+  if (cursor === undefined && pendingFeed && pendingFeed.owner === owner) return pendingFeed.page;
+  const page = api.call(MomentsEndpoints.listFeed, {
+    query: { cursor, limit: 10 },
+    networkOnly: true,
+  });
+  if (cursor !== undefined) return page;
+  pendingFeed = { owner, page };
+  const release = () => {
+    if (pendingFeed?.page === page) pendingFeed = undefined;
+  };
+  void page.then(release, release);
+  return page;
+};
 
 /** 启动页预加载：取朋友圈第一页放进内存快照。 */
 export async function preloadMomentsFeed(): Promise<void> {
   const owner = api.ownerKey();
   const key = `${owner}|${FEED_CACHE}`;
-  const prior = firstPages.get(key);
+  // 直达朋友圈时由页面处理首屏、失败和用户重试，避免额外的后台请求。
+  if (/^\/moments\/?$/.test(window.location.pathname) || firstPages.has(key)) return;
   const page = await feedRequest(undefined);
-  if (api.ownerKey() === owner && firstPages.get(key) === prior) firstPages.set(key, page);
+  if (api.ownerKey() === owner && !firstPages.has(key)) firstPages.set(key, page);
 }

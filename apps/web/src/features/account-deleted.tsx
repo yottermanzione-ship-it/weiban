@@ -18,7 +18,9 @@ export function AccountDeletedPage() {
         <CheckCircle size={72} aria-hidden />
         <h1>账号已注销</h1>
         <p className="hint">
-          这个账号的数据正在删除，<span className="phrase">所有设备都已退出登录</span>
+          <span className="phrase">正在删除账号数据。</span>
+          <br />
+          <span className="phrase">所有设备都已退出登录。</span>
         </p>
         <div className="completion-actions">
           <button className="primary" disabled={finishing} onClick={() => void finish()}>

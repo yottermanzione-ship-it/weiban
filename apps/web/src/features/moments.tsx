@@ -185,27 +185,34 @@ function usePostList(
   }, [seed, scoped, fetchPage]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  // 首屏和分页占位都可能触发加载。回包到达后到下一次渲染前，旧游标仍然可见。
+  // 对同一游标只自动请求一次，失败后由用户明确重试。
   const busy = useRef(false);
-  const load = useCallback(async () => {
-    if (busy.current || cursor === null) return;
-    busy.current = true;
-    setLoading(true);
-    setError('');
-    try {
-      const page = await fetchPage(cursor);
-      if (cursor === undefined && scoped) firstPages.set(scoped, page);
-      setItems((prev) => [
-        ...prev,
-        ...page.items.filter((p) => !prev.some((q) => q.postId === p.postId)),
-      ]);
-      setCursor(page.nextCursor);
-    } catch (e) {
-      setError(friendlyError(e));
-    } finally {
-      busy.current = false;
-      setLoading(false);
-    }
-  }, [cursor, fetchPage, scoped]);
+  const requested = useRef<string | null | undefined>(null);
+  const load = useCallback(
+    async (manual = false) => {
+      if (busy.current || cursor === null || (!manual && requested.current === cursor)) return;
+      requested.current = cursor;
+      busy.current = true;
+      setLoading(true);
+      setError('');
+      try {
+        const page = await fetchPage(cursor);
+        if (cursor === undefined && scoped) firstPages.set(scoped, page);
+        setItems((prev) => [
+          ...prev,
+          ...page.items.filter((p) => !prev.some((q) => q.postId === p.postId)),
+        ]);
+        setCursor(page.nextCursor);
+      } catch (e) {
+        setError(friendlyError(e));
+      } finally {
+        busy.current = false;
+        setLoading(false);
+      }
+    },
+    [cursor, fetchPage, scoped],
+  );
   useEffect(() => {
     if (cursor === undefined && items.length === 0 && !error) void load();
   }, [cursor, items.length, error, load]);
@@ -248,6 +255,7 @@ function usePostList(
     error,
     done: cursor === null,
     load,
+    retry: () => load(true),
     replace: (post: MomentsPost) => commit(post.postId, post),
     remove: (postId: string) => commit(postId, null),
   };
@@ -715,6 +723,23 @@ function MomentsCover({
   );
 }
 
+function MomentsRetry({ initial, load }: { initial: boolean; load: () => Promise<void> }) {
+  if (!initial)
+    return (
+      <button type="button" className="text-button full" onClick={() => void load()}>
+        加载失败，点击重试
+      </button>
+    );
+  return (
+    <div className="moments-retry">
+      <p role="alert">暂时读不到朋友圈</p>
+      <button type="button" className="primary" onClick={() => void load()}>
+        重试
+      </button>
+    </div>
+  );
+}
+
 /** 发现 › 朋友圈。 */
 export function MomentsFeedPage() {
   const actors = useActorName();
@@ -781,20 +806,12 @@ export function MomentsFeedPage() {
                   </Link>
                 </div>
               )}
-              {list.items.length === 0 && list.error && (
-                <div className="empty">
-                  <p>加载失败</p>
-                  <button onClick={() => void list.load()}>重试</button>
-                </div>
-              )}
             </>
           ) : item.postId === '__more__' ? (
             list.error ? (
-              <button className="text-button full" onClick={() => void list.load()}>
-                加载失败，点击重试
-              </button>
+              <MomentsRetry initial={list.items.length === 0} load={list.retry} />
             ) : (
-              <LoadMore onVisible={() => void list.load()} />
+              <LoadMore onVisible={list.load} />
             )
           ) : item.postId === '__end__' ? (
             <p className="hint center moments-end">没有更多了</p>
@@ -879,20 +896,12 @@ function CharacterTimeline({ characterId }: { characterId: string }) {
                 avatar={<CharacterAvatar id={characterId} size={70} radius={8} />}
                 to={`/characters/${characterId}`}
               />
-              {list.items.length === 0 && list.error && (
-                <div className="empty">
-                  <p>加载失败</p>
-                  <button onClick={() => void list.load()}>重试</button>
-                </div>
-              )}
             </>
           ) : item.postId === '__more__' ? (
             list.error ? (
-              <button className="text-button full" onClick={() => void list.load()}>
-                加载失败，点击重试
-              </button>
+              <MomentsRetry initial={list.items.length === 0} load={list.retry} />
             ) : (
-              <LoadMore onVisible={() => void list.load()} />
+              <LoadMore onVisible={list.load} />
             )
           ) : item.postId === '__end__' ? (
             <p className="hint center moments-end">没有更多了</p>
@@ -959,20 +968,12 @@ export function MyMomentsPage() {
                 avatar={<UserAvatar profile={profile.data} size={70} radius={8} />}
                 to="/profile"
               />
-              {list.items.length === 0 && list.error && (
-                <div className="empty">
-                  <p>加载失败</p>
-                  <button onClick={() => void list.load()}>重试</button>
-                </div>
-              )}
             </>
           ) : item.postId === '__more__' ? (
             list.error ? (
-              <button className="text-button full" onClick={() => void list.load()}>
-                加载失败，点击重试
-              </button>
+              <MomentsRetry initial={list.items.length === 0} load={list.retry} />
             ) : (
-              <LoadMore onVisible={() => void list.load()} />
+              <LoadMore onVisible={list.load} />
             )
           ) : item.postId === '__end__' ? (
             <p className="hint center moments-end">没有更多了</p>

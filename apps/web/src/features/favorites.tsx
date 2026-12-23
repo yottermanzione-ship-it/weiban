@@ -199,7 +199,7 @@ export function FavoritesPage() {
     });
   }
   return (
-    <main>
+    <main className="favorites-list">
       <NavBar title="收藏" fallback="/me" />
       {items.map((f) => (
         <article className="favorite-card simple-favorite" key={f.favoriteId}>
@@ -236,15 +236,31 @@ export function FavoritesPage() {
       {!remote.loading && items.length === 0 && !remote.error && (
         <EmptyState icon="wechat/star" title="还没有收藏" desc="在聊天里长按消息，选择「收藏」" />
       )}
-      {(error || remote.error) && (
-        <p role="alert" className="notice-bar">
-          {error || remote.error}
-        </p>
-      )}
-      {remote.error && (
-        <button className="text-button full" type="button" onClick={remote.refresh}>
-          重试
-        </button>
+      {remote.error && !items.length ? (
+        <div className="state-retry">
+          <p role="alert">{remote.error}</p>
+          <button
+            className="primary"
+            type="button"
+            disabled={remote.loading}
+            onClick={remote.refresh}
+          >
+            重试
+          </button>
+        </div>
+      ) : (
+        <>
+          {(error || remote.error) && (
+            <p role="alert" className="notice-bar">
+              {error || remote.error}
+            </p>
+          )}
+          {remote.error && (
+            <button className="text-button full" type="button" onClick={remote.refresh}>
+              重试
+            </button>
+          )}
+        </>
       )}
       {cursor && (
         <button className="text-button full" disabled={pending} onClick={() => void more()}>

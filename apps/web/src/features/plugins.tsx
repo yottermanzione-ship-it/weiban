@@ -11,6 +11,7 @@ import { api } from '../data/client.js';
 import { friendlyError } from '../data/use-remote.js';
 import { AlertDialog, showToast } from './toast.js';
 import { GroupHeader, MenuGroup, MenuRow, NavBar, Sheet } from './shell-kit.js';
+import { WarningCircle } from './old-icons.js';
 import { encodeQr } from './qr-code.js';
 import { parseWeiboCredentials, wechatBindLink } from '@weiban/client-core';
 import { copyText } from './copy-text.js';
@@ -44,7 +45,7 @@ function statusText(state: ChannelState): string {
   if (state.status === 'pending') return state.channel === 'qq' ? '待QQ确认' : '待扫码';
   if (state.status === 'revoked') return '已失效';
   if (state.integration === 'not_configured') return '尚未配置';
-  if (state.integration === 'not_integrated') return '未联调';
+  if (state.integration === 'not_integrated') return '暂未开放';
   return '未绑定';
 }
 
@@ -57,8 +58,8 @@ function subtitleOf(state: ChannelState): string {
     return state.channel === 'qq'
       ? '凭据已保存，等待你在QQ发送绑定码'
       : '已生成二维码，等微信扫码确认';
-  if (state.integration === 'not_configured') return '服务器缺少接入配置，请联系管理员';
-  if (state.integration === 'not_integrated') return '通道尚未开通（默认关闭），暂不能绑定';
+  if (state.integration === 'not_configured') return '接入配置未完成，暂时无法绑定';
+  if (state.integration === 'not_integrated') return '当前暂时无法绑定';
   return state.description;
 }
 
@@ -110,10 +111,11 @@ function MyPlugins() {
   const current = open ? (items?.find((item) => item.channel === open) ?? null) : null;
 
   return (
-    <main>
+    <main className="plugins-page">
       <NavBar title="插件" fallback="/settings" />
       {error && (
         <div className="state-retry plugin-retry">
+          <WarningCircle size={44} aria-hidden />
           <p role="alert">暂时读不到绑定状态</p>
           <button className="primary" disabled={loading} type="button" onClick={() => void load()}>
             {loading ? '正在读取…' : '重新加载'}
@@ -155,9 +157,8 @@ function MyPlugins() {
             })}
           </MenuGroup>
           <p className="page-note">
-            微信接入用微信扫一扫把角色接到微信里；微博接入用龙虾助手私信发放的 AppID / AppSecret。
-            QQ 接入请使用自己的官方机器人，填写凭据后在QQ私聊里发送一次性绑定码。
-            旧版微伴的绑定不会自动同步，请在这里分别完成绑定；角色回复按现有积分规则计费。
+            各渠道需分别绑定，<span className="phrase">旧版绑定不会自动同步。</span>
+            <span className="phrase">角色回复按积分计费。</span>
           </p>
           {CHANNEL_ROWS.some((row) => !items.some((i) => i.channel === row.id)) && (
             <button
@@ -433,21 +434,20 @@ function ChannelSheet({
               </>
             )}
             <p className="page-note">
-              对方在{channelLabel}里发给 TA 的文字会转进微伴，由「
-              {state.characterName ?? '这个角色'}」回复； 回复再发回{channelLabel}
-              。图片、语音、表情暂时不在{channelLabel}里收发。
+              你在{channelLabel}发来的文字将转给「{state.characterName ?? '这个角色'}」，回复会发回
+              {channelLabel}。<span className="phrase">暂不支持图片、语音和表情。</span>
             </p>
             <p className="page-note">
-              解绑只停止新站的接收和回复，不会替你操作旧站。请不要为测试去旧版解绑或重置凭据；
-              若要保留旧连接，新站请用旧版未占用的测试授权，同一份平台授权两端使用可能互相挤掉。
+              解绑只会停止当前微伴的收发。新旧版共用同一份授权，
+              <span className="phrase">可能导致原连接失效。</span>
             </p>
           </>
         ) : !live ? (
           <>
             <p className="page-note">
               {state.integration === 'not_configured'
-                ? `${state.name}缺少服务器配置，请联系管理员。现在不影响其他功能。`
-                : `${state.name}通道还没有开通（服务器默认关闭）。页面和数据都按真实协议做好，但本轮没有在真实账号上打通验证，所以不会假装可用。`}
+                ? `${state.name}暂时无法绑定。接入配置还未完成。`
+                : `${state.name}暂未对当前账号开放。开放后，你可以在这里绑定。`}
             </p>
             {state.lastError && <p className="page-note">{state.lastError}</p>}
           </>
@@ -600,11 +600,15 @@ function ChannelSheet({
                   </>
                 ) : (
                   <p className="page-note">
-                    凭据已加密保存。为保护安全，刷新页面后不会重新显示旧绑定码；请点上方重新生成。
+                    凭据已加密保存。刷新后不再显示旧绑定码，
+                    <span className="phrase">可在上方重新生成。</span>
                   </p>
                 )}
                 <p className="page-note">
-                  到QQ官方管理页点「扫码聊天」，用你自己的QQ添加这只机器人，把绑定命令发到它的私聊，然后返回本页等待「已绑定」。绑定码不会送给AI，也不计聊天费用；确认前的普通消息不会触发角色回复。
+                  到 QQ 官方管理页点<span className="phrase">「扫码聊天」</span>，用自己的 QQ
+                  添加机器人。私聊发送绑定命令后，回到这里等待
+                  <span className="phrase">「已绑定」。</span>绑定码不会发给
+                  AI，也不计费。确认前，角色不会回复普通消息。
                 </p>
                 <GroupHeader>选择在QQ里回复你的角色</GroupHeader>
                 <CharacterPicker
@@ -653,7 +657,8 @@ function ChannelSheet({
               </>
             )}
             <p className="page-note">
-              配对后只收本人私聊文字，不接群聊、图片或语音。可用范围以QQ的审核和发布状态为准。长时间未聊，请先在QQ发一句日常文字。
+              仅支持本人私聊文字。可用范围取决于 QQ 的审核和发布状态。长时间未聊，请先在 QQ
+              发一句话。
             </p>
             {state.lastError && (
               <p className="page-note" role="alert">
@@ -817,13 +822,23 @@ function QqSetupGuide({ pending }: { pending: boolean }) {
       {!pending && (
         <>
           <ol role="list">
-            <li>在管理页创建自己的机器人，获取 AppID 和 AppSecret。</li>
-            <li>回到微伴选择角色，填入这两项，生成绑定码。</li>
-            <li>回管理页点「扫码聊天」，用QQ扫码后，在机器人私聊发送绑定命令。</li>
-            <li>返回微伴，等状态变为「已绑定」。</li>
+            <li>
+              创建自己的机器人，获取 <span className="phrase">AppID 和 AppSecret。</span>
+            </li>
+            <li>
+              在微伴选好角色，填入这两项，<span className="phrase">生成绑定码。</span>
+            </li>
+            <li>
+              在管理页点<span className="phrase">「扫码聊天」</span>，用 QQ
+              扫码，私聊机器人发送绑定命令。
+            </li>
+            <li>
+              返回微伴，等状态变为<span className="phrase">「已绑定」。</span>
+            </li>
           </ol>
           <p className="page-note">
-            请用独立机器人，保留旧连接。AppSecret 只填在下方表单里，不要发到聊天里。无需个人QQ密码。
+            请用独立机器人保留旧连接。AppSecret 只填在下方表单里，不要发到聊天里。
+            <span className="phrase">无需个人QQ密码。</span>
           </p>
         </>
       )}
