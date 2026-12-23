@@ -129,7 +129,7 @@ describe('微信 iLink 协议形状', () => {
     expect(calls[0]!.url).toMatch(/get_bot_qrcode\?bot_type=3$/);
     expect(calls[0]!.body).toEqual({ local_token_list: [] });
     expect(calls[0]!.headers['iLink-App-Id']).toBe('bot');
-    expect(calls[0]!.headers['iLink-App-ClientVersion']).toBe(String((2 << 16) | (4 << 8) | 9));
+    expect(calls[0]!.headers['iLink-App-ClientVersion']).toBe('132106');
     expect(calls[0]!.headers['Authorization']).toBeUndefined();
   });
 
@@ -154,7 +154,51 @@ describe('微信 iLink 协议形状', () => {
     expect(status.baseUrl).toBe('https://ilinkai.weixin.qq.com');
     expect(calls[0]!.method).toBe('GET');
     expect(calls[0]!.url).toMatch(/get_qrcode_status\?qrcode=q-1$/);
+    expect(calls[0]!.headers['iLink-App-ClientVersion']).toBe('132106');
     expect(calls[0]!.headers['Authorization']).toBeUndefined();
+  });
+
+  it('兼容 openclaw-weixin 2.4.10：续用已有绑定、游标与回复上下文，收发和上下线版本一致', async () => {
+    const { calls, fetchImpl } = stubFetch([
+      { body: { ret: 0 } },
+      { body: { ret: 0, get_updates_buf: 'next', msgs: [{ context_token: 'reply' }] } },
+      { body: { ret: 0, message_id: 'm1' } },
+      { body: { ret: 0 } },
+    ]);
+    const client = createIlinkClient({ fetchImpl });
+    const token = 'saved-bot-token';
+    expect(await client.notifyPresence({ token, kind: 'start' })).toBe(true);
+    const updates = await client.getUpdates(token, 'saved-cursor');
+    expect(updates.cursor).toBe('next');
+    const sent = await client.sendText({
+      token,
+      toUserId: 'peer',
+      text: 'hi',
+      contextToken: updates.messages[0]!.context_token!,
+      clientId: 'stable-1',
+    });
+    expect(sent.submitted).toBe(true);
+    expect(await client.notifyPresence({ token, kind: 'stop' })).toBe(true);
+    expect(calls.map(({ url }) => new URL(url).pathname)).toEqual([
+      '/ilink/bot/msg/notifystart',
+      '/ilink/bot/getupdates',
+      '/ilink/bot/sendmessage',
+      '/ilink/bot/msg/notifystop',
+    ]);
+    for (const call of calls) {
+      expect(call.headers).toMatchObject({
+        'iLink-App-Id': 'bot',
+        'iLink-App-ClientVersion': '132106',
+        Authorization: 'Bearer saved-bot-token',
+      });
+      expect(call.body).toMatchObject({
+        base_info: { channel_version: '2.4.10', bot_agent: 'Weiban/2.4.10' },
+      });
+    }
+    expect(calls[1]!.body).toMatchObject({ get_updates_buf: 'saved-cursor' });
+    expect(calls[2]!.body).toMatchObject({
+      msg: { context_token: 'reply', client_id: 'stable-1' },
+    });
   });
 
   it('扫码被指到别的微信节点：只接受 weixin.qq.com 域', async () => {
