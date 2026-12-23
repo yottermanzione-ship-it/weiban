@@ -13,13 +13,19 @@ export function AccountDeletedPage() {
     navigate('/', { replace: true });
   }
   return (
-    <main className="empty deletion-done">
-      <CheckCircle size={64} aria-hidden />
-      <h1>账号已注销</h1>
-      <p className="hint">这个账号的数据正在删除，所有设备都已退出登录</p>
-      <button className="primary" disabled={finishing} onClick={() => void finish()}>
-        好的
-      </button>
+    <main className="completion-page">
+      <div className="completion-body">
+        <CheckCircle size={72} aria-hidden />
+        <h1>账号已注销</h1>
+        <p className="hint">
+          这个账号的数据正在删除，<span className="phrase">所有设备都已退出登录</span>
+        </p>
+        <div className="completion-actions">
+          <button className="primary" disabled={finishing} onClick={() => void finish()}>
+            好的
+          </button>
+        </div>
+      </div>
     </main>
   );
 }

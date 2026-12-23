@@ -1,0 +1,269 @@
+/* 历史记录和补充资料。导航只放操作和标题，内容主体从姓名开始。 */
+.history-context,
+.supplement-owner {
+  margin: 24px 0 14px;
+  overflow-wrap: anywhere;
+}
+.history-context h2,
+.supplement-owner {
+  font-size: var(--wb-font-size-title3);
+  font-weight: 600;
+  line-height: 1.45;
+}
+.history-context .hint {
+  margin: 5px 0 0;
+  line-height: 1.55;
+}
+.conversation-hits .search-result-row {
+  align-items: flex-start;
+  padding-block: 15px;
+}
+.conversation-hits .search-result-row .overview-name > small {
+  display: block;
+  line-height: 1.55;
+  margin-top: 5px;
+}
+.conversation-hits .search-result-row > small {
+  flex: none;
+  margin-top: 2px;
+}
+.chat-search .wx-search-head {
+  top: var(--wb-size-nav-bar);
+  min-height: 56px;
+  padding: 4px 6px 10px var(--wb-space-5);
+}
+.chat-search .wx-search-cancel {
+  padding-inline: 8px;
+  color: var(--wb-color-text-link);
+}
+.chat-search .quick-find,
+.chat-search .lookup-choices {
+  padding: 22px 0;
+}
+.lookup-heading {
+  margin: 0 0 12px;
+  color: var(--wb-color-text-secondary);
+  font-size: var(--wb-font-size-subhead);
+  font-weight: normal;
+  line-height: 1.5;
+}
+.chat-search .quick-find > .button-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  background: var(--wb-color-bg-surface);
+  border-radius: 12px;
+}
+.chat-search .quick-find .plain {
+  min-height: 52px;
+  padding: 6px 0;
+  position: relative;
+  color: var(--wb-color-text-primary);
+}
+.chat-search .quick-find .plain + .plain::before {
+  content: '';
+  position: absolute;
+  inset: 31% auto 31% 0;
+  border-left: 0.5px solid var(--wb-color-border-hairline);
+}
+.chat-search .lookup-back {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0;
+  color: var(--wb-color-text-link);
+}
+.lookup-date {
+  margin-top: 20px;
+}
+.lookup-date .picker-field {
+  width: 100%;
+  min-height: 54px;
+  padding: 12px 16px;
+  background: var(--wb-color-bg-surface);
+  border: none;
+  border-radius: 12px;
+}
+.lookup-date .hint {
+  display: block;
+  margin-top: 10px;
+}
+
+.miniapp-frame :is(.import-page, .import-list) .nav-bar-title h1 {
+  font-size: min(var(--wb-font-size-headline), max(16px, calc((100vw - 212px) / 6)));
+}
+.import-page .import-intro {
+  gap: 0;
+}
+.import-intro .callout {
+  margin: 22px 0 6px;
+  line-height: 1.65;
+  text-wrap: pretty;
+}
+.import-intro .ui-foot-note {
+  margin-block: 16px;
+  line-height: 1.75;
+  text-wrap: pretty;
+}
+.import-privacy {
+  display: block;
+  margin-top: 6px;
+}
+.supplement-page .panel .overview-name {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  padding-block: 10px;
+  line-height: 1.6;
+}
+.supplement-actions,
+.supplement-actions + .text-button {
+  margin-inline: calc(-1 * var(--wb-space-5));
+  background: var(--wb-color-bg-surface);
+}
+.supplement-actions {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+}
+.supplement-actions :is(a, button),
+.supplement-actions + .text-button {
+  display: flex;
+  position: relative;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  padding: 10px 4px;
+  border-radius: 0;
+  min-height: 52px;
+  font-weight: 500;
+  font-size: var(--wb-font-size-body);
+  color: var(--wb-color-text-link);
+}
+.supplement-actions :is(a, button) {
+  background: transparent;
+  flex: 1;
+}
+.supplement-actions > :is(a, button):active,
+.supplement-actions + .text-button:active {
+  background-color: var(--ui-fill-1);
+}
+.supplement-actions > :nth-child(2)::before {
+  content: '';
+  position: absolute;
+  inset: 30% auto 30% 0;
+  border-left: 0.5px solid var(--wb-color-border-hairline);
+}
+.supplement-actions + .text-button {
+  border-top: 0.5px solid var(--wb-color-border-hairline);
+  color: var(--wb-color-text-primary);
+}
+.supplement-owner + .section-label {
+  margin-top: 0;
+}
+
+.deletion-page .deletion-title {
+  margin-block: 24px 16px;
+  line-height: 1.55;
+  text-wrap: balance;
+}
+.deletion-page .deletion-list li {
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+.deletion-page .hint,
+.deletion-password :is(.error, .hint) {
+  line-height: 1.65;
+  text-wrap: pretty;
+}
+.dialog .deletion-password input {
+  background-color: var(--ui-fill-1);
+  min-height: 50px;
+  padding: 12px 14px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  font-size: max(var(--wb-font-size-body), 16px);
+}
+.dialog .deletion-password input:focus {
+  border-color: var(--wb-color-brand-primary);
+  outline: none;
+}
+.dialog .deletion-password input[aria-invalid='true'] {
+  border-color: var(--wb-color-text-danger);
+}
+.deletion-password input + .error {
+  display: block;
+  margin: 0;
+}
+main.completion-page {
+  background: var(--wb-color-bg-surface);
+  padding: 0;
+}
+.completion-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: clamp(50px, 18dvh, 160px) 24px calc(32px + env(safe-area-inset-bottom));
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+}
+.import-page:has(.completion-body) {
+  padding-bottom: 0;
+}
+.import-page .completion-body {
+  min-height: calc(100dvh - var(--wb-size-nav-bar));
+  padding-inline: 0;
+}
+.completion-body > svg {
+  color: var(--wb-color-brand-primary);
+  margin-bottom: 10px;
+}
+.completion-body :is(h1, h2) {
+  color: var(--wb-color-text-primary);
+  font-size: var(--wb-font-size-title3);
+  line-height: 1.45;
+  font-weight: 600;
+  text-wrap: balance;
+}
+.completion-body .hint {
+  max-width: 22em;
+  font-size: var(--wb-font-size-callout);
+  text-wrap: balance;
+  line-height: 1.65;
+}
+.completion-actions {
+  display: grid;
+  width: min(100%, 228px);
+  margin-top: auto;
+  padding-top: 26px;
+  gap: 6px;
+}
+.completion-actions > :is(button, a) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  line-height: 1.4;
+  margin: 0;
+}
+.completion-actions > a {
+  color: var(--wb-color-text-link);
+}
+.supplement-page:has(> .state-retry) {
+  display: flex;
+  flex-direction: column;
+}
+.supplement-page > .state-retry {
+  margin-top: auto;
+  text-align: center;
+  padding: 28px 0 calc(24px + env(safe-area-inset-bottom));
+}
+.supplement-page > .state-retry p {
+  color: var(--wb-color-text-secondary);
+  line-height: 1.65;
+  margin: 0 auto 22px;
+}
+.supplement-page > .state-retry button {
+  width: min(100%, 228px);
+}

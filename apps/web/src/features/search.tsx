@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { CaretLeft } from './old-icons.js';
 import {
   ChatSearchEndpoints,
   IdentityEndpoints,
@@ -593,19 +592,16 @@ export function ConversationHitsPage() {
   const keyword = (params.get('q') ?? '').trim();
   const conversation = state.conversations.find((c) => c.conversationId === conversationId);
   return (
-    <main className="search-page">
-      <header className="page-header">
-        <button className="text-button" aria-label="返回" onClick={() => navigate(-1)}>
-          <CaretLeft size={24} />
-        </button>
-        <h1>
-          "{keyword}" 的聊天记录
-          <small className="hint subtitle">
-            {conversation ? <Name conversation={conversation} /> : null}
-          </small>
-        </h1>
-        <span />
-      </header>
+    <main className="search-page conversation-hits">
+      <NavBar title="历史聊天记录" onBack={() => navigate(-1)} />
+      <div className="history-context">
+        {conversation && (
+          <h2>
+            <Name conversation={conversation} />
+          </h2>
+        )}
+        <p className="hint">搜索「{keyword}」</p>
+      </div>
       <HitList conversationId={conversationId} keyword={keyword} />
     </main>
   );
@@ -748,7 +744,7 @@ export function ConversationSearchPage() {
     }
   }
   return (
-    <main className="search-page wx-search">
+    <main className="search-page wx-search chat-search">
       <NavBar title="查找聊天记录" onBack={back} />
       <form
         className="wx-search-head"
@@ -812,7 +808,7 @@ export function ConversationSearchPage() {
         />
       ) : mode === 'none' ? (
         <div className="quick-find">
-          <p className="hint center">快速查找</p>
+          <h2 className="lookup-heading">快速查找</h2>
           <div className="button-row center">
             <button className="plain" onClick={() => setMode('date')}>
               日期
@@ -826,9 +822,9 @@ export function ConversationSearchPage() {
           </div>
         </div>
       ) : (
-        <section>
+        <section className="lookup-choices">
           <button
-            className="text-button"
+            className="text-button lookup-back"
             onClick={() => {
               dateRequestRef.current++;
               setDateHint('');
@@ -838,10 +834,11 @@ export function ConversationSearchPage() {
             ‹ 快速查找
           </button>
           {mode === 'date' && (
-            <label className="stack">
-              选择日期
+            <div className="lookup-date">
+              <h2 className="lookup-heading">选择日期</h2>
               <DateField
                 title="选择日期"
+                placeholder="年 / 月 / 日"
                 value={jumpDate}
                 max={new Date().toLocaleDateString('sv-SE')}
                 onChange={(value) => {
@@ -850,8 +847,12 @@ export function ConversationSearchPage() {
                   jumpToDate(value);
                 }}
               />
-              {dateHint && <small className="hint">{dateHint}</small>}
-            </label>
+              {dateHint && (
+                <small role="status" className="hint">
+                  {dateHint}
+                </small>
+              )}
+            </div>
           )}
           {quickLoading && <span className="spinner" role="status" />}
           {quickError && (

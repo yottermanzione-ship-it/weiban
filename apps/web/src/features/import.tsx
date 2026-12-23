@@ -1,7 +1,7 @@
 import { MiddleEllipsis } from './middle-ellipsis.js';
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { BookOpen, CaretLeft, Warning } from './old-icons.js';
+import { BookOpen, Warning } from './old-icons.js';
 import {
   CharacterEndpoints,
   CharacterSupplementEndpoints,
@@ -113,13 +113,7 @@ export function ImportPage() {
   const title = (job?.kind ?? kind) === 'supplement' ? '导入资料' : '导入聊天记录';
   return (
     <main className="import-page">
-      <header className="page-header">
-        <button className="text-button" aria-label="返回" onClick={() => navigate(-1)}>
-          <CaretLeft size={24} />
-        </button>
-        <h1>{title}</h1>
-        <span />
-      </header>
+      <NavBar title={title} onBack={() => navigate(-1)} />
       {error && <p role="alert">{error}</p>}
       {!jobId ? (
         <NewImport
@@ -229,11 +223,17 @@ function NewImport({
 
   if (!source)
     return (
-      <div className="stack">
+      <div className="stack import-intro">
         <p className="callout">
-          {supplement
-            ? '把你收集的采访、语录导入进来，让这里的 TA 更像 TA。'
-            : '从聊天记录里读懂 TA 的说话方式，生成一个像 TA 的角色草稿。'}
+          {supplement ? (
+            <>
+              导入采访或语录，<span className="phrase">补充 TA 的说话习惯。</span>
+            </>
+          ) : (
+            <>
+              根据聊天记录，<span className="phrase">生成角色草稿。</span>
+            </>
+          )}
         </p>
         {/* U7：三种方式是标准白色通栏列表行，箭头贴右；说明放页面底部灰色小字 */}
         <MenuGroup>
@@ -257,9 +257,13 @@ function NewImport({
           )}
         </MenuGroup>
         <p className="ui-foot-note">
-          微伴不直接读取微信数据，可以先用第三方工具把聊天记录导出成文字或 csv。
-          <br />
-          聊天记录里有其他人的信息，请只导入你有权使用的内容。
+          微伴不会直接读取微信数据。
+          {!supplement && (
+            <>
+              可先将记录导出为<span className="phrase">文字或 CSV 文件。</span>
+            </>
+          )}
+          <span className="import-privacy">请只导入你有权使用的内容。</span>
         </p>
       </div>
     );
@@ -539,15 +543,18 @@ export function JobStep({ job, onJob }: { job: ImportJob; onJob(job: ImportJob):
       return job.kind === 'supplement' ? (
         <SupplementResult job={job} />
       ) : (
-        <div className="empty">
-          <p>草稿生成好了</p>
-          <button
-            className="primary"
-            onClick={() => navigate(`/characters/custom/new?import=${job.jobId}`)}
-          >
-            去编辑草稿
-          </button>
-          <ContinueImport job={job} />
+        <div className="completion-body">
+          <BookOpen size={56} aria-hidden />
+          <h2>草稿生成好了</h2>
+          <div className="completion-actions">
+            <button
+              className="primary"
+              onClick={() => navigate(`/characters/custom/new?import=${job.jobId}`)}
+            >
+              去编辑草稿
+            </button>
+            <ContinueImport job={job} />
+          </div>
         </div>
       );
     case 'failed':
@@ -901,7 +908,7 @@ export function ImportEntryRow() {
 export function ImportListPage() {
   const jobs = useActiveImports();
   return (
-    <main>
+    <main className="import-list">
       <NavBar title="进行中的导入" fallback="/me" />
       {/* U7：空状态居中说明 + 下方主按钮；有任务时列表下方一个通栏主按钮，文字居中 */}
       {jobs.length === 0 ? (

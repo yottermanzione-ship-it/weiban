@@ -234,14 +234,9 @@ function SupplementEditor({ characterId }: { characterId: string }) {
       )}
       {!editing && error && <p role="alert">{error}</p>}
       {(custom || ready || !!data) && !failure && (
-        <div className="button-row">
+        <div className="supplement-actions">
           {(custom || ready) && (
-            <Link
-              className="button tonal"
-              to={`/imports/new?kind=supplement&characterId=${characterId}`}
-            >
-              导入资料
-            </Link>
+            <Link to={`/imports/new?kind=supplement&characterId=${characterId}`}>导入资料</Link>
           )}
           {!custom && (
             <button disabled={!ready} onClick={() => open(-1)}>

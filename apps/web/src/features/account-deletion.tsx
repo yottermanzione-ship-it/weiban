@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CaretLeft } from './old-icons.js';
+import { NavBar } from './shell-kit.js';
 import { BillingEndpoints, IdentityEndpoints, LoginPassword } from '@weiban/contracts';
 import { ApiFailure, sameOwner, sessionOwner } from '@weiban/client-core';
 import { pointsText } from './points.js';
@@ -16,16 +16,6 @@ import { Dialog } from './toast.js';
  * 不挽留、不倒计时、不显示删除进度。
  */
 
-const deletedItems = [
-  '所有聊天记录和 TA 们的记忆',
-  '你创建和导入的角色、导入的原始记录',
-  '你上传的头像和图片',
-  '积分和积分明细',
-  '卡片、成就、宠物',
-  '经期日记',
-  '提醒、心愿清单、每日一问的回答、信件',
-  '你在人设广场发布的作品、评论和点赞',
-];
 const inProgress = '上次注销请求仍在处理。请等它结束后，再检查登录状态。';
 const checkAgain = '请先检查上次注销的结果。';
 
@@ -188,20 +178,28 @@ export function AccountDeletionPage() {
   }
 
   return (
-    <main>
-      <header className="page-header">
-        <button className="text-button" aria-label="返回" onClick={() => navigate(-1)}>
-          <CaretLeft size={24} />
-        </button>
-        <h1>注销账号</h1>
-        <span />
-      </header>
-      <h2 className="deletion-title">注销后，这个账号的全部数据会被删除，无法恢复。</h2>
+    <main className="deletion-page">
+      <NavBar title="注销账号" onBack={() => navigate(-1)} />
+      <h2 className="deletion-title">
+        <span className="phrase">注销将删除账号数据，</span>
+        <span className="phrase">且无法恢复。</span>
+      </h2>
       <h3 className="section-label">将被删除的内容</h3>
       <ul className="panel deletion-list">
-        {deletedItems.map((item) => (
-          <li key={item}>{item}</li>
-        ))}
+        <li>所有聊天记录和 TA 们的记忆</li>
+        <li>
+          你创建和导入的角色、<span className="phrase">导入的原始记录</span>
+        </li>
+        <li>你上传的头像和图片</li>
+        <li>积分和积分明细</li>
+        <li>卡片、成就、宠物</li>
+        <li>经期日记</li>
+        <li>
+          提醒、心愿清单、信件和<span className="phrase">每日一问的回答</span>
+        </li>
+        <li>
+          在广场发布的作品、<span className="phrase">评论和点赞</span>
+        </li>
       </ul>
       <div className="panel stack">
         {!canConfirm &&
@@ -218,11 +216,12 @@ export function AccountDeletionPage() {
           ))}
         {canConfirm && balance > 0 && (
           <p>
-            剩余积分 <strong className="numeric">{pointsText(balance)}</strong> 将作废
+            剩余 <strong className="numeric phrase">{pointsText(balance)}</strong>{' '}
+            <span className="phrase">将作废</span>
           </p>
         )}
         <p className="hint">
-          别人已经从人设广场添加的角色属于对方，会保留，作者显示为「已注销用户」。
+          他人已从广场添加的角色仍会保留，作者显示为<span className="phrase">「已注销用户」。</span>
         </p>
       </div>
       <button
@@ -266,7 +265,7 @@ export function AccountDeletionPage() {
           ]}
         >
           <form
-            className="dialog-form"
+            className="dialog-form deletion-password"
             onSubmit={(e) => {
               e.preventDefault();
               void submit();
@@ -279,6 +278,8 @@ export function AccountDeletionPage() {
               ref={input}
               type="password"
               aria-label="密码"
+              aria-invalid={error === '密码错误' || undefined}
+              aria-describedby={error ? 'deletion-password-error' : undefined}
               placeholder="登录密码"
               autoComplete="current-password"
               disabled={pending || uncertain}
@@ -286,7 +287,7 @@ export function AccountDeletionPage() {
               onChange={(e) => setPassword(e.target.value)}
             />
             {error && (
-              <small role="alert" className="error">
+              <small id="deletion-password-error" role="alert" className="error">
                 {error}
               </small>
             )}

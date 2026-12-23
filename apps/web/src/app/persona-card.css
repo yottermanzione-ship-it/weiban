@@ -173,21 +173,31 @@
   font-size: var(--wb-font-size-subhead);
 }
 
-/* 口头禅：浅色引用块，每条一行 */
+/* 同一个人说过的话按短句阅读。 */
 .persona-quotes {
   display: grid;
-  gap: var(--wb-space-2);
+  gap: 10px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .persona-quotes li {
-  padding: var(--wb-space-2) var(--wb-space-3);
-  border-left: 3px solid var(--ui-fill-2);
-  border-radius: 0 var(--wb-radius-xs) var(--wb-radius-xs) 0;
-  background: var(--ui-fill-1);
+  position: relative;
+  padding-inline-start: 1.18em;
   overflow-wrap: anywhere;
-  font-size: var(--wb-font-size-callout);
+  line-height: 1.65;
+  text-wrap: pretty;
+  font-size: var(--wb-font-size-body);
+}
+.persona-quotes li::before {
+  content: '“';
+  position: absolute;
+  left: 0;
+  top: 0.08em;
+  font-family: Georgia, serif;
+  font-size: 1.65em;
+  line-height: 1;
+  color: var(--wb-color-text-tertiary);
 }
 
 /* 示例对话：迷你聊天气泡，左 TA 右我 */
