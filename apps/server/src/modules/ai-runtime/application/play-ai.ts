@@ -69,6 +69,7 @@ import {
   ProactiveSchedulerService,
   type ProactivePlanHandlerInput,
 } from './proactive-scheduler.js';
+import { EcologySettingsService } from './ecology-settings.js';
 import { CompanionSettingsService } from './settings.js';
 import { reminderStatus } from './personal-reminders.js';
 import { SimulationService } from './simulation.js';
@@ -154,6 +155,7 @@ export class PlayAiService {
     @Inject(PLAY_WISHLIST_FOLLOW_UP) private readonly wishFollow: PlayWishlistFollowUp,
     @Inject(PLAY_REMINDER_PHRASINGS) private readonly phrasings: PlayReminderPhrasings,
     @Inject(CompanionSettingsService) private readonly settings: CompanionSettingsService,
+    @Inject(EcologySettingsService) private readonly ecology: EcologySettingsService,
     @Inject(MemoryService) private readonly memory: MemoryService,
     @Inject(SimulationService) private readonly simulation: SimulationService,
     @Inject(PlannerService) private readonly planner: PlannerService,
@@ -827,7 +829,8 @@ export class PlayAiService {
     if (
       (await reminderStatus(this.identity, this.db, input.userId, t.timeZone, this.clock.now())) !==
         'allowed' ||
-      !(await this.settings.get(input.userId, input.characterId)).proactiveMessages
+      !(await this.settings.get(input.userId, input.characterId)).proactiveMessages ||
+      !(await this.ecology.isActive(input.userId, input.characterId, 'message'))
     )
       return { ok: false, reason: 'reminder_inactive' };
     const [plan] = await this.db.db
@@ -865,9 +868,11 @@ export class PlayAiService {
             tx,
           )) !== 'allowed' ||
           !(await this.settings.reminderEnabled(tx, input.userId, input.characterId)) ||
+          // 写信期间可能关掉生态、主动消息，或单独关掉这个好友。寄出和记账前再查一次。
+          !(await this.ecology.isActive(input.userId, input.characterId, 'message', tx)) ||
           localParts(this.clock.now(), t.timeZone).date !== input.localDate
         )
-          throw new Error('reminder_inactive');
+          return null;
         await this.quota.recordSent(
           input.userId,
           input.characterId,
@@ -894,6 +899,7 @@ export class PlayAiService {
         );
         return sent.value.letterId;
       });
+      if (messageId === null) return { ok: false, reason: 'reminder_inactive' };
       return { ok: true, messageId };
     } catch (error) {
       return { ok: false, reason: errorReason(error) };

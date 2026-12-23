@@ -221,6 +221,65 @@ describeDb('个人提醒 · 真实排期和隔离账本', () => {
     expect(sender).not.toHaveBeenCalled();
     expect((await rows())[0]?.status).toBe('planned');
   });
+  it.each(['总开关', '主动消息', '单个好友', '不变'] as const)(
+    '纪念信生成期间更改生态设置（%s），寄出时按最新权限重新核对',
+    async (change) => {
+      bind();
+      const ecology = service['ecology'];
+      const characterId = newId();
+      const contact = { characterId, conversationId: newId() };
+      vi.spyOn(ecology['membership'], 'isProPlus').mockResolvedValue(true);
+      vi.spyOn(ecology['contacts'], 'listActiveContacts').mockResolvedValue([contact] as never);
+      vi.spyOn(ecology['contacts'], 'getActiveContactEpoch').mockResolvedValue({
+        version: 1,
+      } as never);
+      vi.spyOn(ecology['media'], 'isServiceEnabled').mockResolvedValue(false);
+      vi.spyOn(play['settings']['contacts'], 'getActiveContact').mockResolvedValue(
+        contact as never,
+      );
+      vi.spyOn(play['settings'], 'get').mockResolvedValue({ proactiveMessages: true } as never);
+      await ecology.update(userId, { enabled: true, actions: [{ key: 'message', enabled: true }] });
+      await ecology.setCharacter(userId, characterId, true);
+      expect(await ecology.isActive(userId, characterId, 'message')).toBe(true);
+      const generator = play as unknown as {
+        target(): Promise<unknown>;
+        todayContext(): Promise<string>;
+        guardOk(): boolean;
+        generate(): Promise<{ ok: true; text: string }>;
+      };
+      vi.spyOn(generator, 'target').mockResolvedValue({ userId, ...contact, timeZone: zone });
+      vi.spyOn(generator, 'todayContext').mockResolvedValue('');
+      vi.spyOn(generator, 'guardOk').mockReturnValue(true);
+      const generate = vi.spyOn(generator, 'generate').mockImplementation(async () => {
+        if (change === '总开关') await ecology.update(userId, { enabled: false });
+        if (change === '主动消息')
+          await ecology.update(userId, { actions: [{ key: 'message', enabled: false }] });
+        if (change === '单个好友') await ecology.setCharacter(userId, characterId, false);
+        return { ok: true, text: '合成纪念信' };
+      });
+      const quota = vi.spyOn(play['quota'], 'recordSent').mockResolvedValue(undefined as never);
+      const letterId = newId();
+      const send = vi
+        .spyOn(play['playAgent'], 'sendCharacterLetter')
+        .mockResolvedValue({ ok: true, value: { letterId } } as never);
+      const result = await play.sendAnniversaryLetter({
+        userId,
+        characterId,
+        planId: newId(),
+        sourceRef: 'play_letter_anniv:' + newId() + ':' + date,
+        localDate: date,
+        perCharacterLimit: 3,
+      });
+      expect(generate).toHaveBeenCalledTimes(1);
+      const allowed = change === '不变';
+      expect(await ecology.isActive(userId, characterId, 'message')).toBe(allowed);
+      expect(quota).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      expect(send).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      expect(result).toEqual(
+        allowed ? { ok: true, messageId: letterId } : { ok: false, reason: 'reminder_inactive' },
+      );
+    },
+  );
   it('生成后撤回分享不落消息，恢复后可重试但一个名额只发给原好友一次', async () => {
     bind();
     const context = {
