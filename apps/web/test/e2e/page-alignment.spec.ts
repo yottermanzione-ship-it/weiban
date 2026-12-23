@@ -84,3 +84,36 @@ for (const [width, height, scale] of [
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
   });
 }
+
+test('顶部 47px 和底部 34px 安全区只计算一次，短页操作不遮挡', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', '使用 Chromium 安全区模拟');
+  await loginUser(page, 'browser_layout');
+  const client = await page.context().newCDPSession(page);
+  await client.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 47, bottom: 34 } });
+  for (const path of [
+    '/support',
+    '/play/reminders/new',
+    '/profile/alias',
+    '/coming-soon/example',
+  ]) {
+    await page.goto(path);
+    const nav = page.locator('main > .nav-bar, main > .form-page-bar').first();
+    await expect(nav).toHaveCSS('height', '103px');
+    await page.waitForFunction(
+      () =>
+        !document.documentElement.hasAttribute('data-boot') &&
+        !document.querySelector('#boot-splash'),
+    );
+    await expect.poll(async () => (await nav.boundingBox())?.y).toBe(0);
+    const arrow = (await nav.locator('.back-arrow').boundingBox())!;
+    expect(arrow.y + arrow.height / 2).toBeCloseTo(75, 0);
+    if (path === '/support') {
+      const button = (await nav.getByRole('link', { name: '反馈' }).boundingBox())!;
+      expect(button.y + button.height / 2).toBeCloseTo(75, 0);
+    }
+    if (path === '/coming-soon/example' || path === '/profile/alias') {
+      const box = (await page.locator('.action-footer .primary').boundingBox())!;
+      expect(box.y + box.height).toBeCloseTo(page.viewportSize()!.height - 110, 0);
+    }
+  }
+});

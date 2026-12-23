@@ -136,7 +136,7 @@ export function miniAppFor(pathname: string): MiniApp | undefined {
   return miniApps.find((app) => app.match.some((pattern) => pattern.test(pathname)));
 }
 
-/** 小程序图标（48 圆角 13；聊天信息页一行用 40 圆角 10，由样式缩小）。 */
+/** 小程序图标（48 圆形；聊天信息页一行用 40，由样式缩小）。 */
 export function MiniAppIcon({ app }: { app: MiniApp }) {
   const icon = <MiniAppArt id={app.id} />;
   if (app.id === 'cards') return <CardsEntry>{icon}</CardsEntry>;
@@ -362,7 +362,7 @@ export function MiniAppsHomePage() {
             <MenuRow
               key={app.id}
               onClick={() => open(app)}
-              leading={<MiniAppIcon app={app} />}
+              leading={<MiniAppArt id={app.id} />}
               label={app.name}
               dot={app.id === 'achievements' ? achievements.any : app.id === 'cards' && cards.any}
               subtitle={app.desc}

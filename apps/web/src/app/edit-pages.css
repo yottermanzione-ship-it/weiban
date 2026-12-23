@@ -282,14 +282,15 @@ main.info-page {
   display: flex;
   align-items: center;
   align-self: stretch;
-  height: var(--wb-size-nav-bar);
+  height: var(--ui-page-header-height);
+  padding-top: env(safe-area-inset-top, 0px);
 }
 .form-page-close {
   display: inline-grid;
   place-items: center;
   width: 44px;
   min-height: 44px;
-  margin-left: 12px;
+  margin-left: 2px;
   padding: 0;
   border: 0;
   border-radius: 0;

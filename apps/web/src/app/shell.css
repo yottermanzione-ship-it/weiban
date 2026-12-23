@@ -132,6 +132,11 @@
   padding: 0;
   background: var(--wb-color-bg-nav-bar);
 }
+main > .nav-bar:not(.transparent) {
+  height: var(--ui-page-header-height);
+  padding-top: env(safe-area-inset-top, 0px);
+  flex-shrink: 0;
+}
 .nav-bar.transparent {
   position: absolute;
   inset: 0 0 auto;
@@ -537,7 +542,7 @@ main > button.danger-row {
 /* ---------- 文字切换（5 表） ---------- */
 .text-tabs {
   position: sticky;
-  top: var(--wb-size-nav-bar);
+  top: var(--ui-page-header-height);
   z-index: var(--wb-z-index-sticky);
   display: flex;
   align-items: center;
@@ -1443,7 +1448,6 @@ main > button.danger-row {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.miniapp-cell.wiggle .icon-tile,
 .miniapp-cell.wiggle .miniapp-art {
   animation: wiggle var(--wb-motion-duration-menu) linear infinite alternate;
 }
@@ -1458,7 +1462,8 @@ main > button.danger-row {
 .miniapp-art {
   width: var(--wb-size-mini-app-icon);
   height: var(--wb-size-mini-app-icon);
-  border-radius: var(--wb-radius-lg);
+  flex: none;
+  border-radius: var(--wb-radius-full);
 }
 /* 最近使用与「我的小程序」共用 .miniapp-card > .miniapp-grid 的几何：
    4 列等宽、96 行高、0 间距、左右各 16 内边距都由上面那组规则提供，这里不再单独定义，
@@ -1496,11 +1501,9 @@ main > button.danger-row {
 .miniapp-row .miniapp-cell small {
   display: none;
 }
-.miniapp-row .icon-tile.lg,
 .miniapp-row .miniapp-art {
   width: 40px;
   height: 40px;
-  border-radius: var(--wb-radius-md);
 }
 .miniapp-row .more {
   flex: none;
@@ -1522,6 +1525,8 @@ main > button.danger-row {
 }
 .miniapp-frame .nav-bar-side.end {
   position: absolute;
+  top: env(safe-area-inset-top, 0px);
+  height: var(--wb-size-nav-bar);
   right: 104px;
   white-space: nowrap;
 }
@@ -1718,7 +1723,7 @@ main.status-page {
 }
 .status-close {
   position: absolute;
-  left: -8px;
+  left: -10px;
   top: 50%;
   display: grid;
   place-items: center;

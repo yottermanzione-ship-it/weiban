@@ -30,7 +30,8 @@
   margin-top: 2px;
 }
 .chat-search .wx-search-head {
-  top: var(--wb-size-nav-bar);
+  top: var(--ui-page-header-height);
+  height: var(--wb-size-nav-bar);
   min-height: 56px;
   padding: 4px 6px 10px var(--wb-space-5);
 }
@@ -212,7 +213,7 @@ main.completion-page {
   padding-bottom: 0;
 }
 .import-page .completion-body {
-  min-height: calc(100dvh - var(--wb-size-nav-bar));
+  min-height: calc(100dvh - var(--ui-page-header-height));
   padding-inline: 0;
 }
 .import-failure {
@@ -252,7 +253,7 @@ main.completion-page {
 }
 .moments-retry {
   justify-content: flex-end;
-  min-height: max(174px, calc(100dvh - 423px - env(safe-area-inset-top)));
+  min-height: max(174px, calc(100dvh - var(--cover-height) - var(--cover-gap)));
   color: var(--wb-color-text-secondary);
   text-align: center;
 }

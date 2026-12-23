@@ -1712,10 +1712,11 @@ function PublishForm({ params }: { params: URLSearchParams }) {
     params: { characterId: subjectId },
   });
   const [step, setStep] = useState<Step>('form');
-  const [tagline, setTagline] = useState('');
-  const [note, setNote] = useState('');
-  const [allowRemix, setAllowRemix] = useState(true);
-  const [commentsOpen, setCommentsOpen] = useState(true);
+  // 旧作品的设置可能晚于用户输入到达。只为从未编辑过的字段提供默认值。
+  const [editedTagline, setTagline] = useState<string>();
+  const [editedNote, setNote] = useState<string>();
+  const [editedRemix, setAllowRemix] = useState<boolean>();
+  const [editedComments, setCommentsOpen] = useState<boolean>();
   const [useAvatar, setUseAvatar] = useState(true);
   const [approvedImage, setApprovedImage] = useState<string | null>(null);
   const [editingAvatar, setEditingAvatar] = useState(false);
@@ -1723,6 +1724,10 @@ function PublishForm({ params }: { params: URLSearchParams }) {
   const profileId = profile.data?.characterId;
   const [changeNote, setChangeNote] = useState('');
   const [existing, setExisting] = useState<PlazaWorkDetail | null>(null);
+  const tagline = editedTagline ?? existing?.settings.tagline ?? '';
+  const note = editedNote ?? existing?.settings.publishNote ?? '';
+  const allowRemix = editedRemix ?? existing?.settings.allowRemix ?? true;
+  const commentsOpen = editedComments ?? existing?.settings.commentsOpen ?? true;
   const [draft, setDraft] = useState<PlazaPublishDraft | null>(null);
   const [kept, setKept] = useState<string[]>([]);
   const [confirmKeep, setConfirmKeep] = useState<string | null>(null);
@@ -1749,10 +1754,6 @@ function PublishForm({ params }: { params: URLSearchParams }) {
         );
         if (!active || !match) return;
         setExisting(match);
-        setTagline(match.settings.tagline);
-        setNote(match.settings.publishNote);
-        setAllowRemix(match.settings.allowRemix);
-        setCommentsOpen(match.settings.commentsOpen);
       })
       .catch(() => {});
     return () => {

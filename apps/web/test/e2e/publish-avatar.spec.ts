@@ -26,7 +26,7 @@ test('发布页上传只保存角色头像，换图重新确认版权，取消�
   const rights = page.getByRole('checkbox', { name: '我有权使用这张图片' });
   const choose = page.getByRole('button', { name: /^(上传|更换)头像$/ });
   let previous = '';
-  for (const color of ['#339999', '#8855cc']) {
+  async function pickImage(color: string) {
     await choose.click();
     await expect(next).toBeDisabled();
     const [picker] = await Promise.all([
@@ -50,6 +50,9 @@ test('发布页上传只保存角色头像，换图重新确认版权，取消�
         document.querySelector('canvas')?.getContext('2d')?.getImageData(256, 256, 1, 1).data[3] ===
         255,
     );
+  }
+  for (const color of ['#339999', '#8855cc']) {
+    await pickImage(color);
     const patch = page.waitForResponse(
       (r) =>
         new URL(r.url()).pathname === '/api/v1/characters/custom/' + characterId &&
@@ -160,4 +163,110 @@ test('发布页上传只保存角色头像，换图重新确认版权，取消�
   await expect(page.getByText('默认头像', { exact: true })).toBeVisible();
   await final.click();
   await expect.poll(() => approvals).toEqual([true, false]);
+
+  // 旧作品慢响应只补没填的字段，不覆盖新内容及用户手动关闭的开关。
+  const waitForInput = Promise.withResolvers<void>();
+  await page.route('**' + PlazaEndpoints.listMyWorks.path, async (route) => {
+    await waitForInput.promise;
+    await route.fulfill({
+      json: {
+        items: [
+          {
+            workId: draftId,
+            sourceCharacterId: characterId,
+            kind: 'custom_character',
+            status: 'listed',
+            name: '小小书屋',
+            basis: 'original',
+            basedOnPresetId: null,
+            basedOnPresetName: null,
+            tagline: '旧介绍',
+            avatarUrl: null,
+            author: { authorId, nickname: '作者', avatarUrl: null, deleted: false },
+            likeCount: 0,
+            adoptCount: 0,
+            commentCount: 0,
+            adoptedByMe: false,
+            likedByMe: false,
+            currentVersion: 1,
+            publishedAt: new Date().toISOString(),
+            settings: {
+              tagline: '旧介绍',
+              publishNote: '旧说明',
+              allowRemix: true,
+              commentsOpen: false,
+            },
+            snapshot: {
+              kind: 'custom_character',
+              name: '小小书屋',
+              description,
+              speechStyle: '',
+              catchphrases: [],
+              exampleDialogue: '',
+              tags: [],
+              birthday: null,
+              voiceName: null,
+              avatarMediaId: previous,
+              classification: {
+                basis: 'original',
+                realPersonKind: null,
+                ageSetting: 'adult',
+                childAppearance: false,
+                childFeaturesDetected: false,
+                everPrivatePerson: false,
+              },
+            },
+            versions: [],
+            remixOf: null,
+            isMine: true,
+          },
+        ],
+      },
+    });
+  });
+  await page.reload();
+  await intro.fill('新介绍');
+  await note.fill('新说明');
+  const remix = page.getByRole('switch', { name: '允许改编后再发布' });
+  await remix.uncheck();
+  waitForInput.resolve();
+  await expect(page.getByRole('heading', { name: '发布新版本' })).toBeVisible();
+  await expect(intro).toHaveValue('新介绍');
+  await expect(note).toHaveValue('新说明');
+  await expect(remix).not.toBeChecked();
+  await expect(page.getByRole('switch', { name: '开放评论' })).not.toBeChecked();
+
+  const uploaded = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.route('**/api/v1/media?purpose=custom_character_avatar', async (route) => {
+    const response = await route.fetch();
+    uploaded.resolve();
+    await release.promise;
+    await route.fulfill({ response });
+  });
+  const writes: string[] = [];
+  page.on('request', (req) => {
+    if (req.method() === 'PATCH' && req.url().includes('/characters/custom/'))
+      writes.push(req.url());
+  });
+  await pickImage('#774455');
+  await page.getByRole('button', { name: '完成', exact: true }).click();
+  await uploaded.promise;
+  await page.evaluate(() => {
+    history.pushState({ idx: 1, key: 'leave', usr: null }, '', '/support');
+    dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+  });
+  await expect(page.getByRole('heading', { name: '帮助与反馈' })).toBeVisible();
+  const delivered = page.waitForResponse((r) =>
+    r.url().includes('/api/v1/media?purpose=custom_character_avatar'),
+  );
+  release.resolve();
+  await (await delivered).finished();
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  expect(writes).toEqual([]);
 });

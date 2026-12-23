@@ -50,8 +50,8 @@ main {
   position: sticky;
   top: 0;
   z-index: calc(var(--wb-z-index-sticky) + 1);
-  height: var(--wb-size-nav-bar);
-  padding: 0;
+  height: var(--ui-page-header-height);
+  padding: env(safe-area-inset-top, 0px) 0 0;
   background: var(--wb-color-bg-nav-bar);
 }
 .topbar .text-button {
@@ -59,19 +59,19 @@ main {
   align-items: center;
   height: 100%;
   min-width: 56px;
-  padding: 0 var(--wb-space-3) 0 17.4px;
+  padding: 0 var(--wb-space-3) 0 16px;
   color: var(--wb-color-text-primary);
   font-size: 0;
 }
 .topbar + main > .page-title:first-child {
   position: sticky;
-  top: 0;
   z-index: calc(var(--wb-z-index-sticky) + 2);
   display: flex;
   align-items: center;
   justify-content: center;
   height: var(--wb-size-nav-bar);
   margin: calc(-1 * var(--wb-space-5) - var(--wb-size-nav-bar)) 64px var(--wb-space-3);
+  top: env(safe-area-inset-top, 0px);
   padding: 0;
   overflow: hidden;
   font-size: var(--wb-font-size-headline);

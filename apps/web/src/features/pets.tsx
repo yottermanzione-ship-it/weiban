@@ -14,7 +14,7 @@ import {
   Plant,
   UsersThree,
   CaretRight,
-  DotsThree,
+  Gear,
   Hand,
   PawPrint,
   Plus,
@@ -904,7 +904,7 @@ function PetDetailPage({ petId }: { petId: string }) {
           <span className="tag neutral">{memory ? '回忆' : '只读'}</span>
         ) : (
           <button className="icon-button" aria-label="宠物设置" onClick={() => setView('settings')}>
-            <DotsThree size={24} />
+            <Gear size={22} />
           </button>
         ),
       )}

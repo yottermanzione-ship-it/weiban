@@ -514,7 +514,7 @@ label.profile-field.multiline {
 }
 .letter-header {
   position: sticky;
-  top: var(--wb-size-nav-bar);
+  top: var(--ui-page-header-height);
   z-index: 2;
   background: var(--wb-color-bg-page);
 }
@@ -620,7 +620,7 @@ label.profile-field.multiline {
   pointer-events: none;
 }
 .contacts-page section[id^='letter-'] {
-  scroll-margin-top: calc(var(--wb-size-nav-bar) - 1px);
+  scroll-margin-top: calc(var(--ui-page-header-height) - 1px);
 }
 .letter-header.static {
   position: static;
@@ -1010,6 +1010,8 @@ label.profile-field.multiline {
 .moments-feed {
   --moments-safe-top: var(--wb-shell-status-inset, env(safe-area-inset-top, 0px));
   --moments-title-clearance: 0px;
+  --cover-height: calc(370px + var(--moments-safe-top, 0px));
+  --cover-gap: 38px;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -1108,11 +1110,11 @@ html[data-apple-standalone]
 }
 .moments-cover-wrap {
   position: relative;
-  margin-bottom: 38px;
+  margin-bottom: var(--cover-gap, 38px);
 }
 .moments-cover {
   position: relative;
-  height: calc(370px + var(--moments-safe-top, 0px));
+  height: var(--cover-height, 370px);
   background-size: cover;
   background-position: center;
 }
@@ -1705,6 +1707,7 @@ html[data-apple-standalone]
   align-items: center;
   height: var(--wb-size-nav-bar);
   padding: 0 var(--wb-space-2);
+  flex: none;
 }
 .wx-auth-title {
   margin: var(--wb-space-8) var(--wb-space-6) 40px;
@@ -2477,7 +2480,7 @@ html[data-apple-standalone]
   display: flex;
   align-items: center;
   gap: var(--wb-space-3);
-  height: var(--wb-size-nav-bar);
+  height: var(--ui-page-header-height);
   margin: 0 calc(-1 * var(--wb-space-5));
   padding: env(safe-area-inset-top) 0 0 var(--wb-space-3);
   background: var(--wb-color-bg-nav-bar);

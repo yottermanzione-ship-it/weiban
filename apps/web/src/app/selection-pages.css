@@ -4,7 +4,6 @@
 .ecology-page {
   --page-edge: clamp(14px, calc(8vw - 12px), 19px);
   --tab-size: min(var(--wb-font-size-headline), 19.5px);
-  --selection-header-height: calc(var(--wb-size-nav-bar) + env(safe-area-inset-top, 0px));
   --wb-color-bg-surface: var(--selection-surface);
   --wb-color-text-primary: var(--selection-ink);
   min-height: 100dvh;
@@ -20,9 +19,6 @@
 .model-ranking > .nav-bar,
 .ecology-page > .nav-bar {
   grid-template-columns: 48px minmax(0, 1fr) 48px;
-  /* 这三页没有底栏，外层不会代为避让状态栏。操作区仍保留完整的 56px。 */
-  height: var(--selection-header-height);
-  padding: env(safe-area-inset-top, 0px) 0 0;
 }
 .role-plaza-hub .nav-bar-icon,
 .model-ranking .nav-bar-icon,
@@ -273,7 +269,7 @@
   padding-inline: clamp(20px, calc(50vw - 145px), 56px);
 }
 .model-ranking .text-tabs {
-  top: var(--selection-header-height);
+  top: var(--ui-page-header-height);
 }
 .model-ranking .rank-row {
   display: grid;

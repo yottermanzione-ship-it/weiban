@@ -14,9 +14,13 @@ test('空历史页推进扫描游标，一次点击继续读到更早可见消�
       () => (window as unknown as { historyHarness: { calls: number[] } }).historyHarness.calls,
     ),
   ).toEqual([101, 51]);
-  await expect(page.getByText('已加载 50 条更早消息，继续向上滑动查看')).toBeVisible();
+  // 记录加载完成后保留阅读位置，页面不再弹成功提示。
+  await expect(page.getByText('已加载 50 条更早消息，继续向上滑动查看')).toHaveCount(0);
+  await expect(page.locator('.wx-older-status').filter({ hasText: '正在加载' })).toHaveCount(0);
   await scrollToTop(page);
   await expect(page.getByText('没有更多消息')).toBeVisible();
+  await expect(page.getByText('消息 1', { exact: true })).toBeVisible();
+  expect(await historyCalls(page)).toBe(2);
 });
 
 const fixture = '/test/browser-fixtures/chat-history.html';

@@ -172,6 +172,8 @@ export function AvatarEditor({
       if (purpose === 'group_avatar' || purpose === 'moments_cover')
         groupUpload.current = { key: uploadKey, mediaId: media.mediaId };
       if (!api.owns(owner)) throw new ApiFailure('session_changed', '登录状态已改变', 0);
+      // 用户已离开裁剪页时，不再触发第二步资料写入。
+      if (!canvas.current) return;
       await onSaved(media.mediaId);
       groupUpload.current = null;
       setSource('');

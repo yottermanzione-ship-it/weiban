@@ -34,6 +34,8 @@ import '../../src/app/edit-pages.css';
 import '../../src/app/ui-components.css';
 import '../../src/app/persona-card.css';
 import '../../src/app/selection-pages.css';
+import '../../src/app/reading.css';
+import '../../src/app/action-footer.css';
 import { api, localStore } from '../../src/data/client.js';
 import { AuthProvider } from '../../src/app/auth.js';
 import { ChatProvider } from '../../src/app/chat.js';
@@ -50,12 +52,14 @@ import { MePage, ServicesPage } from '../../src/features/me.js';
 import { EcologyPage } from '../../src/features/ecology.js';
 import { MiniAppFrame, MiniAppsHomePage, miniAppFor } from '../../src/features/miniapps.js';
 import { CardAlbumsPage } from '../../src/features/cards.js';
+import { AchievementWatcher } from '../../src/features/achievement-watcher.js';
 import { ToastHost } from '../../src/features/toast.js';
 const userId = '01920000-0000-7000-8000-000000000014';
 const sessionId = '01920000-0000-7000-8000-000000000015';
 const characterId = '01920000-0000-7000-8000-000000000031';
 const conversationId = '01920000-0000-7000-8000-000000000041';
 const time = '2026-10-29T12:00:00.000Z';
+const startAtMiniApps = new URLSearchParams(location.search).get('start') === 'miniapps';
 const tabMode = new URLSearchParams(location.search).get('page') === 'tabs';
 /** ?start=chat：从聊天列表开始（测自动弹出的引导）；默认从新手引导目录开始。 */
 const startAtChat = new URLSearchParams(location.search).get('start') === 'chat';
@@ -327,15 +331,15 @@ function FixtureShell() {
         <div
           className={`app-shell ${tabs ? 'with-tabs' : ''} ${pathname === '/chat' ? 'on-chat-list' : ''}`}
         >
-          {tabMode ? (
-            <RouteMotion>{routes}</RouteMotion>
-          ) : miniApp ? (
-            <MiniAppFrame key={miniApp.id} app={miniApp}>
-              {routes}
-            </MiniAppFrame>
-          ) : (
-            routes
-          )}
+          <RouteMotion>
+            {miniApp ? (
+              <MiniAppFrame key={miniApp.id} app={miniApp}>
+                {routes}
+              </MiniAppFrame>
+            ) : (
+              routes
+            )}
+          </RouteMotion>
           {tabs && <TabBar hidden={false} />}
           <ToastHost />
         </div>
@@ -348,11 +352,21 @@ function FixtureShell() {
 if (!tabMode) window.history.replaceState({ ...window.history.state, idx: 1 }, '');
 createRoot(document.getElementById('root')!).render(
   <MemoryRouter
-    initialEntries={tabMode ? ['/contacts'] : startAtChat ? ['/chat'] : ['/chat', '/help/guide']}
+    initialEntries={
+      startAtMiniApps
+        ? ['/miniapps']
+        : tabMode
+          ? ['/contacts']
+          : startAtChat
+            ? ['/chat']
+            : ['/chat', '/help/guide']
+    }
   >
     <AuthProvider>
       <ChatProvider>
-        <FixtureShell />
+        <AchievementWatcher>
+          <FixtureShell />
+        </AchievementWatcher>
       </ChatProvider>
     </AuthProvider>
   </MemoryRouter>,
