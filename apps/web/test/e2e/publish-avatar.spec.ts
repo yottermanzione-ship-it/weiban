@@ -1,5 +1,5 @@
 import { PlazaEndpoints } from '@weiban/contracts';
-import { test, expect } from './fixtures.js';
+import { test, expect, type Page } from './fixtures.js';
 import { loginUser, editText } from './persona-ui.js';
 
 function deferredSignal() {
@@ -10,11 +10,10 @@ function deferredSignal() {
   return { promise, resolve };
 }
 
-test('发布页上传只保存角色头像，换图重新确认版权，取消保留原图和文案', async ({ page }) => {
-  test.setTimeout(90000);
+async function openPublish(page: Page, name: string) {
   await loginUser(page, 'browser_avatar');
   await page.goto('/characters/custom/new');
-  await editText(page, '名字', '小小书屋');
+  await editText(page, '名字', name);
   const description =
     '这是一位虚构的成年店主，喜欢下雨天，喜欢在店里读书写字。和朋友说话时会认真倾听，从来不会强加自己的想法。';
   await editText(page, '人设描述', description);
@@ -25,6 +24,12 @@ test('发布页上传只保存角色头像，换图重新确认版权，取消�
   await page.getByRole('button', { name: '创建角色', exact: true }).click();
   const { characterId } = await (await created).json();
   await page.goto('/plaza/publish?characterId=' + characterId);
+  return { characterId, description };
+}
+
+test('发布页上传只保存角色头像，换图重新确认版权，取消保留原图和文案', async ({ page }) => {
+  test.setTimeout(90000);
+  const { characterId, description } = await openPublish(page, '小小书屋');
   const intro = page.getByPlaceholder('用一句话介绍 TA');
   await intro.fill('雨天和你读书');
   const note = page.getByPlaceholder('写给想要添加 TA 的人');
@@ -294,4 +299,80 @@ test('发布页上传只保存角色头像，换图重新确认版权，取消�
       ),
   );
   expect(writes).toEqual([]);
+});
+
+test('发布页等头像预览绘制后才能保存，等待时可取消且不会误传空白图片', async ({ page }) => {
+  await openPublish(page, '林间书屋');
+  const intro = page.getByPlaceholder('用一句话介绍 TA');
+  await intro.fill('午后的书屋');
+  const choose = page.getByRole('button', { name: '上传头像', exact: true });
+  await expect(choose).toBeEnabled();
+  await page.evaluate(() => {
+    // 暂存裁剪图片的加载事件，模拟解码较慢的手机。其它图片照常加载。
+    const NativeImage = window.Image;
+    window.Image = class extends NativeImage {
+      override set src(value: string) {
+        if (value.startsWith('blob:') && document.querySelector('.avatar-crop')) {
+          window.addEventListener(
+            'delayedCrop',
+            () => {
+              super.src = value;
+            },
+            { once: true },
+          );
+          return;
+        }
+        super.src = value;
+      }
+      override get src() {
+        return super.src;
+      }
+    };
+  });
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#118866';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL().split(',')[1]!;
+  });
+  let uploads = 0;
+  await page.route('**/api/v1/media?purpose=custom_character_avatar', (route) => {
+    uploads++;
+    return route.abort();
+  });
+  const launch = async () => {
+    await choose.click();
+    const [picker] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.getByRole('menuitem', { name: '从相册选择' }).click(),
+    ]);
+    await picker.setFiles({
+      name: 'slow.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from(png, 'base64'),
+    });
+    await expect(page.getByLabel('头像裁剪预览')).toBeVisible();
+  };
+  const done = page.getByRole('button', { name: '完成', exact: true });
+  const cancel = page.getByRole('button', { name: '取消', exact: true });
+  await launch();
+  await expect(done).toBeDisabled();
+  await expect(cancel).toBeEnabled();
+  await cancel.click();
+  await expect(choose).toBeEnabled();
+  await launch();
+  await expect(done).toBeDisabled();
+  await page.evaluate(() => window.dispatchEvent(new Event('delayedCrop')));
+  await expect(done).toBeEnabled();
+  const pixel = await page
+    .locator('canvas.avatar-crop')
+    .evaluate((el: HTMLCanvasElement) =>
+      Array.from(el.getContext('2d')!.getImageData(256, 256, 1, 1).data),
+    );
+  expect(pixel).toEqual([17, 136, 102, 255]);
+  await cancel.click();
+  await expect(intro).toHaveValue('午后的书屋');
+  await expect(page.getByRole('button', { name: '下一步' })).toBeEnabled();
+  expect(uploads).toBe(0);
 });
