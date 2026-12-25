@@ -1,7 +1,7 @@
 /** 开发浏览器夹具：挂载真实页面/手势组件；接口为固定夹具，不表示供应商或真实数据库联调。 */
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
-import { BillingEndpoints, ModelAccessEndpoints } from '@weiban/contracts';
+import { BillingEndpoints, GrowthCardEndpoints, ModelAccessEndpoints } from '@weiban/contracts';
 import '../../../../docs/design/tokens.css';
 import '../../src/app/tokens.css';
 import '../../src/app/styles.css';
@@ -15,6 +15,7 @@ import '../../src/app/reading.css';
 import { AuthProvider } from '../../src/app/auth.js';
 import { ChatProvider } from '../../src/app/chat.js';
 import { api } from '../../src/data/client.js';
+import { AchievementWatcher } from '../../src/features/achievement-watcher.js';
 import { ToastHost } from '../../src/features/toast.js';
 import { ServicesPage } from '../../src/features/me.js';
 import { LedgerPage, WalletPage } from '../../src/features/wallet.js';
@@ -79,6 +80,12 @@ Object.assign(api, {
     options: { body?: { selections?: { chat?: { modelKey: string } } } } = {},
   ) => {
     calls.push(endpoint.path);
+    if (
+      endpoint === GrowthCardEndpoints.listAchievements ||
+      endpoint === GrowthCardEndpoints.listAlbums
+    ) {
+      return { items: [] };
+    }
     if (endpoint === ModelAccessEndpoints.listModels) return { items: models };
     if (endpoint === ModelAccessEndpoints.getLeaderboardInfo)
       return {
@@ -173,7 +180,14 @@ createRoot(document.getElementById('root')!).render(
       <ToastHost />
       <ChatProvider>
         <Routes>
-          <Route path="/pull" element={<PullFixture />} />
+          <Route
+            path="/pull"
+            element={
+              <AchievementWatcher>
+                <PullFixture />
+              </AchievementWatcher>
+            }
+          />
           <Route path="/services" element={<ServicesPage />} />
           <Route path="/wallet" element={<WalletPage />} />
           <Route path="/ledger" element={<LedgerPage />} />
