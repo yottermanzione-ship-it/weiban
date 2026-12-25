@@ -75,7 +75,7 @@ for (const which of ['success', 'stale', 'mismatch', 'readbackFailure'] as const
         row = json.scenarios.find((x: { scenario: string }) => x.scenario === 'chat');
       if (writes && which !== 'mismatch') row.selection = { ...row.selection, modelKey: key };
       await route.fulfill({ json });
-      if (writes && req.method()==='GET')readBack=true;
+      if (writes && req.method() === 'GET') readBack = true;
     });
     await page.goto('/models/scenario/chat');
     await page.getByRole('tab', { name: '热门榜' }).click();
@@ -93,9 +93,9 @@ for (const which of ['success', 'stale', 'mismatch', 'readbackFailure'] as const
         await expect(page.getByRole('alert')).toContainText('暂时无法刷新配置');
       await item.click();
     }
-    if(which==='mismatch'||which==='success')await expect.poll(()=>readBack).toBe(true);
+    if (which === 'mismatch' || which === 'success') await expect.poll(() => readBack).toBe(true);
     expect(writes).toBe(1);
     await expect(page.locator('.toast')).toHaveCount(0);
     await expect(page.getByText(/下次起使用新的模型/)).toHaveCount(0);
-    await page.unrouteAll({behavior:'wait'});
+    await page.unrouteAll({ behavior: 'wait' });
   });
