@@ -64,6 +64,16 @@ describeDb('经期日记单日写入，真实 HTTP 和隔离数据库', () => {
     symptoms: [],
     notes,
   });
+  const create = (who: string, startDate: string) =>
+    http()
+      .post(root + '/cycles')
+      .set('Authorization', who)
+      .send({ startDate });
+  const legacy = (who: string, id: string, dayLog: DayLog) =>
+    http()
+      .patch(root + '/cycles/' + id)
+      .set('Authorization', who)
+      .send({ dayLog });
   beforeAll(async () => {
     await resetTestDatabase();
     const module = await Test.createTestingModule({
@@ -149,6 +159,78 @@ describeDb('经期日记单日写入，真实 HTTP 和隔离数据库', () => {
     expect((await get(who, date)).log?.notes).toBe('旧版编辑');
     await put(who, '2099-01-01', log('2099-01-01')).expect(400);
     expect(await list(who)).toHaveLength(1);
+  });
+  it('旧版未结束周期超过 15 天的记录可条件更新和关闭，不补齐空白日期', async () => {
+    const who = await owner();
+    const { cycleId } = (await create(who, '2024-05-01').expect(200)).body;
+    const day = '2024-05-16';
+    const later = '2024-05-22';
+    await legacy(who, cycleId, log('2024-05-15', '边界')).expect(200);
+    await legacy(who, cycleId, { ...log(day, '晚记'), pain: 'severe' }).expect(200);
+    await legacy(who, cycleId, log(later, '保留')).expect(200);
+    expect((await get(who, '2024-05-15')).log?.notes).toBe('边界');
+    const old = await get(who, day);
+    expect(old.log).toMatchObject({ notes: '晚记', pain: 'severe' });
+    expect(old.revision).not.toBeNull();
+    expect((await get(who, '2024-05-20')).log).toBeNull();
+    await put(who, day, log(day, '误覆盖')).expect(409);
+    await create(who, day).expect(409);
+    const saved = PeriodDay.parse(
+      (await put(who, day, log(day, '新备注'), old.revision).expect(200)).body,
+    );
+    expect(saved.revision).not.toBe(old.revision);
+    expect((await put(who, day, saved.log, old.revision).expect(200)).body).toEqual(saved);
+    expect(await list(who)).toHaveLength(1);
+    await put(who, day, null, old.revision).expect(409);
+    const blank = { ...log(day), flow: null };
+    await put(who, day, blank, saved.revision).expect(200);
+    const empty = await get(who, day);
+    expect(empty.log).toEqual(blank);
+    await put(who, day, null, empty.revision).expect(200);
+    expect((await get(who, day)).log).toBeNull();
+    expect((await get(who, later)).log?.notes).toBe('保留');
+    expect(await list(who)).toMatchObject([
+      { endDate: null, dayLogs: [{ date: '2024-05-15' }, { date: later }] },
+    ]);
+    await put(who, '2024-05-10', null, (await get(who, '2024-05-10')).revision).expect(200);
+    expect((await get(who, later)).log?.notes).toBe('保留');
+    expect((await get(who, '2024-05-20')).log).toBeNull();
+    expect((await get(who, day)).log).toBeNull();
+  });
+  it('旧版与单日接口并发写入超出推算范围的同一天，只允许一个创建成功', async () => {
+    const who = await owner(),
+      date = '2024-07-23';
+    const { cycleId } = (await create(who, '2024-07-01').expect(200)).body;
+    const writes = await Promise.all([
+      legacy(who, cycleId, log(date, '旧版')),
+      put(who, date, log(date, '新版')),
+    ]);
+    expect(writes.map((r) => r.status).sort()).toEqual([200, 409]);
+    const saved = await get(who, date);
+    expect(saved.log?.notes).toBe(writes[0]!.status === 200 ? '旧版' : '新版');
+    const rows = (await list(who)).flatMap((c: { dayLogs: DayLog[] }) => c.dayLogs);
+    expect(rows).toEqual([saved.log]);
+    await put(who, date, null, saved.revision).expect(200);
+    expect((await get(who, date)).log).toBeNull();
+  });
+  it('清空先验证确认信息，成功后返回可解析的 JSON null 且只删除本人记录', async () => {
+    const who = await owner(),
+      other = await owner(),
+      date = '2024-08-09';
+    await put(who, date, log(date, '本人')).expect(200);
+    await put(other, date, log(date, '另一位')).expect(200);
+    const clear = (confirm: string) =>
+      http()
+        .post(root + '/clear')
+        .set('Authorization', who)
+        .send({ confirm });
+    await clear('NO').expect(400);
+    expect((await get(who, date)).log?.notes).toBe('本人');
+    const response = await clear('CLEAR').expect(200).expect('Content-Type', /json/);
+    expect(response.text).toBe('null');
+    expect(JSON.parse(response.text)).toBeNull();
+    expect(await list(who)).toEqual([]);
+    expect((await get(other, date)).log?.notes).toBe('另一位');
   });
   it('清空细节不会关闭开关，备注仅本人可读，日记表没有明文', async () => {
     const who = await owner(),

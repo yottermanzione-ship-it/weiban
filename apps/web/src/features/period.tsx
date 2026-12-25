@@ -258,8 +258,11 @@ function Calendar({
     const upper = cycleEnd(cycle) > last ? last : cycleEnd(cycle);
     for (let d = cycle.startDate < start ? start : cycle.startDate; d <= upper; d = addDays(d, 1))
       recorded.add(d);
-    for (const log of cycle.dayLogs)
+    for (const log of cycle.dayLogs) {
+      // 旧版允许超过连续推算上限后继续记单日，只标记实际记录的日期。
+      recorded.add(log.date);
       if (log.pain || log.flow || log.symptoms.length || log.notes) logged.add(log.date);
+    }
   }
   const predicted = new Set<string>();
   if (prediction.predictedNextStart)

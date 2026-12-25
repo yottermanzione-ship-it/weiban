@@ -10,7 +10,9 @@ import {
   Post,
   Put,
   Query,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import {
   HealthEndpoints as E,
   HealthTagAdminEndpoints as TA,
@@ -120,9 +122,11 @@ export class HealthController {
   async clearAll(
     @CurrentPrincipal() p: AuthPrincipal,
     @Body(new ContractPipe(E.clearAll.body!)) body: unknown,
+    @Res() res: Response,
   ) {
     await this.health.clearAll(p.userId, body);
-    return null;
+    // 保留 200 和契约约定的 JSON null，避免空响应被客户端判为清空失败。
+    res.json(null);
   }
 }
 

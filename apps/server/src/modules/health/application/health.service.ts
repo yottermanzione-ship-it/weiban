@@ -111,7 +111,10 @@ export class HealthService implements HealthReadPort {
   ): void {
     for (const c of cycles) {
       if (c.id === selfId) continue;
-      if (overlaps(start, end, c.startDate, effectiveEnd(c, today)))
+      if (
+        overlaps(start, end, c.startDate, effectiveEnd(c, today)) ||
+        c.dayLogs.some((log) => start <= log.date && log.date <= end)
+      )
         throw new AppError('conflict', '这段日期与已有的经期记录重叠');
     }
   }
@@ -125,8 +128,22 @@ export class HealthService implements HealthReadPort {
     ]);
   }
 
+  // 预测上限只限制推算的连续天数。旧版允许在未结束的周期里继续记单日，不推断中间的空白日。
+  private locateDay(cycles: LoadedCycle[], date: string, today: string) {
+    let owner: LoadedCycle | undefined;
+    for (const cycle of cycles) {
+      const logs = cycle.dayLogs.filter((log) => log.date === date);
+      if (!logs.length && (cycle.startDate > date || effectiveEnd(cycle, today) < date)) continue;
+      if (owner || logs.length > 1) return { conflict: true } as const;
+      owner = cycle;
+    }
+    return { conflict: false, owner } as const;
+  }
+
   private containing(cycles: LoadedCycle[], date: string, today: string) {
-    return cycles.find((c) => c.startDate <= date && effectiveEnd(c, today) >= date);
+    const day = this.locateDay(cycles, date, today);
+    if (day.conflict) throw new AppError('conflict', '这一天有多份经期记录，请先核对历史记录');
+    return day.owner;
   }
 
   private day(cycle: LoadedCycle | undefined, date: string): PeriodDay {
@@ -171,6 +188,24 @@ export class HealthService implements HealthReadPort {
       });
   }
 
+  /** 拆并周期会写入明确的结束日。将旧版超出推算范围的日记按实际日期保留，避免挂在已结束的周期之外。 */
+  private async separateLateLogs(tx: DbTx, userId: string, cycle: LoadedCycle, end: string) {
+    const runs: LoadedCycle['dayLogs'][] = [];
+    for (const log of cycle.dayLogs) {
+      if (log.date <= end) continue;
+      const run = runs.at(-1);
+      if (run && addDays(run.at(-1)!.date, 1) === log.date) run.push(log);
+      else runs.push([log]);
+    }
+    for (const run of runs) {
+      const id = await this.store.insertCycle(tx, userId, {
+        startDate: run[0]!.date,
+        endDate: run.at(-1)!.date,
+      });
+      await this.reassign(tx, userId, id, run);
+    }
+  }
+
   /** 关掉一天可以缩短或拆开原周期；其他日期的加密日记始终留在对应的那一段。 */
   private async excludeDay(
     tx: DbTx,
@@ -180,6 +215,14 @@ export class HealthService implements HealthReadPort {
     today: string,
   ) {
     const end = effectiveEnd(cycle, today);
+    if (date > end) {
+      // 只关闭明确记录过的这一天，不延长原周期，也不影响其他晚记的日期。
+      const log = cycle.dayLogs.find((l) => l.date === date)!;
+      await this.store.deleteEntries(tx, userId, [log.entryId]);
+      await this.store.touch(tx, userId, cycle.id);
+      return;
+    }
+    await this.separateLateLogs(tx, userId, cycle, end);
     const left = cycle.startDate < date,
       right = end > date;
     const removed = cycle.dayLogs.filter((log) => log.date === date).map((log) => log.entryId);
@@ -201,7 +244,7 @@ export class HealthService implements HealthReadPort {
           tx,
           userId,
           id,
-          cycle.dayLogs.filter((log) => log.date > date),
+          cycle.dayLogs.filter((log) => log.date > date && log.date <= end),
         );
       } else await this.store.updateCycle(tx, userId, cycle.id, span);
     }
@@ -224,11 +267,17 @@ export class HealthService implements HealthReadPort {
     const startDate = before?.startDate ?? date;
     const id = (before ?? after)!.id;
     const end = after ? effectiveEnd(after, today) : date;
+    if (after) await this.separateLateLogs(tx, userId, after, end);
     const open =
       after?.endDate === null && end === today && addDays(startDate, P37.staleOpenDays - 1) >= end;
     await this.store.updateCycle(tx, userId, id, { startDate, endDate: open ? null : end });
     if (before && after) {
-      await this.reassign(tx, userId, id, after.dayLogs);
+      await this.reassign(
+        tx,
+        userId,
+        id,
+        after.dayLogs.filter((log) => log.date <= end),
+      );
       await this.store.deleteEntries(tx, userId, [after.id]);
     }
     return id;
@@ -260,7 +309,14 @@ export class HealthService implements HealthReadPort {
             throw new AppError('bad_request', '症状标签不在可选列表里');
       }
       const cycleId = cycle?.id ?? (await this.includeDay(tx, userId, cycles, date, today));
-      if (desired.flow || desired.pain || desired.symptoms.length || desired.notes)
+      // 推算范围之外的旧记录即使清空细节，也要留下该日的开关状态。
+      if (
+        desired.flow ||
+        desired.pain ||
+        desired.symptoms.length ||
+        desired.notes ||
+        (cycle && date > effectiveEnd(cycle, today))
+      )
         await this.store.upsertDayLog(tx, userId, existing?.entryId ?? null, {
           ...desired,
           cycleId,
@@ -331,6 +387,9 @@ export class HealthService implements HealthReadPort {
           throw new AppError('bad_request', '日记日期不在这次经期内');
         if (cycle.endDate && log.date > cycle.endDate)
           throw new AppError('bad_request', '日记日期不在这次经期内');
+        const owner = this.containing(cycles, log.date, today);
+        if (owner && owner.id !== cycle.id)
+          throw new AppError('conflict', '这一天已属于另一份经期记录');
         const symptoms = [...new Set(log.symptoms)];
         const existing = cycle.dayLogs.find((l) => l.date === log.date);
         // 只能选管理员列表里启用中的标签；这条日记原有的旧标签（可能已停用）允许保留。
@@ -527,7 +586,10 @@ export class HealthService implements HealthReadPort {
       const today = await this.today(input.userId, tx);
       const status = currentStatus(cycles, today);
       const prediction = predict(cycles, today, await this.defaults(tx, input.userId));
-      const todayLog = cycles.flatMap((c) => c.dayLogs).find((l) => l.date === today) ?? null;
+      // 已有数据冲突时不猜测哪份有效，也不把冲突的内容传入角色上下文。
+      const day = this.locateDay(cycles, today, today);
+      if (day.conflict) return null;
+      const todayLog = day.owner?.dayLogs.find((log) => log.date === today);
       // cycleKey：以「上一次经期」为锚点的不透明哈希，不含日期。经期前提醒与该次经期中的关心
       // 落在同一个 key 下（提醒时锚点是最近一次经期；进入新经期后锚点是它的前一次）。
       const ascending = [...cycles].sort((a, b) => a.startDate.localeCompare(b.startDate));
