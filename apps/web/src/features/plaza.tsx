@@ -1588,10 +1588,10 @@ export function MyWorksPage() {
       )}
       <div className="plaza-tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'works'} onClick={() => setTab('works')}>
-          作品
+          <span className="tab-label">作品</span>
         </button>
         <button role="tab" aria-selected={tab === 'notices'} onClick={() => setTab('notices')}>
-          消息
+          <span className="tab-label">消息</span>
           {unseen > 0 && tab !== 'notices' && <span className="red-dot" aria-label="有未读" />}
         </button>
       </div>

@@ -144,6 +144,42 @@
   white-space: nowrap;
   text-decoration: none;
 }
+/* 文字页签的视觉对齐。以接近字底的位置为支点，抵消加粗后向上扩张的观感。
+ * 只缩放文字的纵向笔画，按钮、行盒、未读点和右侧说明保持原位。 */
+[role='tab'] .tab-label {
+  display: block;
+  transform-origin: center 82%;
+  transform: scaleY(var(--tab-ink-height, 1));
+}
+[role='tab'][aria-selected='true'] .tab-label {
+  transform: scaleY(calc(var(--tab-ink-height, 1) - 0.015));
+}
+/* 「微伴角色」和「更多表情」的笔画重心偏上，切换选中状态后仍需校正。 */
+#role-plaza-tab-official .tab-label,
+.sticker-store-tabs [data-tab='more'],
+.personal-album .plaza-tabs [data-tab='cards'] {
+  --tab-ink-height: 0.987;
+}
+#role-plaza-tab-custom .tab-label,
+.sticker-store-tabs [data-tab='featured'],
+.personal-album .plaza-tabs [data-tab='moments'] {
+  --tab-ink-height: 1.01;
+}
+.model-directory .text-tabs [data-tab='scenario'],
+.model-ranking .text-tabs [data-tab='popular'],
+.ecology-page .segmented-tabs [data-tab='actions'] {
+  --tab-ink-height: 0.986;
+}
+.usage-page .text-tabs [data-tab='today'],
+.usage-page .text-tabs [data-tab='7'] {
+  --tab-ink-height: 0.985;
+}
+.usage-page .text-tabs [data-tab='30'] {
+  --tab-ink-height: 1.03;
+}
+.letter-inbox .play-tabs [data-tab='drafts'] {
+  --tab-ink-height: 0.97;
+}
 .text-tabs {
   min-height: 46px;
   gap: clamp(14px, 5vw, 24px);

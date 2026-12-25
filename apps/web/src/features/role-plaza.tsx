@@ -174,7 +174,9 @@ export function RolePlazaHubPage() {
               tabIndex={tab === 'official' ? 0 : -1}
               onClick={() => choose('official')}
             >
-              <span className="role-plaza-tab-label">微伴角色</span>
+              <span className="role-plaza-tab-label">
+                <span className="tab-label">微伴角色</span>
+              </span>
             </button>
             <button
               ref={customTab}
@@ -186,7 +188,9 @@ export function RolePlazaHubPage() {
               tabIndex={tab === 'custom' ? 0 : -1}
               onClick={() => choose('custom')}
             >
-              <span className="role-plaza-tab-label">自定义角色</span>
+              <span className="role-plaza-tab-label">
+                <span className="tab-label">自定义角色</span>
+              </span>
             </button>
           </span>
         }

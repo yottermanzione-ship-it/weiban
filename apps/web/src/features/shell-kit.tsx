@@ -474,14 +474,16 @@ export function SegmentedTabs<T extends string>({
           aria-selected={item.value === value}
           onClick={() => onChange(item.value)}
         >
-          {item.label}
+          <span className="tab-label" data-tab={item.value}>
+            {item.label}
+          </span>
         </button>
       ))}
     </div>
   );
 }
 
-/** 一排文字切换（规格 5 表）：选中只变深色 + 下方 2 高绿色短线，字重不变（U7：切换时文字宽度不跳）。 */
+/** 文字页签选中时加深、加粗。只校正字形，保留按钮和右侧说明的布局。 */
 export function TextTabs<T extends string>({
   items,
   value,
@@ -503,7 +505,9 @@ export function TextTabs<T extends string>({
           aria-selected={item.value === value}
           onClick={() => onChange(item.value)}
         >
-          {item.label}
+          <span className="tab-label" data-tab={item.value}>
+            {item.label}
+          </span>
         </button>
       ))}
       {right && <span className="text-tabs-right">{right}</span>}

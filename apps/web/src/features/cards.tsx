@@ -273,7 +273,9 @@ export function CardAlbumPage() {
                 )
               }
             >
-              卡片
+              <span className="tab-label" data-tab="cards">
+                卡片
+              </span>
             </button>
             <button
               role="tab"
@@ -289,7 +291,9 @@ export function CardAlbumPage() {
                 )
               }
             >
-              我们的瞬间
+              <span className="tab-label" data-tab="moments">
+                我们的瞬间
+              </span>
             </button>
           </div>
           {view === 'cards' ? (

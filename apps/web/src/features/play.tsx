@@ -830,7 +830,9 @@ export function LettersPage() {
           ] as const
         ).map(([key, label]) => (
           <button key={key} role="tab" aria-selected={box === key} onClick={() => setBox(key)}>
-            {label}
+            <span className="tab-label" data-tab={key}>
+              {label}
+            </span>
             {key === 'received' && unread > 0 && <span className="red-dot" aria-label="有未读" />}
           </button>
         ))}

@@ -106,7 +106,9 @@ export function StickerStorePage() {
                 aria-selected={tab === 'featured'}
                 onClick={() => setTab('featured')}
               >
-                精选表情
+                <span className="tab-label" data-tab="featured">
+                  精选表情
+                </span>
               </button>
               <button
                 type="button"
@@ -114,7 +116,9 @@ export function StickerStorePage() {
                 aria-selected={tab === 'more'}
                 onClick={() => setTab('more')}
               >
-                更多表情
+                <span className="tab-label" data-tab="more">
+                  更多表情
+                </span>
               </button>
             </span>
           )
