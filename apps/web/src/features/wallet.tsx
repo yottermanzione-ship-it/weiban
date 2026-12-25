@@ -219,7 +219,11 @@ export function RechargePage() {
               <label className="recharge-tier recharge-custom on">
                 <span>自定义金额</span>
                 <span className="recharge-custom-value recharge-price tabular">
-                  {amount && <span aria-hidden="true">¥</span>}
+                  {amount && (
+                    <span className="recharge-currency" aria-hidden="true" data-amount={amount}>
+                      ¥
+                    </span>
+                  )}
                   <input
                     ref={amountInput}
                     inputMode="decimal"
