@@ -58,6 +58,7 @@ for (const [width, height, scale] of [
     const tabs = nav.getByRole('tab');
     await expect(tabs).toHaveCount(2);
     await page.evaluate(() => document.fonts.ready);
+    let originalLayout;
     for (const i of [0, 1]) {
       await page.evaluate(() => (document.documentElement.dataset.scheme = 'light'));
       await tabs.nth(i).click();
@@ -65,22 +66,43 @@ for (const [width, height, scale] of [
       await page.evaluate(() => (document.documentElement.dataset.scheme = 'dark'));
       await expect(tabs.nth(i)).toHaveCSS('font-weight', '500');
       await expect(tabs.nth(1 - i)).toHaveCSS('font-weight', '400');
+      await page.evaluate(() => document.fonts.ready);
       const lines = await tabs.evaluateAll((buttons) =>
         buttons.map((b) => {
-          const range = document.createRange();
-          range.selectNodeContents(b);
-          const line = range.getBoundingClientRect();
+          const label = b.querySelector<HTMLElement>('.tab-label')!;
+          const line = label.getBoundingClientRect();
           const box = b.getBoundingClientRect();
+          const transform = new DOMMatrix(getComputedStyle(label).transform);
           return {
-            center: box.y + box.height / 2,
-            textCenter: line.y + line.height / 2,
-            overflow: b.scrollWidth > b.clientWidth,
+            layout: {
+              x: box.x,
+              y: box.y,
+              width: box.width,
+              height: box.height,
+              lineTop: label.offsetTop,
+              lineHeight: label.offsetHeight,
+            },
+            buttonCenter: box.y + box.height / 2,
+            inkCenter: line.y + line.height / 2,
+            scaleY: transform.d,
+            overflow: b.scrollWidth > b.clientWidth || label.scrollWidth > label.clientWidth,
           };
         }),
       );
-      expect(lines[0]).toEqual(lines[1]);
-      expect(lines[0]?.center).toBeCloseTo(28, 0);
-      expect(lines[0]?.overflow).toBe(false);
+      // 切换时按钮和行盒不移动。视觉补偿仅作用于文字，不能拿补偿后的两段字做浮点全等比较。
+      const layout = lines.map((line) => line.layout);
+      originalLayout ??= layout;
+      expect(layout).toEqual(originalLayout);
+      expect(lines[0]!.layout.lineTop).toBe(lines[1]!.layout.lineTop);
+      expect(lines[0]!.layout.lineHeight).toBe(lines[1]!.layout.lineHeight);
+      for (const [index, line] of lines.entries()) {
+        expect(line.buttonCenter).toBe(28);
+        expect(line.overflow).toBe(false);
+        const base = index === 0 ? 1.01 : 0.987;
+        expect(line.scaleY).toBeCloseTo(base - (index === i ? 0.015 : 0), 4);
+        expect(Math.abs(line.inkCenter - line.buttonCenter)).toBeLessThan(0.5);
+      }
+      expect(Math.abs(lines[0]!.inkCenter - lines[1]!.inkCenter)).toBeLessThan(0.5);
     }
     for (const [path, action] of [
       ['/profile/alias', '修改微伴号'],
