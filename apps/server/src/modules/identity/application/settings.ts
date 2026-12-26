@@ -458,8 +458,8 @@ export class SettingsService
 
   // ---------- IdentityReadPort ----------
 
-  async getLastActiveAt(userId: string): Promise<string | null> {
-    const [row] = await this.database.db
+  async getLastActiveAt(userId: string, tx?: Tx): Promise<string | null> {
+    const [row] = await (tx ? asDbTx(tx).db : this.database.db)
       .select({ lastActiveAt: users.lastActiveAt })
       .from(users)
       .where(eq(users.id, userId));

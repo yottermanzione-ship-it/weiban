@@ -1,0 +1,13 @@
+微伴地区选择器 v1
+本地整理的地名清单只用于选择个人资料中的显示名，不用于地址核验、正式区划证明或精确定位。
+大陆省、市、区县来自 cn-division（MIT，许可见随附 cn-license.txt）。合并直辖市的分组，移除重复层，另加本地搜索词。
+https://github.com/kk-418/cn-division/tree/88f2021ea21769bdb95d93699d8a625fcd9165ef
+境外地名、别名与附近城市坐标来自 GeoNames。按显示名整理、选取常用别名、添加中文检索词、过滤并去重。署名许可 CC BY 4.0。
+https://www.geonames.org/export/
+https://creativecommons.org/licenses/by/4.0/
+马来西亚统计局（DOSM）行政区人口表，使用 2026 年州及县名称，去重并补充中文检索词。署名许可 CC BY 4.0。
+https://data.gov.my/data-catalogue/population_district
+Contains information from Master Plan 2019 Planning Area Boundary (No Sea), Urban Redevelopment Authority, accessed on 22 December 2026, which is made available under the terms of the Singapore Open Data Licence version 1.0. Used area and region names only, with Chinese labels added.
+https://data.gov.sg/collections/2104/datasets/d_4765db0e87b9c86336792efe8a1f7a66/view
+https://data.gov.sg/open-data-licence
+词典来自 pinyin-pro，使用 MIT 许可证，见 pinyin-license.txt。

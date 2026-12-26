@@ -92,7 +92,7 @@ export function MurmursPage() {
         </button>
       )}
       <p className="ecology-footnote">
-        碎碎念只有你能看到。想调整 TA 多久想一次，去 <Link to="/services/ecology">角色生态</Link>。
+        仅你可见。<Link to="/services/ecology">前往角色生态</Link>
       </p>
     </main>
   );

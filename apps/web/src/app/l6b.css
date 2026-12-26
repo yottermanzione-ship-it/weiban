@@ -443,7 +443,128 @@ ul.panel.deletion-list > li + li {
   gap: var(--wb-space-2);
 }
 .pet-intimacy {
+  display: grid;
+  flex: none;
+  justify-items: center;
+  gap: 3px;
+  color: var(--wb-color-text-secondary);
+  font-size: var(--wb-font-size-footnote);
+  font-variant-numeric: tabular-nums;
+}
+.pet-intimacy .numeric {
+  color: var(--wb-color-text-primary);
+  font-size: var(--wb-font-size-headline);
+  font-weight: 600;
+}
+.pet-guide.adoption-guide {
+  padding-top: 0;
+  gap: 0;
+  background: var(--wb-color-bg-surface);
+  margin-inline: calc(-1 * var(--wb-space-5));
+  padding-bottom: 0;
+  min-height: calc(100dvh - var(--ui-page-header-height));
+  display: flex;
+  flex-direction: column;
+}
+.pet-guide.adoption-guide .pet-guide-art {
+  border-radius: 0;
+}
+.adoption-guide h2 {
+  padding: 26px 16px 16px;
+  font-weight: 600;
+  text-wrap: balance;
+}
+.adoption-guide .guide-lines {
+  margin: 0;
+  padding-inline: var(--wb-space-5);
+  margin-bottom: 20px;
+}
+.adoption-guide .guide-line {
+  padding: 14px 0;
+  line-height: 1.5;
+}
+.adoption-guide .guide-line svg {
+  flex: none;
+}
+.adoption-guide .guide-line small {
+  text-wrap: pretty;
+}
+main:has(> .adoption-guide) {
+  padding-bottom: 0;
+}
+.pet-growth {
+  background: var(--wb-color-bg-surface);
+  margin: 14px calc(-1 * var(--wb-space-5));
+  padding: 18px var(--wb-space-5) 20px;
+}
+.pet-growth .pet-with {
+  gap: 14px;
+}
+.pet-growth .pet-with > a {
+  flex: none;
+}
+.pet-companion {
+  flex: 1;
+  min-width: 0;
+}
+.pet-companion .hint {
+  margin-top: 4px;
+  text-wrap: pretty;
+  line-height: 1.5;
+}
+.pet-growth .growth-steps {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 0;
+  margin-top: 26px;
+}
+.pet-growth .growth-steps::before {
+  content: '';
+  position: absolute;
+  inset: 5.5px calc(100% / 6) auto;
+  border-top: 1px solid var(--wb-color-border-strong);
+}
+.pet-growth .growth-steps li {
+  gap: 4px;
+  color: var(--wb-color-text-secondary);
+}
+.pet-growth .growth-steps li > span {
+  position: relative;
+  background: var(--wb-color-bg-surface);
+  box-shadow: 0 0 0 4px var(--wb-color-bg-surface);
+  margin-bottom: 5px;
+}
+.pet-growth .growth-steps li.done > span {
+  background: var(--wb-color-brand-primary);
+}
+.pet-growth .growth-steps li[aria-current] > span {
+  box-shadow: 0 0 0 5px var(--wb-color-brand-soft);
+}
+.pet-growth .growth-steps [aria-current] > small:first-of-type {
+  color: var(--wb-color-text-primary);
+  font-weight: 600;
+}
+.pet-growth .growth-steps small {
   font-size: var(--wb-font-size-subhead);
+  line-height: 1.4;
+}
+.pet-growth .growth-steps small.hint {
+  font-size: var(--wb-font-size-footnote);
+}
+.pet-page .pet-find-ball {
+  margin: 14px calc(-1 * var(--wb-space-5));
+  border-radius: 0;
+  padding: 12px var(--wb-space-5);
+}
+.pet-page > .plain.full {
+  display: block;
+  overflow-wrap: anywhere;
+  margin: 10px auto;
+  padding: 13px 4px;
+  text-align: center;
+  line-height: 1.5;
+  color: var(--wb-color-text-link);
 }
 .growth-steps {
   display: flex;

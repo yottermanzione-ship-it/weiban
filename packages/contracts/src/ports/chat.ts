@@ -121,6 +121,10 @@ export interface PostMessageInput {
   quoteMessageId?: string;
   /** AI缓存发送时核对当前内容范围，防止模式切换后错盖章。 */
   expectedScope?: ContentScope;
+  /** 群聊回复的来源位置，在会话写锁内复核是否已有新的用户发言。 */
+  replyToUserSeq?: number;
+  /** 服务器内部回调，与新消息同一事务；幂等重放时不调用。 */
+  onInserted?: (tx: Tx) => Promise<void>;
   /** 宠物邀请新发送必填：生成邀请时使用的名字。chat 在同一事务核对，本字段不存入消息。 */
   expectedPetName?: string;
   /**

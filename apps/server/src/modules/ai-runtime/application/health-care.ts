@@ -26,6 +26,7 @@ import { EcologySettingsService, unpausedEcologyUsers } from './ecology-settings
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { userNickname, userNamingContext } from '../domain/user-naming.js';
 import { AI_CHARACTER_READ } from './supplemented-character-read.js';
+import { reminderStatus } from './personal-reminders.js';
 import { and, eq, inArray } from 'drizzle-orm';
 import {
   type CharacterReadPort,
@@ -175,7 +176,7 @@ export class HealthCareService {
       return { sent: false, reason: 'account_inactive' };
     const profile = await this.identity.getProfile(userId);
     if (!profile) return { sent: false, reason: 'no_profile' };
-    // v5 角色生态（17 号 §3、§4.4）：经期关怀是生态动作，旧「主动消息」开关与免打扰不再适用。
+    // 个人提醒还须检查最近活跃、主动消息开关和免打扰时段。
     // 2026-11-02 清理：care_period 已并入 message，门控查 message 开关（总开关与角色开关语义不变）；
     // 流程、账本上限（P-36=2）与隐私口径一律不变。
     if (this.ecology && !(await this.ecology.isActive(userId, null, 'message')))
@@ -184,8 +185,10 @@ export class HealthCareService {
     const local = localClock(now, profile.timeZone);
     if (!inWindow(local.minutes, P05_DEFAULT_ACTIVE_WINDOW.start, P05_DEFAULT_ACTIVE_WINDOW.end))
       return { sent: false, reason: 'outside_active_window' };
+    const eligibility = await reminderStatus(this.identity, this.db, userId, profile.timeZone, now);
+    if (eligibility !== 'allowed') return { sent: false, reason: 'reminder_' + eligibility };
 
-    const characterId = await this.pickCharacter(userId);
+    const characterId = await this.pickCharacter(userId, local.date);
     if (!characterId) return { sent: false, reason: 'no_authorized_character' };
     if (this.ecology && !(await this.ecology.isActive(userId, characterId, 'message')))
       return { sent: false, reason: 'ecology_off' };
@@ -219,7 +222,7 @@ export class HealthCareService {
     if (this.scheduler) {
       const key = careKey(ctx.cycleKey, kind);
       const sourceRef = `${CARE_PLAN_PREFIX}${key}:${local.date}`;
-      await this.scheduler.request({
+      const queued = await this.scheduler.request({
         userId,
         characterId,
         reason: HEALTH_CARE_PROACTIVE_REASON,
@@ -228,7 +231,7 @@ export class HealthCareService {
         brief: '（互动玩法：内容在发送时现取，不在计划里保存）',
         priority: 60,
       });
-      return { sent: false, reason: 'scheduled' };
+      return { sent: false, reason: queued ? 'scheduled' : 'not_scheduled' };
     }
     if (!(await this.reserve(userId, ctx.cycleKey, kind, characterId)))
       return { sent: false, reason: 'already_sent' };
@@ -257,6 +260,18 @@ export class HealthCareService {
   ): Promise<{ ok: true; messageId: string } | { ok: false; reason: string }> {
     const health = this.health;
     if (!health) return { ok: false, reason: 'health_port_unbound' };
+    const now = this.clock.now();
+    const profile = await this.identity.getProfile(input.userId);
+    if (
+      !profile ||
+      localClock(now, profile.timeZone).date !== input.localDate ||
+      (await reminderStatus(this.identity, this.db, input.userId, profile.timeZone, now)) !==
+        'allowed' ||
+      !(await this.settings.get(input.userId, input.characterId).catch(() => null))
+        ?.proactiveMessages ||
+      (this.ecology && !(await this.ecology.isActive(input.userId, input.characterId, 'message')))
+    )
+      return { ok: false, reason: 'reminder_inactive' };
     const ctx = await health.getPeriodContext({
       userId: input.userId,
       characterId: input.characterId,
@@ -269,12 +284,14 @@ export class HealthCareService {
     if (!input.sourceRef.startsWith(`${CARE_PLAN_PREFIX}${key}:`))
       return { ok: false, reason: 'no_longer_due' };
     const used = await this.db.db
-      .select({ slot: healthCareLedger.slot })
+      .select({ slot: healthCareLedger.slot, characterId: healthCareLedger.characterId })
       .from(healthCareLedger)
       .where(
         and(eq(healthCareLedger.userId, input.userId), eq(healthCareLedger.cycleKey, ctx.cycleKey)),
       );
     const proactiveUsed = used.filter((r) => r.slot === 'pre_period' || r.slot === 'in_period');
+    if (proactiveUsed.some((r) => r.characterId !== input.characterId))
+      return { ok: false, reason: 'cycle_already_assigned' };
     if (proactiveUsed.some((r) => r.slot === kind)) return { ok: false, reason: 'already_sent' };
     if (proactiveUsed.length >= P36_HEALTH_CARE_PER_CYCLE)
       return { ok: false, reason: 'cycle_quota_reached' };
@@ -296,8 +313,8 @@ export class HealthCareService {
     return { ok: true, messageId: sent.messageId };
   }
 
-  /** 选角色：已授权且仍是好友、角色主动消息开关未关；熟悉度最高，相同取最近聊过的。 */
-  async pickCharacter(userId: string): Promise<string | null> {
+  /** 每个周期只有一个关怀角色。下一周期优先用尚未参与或参与较少的授权好友。 */
+  async pickCharacter(userId: string, localDate?: string): Promise<string | null> {
     if (!this.health) return null;
     const authorized = await this.health.getAuthorizedCharacters(userId);
     const candidates: { characterId: string; points: number; lastAt: number }[] = [];
@@ -306,6 +323,20 @@ export class HealthCareService {
       if (!contact?.conversationId) continue;
       const settings = await this.settings.get(userId, characterId).catch(() => null);
       if (!settings || settings.proactiveMessages === false) continue;
+      if (this.ecology && !(await this.ecology.isActive(userId, characterId, 'message'))) continue;
+      if (
+        localDate &&
+        this.proactive &&
+        !(await this.proactive
+          .canSendProactive(
+            userId,
+            characterId,
+            localDate,
+            FREQUENCY_LIMIT[settings.proactiveFrequency ?? 'medium'],
+          )
+          .catch(() => false))
+      )
+        continue;
       const conversation = await this.chat.getConversation(contact.conversationId);
       if (!conversation || conversation.type !== 'direct') continue;
       const points = this.familiarity
@@ -314,7 +345,35 @@ export class HealthCareService {
       const lastAt = Date.parse(conversation.lastMessage?.createdAt ?? conversation.updatedAt) || 0;
       candidates.push({ characterId, points, lastAt });
     }
-    candidates.sort((a, b) => b.points - a.points || b.lastAt - a.lastAt);
+    if (!candidates.length) return null;
+    const ctx = await this.health.getPeriodContext({
+      userId,
+      characterId: candidates[0]!.characterId,
+      scene: 'proactive_direct',
+    });
+    if (!ctx) return null;
+    const history = await this.db.db
+      .select({ characterId: healthCareLedger.characterId, cycle: healthCareLedger.cycleKey })
+      .from(healthCareLedger)
+      .where(
+        and(
+          eq(healthCareLedger.userId, userId),
+          inArray(healthCareLedger.slot, ['pre_period', 'in_period']),
+        ),
+      );
+    const assigned = history.find((row) => row.cycle === ctx.cycleKey);
+    if (assigned)
+      return candidates.find((c) => c.characterId === assigned.characterId)?.characterId ?? null;
+    const counts = new Map<string, number>();
+    for (const c of history)
+      if (c.characterId) counts.set(c.characterId, (counts.get(c.characterId) ?? 0) + 1);
+    candidates.sort(
+      (a, b) =>
+        (counts.get(a.characterId) ?? 0) - (counts.get(b.characterId) ?? 0) ||
+        b.points - a.points ||
+        b.lastAt - a.lastAt ||
+        a.characterId.localeCompare(b.characterId),
+    );
     return candidates[0]?.characterId ?? null;
   }
 
@@ -376,6 +435,33 @@ export class HealthCareService {
     const key = `care:${careKey(ctx.cycleKey, kind)}`;
     const proactive = this.proactive;
     return this.db.transaction(async (tx) => {
+      if (
+        !profile ||
+        !(await this.settings.reminderEnabled(tx, userId, characterId)) ||
+        (this.ecology && !(await this.ecology.isActive(userId, characterId, 'message', tx)))
+      )
+        return { ok: false as const, reason: 'reminder_inactive' };
+      const now = this.clock.now();
+      if (
+        localClock(now, profile.timeZone).date !== localDate ||
+        (await reminderStatus(this.identity, this.db, userId, profile.timeZone, now, tx)) !==
+          'allowed'
+      )
+        return { ok: false as const, reason: 'reminder_inactive' };
+      const fresh = await this.health.getPeriodContext(
+        { userId, characterId, scene: 'proactive_direct' },
+        tx,
+      );
+      if (
+        !fresh ||
+        fresh.cycleKey !== ctx.cycleKey ||
+        decideKind(fresh, localDate) !== kind ||
+        fresh.dayOfPeriod !== ctx.dayOfPeriod ||
+        fresh.todayPain !== ctx.todayPain ||
+        fresh.predictedNextStart !== ctx.predictedNextStart ||
+        JSON.stringify(fresh.todaySymptoms) !== JSON.stringify(ctx.todaySymptoms)
+      )
+        return { ok: false as const, reason: 'no_longer_due' };
       const posted = await this.writer.postMessage(
         {
           conversationId: conversation.conversationId,

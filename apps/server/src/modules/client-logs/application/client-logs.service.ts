@@ -76,6 +76,10 @@ export function safeEvent(input: ClientRuntimeEvent): ClientRuntimeEvent {
     ...e,
     page: clientLogRoute(e.page),
     ...(e.api ? { api: { ...e.api, route: clientLogRoute(e.api.route) } } : {}),
+    // Older clients may send a model string. Timings are sufficient for this signal.
+    ...(e.call
+      ? { call: { stopToAudioMs: e.call.stopToAudioMs, uploadGapMs: e.call.uploadGapMs } }
+      : {}),
   };
 }
 export function fingerprint(e: ClientRuntimeEvent): string {
@@ -115,7 +119,7 @@ const sample = (r: EventRow) => ({
   id: r.id,
   userId: r.user_id,
   receivedAt: r.received_at.toISOString(),
-  event: r.event,
+  event: safeEvent(r.event),
 });
 
 @Injectable()
@@ -242,7 +246,7 @@ export class ClientLogsService implements OnModuleInit, ClientLogsPort {
           await this.outbox.publish(tx, 'platform.admin_alert_raised', 'client_logs', {
             kind: 'client_error_spike',
             severity: 'warning',
-            dedupeKey: `client_logs:rate:${minute}`,
+            dedupeKey: 'client_logs:rate',
             summary: '客户端运行记录达到每分钟接收上限，超出记录已丢弃',
           });
         return;
@@ -314,10 +318,12 @@ export class ClientLogsService implements OnModuleInit, ClientLogsPort {
           [batchGroups, body.appKind, now, body.version, build, versionParts],
         );
         await tx.query(
-          `INSERT INTO client_logs.events(id,fingerprint,owner_key,client_id,user_id,session_id,version,count,event,occurred_at,received_at)
+          `INSERT INTO client_logs.events AS stored(id,fingerprint,owner_key,client_id,user_id,session_id,version,count,event,occurred_at,received_at)
            SELECT id,fp,$2,(e->>'clientEventId')::uuid,$3,$4,$5,(e->>'count')::int,e,(e->>'occurredAt')::timestamptz,$6
            FROM jsonb_to_recordset($1::jsonb) AS batch(id uuid,fp text,e jsonb)
-           ON CONFLICT(owner_key,client_id) DO UPDATE SET count=EXCLUDED.count,event=EXCLUDED.event,received_at=EXCLUDED.received_at`,
+           ON CONFLICT(owner_key,client_id) DO UPDATE SET count=EXCLUDED.count,
+             event=jsonb_set(stored.event, '{count}', to_jsonb(EXCLUDED.count)),
+             received_at=EXCLUDED.received_at`,
           [
             JSON.stringify(candidates.map(({ id, fp, e }) => ({ id, fp, e }))),
             owner,
@@ -566,7 +572,7 @@ export class ClientLogsService implements OnModuleInit, ClientLogsPort {
       'SELECT events FROM client_logs.ticket_events WHERE ticket_id=$1',
       [ticketId],
     );
-    return { items: rows.rows[0]?.events ?? [] };
+    return { items: (rows.rows[0]?.events ?? []).map(safeEvent) };
   }
   private async purge(userId: string) {
     return this.db.transaction(async (tx) => {

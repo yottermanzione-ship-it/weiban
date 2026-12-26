@@ -1,4 +1,4 @@
-import { ReleaseEndpoints } from '@weiban/contracts';
+import { ReleaseEndpoints, type ReleaseNote } from '@weiban/contracts';
 import { api } from './client.js';
 import { shellVersion } from './device-info.js';
 
@@ -24,6 +24,8 @@ export interface AndroidPackageUpdate {
 
 interface AndroidUpdateResult {
   message: string;
+  note?: ReleaseNote;
+  current?: boolean;
   available?: AndroidPackageUpdate;
 }
 
@@ -57,6 +59,7 @@ export async function checkAndroidUpdate(
     return { message: '暂未公布安卓安装包' };
   if (!release.updateAvailable)
     return {
+      current: installed.known,
       message: installed.known ? '安卓安装包已是最新版本' : '暂无面向当前安卓应用的新版安装包',
     };
 
@@ -64,6 +67,11 @@ export async function checkAndroidUpdate(
   if (!url) return { message: '发现新版安卓安装包，下载地址暂不可用' };
   return {
     message: `发现安卓安装包新版 ${release.latestVersion}（${release.latestVersionCode}）`,
+    note:
+      release.latestNote?.platform === 'android' &&
+      release.latestNote.versionCode === release.latestVersionCode
+        ? release.latestNote
+        : undefined,
     available: {
       versionCode: release.latestVersionCode,
       url: url.href,
@@ -126,8 +134,8 @@ export function downloadAndroidUpdate(
             percent === null
               ? '正在下载并验证安卓安装包…'
               : percent >= 100
-                ? '正在下载并验证安卓安装包… 100%'
-                : `正在下载安卓安装包… ${percent}%`,
+                ? '正在验证安装包… 100%'
+                : `下载安卓新版… ${percent}%`,
             percent,
           );
           wait(140_000);

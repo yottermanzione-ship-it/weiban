@@ -313,6 +313,7 @@ export interface CallView {
 
 interface CallContextValue {
   view: CallView | null;
+  resume(): void;
   start(characterId: string): void;
   showIncoming(call: CallSession): void;
 }
@@ -721,16 +722,20 @@ export function CallProvider({ children }: { children: ReactNode }) {
     ? state.contacts.find((c) => c.characterId === view.call.characterId)
     : undefined;
   return (
-    <CallContext.Provider value={{ view, start, showIncoming }}>
+    <CallContext.Provider
+      value={{
+        view,
+        start,
+        showIncoming,
+        resume: () => {
+          if (view?.minimized && view.phase !== 'ended') {
+            if (view.detached) void reattach();
+            else patch({ minimized: false });
+          }
+        },
+      }}
+    >
       {children}
-      {view && view.minimized && view.phase !== 'ended' && (
-        <button
-          className="call-capsule"
-          onClick={() => (view.detached ? void reattach() : patch({ minimized: false }))}
-        >
-          通话中 {formatDuration(view.durationSec)}
-        </button>
-      )}
       {view && !view.minimized && (
         <Suspense
           fallback={

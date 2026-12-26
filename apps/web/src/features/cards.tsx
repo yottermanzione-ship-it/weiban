@@ -1,45 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type ComponentType, type PointerEvent } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
-  BookOpen,
-  BookmarkSimple,
-  BowlFood,
-  Cake,
   CalendarBlank,
-  CalendarCheck,
-  Camera,
   CaretLeft,
   CaretRight,
-  Cards,
-  ChatCircle,
-  CookingPot,
-  DeviceMobile,
-  EnvelopeOpen,
-  EnvelopeSimple,
-  FlagBanner,
-  FrameCorners,
   Gift,
-  HandTap,
-  Headphones,
-  HourglassMedium,
-  IdentificationCard,
-  JarLabel,
-  ListChecks,
-  Microphone,
   Moon,
-  Notebook,
   PawPrint,
-  PenNib,
-  Phone,
-  PhoneIncoming,
-  Question,
-  Ruler,
   Sparkle,
-  ThumbsUp,
-  Ticket,
-  UsersThree,
-  Image as ImageIcon,
 } from './old-icons.js';
+import { AwardArt } from './award-art.js';
+import { keepsakeName, keepsakePicture } from './keepsake.js';
 import {
   GrowthCardEndpoints,
   type Achievement,
@@ -59,7 +30,8 @@ import {
   stageNameOf,
 } from './growth.js';
 import { openShare } from './share-entry.js';
-export { AchievementWatcher } from './achievement-watcher.js';
+import { useAchievementsDot } from './achievement-watcher.js';
+import { useCardsDot } from '../data/cards-dot.js';
 import { NavBar, useBack, useEscape } from './shell-kit.js';
 
 /*
@@ -104,40 +76,6 @@ function shortDate(date: string) {
   return `${m} 月 ${d} 日`;
 }
 
-// ---------- 卡册红点（只存本机「看过的张数」） ----------
-
-type CardSeen = Record<string, number>;
-
-/** 卡册宫格 / 总览红点：某角色已收集张数比上次查看时多。 */
-export function useCardsDot() {
-  const albums = useRemote(GrowthCardEndpoints.listAlbums);
-  const [seen, save] = useSeenRecord<CardSeen>('cards');
-  const { refresh } = albums;
-  useUpdates((update) => {
-    if (
-      update.type === 'data.changed' &&
-      (update.data as { section?: string })?.section === 'cards'
-    )
-      refresh();
-  });
-  const items = albums.data?.items;
-  useEffect(() => {
-    if (items && seen === null)
-      save(Object.fromEntries(items.map((a) => [a.characterId, a.obtainedCount])));
-  }, [items, seen, save]);
-  const isNew = (characterId: string, count: number) =>
-    seen !== null && count > (seen[characterId] ?? 0);
-  return {
-    albums,
-    isNew,
-    any: !!items?.some((a) => isNew(a.characterId, a.obtainedCount)),
-    markSeen: (characterId: string, count: number) => {
-      if (seen !== null && (seen[characterId] ?? 0) !== count)
-        save({ ...seen, [characterId]: count });
-    },
-  };
-}
-
 // ---------- 卡册总览（服务 › 卡册） ----------
 
 export function CardAlbumsPage() {
@@ -152,7 +90,7 @@ export function CardAlbumsPage() {
   );
   const total = items.reduce((sum, a) => sum + a.obtainedCount, 0);
   return (
-    <main>
+    <main className="album-index">
       <NavBar title="卡册" fallback="/miniapps" />
       {albums.loading && !albums.data && (
         <div className="stack" role="status" aria-label="正在读取卡册">
@@ -200,28 +138,41 @@ export function CardAlbumsPage() {
 // ---------- 某角色的卡册 ----------
 
 export function CardFace({ card, large = false }: { card: GrowthCard; large?: boolean }) {
-  const { color, Icon } = cardStyle(card.kind);
-  const [loaded, setLoaded] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string>();
+  const remote = card.face.url;
   return (
-    <span className="card-face" style={{ background: color }}>
-      {(!card.face.url || failed || !loaded) && (
-        <span className="card-face-icon" aria-hidden>
-          <Icon size={large ? 32 : 24} />
-        </span>
-      )}
-      {card.face.url && !failed && (
-        <img
-          src={card.face.url}
-          alt=""
-          loading="lazy"
-          style={{ opacity: loaded ? 1 : 0 }}
-          onLoad={() => setLoaded(true)}
-          onError={() => setFailed(true)}
-        />
-      )}
+    <span className="card-face">
+      <img
+        src={remote && remote !== failed ? remote : keepsakePicture(card)}
+        alt=""
+        loading={large ? 'eager' : 'lazy'}
+        onError={() => {
+          if (remote) setFailed(remote);
+        }}
+      />
+      <small className="card-serial">No.{String(card.serialNo).padStart(3, '0')}</small>
     </span>
   );
+}
+
+function LockedCondition({ kind, condition }: { kind: string; condition: string }) {
+  const clean = condition.replaceAll('熟悉度', '好感度');
+  const dated = kind === 'anniversary' ? /^(.+?)（(\d{4}-\d{2}-\d{2})）$/.exec(clean) : null;
+  if (dated)
+    return (
+      <small>
+        <span className="phrase">{dated[1]}</span>
+        <time dateTime={dated[2]}>{dated[2]}</time>
+      </small>
+    );
+  const familiar = /^好感度升到「(.+)」$/.exec(clean);
+  if (familiar)
+    return (
+      <small>
+        好感度升到<span className="phrase">「{familiar[1]}」</span>
+      </small>
+    );
+  return <small>{clean}</small>;
 }
 
 export function CardAlbumPage() {
@@ -264,14 +215,31 @@ export function CardAlbumPage() {
       { replace: true },
     );
   return (
-    <main>
-      <header className="page-header">
-        <button className="text-button" aria-label="返回" onClick={back}>
-          <CaretLeft size={24} />
-        </button>
-        <h1>和 {name(characterId)} 的卡册</h1>
-        <span />
-      </header>
+    <main className="personal-album">
+      <NavBar onBack={back} title="角色卡册" fallback="/services/cards" />
+      <div className="album-title">
+        <h2>
+          {name(characterId)}
+          <span className="phrase">的卡册</span>
+        </h2>
+        <svg
+          viewBox="0 0 98 30"
+          width="90"
+          height="28"
+          aria-hidden="true"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.7"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path
+            d="M1 22C18 1 26 31 44 20C56 13 36 7 40 21C44 33 53 24 66 16"
+            strokeDasharray="3 4"
+          />
+          <path d="m65 10 31-8-20 24 1-12 19-12-23 13Z" />
+        </svg>
+      </div>
       {album.loading && !album.data && <AlbumSkeleton />}
       {album.error && !album.data && (
         <div className="empty">
@@ -305,7 +273,9 @@ export function CardAlbumPage() {
                 )
               }
             >
-              卡片
+              <span className="tab-label" data-tab="cards">
+                卡片
+              </span>
             </button>
             <button
               role="tab"
@@ -321,7 +291,9 @@ export function CardAlbumPage() {
                 )
               }
             >
-              我们的瞬间
+              <span className="tab-label" data-tab="moments">
+                我们的瞬间
+              </span>
             </button>
           </div>
           {view === 'cards' ? (
@@ -391,23 +363,32 @@ function AlbumGroups({
                     key={card.cardId}
                     className="card-tile"
                     onClick={() => onOpen(card.cardId)}
-                    aria-label={`No.${String(card.serialNo).padStart(3, '0')} ${card.title}`}
+                    aria-label={`No.${String(card.serialNo).padStart(3, '0')} ${keepsakeName(card)}`}
                   >
                     <CardFace card={card} />
-                    <span className="card-tile-title">{card.title}</span>
+                    <span className="card-tile-title">{keepsakeName(card)}</span>
                   </button>
                 ))}
                 {locked.map((card, i) => (
                   <div key={`locked-${i}`} className="card-tile locked" aria-label="未获得">
                     <span className="card-face silhouette" aria-hidden>
-                      <Cards size={24} />
+                      <img alt="" src={keepsakePicture(card)} loading="lazy" />
+                      <span className="card-lock" aria-hidden="true">
+                        <svg
+                          width="14"
+                          height="14"
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.5"
+                        >
+                          <rect x="3" y="7" width="10" height="7" rx="2" />
+                          <path d="M5 7V5a3 3 0 0 1 6 0v2M8 10v2" />
+                        </svg>
+                      </span>
                     </span>
-                    <span className="card-tile-title">{card.title}</span>
-                    <small>
-                      {card.kind === 'familiarity'
-                        ? card.condition.replaceAll('熟悉度', '好感度')
-                        : card.condition}
-                    </small>
+                    <span className="card-tile-title">{keepsakeName(card)}</span>
+                    <LockedCondition kind={card.kind} condition={card.condition} />
                   </div>
                 ))}
               </div>
@@ -471,7 +452,7 @@ function CardDetail({
       >
         <div className="card-side" style={{ opacity: back ? 0 : 1 }} aria-hidden={back}>
           <CardFace card={card} large />
-          <strong>{card.title}</strong>
+          <strong>{keepsakeName(card)}</strong>
           <p>{card.line}</p>
           <small className="hint">
             {serial} · {card.obtainedOn}
@@ -479,7 +460,7 @@ function CardDetail({
         </div>
         <div className="card-side card-back" style={{ opacity: back ? 1 : 0 }} aria-hidden={!back}>
           <small className="hint">{serial}</small>
-          <p>{card.line || card.title}</p>
+          <p>{card.line || keepsakeName(card)}</p>
           <small className="hint">获得于 {card.obtainedOn}</small>
         </div>
       </div>
@@ -523,7 +504,7 @@ export function FamiliarityOverviewPage() {
   const items = list.data?.items ?? [];
   const name = useDisplayName(items.map((i) => i.characterId));
   return (
-    <main>
+    <main className="familiarity-index">
       <NavBar title="好感度" fallback="/me" />
       {list.loading && !list.data && <div className="skeleton-line" role="status" />}
       {list.error && !list.data && (
@@ -550,7 +531,11 @@ export function FamiliarityOverviewPage() {
               <span className="overview-name">
                 {name(info.characterId)}
                 <small className="hint">
-                  {moons[info.level - 1]} {stageNameOf(info)} · {familiarityProgressText(info)}
+                  <span className="phrase">
+                    {moons[info.level - 1]} {stageNameOf(info)}
+                  </span>
+                  {' · '}
+                  <span className="phrase">{familiarityProgressText(info)}</span>
                 </small>
                 <span className="meter" aria-hidden>
                   <span style={{ transform: `scaleX(${progress})` }} />
@@ -569,102 +554,92 @@ export function FamiliarityOverviewPage() {
 // ---------- 成就 ----------
 
 const achievementGroups = [
-  ['acquaintance', '相识', 'var(--wb-color-achievement-meet)'],
-  ['chat_call', '聊天与通话', 'var(--wb-color-achievement-chat)'],
-  ['group_moments', '群聊与朋友圈', 'var(--wb-color-achievement-social)'],
-  ['collect', '收藏与卡片', 'var(--wb-color-achievement-collect)'],
-  ['anniversary', '纪念日与好感度', 'var(--wb-color-achievement-memorial)'],
-  ['play', '互动玩法', 'var(--wb-color-achievement-play)'],
+  ['acquaintance', '相识'],
+  ['chat_call', '聊天与通话'],
+  ['group_moments', '群聊与朋友圈'],
+  ['collect', '收藏与卡片'],
+  ['anniversary', '纪念日与好感度'],
+  ['play', '互动玩法'],
 ] as const;
 
-/** 徽章插画占位（cards-familiarity.md 5.3）：按编号用 Phosphor 图标。 */
-const badgeIcons: Record<number, IconType> = {
-  1: EnvelopeOpen,
-  2: ChatCircle,
-  3: IdentificationCard,
-  4: UsersThree,
-  5: FlagBanner,
-  6: HandTap,
-  7: DeviceMobile,
-  8: Notebook,
-  9: ImageIcon,
-  10: Microphone,
-  11: Headphones,
-  12: Phone,
-  13: PhoneIncoming,
-  14: CookingPot,
-  15: Ticket,
-  16: Camera,
-  17: PenNib,
-  18: ThumbsUp,
-  19: BookmarkSimple,
-  20: JarLabel,
-  21: FrameCorners,
-  22: Cards,
-  23: BookOpen,
-  24: CalendarBlank,
-  25: CalendarCheck,
-  26: Cake,
-  27: Moon,
-  28: Moon,
-  29: BowlFood,
-  30: Ruler,
-  31: ListChecks,
-  32: Question,
-  33: EnvelopeSimple,
-  34: HourglassMedium,
-};
-
-function useAchievementList() {
-  const list = useRemote(GrowthCardEndpoints.listAchievements);
-  const { refresh } = list;
-  useUpdates((update) => {
-    if (
-      update.type === 'data.changed' &&
-      (update.data as { section?: string })?.section === 'achievements'
-    )
-      refresh();
-  });
-  return list;
-}
-
-/** 成就宫格红点：有比上次离开成就页更晚获得的成就。 */
-export function useAchievementsDot() {
-  const list = useAchievementList();
-  const [seen, save] = useSeenRecord<string>('achievements');
-  useEffect(() => {
-    if (list.data && seen === null) save(new Date().toISOString());
-  }, [list.data, seen, save]);
-  const isNew = (a: Achievement) => !!a.unlockedAt && seen !== null && a.unlockedAt > seen;
-  return {
-    list,
-    isNew,
-    any: !!list.data?.items.some(isNew),
-    markSeen: () => save(new Date().toISOString()),
-  };
+function focusBadge(cell: HTMLButtonElement) {
+  cell.focus({ preventScroll: true });
+  cell.scrollIntoView({ block: 'center', inline: 'nearest' });
 }
 
 export function AchievementsPage() {
   const { list, isNew, markSeen } = useAchievementsDot();
   const [open, setOpen] = useState<Achievement | null>(null);
   useEscape(() => setOpen(null));
+  const grid = useRef<HTMLElement>(null);
+  const viewed = useRef(new Map<number, Achievement>());
+  const initialJump = useRef(false);
   const markRef = useRef(markSeen);
+  const items = list.data?.items ?? [];
+  const unread = items.filter(isNew);
+  const next = () => {
+    const cells = Array.from(
+      grid.current?.querySelectorAll<HTMLButtonElement>('[data-unread]') ?? [],
+    );
+    const index = cells.findIndex((cell) => !viewed.current.has(Number(cell.dataset.unread)));
+    const nextCell = cells[index < 0 ? 0 : index];
+    if (nextCell) focusBadge(nextCell);
+  };
   useEffect(() => {
     markRef.current = markSeen;
   });
-  // 离开成就页后红点消失（cards-familiarity.md 5.1）。
-  useEffect(() => () => markRef.current(), []);
-  const items = list.data?.items ?? [];
+  useEffect(() => {
+    const shown = viewed.current;
+    // 只有真正出现在视口中的成就才会在离开时消点。失败、未加载、未看到的项目仍保持未读。
+    return () => {
+      if (shown.size) markRef.current([...shown.values()]);
+    };
+  }, []);
+  useEffect(() => {
+    const cells = grid.current?.querySelectorAll<HTMLButtonElement>('[data-unread]');
+    if (!cells?.length || !list.data || open) return;
+    const byNo = new Map(list.data.items.map((a) => [a.no, a]));
+    const observer =
+      typeof IntersectionObserver === 'function'
+        ? new IntersectionObserver(
+            (entries) => {
+              if (document.hidden || document.querySelector('[role="dialog"]')) return;
+              for (const entry of entries) {
+                if (!entry.isIntersecting || entry.intersectionRatio < 0.65) continue;
+                const a = byNo.get(Number((entry.target as HTMLButtonElement).dataset.unread));
+                if (a) viewed.current.set(a.no, a);
+              }
+            },
+            { threshold: 0.65, rootMargin: '-60px 0px -8px' },
+          )
+        : null;
+    const frame = requestAnimationFrame(() => {
+      if (!initialJump.current && !document.hidden && !document.querySelector('[role="dialog"]')) {
+        initialJump.current = true;
+        if (cells[0]?.isConnected) focusBadge(cells[0]);
+      }
+      cells.forEach((cell) => observer?.observe(cell));
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+    };
+  }, [list.data, open]);
   const unlocked = items.filter((a) => a.unlockedAt).length;
   return (
-    <main>
-      <NavBar title="成就" fallback="/me" />
+    <main ref={grid} className="achievement-page">
+      <NavBar title="成就" fallback="/miniapps" />
       <p className="big-count center">
         已获得{' '}
         <strong>
           {list.data ? unlocked : '—'} / {list.data ? items.length : '—'}
         </strong>
       </p>
+      {unread.length > 0 && (
+        <button type="button" className="achievement-jump" onClick={next}>
+          查看新成就 · {unread.length}
+        </button>
+      )}
       {list.loading && !list.data && (
         <div className="badge-grid" role="status" aria-label="正在读取成就">
           {[0, 1, 2, 3].map((i) => (
@@ -678,7 +653,7 @@ export function AchievementsPage() {
           <button onClick={list.refresh}>重试</button>
         </div>
       )}
-      {achievementGroups.map(([group, title, color]) => {
+      {achievementGroups.map(([group, title]) => {
         const groupItems = items
           .filter((a) => a.group === group)
           .sort((a, b) =>
@@ -696,17 +671,29 @@ export function AchievementsPage() {
             <h2 className="section-label">{title}</h2>
             <div className="badge-grid">
               {groupItems.map((a) => {
-                const Icon = badgeIcons[a.no] ?? Sparkle;
                 return (
-                  <button key={a.no} className="badge-cell" onClick={() => setOpen(a)}>
+                  <button
+                    key={a.no}
+                    className="badge-cell"
+                    data-unread={isNew(a) ? a.no : undefined}
+                    onClick={() => {
+                      if (isNew(a)) viewed.current.set(a.no, a);
+                      setOpen(a);
+                    }}
+                  >
                     <span
                       className={`badge ${a.unlockedAt ? '' : 'locked'}`}
-                      style={a.unlockedAt ? { background: color } : undefined}
+                      aria-label={a.unlockedAt ? '已获得' : '未获得'}
                     >
-                      <Icon size={28} weight={a.no === 28 ? 'fill' : 'regular'} />
-                      {isNew(a) && <span className="red-dot" aria-label="新获得" />}
+                      <AwardArt no={a.no} group={a.group} />
+                      {isNew(a) && <span className="red-dot" role="img" aria-label="新获得" />}
                     </span>
                     <small>{a.name}</small>
+                    {!a.unlockedAt && a.progress && (
+                      <span className="badge-progress">
+                        {a.progress.current} / {a.progress.target}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -721,7 +708,13 @@ export function AchievementsPage() {
             if (e.target === e.currentTarget) setOpen(null);
           }}
         >
-          <div className="sheet-panel" role="dialog" aria-label={open.name}>
+          <div
+            className="sheet-panel award-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label={open.name}
+          >
+            <AwardArt no={open.no} group={open.group} />
             <strong>{open.name}</strong>
             <p>{open.condition.replaceAll('熟悉度', '好感度')}</p>
             {open.unlockedAt ? (
@@ -735,7 +728,9 @@ export function AchievementsPage() {
             ) : (
               <small className="hint">还没有获得</small>
             )}
-            <button onClick={() => setOpen(null)}>知道了</button>
+            <button className="primary" onClick={() => setOpen(null)}>
+              知道了
+            </button>
           </div>
         </div>
       )}
@@ -758,7 +753,7 @@ function MomentsTimeline({ cards, onOpen }: { cards: GrowthCard[]; onOpen(cardId
         <li key={card.cardId}>
           <time dateTime={card.obtainedOn}>{shortDate(card.obtainedOn)}</time>
           <button type="button" className="text-button" onClick={() => onOpen(card.cardId)}>
-            <strong>{card.title}</strong>
+            <strong>{keepsakeName(card)}</strong>
           </button>
           {card.line && <small className="hint">{card.line}</small>}
         </li>

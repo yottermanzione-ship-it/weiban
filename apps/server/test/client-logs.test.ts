@@ -3,6 +3,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import {
+  AdminAlertFacts,
   ClientRuntimeEvent,
   ClientLogBatch,
   ClientLogAdminEndpoints,
@@ -11,6 +12,7 @@ import {
 import { AppModule } from '../src/app.module.js';
 import { ClientLogsService } from '../src/modules/client-logs/testing.js';
 import { IdentityCommands } from '../src/modules/identity/index.js';
+import { AdminAlertService } from '../src/modules/push/testing.js';
 import {
   DATABASE,
   USER_DATA_REGISTRY,
@@ -103,6 +105,32 @@ describeDb('L 客户端运行记录（真实 PostgreSQL）', () => {
     expect(detail.samples).toHaveLength(1);
     expect(detail.samples[0]?.event.api?.route).toBe('/api/v1/conversations/:id/messages');
     expect(detail.samples[0]?.event.count).toBe(3);
+  });
+
+  it('同一事件补报累计次数时保留首条技术样本，禁止回传自由文本型号', async () => {
+    const body = batch(1, '1.0.0', 211);
+    const event = body.events[0]!;
+    event.call = { stopToAudioMs: 1200, uploadGapMs: 10, model: 'PRIVATE_MODEL_INPUT_CANARY' };
+    await logs.report(user, '', body);
+    event.count = 2;
+    event.api!.durationMs = 20000;
+    event.occurredAt = new Date(clock.nowMs() + 1).toISOString();
+    await logs.report(user, '', body);
+    const sample = (await logs.user(user)).items.find(
+      (item) => item.event.clientEventId === event.clientEventId,
+    );
+    expect(sample?.event).toMatchObject({
+      api: { durationMs: 10 },
+      count: 2,
+      occurredAt: clock.now().toISOString(),
+    });
+    expect(JSON.stringify(sample)).not.toContain('PRIVATE_MODEL_INPUT_CANARY');
+    const stored = await db.query<{ fingerprint: string }>(
+      "UPDATE client_logs.events SET event=jsonb_set(event, '{call,model}', to_jsonb($2::text)) WHERE client_id=$1 RETURNING fingerprint",
+      [event.clientEventId, 'LEGACY_PRIVATE_MODEL_CANARY'],
+    );
+    const historical = await logs.detail(stored.rows[0]!.fingerprint);
+    expect(historical.samples[0]?.event.call).toEqual({ stopToAudioMs: 1200, uploadGapMs: 10 });
   });
 
   it('同时间分页稳定且不重复，新版本重开已解决问题，旧离线版本不倒退版本号', async () => {
@@ -312,5 +340,46 @@ describeDb('L 客户端运行记录（真实 PostgreSQL）', () => {
     }
     expect((await logs.list({ version, kind: 'js_error' })).items).toHaveLength(1);
     await expect(logs.list({ kinds: 'js_error,wrong_kind' })).rejects.toThrow();
+  });
+
+  it('连续两分钟达到全局接收上限，同一分钟仅一次，未确认时归入同一提醒', async () => {
+    const start = clock.now();
+    const alerts = app.get(AdminAlertService);
+    try {
+      const raised = [];
+      for (let i = 0; i < 2; i++) {
+        clock.advance(60_000);
+        const minute = Math.floor(clock.nowMs() / 60_000);
+        await db.query(
+          'INSERT INTO client_logs.rate_windows(key,expires_at,count) VALUES($1,$2,6000)',
+          [`global:${minute}`, new Date((minute + 1) * 60_000)],
+        );
+        const body = batch();
+        await logs.report(user, '', body);
+        await logs.report(user, '', body);
+        const { rows } = await db.query<{ facts: unknown }>(
+          "SELECT event->'payload' AS facts FROM platform.outbox WHERE producer='client_logs' AND occurred_at=$1",
+          [clock.now()],
+        );
+        expect(rows).toHaveLength(1);
+        const alert = await db.transaction((tx) =>
+          alerts.raise(tx, AdminAlertFacts.parse(rows[0]!.facts)),
+        );
+        raised.push(alert);
+      }
+      expect(raised[0]).toMatchObject({ first: true, shouldPush: true, alert: { occurrences: 1 } });
+      expect(raised[1]).toMatchObject({
+        first: false,
+        shouldPush: false,
+        alert: {
+          alertId: raised[0]!.alert.alertId,
+          kind: 'client_error_spike',
+          occurrences: 2,
+          acknowledgedAt: null,
+        },
+      });
+    } finally {
+      clock.set(start);
+    }
   });
 });

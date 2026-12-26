@@ -258,3 +258,51 @@ test('真实 private-model 倍率不重复折扣；available=false / model:null 
   await expect(dialog).toContainText('平台还没有配置固定的私密模型');
   expect(await updates(page)).toEqual([]);
 });
+
+for (const unread of [false, true]) {
+  test(`320px 大字聊天标题保留六字昵称，输入提示不挡两端操作${unread ? '（99+）' : ''}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.goto(fixture(unread ? 'normalName&unread' : 'normalName'));
+    const name = page.locator('.wx-chat-name');
+    await expect(name).toHaveText('测试陪伴角色');
+    await page.evaluate(() =>
+      document.documentElement.style.setProperty('--wb-font-scale', '1.35'),
+    );
+    await page.evaluate(() => document.fonts.ready);
+    const heading = page.getByRole('heading', { name: '测试陪伴角色' });
+    const fullSize = await name.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      return {
+        size: parseFloat(getComputedStyle(el).fontSize),
+        width: box.width,
+        x: box.x,
+        overflow: el.scrollWidth - el.clientWidth,
+      };
+    });
+    expect(fullSize.size).toBeGreaterThan(22);
+    expect(fullSize.overflow).toBeLessThanOrEqual(1);
+    expect(fullSize.x + fullSize.width / 2).toBeCloseTo(160, 0);
+    await expect(heading).toHaveCSS('white-space', 'nowrap');
+    const back = page.getByRole('button', { name: '返回微伴' });
+    const left = (await back.boundingBox())!;
+    if (unread) {
+      const count = (await back.getByText('99+').boundingBox())!;
+      expect(count.x + count.width).toBeLessThanOrEqual(left.x + left.width);
+      expect(count.x + count.width).toBeLessThan(fullSize.x);
+    }
+    await page.getByTestId('toggle-typing').click();
+    const typing = page.locator('.wx-chat-title h1');
+    await expect(typing).toHaveText('对方正在输入');
+    const span = await typing.evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const b = range.getBoundingClientRect();
+      return { left: b.left, right: b.right };
+    });
+    expect(span.left).toBeGreaterThanOrEqual(left.x + left.width - 0.5);
+    expect(span.right).toBeLessThanOrEqual((await page.getByLabel('聊天信息').boundingBox())!.x);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  });
+}

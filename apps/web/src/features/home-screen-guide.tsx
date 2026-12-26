@@ -1,5 +1,19 @@
-import { useEffect, useRef, useState } from 'react';
+import {
+  ArrowRight,
+  CalendarBlank,
+  Camera,
+  CaretLeft,
+  ChatsCircle,
+  DotsThree,
+  Export as SafariShare,
+  Images,
+  PlusSquare,
+  X,
+} from '@phosphor-icons/react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useInitialPrompt } from './initial-prompts.js';
 import { MenuGroup, MenuRow } from './shell-kit.js';
+import './home-screen-guide.css';
 
 const seenKey = 'weiban:home-screen-guide-seen';
 /** iPhone 主屏幕 / 系统版本判断（首次进入权限流程复用同一判断）。 */
@@ -10,49 +24,91 @@ export function iosDeviceInfo() {
   const installed =
     window.matchMedia('(display-mode: standalone)').matches ||
     ('standalone' in navigator && navigator.standalone === true);
-  const phone =
-    /iPhone/.test(ua) && (installed || /Safari\//.test(ua)) && !/CriOS|FxiOS|EdgiOS|OPiOS/.test(ua);
-  return { phone, supported, installed };
+  const iphone = /iPhone/.test(ua);
+  const safari =
+    /Version\/[\d.]+.*Safari\//.test(ua) &&
+    !/CriOS|FxiOS|EdgiOS|OPiOS|DuckDuckGo|MicroMessenger|QQBrowser|\bQQ\/|Weibo|AlipayClient/i.test(
+      ua,
+    );
+  return { phone: iphone && (installed || safari), iphone, supported, installed };
 }
 
 /** Installation education is device-wide and contains no account/session data. */
 export function HomeScreenGuide({
   received = false,
   manual = false,
+  fallbackFocus,
 }: {
   received?: boolean;
   manual?: boolean;
+  fallbackFocus?: RefObject<HTMLElement | null>;
 }) {
   const [open, setOpen] = useState(false);
+  const { available, claim, ownsSlot, release } = useInitialPrompt();
   const dialog = useRef<HTMLDialogElement>(null);
-  const { phone, supported, installed } = iosDeviceInfo();
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const autoOpened = useRef(false);
+  const titleId = useId();
+  const { phone, iphone, supported, installed } = iosDeviceInfo();
+  const oldIos = phone && !supported;
   useEffect(() => {
-    if (manual || !phone || installed || !received) return;
+    if (!open) release();
+  }, [open, release]);
+  useEffect(() => {
+    if (open) {
+      if (available) claim();
+      return;
+    }
+    if (manual || !phone || installed || !received || !available || autoOpened.current) return;
     try {
-      if (localStorage.getItem(seenKey) === '1') return;
-      localStorage.setItem(seenKey, '1');
+      if (localStorage.getItem(seenKey) === '1' || !claim()) return;
       setOpen(true);
     } catch {
-      // If the once-only marker cannot be saved, keep the manual settings entry.
+      // Keep the manual settings entry when the once-only marker cannot be read.
     }
-  }, [manual, phone, installed, received]);
-  useEffect(() => {
+  }, [available, claim, installed, manual, open, phone, received]);
+  useLayoutEffect(() => {
     const element = dialog.current;
-    if (!element) return;
-    if (open) {
-      if (typeof element.showModal === 'function') element.showModal();
-      else element.setAttribute('open', '');
-    } else {
+    if (!open || !ownsSlot || !element) return;
+    const previousFocus = document.activeElement;
+    const fallback = fallbackFocus?.current;
+    if (typeof element.showModal === 'function') element.showModal();
+    else element.setAttribute('open', '');
+    if (!manual && !autoOpened.current) {
+      autoOpened.current = true;
+      try {
+        localStorage.setItem(seenKey, '1');
+      } catch {
+        // The tutorial is already visible and can still be closed.
+      }
+    }
+    closeButton.current?.focus({ preventScroll: true });
+    return () => {
       if (typeof element.close === 'function') element.close();
       else element.removeAttribute('open');
-    }
-  }, [open]);
+      if (
+        previousFocus instanceof HTMLElement &&
+        previousFocus !== document.body &&
+        previousFocus.isConnected
+      ) {
+        previousFocus.focus({ preventScroll: true });
+      } else {
+        fallback?.focus({ preventScroll: true });
+      }
+    };
+  }, [open, fallbackFocus, manual, ownsSlot]);
   if (!phone && !manual) return null;
   return (
     <>
       {manual && (
         <MenuGroup>
-          <MenuRow label="添加到主屏幕" onClick={() => setOpen(true)} />
+          <MenuRow
+            guideId="home-screen-guide-entry"
+            label="添加到主屏幕"
+            onClick={() => {
+              if (claim()) setOpen(true);
+            }}
+          />
         </MenuGroup>
       )}
       <dialog
@@ -65,106 +121,158 @@ export function HomeScreenGuide({
             ? true
             : undefined
         }
-        aria-labelledby="home-screen-title"
-        onClose={() => setOpen(false)}
+        aria-labelledby={titleId}
+        onCancel={(event) => {
+          event.preventDefault();
+          setOpen(false);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && typeof event.currentTarget.showModal !== 'function') {
+            setOpen(false);
+          }
+        }}
       >
-        <h2 id="home-screen-title">
-          {!phone
-            ? '添加到主屏幕'
-            : !supported
-              ? '消息提醒说明'
-              : installed
-                ? '主屏幕与消息提醒'
-                : '添加到主屏幕，才能收到 TA 的消息提醒'}
-        </h2>
-        {phone && !supported ? (
-          <p>当前系统版本收不到推送，消息会在打开微伴时显示</p>
-        ) : installed ? (
-          <p>你已从主屏幕打开微伴，可在新消息通知中开启提醒。</p>
-        ) : (
-          <>
-            <p>请在 iPhone 的 Safari 中打开微伴，按下面的步骤操作。</p>
-            <ol className="home-screen-steps">
-              {[
-                '点 Safari 的「···」菜单',
-                '点「分享」',
-                '在分享菜单中向下滑动',
-                '找不到时，点「更多 / 编辑操作」',
-                '选择「添加到主屏幕」',
-              ].map((step, i) => (
-                <li key={step} style={{ display: 'block' }}>
-                  <SafariStep step={i} />
-                  <span>{step}</span>
+        <div className="home-screen-heading">
+          <h2 id={titleId}>
+            {oldIos ? '消息提醒说明' : installed ? '主屏幕与消息提醒' : '把微伴添加到主屏幕'}
+          </h2>
+          <button
+            ref={closeButton}
+            type="button"
+            className="home-screen-close"
+            aria-label="关闭教程"
+            onClick={() => setOpen(false)}
+          >
+            <X size={20} aria-hidden="true" />
+          </button>
+        </div>
+        <div className="home-screen-content">
+          {oldIos ? (
+            <p>当前系统版本收不到推送，消息会在打开微伴时显示</p>
+          ) : installed ? (
+            <p>你已从主屏幕打开微伴，可在新消息通知中开启提醒。</p>
+          ) : (
+            <>
+              <HomeScreenPreview />
+              {iphone && !phone ? (
+                <p className="home-screen-tip">
+                  请用 iPhone 的 Safari 打开微伴。在微信、QQ 等 App
+                  里，可以从菜单选「在浏览器打开」，或复制微伴网页链接到 Safari。
+                </p>
+              ) : !iphone ? (
+                <p className="home-screen-tip">
+                  这是 iPhone 教程。请在 iPhone 的 Safari 打开微伴，再按下面操作。
+                </p>
+              ) : null}
+              <ol className="home-screen-steps" role="list">
+                <li>
+                  <span className="home-screen-step-number" aria-hidden="true">
+                    1
+                  </span>
+                  <h3>在 Safari 打开共享菜单</h3>
+                  <p>工具栏上有共享按钮时，直接点它。</p>
+                  <div className="home-screen-demo" aria-hidden="true">
+                    <div className="home-screen-demo-app">
+                      <img src="/Icon-192.png" width="24" height="24" alt="" />
+                      <span>微伴</span>
+                    </div>
+                    <div className="home-screen-toolbar">
+                      <CaretLeft /> <span className="home-screen-address">微伴</span>
+                      <span className="home-screen-target">
+                        <SafariShare />
+                      </span>
+                    </div>
+                  </div>
+                  <details>
+                    <summary>工具栏没有共享按钮？</summary>
+                    <p>点地址栏旁边的「···」页面菜单（更多），再点「共享」。</p>
+                    <div className="home-screen-demo home-screen-menu-flow" aria-hidden="true">
+                      <span className="home-screen-target">
+                        <DotsThree weight="bold" />
+                      </span>
+                      <ArrowRight />
+                      <span className="home-screen-target">
+                        <SafariShare /> 共享
+                      </span>
+                    </div>
+                  </details>
                 </li>
-              ))}
-            </ol>
-            <p className="hint">如果能直接看到分享按钮，就从分享按钮开始。</p>
-            <p className="hint">添加后，从主屏幕打开微伴，再到设置中开启此设备通知。</p>
-          </>
-        )}
-        <button className="primary full" onClick={() => setOpen(false)}>
-          知道了
-        </button>
+                <li>
+                  <span className="home-screen-step-number" aria-hidden="true">
+                    2
+                  </span>
+                  <h3>选择「添加到主屏幕」</h3>
+                  <p>在共享菜单里向下滑，找到并点选这一项。</p>
+                  <div className="home-screen-demo home-screen-share-sheet" aria-hidden="true">
+                    <div className="home-screen-share-grip" />
+                    <span className="home-screen-target">
+                      <PlusSquare /> 添加到主屏幕
+                    </span>
+                  </div>
+                  <details>
+                    <summary>没看到「添加到主屏幕」？</summary>
+                    <p>
+                      如果有「查看更多」或「查看全部」，先展开。仍找不到时，滑到底点「编辑操作」，把「添加到主屏幕」加进列表。
+                    </p>
+                  </details>
+                </li>
+                <li>
+                  <span className="home-screen-step-number" aria-hidden="true">
+                    3
+                  </span>
+                  <h3>确认添加</h3>
+                  <p>如果有「作为网页 App 打开」开关，打开它，再点右上角的「添加」。</p>
+                  <div className="home-screen-demo home-screen-confirm" aria-hidden="true">
+                    <div>
+                      <strong>添加到主屏幕</strong>
+                      <span className="home-screen-target">添加</span>
+                    </div>
+                    <div>
+                      <span>作为网页 App 打开</span>
+                      <span className="home-screen-toggle" />
+                    </div>
+                  </div>
+                </li>
+              </ol>
+              <p className="home-screen-tip">
+                从主屏幕打开微伴后，到「设置 → 新消息通知」为此设备开启提醒。
+              </p>
+            </>
+          )}
+          <button type="button" className="primary full" onClick={() => setOpen(false)}>
+            知道了
+          </button>
+        </div>
       </dialog>
     </>
   );
 }
 
-/** 原生SVG操作示意，不模拟系统截图。 */
-function SafariStep({ step }: { step: number }) {
-  const titles = ['···', '分享', '向下滑动', '更多 / 编辑操作', '添加到主屏幕'];
+function HomeScreenPreview() {
   return (
-    <svg
-      viewBox="0 0 280 72"
-      width="100%"
-      role="img"
-      aria-label={titles[step] + '操作示意'}
-      style={{ display: 'block', maxWidth: 280, margin: '8px 0' }}
-    >
-      <rect
-        x="2"
-        y="2"
-        width="276"
-        height="68"
-        rx="12"
-        fill="var(--wb-color-bg-page, #ededed)"
-        stroke="var(--wb-color-border-strong, rgba(0, 0, 0, 0.15))"
-      />
-      {step === 0 ? (
-        <text
-          x="140"
-          y="45"
-          textAnchor="middle"
-          fill="var(--wb-color-text-primary, #191919)"
-          fontSize="32"
-        >
-          ···
-        </text>
-      ) : step === 1 ? (
-        <path
-          d="M128 32v21h24V32 M140 42V16 M131 25l9-9 9 9"
-          fill="none"
-          stroke="var(--wb-color-status-info, #2782d7)"
-          strokeWidth="3"
-        />
-      ) : step === 2 ? (
-        <path
-          d="M140 16v37 M128 41l12 12 12-12"
-          stroke="var(--wb-color-status-info, #2782d7)"
-          fill="none"
-          strokeWidth="3"
-        />
-      ) : (
-        <text
-          x="140"
-          y="42"
-          textAnchor="middle"
-          fill="var(--wb-color-status-info, #2782d7)"
-          fontSize="18"
-        >
-          {titles[step]}
-        </text>
-      )}
-    </svg>
+    <figure className="home-screen-preview">
+      <div className="home-screen-phone" aria-hidden="true">
+        <div className="home-screen-phone-camera" />
+        <div className="home-screen-apps">
+          <span>
+            <CalendarBlank />
+          </span>
+          <span>
+            <Camera />
+          </span>
+          <span>
+            <Images />
+          </span>
+          <span>
+            <ChatsCircle />
+          </span>
+          <span className="home-screen-app-weiban">
+            <img src="/Icon-192.png" width="44" height="44" alt="" />
+          </span>
+          <span className="home-screen-app-name">微伴</span>
+        </div>
+      </div>
+      <figcaption>添加后，从主屏幕点「微伴」就能打开。</figcaption>
+    </figure>
   );
 }

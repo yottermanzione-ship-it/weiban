@@ -7,6 +7,7 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { PlazaEndpoints, PlazaOfficialEndpoints } from '@weiban/contracts';
 import '../../../../docs/design/tokens.css';
+import '../../src/app/tokens.css';
 import '../../src/app/styles.css';
 import '../../src/app/l6.css';
 import '../../src/app/plaza.css';
@@ -14,6 +15,11 @@ import '../../src/app/shell.css';
 import '../../src/app/old-ui.css';
 import '../../src/app/chat-old.css';
 import '../../src/app/pages-old.css';
+import '../../src/app/common-fixes.css';
+import '../../src/app/ui-components.css';
+import '../../src/app/persona-card.css';
+import '../../src/app/selection-pages.css';
+import '../../src/app/reading.css';
 import { AuthProvider } from '../../src/app/auth.js';
 import { ChatProvider } from '../../src/app/chat.js';
 import { api } from '../../src/data/client.js';
@@ -49,20 +55,26 @@ const officialCard = (i: number) => ({
   likedByMe: false,
 });
 
+const longSample = new URLSearchParams(location.search).get('longName') === '1';
 const workCard = (i: number) => ({
   workId: `work-${i}`,
   kind: 'custom_character',
-  name: `作品${i}`,
+  name: i === 1 && longSample ? '纸飞机的故事' : `作品${i}`,
   tagline: `第 ${i} 个作品`,
-  basis: 'original',
+  basis: longSample && i === 3 ? 'fictional' : 'original',
   basedOnPresetId: null,
   basedOnPresetName: null,
   avatarUrl: null,
-  author: { authorId: 'author-1', nickname: '作者甲', avatarUrl: null, deleted: false },
+  author: {
+    authorId: 'author-1',
+    nickname: longSample ? '一二三四五六七八九十甲乙' : '作者甲',
+    avatarUrl: null,
+    deleted: false,
+  },
   likeCount: i % 3,
-  adoptCount: TOTAL + 1 - i,
+  adoptCount: longSample && i === 2 ? 12345 : i === TOTAL ? 0 : TOTAL + 1 - i,
   commentCount: 0,
-  adoptedByMe: false,
+  adoptedByMe: longSample && i === 2,
   likedByMe: false,
   currentVersion: 1,
   publishedAt: '2026-10-20T00:00:00Z',
@@ -99,14 +111,15 @@ Object.assign(api, {
       if (query.cursor) await slow();
       return pageOf(query.cursor, workCard);
     }
-    if (endpoint === PlazaEndpoints.getBadge) return { myWorksUnseen: 0, reportResultsUnseen: 0 };
+    if (endpoint === PlazaEndpoints.getBadge)
+      return { myWorksUnseen: Number(params.has('badge')), reportResultsUnseen: 0 };
     return {};
   },
 });
 
-const search = location.search || '?tab=official';
+const params = new URLSearchParams(location.search);
 createRoot(document.getElementById('root')!).render(
-  <MemoryRouter initialEntries={[`/plaza${search}`]}>
+  <MemoryRouter initialEntries={[`/plaza${location.search}`]}>
     <AuthProvider>
       <ChatProvider>
         <RolePlazaHubPage />

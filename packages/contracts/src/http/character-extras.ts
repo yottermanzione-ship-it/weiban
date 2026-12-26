@@ -148,7 +148,10 @@ export const SupplementConflict = z.object({
 });
 export type SupplementConflict = z.infer<typeof SupplementConflict>;
 
+const SupplementRevision = z.string().regex(/^[a-f0-9]{64}$/);
 export const UserSupplement = z.object({
+  /** 正文版本，只用于防止在旧正文上进行覆盖。旧服务端可能不返回。 */
+  revision: SupplementRevision.optional(),
   characterId: Id,
   text: z.string().max(5000),
   conflicts: z.array(SupplementConflict),
@@ -174,7 +177,11 @@ export const CharacterSupplementEndpoints = {
     path: `${API_PREFIX}/characters/:characterId/supplement`,
     auth: 'user',
     params: z.object({ characterId: Id }),
-    body: z.object({ text: z.string().trim().min(1).max(5000) }),
+    body: z.object({
+      text: z.string().trim().min(1).max(5000),
+      /** null 代表只允许首次创建。旧版客户端未发送该字段。 */
+      expectedRevision: SupplementRevision.nullable().optional(),
+    }),
     response: UserSupplement,
     summary:
       '保存补充设定（手写或导入结果确认后）。只对预设角色可用；自定义角色的导入结果直接合并进人设（PATCH /characters/custom/:id）。' +
@@ -186,6 +193,7 @@ export const CharacterSupplementEndpoints = {
     path: `${API_PREFIX}/characters/:characterId/supplement`,
     auth: 'user',
     params: z.object({ characterId: Id }),
+    query: z.object({ expectedRevision: SupplementRevision.optional() }),
     response: NoContent,
     summary: '删除补充设定，角色回到基础人设',
   }),

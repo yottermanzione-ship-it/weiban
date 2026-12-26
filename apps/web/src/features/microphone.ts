@@ -41,7 +41,7 @@ export function microphoneProblem(error: unknown): MicrophoneProblem {
     return {
       title: '麦克风尚未获准使用',
       message:
-        '浏览器没有允许这次录音。苹果浏览器请打开地址栏的网站菜单，在网站设置中把麦克风改为“询问”或“允许”，再回来重试；也可检查手机设置里的浏览器麦克风权限。更新网页不会重置已拒绝的权限。',
+        '请在浏览器的网站设置中允许使用麦克风，再回来重试。若仍无法录音，请检查手机是否允许浏览器使用麦克风。更新网页不会重置已拒绝的权限。',
     };
   if (name === 'NotFoundError' || name === 'DevicesNotFoundError')
     return { title: '没有找到麦克风', message: '请检查手机或耳机的麦克风是否可用，再重新尝试。' };

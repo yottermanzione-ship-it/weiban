@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.8. Regenerate: pnpm android:generate
+// Contract 9.9. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.8"
+const val CONTRACT_VERSION: String = "9.9"
 
 @Serializable
 data class AccountAlias(
@@ -2836,6 +2836,11 @@ data class CharacterSupplementEndpointsDeleteSupplementParams(
 )
 
 @Serializable
+data class CharacterSupplementEndpointsDeleteSupplementQuery(
+    @SerialName("expectedRevision") val `expectedRevision`: String? = null,
+)
+
+@Serializable
 data class CharacterSupplementEndpointsGetSupplementParams(
     @SerialName("characterId") val `characterId`: Id,
 )
@@ -2845,6 +2850,7 @@ typealias CharacterSupplementEndpointsGetSupplementResponse = UserSupplement?
 @Serializable
 data class CharacterSupplementEndpointsPutSupplementBody(
     @SerialName("text") val `text`: String,
+    @SerialName("expectedRevision") val `expectedRevision`: String? = null,
 )
 
 @Serializable
@@ -6895,7 +6901,7 @@ data class IdentityAdminEndpointsRetryDeletionParams(
 
 @Serializable
 data class IdentityEndpointsDeleteAccountBody(
-    @SerialName("password") val `password`: Password,
+    @SerialName("password") val `password`: LoginPassword,
     @EncodeDefault
     @SerialName("confirm") val `confirm`: String = "DELETE",
 )
@@ -8733,6 +8739,14 @@ data class PendingAccountDeletion(
     @SerialName("modules") val `modules`: List<AccountDeletionModuleProgress>,
 )
 
+@Serializable
+data class PeriodDay(
+    @SerialName("date") val `date`: LocalDate,
+    @SerialName("revision") val `revision`: String?,
+    @SerialName("log") val `log`: DayLog?,
+    @SerialName("startDate") val `startDate`: LocalDate?,
+)
+
 typealias PeriodFlow = String
 
 typealias PeriodPain = String
@@ -9885,6 +9899,11 @@ data class QuoteRef(
     @SerialName("messageId") val `messageId`: Id,
     @SerialName("seq") val `seq`: Seq,
     @SerialName("preview") val `preview`: String?,
+)
+
+@Serializable
+data class ReadPeriodDay(
+    @SerialName("date") val `date`: LocalDate,
 )
 
 typealias RealPersonKind = String
@@ -12891,6 +12910,7 @@ data class UserSticker(
 
 @Serializable
 data class UserSupplement(
+    @SerialName("revision") val `revision`: String? = null,
     @SerialName("characterId") val `characterId`: Id,
     @SerialName("text") val `text`: String,
     @SerialName("conflicts") val `conflicts`: List<SupplementConflict>,
@@ -13388,6 +13408,7 @@ data class Wallet(
     @SerialName("heldPoints") val `heldPoints`: NonNegativePoints? = null,
     @SerialName("availablePoints") val `availablePoints`: Points? = null,
     @SerialName("lowBalanceThresholdPoints") val `lowBalanceThresholdPoints`: NonNegativePoints? = null,
+    @SerialName("hasRecharged") val `hasRecharged`: Boolean? = null,
     @SerialName("bonusMicros") val `bonusMicros`: Long? = null,
     @SerialName("bonusPoints") val `bonusPoints`: NonNegativePoints? = null,
     @SerialName("updatedAt") val `updatedAt`: Timestamp,
@@ -13655,6 +13676,20 @@ data class WorkLinkWriteInput(
     @SerialName("appHint") val `appHint`: LinkAppHint,
     @SerialName("coverMediaId") val `coverMediaId`: Id?,
     @SerialName("enabled") val `enabled`: Boolean,
+)
+
+@Serializable
+data class WritePeriodDay(
+    @SerialName("date") val `date`: LocalDate,
+    @SerialName("expectedRevision") val `expectedRevision`: String?,
+    @SerialName("log") val `log`: DayLog?,
+)
+
+@Serializable
+data class WritePeriodDayInput(
+    @SerialName("date") val `date`: LocalDate,
+    @SerialName("expectedRevision") val `expectedRevision`: String?,
+    @SerialName("log") val `log`: DayLogInput?,
 )
 
 typealias SharedSchema0 = JsonElement

@@ -291,6 +291,12 @@ textarea {
 .avatar-crop-dialog::backdrop {
   background: var(--wb-color-bg-scrim);
 }
+/* 选图通常立即完成，较慢时才浮出提示，不改变原页面布局。 */
+.toast.avatar-reading {
+  width: max-content;
+  animation-delay: var(--wb-motion-duration-fast);
+  animation-fill-mode: backwards;
+}
 /* 头像裁剪（U2）：全屏黑底，裁剪框居中，底部「取消 / 完成」（微信） */
 .avatar-crop-dialog {
   inset: 0;
@@ -353,6 +359,10 @@ textarea {
   padding: 0 var(--wb-space-4);
   border: 0;
   border-radius: var(--wb-radius-xs);
+}
+.avatar-crop-dialog .primary.avatar-crop-done:disabled {
+  background: var(--ui-on-dark-fill-3);
+  color: var(--ui-on-dark-text-2);
 }
 
 .user-avatar {
@@ -446,52 +456,6 @@ textarea {
 }
 .conversation-header h1 {
   font-size: var(--wb-font-size-title3);
-}
-.home-screen-guide {
-  position: fixed;
-  inset: auto 0 0;
-  color: var(--wb-color-text-primary);
-  background: var(--wb-color-bg-surface);
-  border: 0;
-  border-radius: var(--wb-radius-lg) var(--wb-radius-lg) 0 0;
-  padding: var(--wb-space-5);
-  padding-bottom: calc(var(--wb-space-5) + env(safe-area-inset-bottom));
-  margin: auto auto 0;
-  width: min(100%, 480px);
-  max-height: 85dvh;
-  overflow-y: auto;
-}
-.home-screen-guide:not([open]) {
-  display: none;
-}
-.home-screen-guide::backdrop {
-  background: var(--wb-color-bg-scrim);
-}
-.home-screen-steps {
-  padding-left: var(--wb-space-5);
-}
-.home-screen-steps li {
-  padding: var(--wb-space-3) 0;
-}
-.home-screen-steps svg {
-  vertical-align: middle;
-  margin-right: var(--wb-space-3);
-  color: var(--wb-color-brand-primary);
-}
-.safari-illustration {
-  display: flex;
-  align-items: center;
-  justify-content: space-around;
-  padding: var(--wb-space-3);
-  background: var(--wb-color-bg-page);
-  border-radius: var(--wb-radius-md);
-  font-size: var(--wb-font-size-caption1);
-}
-.safari-share {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  color: var(--wb-color-brand-primary);
 }
 .message-row {
   display: flex;
@@ -1063,14 +1027,6 @@ a.button.primary {
 .grow input {
   width: auto;
   min-height: auto;
-}
-.period-privacy {
-  display: flex;
-  align-items: center;
-  gap: var(--wb-space-1);
-  margin: 0 auto;
-  color: var(--wb-color-text-tertiary);
-  font-size: var(--wb-font-size-caption1);
 }
 
 /* ---------- L4：群聊、朋友圈、新的朋友、名片（T-067） ---------- */

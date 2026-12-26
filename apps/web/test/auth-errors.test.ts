@@ -13,6 +13,15 @@ it('登录前存储错误与验证通过后的保存失败分别说明，保留�
   expect(
     authFailureMessage(new ApiFailure('invalid_credentials', '用户名或密码错误', 422), 'request'),
   ).toBe('用户名或密码错误');
+  expect(
+    authFailureMessage(
+      new ApiFailure('invalid_response', 'CANARY_PRIVATE_RESPONSE', 200),
+      'request',
+    ),
+  ).toContain('登录数据处理异常');
+  expect(authFailureMessage(new ApiFailure('no_response', '未收到服务器响应', 0), 'request')).toBe(
+    '未收到服务器响应',
+  );
 });
 
 it('诊断分类只允许固定值，异常原文与任意异常名称不会进入提示或分类', () => {

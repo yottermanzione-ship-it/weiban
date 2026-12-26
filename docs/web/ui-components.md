@@ -1,6 +1,6 @@
 # 用户端公共 UI 组件说明
 
-> 2026-10-26 批 U1 建立、批 U2 补充表单选择框 / 页内二级页面 / 分段 Tab 与「确认与删除」统一规则，批 U5 补充看图 / 只读整页 / 贴键盘输入条 / 返回键只关一层 / 质感细节规则，批 U7 补充页签不加粗 / 通栏 / 白底页 / 名字与表情对齐（任务卡 `docs/tasks/2026-10-26-ui-quality.md`，规则来源 `docs/refactor/26-ui-quality-plan.md` §2 §5）。
+> 2026-10-26 批 U1 建立、批 U2 补充表单选择框 / 页内二级页面 / 分段 Tab 与「确认与删除」统一规则，批 U5 补充看图 / 只读整页 / 贴键盘输入条 / 返回键只关一层 / 质感细节规则，批 U7 补充页签 / 通栏 / 白底页 / 名字与表情对齐（任务卡 `docs/tasks/2026-10-26-ui-quality.md`，规则来源 `docs/refactor/26-ui-quality-plan.md` §2 §5）。
 > 新页面一律从 `apps/web/src/features/ui.ts` 引入这些组件，不再自己手写弹窗、确认块、原生日期框。
 > 组件效果图（浅色 / 深色）：`C:\wb-dev\logs\ui-u1\after\gallery\`。
 
@@ -31,8 +31,15 @@
 | danger 危险 | 只用红字，不用红底 | `className="danger"`；弹层里 `danger: true` / `tone: 'danger'` | 删除、清空、注销、退出登录 |
 | default 普通 | 黑字 | 不加类名 | 取消、次要操作 |
 
-- **全站没有蓝字按钮**。纯文字的肯定操作（确认框「保存草稿」、列表「加载更多」「重试」）用品牌绿字 `--ui-text-action`；蓝色只留给正文里的链接和朋友圈名字。
+- 登录辅助入口、搜索快捷分类和正文链接使用 `--wb-color-text-link`。快捷分类直接放在页面背景上。对话框确认等文字操作使用 `--ui-text-action`。
 - 按钮文字写动作：「删除聊天」「清空聊天记录」，不写「是 / 确定」。「确定」只用于没有后果的设置确认（如滚轮选完日期）。
+
+### 页面顶栏和底部确认（2026-12-24）
+
+- 页面顶栏复用 `NavBar`，操作区高 56px，系统安全区另计。标题相对屏幕中心对齐，返回箭头、左侧取消和右侧文字距边缘 16px。小程序要给右上胶囊留出空间。动态页的好友名在内容区单列，允许长名字换行。聊天页保留昵称作为单行标题。两侧等宽，宽屏最多各 108px，窄屏无未读数时最小 64px，有未读数时最小 84px，未读数按 16px 显示。超长昵称可省略，保留状态和操作入口。
+- 整页的确认、下一步、提交、开始或返回使用 `.action-footer` 包裹主按钮。放在 `main` 末端或其直接子表单、`.stack`、`.completion-body` 的末端。短页由自动外边距推到底部，长页随正文滚动。单独的删除操作放在主按钮上方，并保留二次确认。
+- 主按钮参照登录页，标准宽 184px，最小高 48px，圆角使用 `--wb-radius-md`。长文案允许扩宽与换行。次要入口和说明用 `.action-note`，距主按钮 12px，最小高 44px，距屏底 20px 加安全区。无说明时保留同等空间。弹窗、键盘发送条和列表行内操作沿用自己的交互。
+- 验证浅色、深色、320px 宽与 135% 字号。检查标题和页签的实际文字中心、短页确认位置、长页能否滚到页底，以及有安全区时能否点击。回归示例见 `apps/web/test/e2e/page-alignment.spec.ts`。
 
 ## 三、组件一览
 
@@ -52,7 +59,7 @@
 | 页内二级页面（U2） | `SubPageLayer`（任意表单）、`FieldPage`（单字段 + 清除 + 字数）（`edit-page.tsx`） | 外观同二级页面外壳，但不开新路由：从右侧整页推入盖住当前页；Esc / 取消关闭 | 原来「底部表单弹层」的编辑：群聊名称、积分提醒线、记忆、心愿、纪念日、补充设定、申请添加朋友、提示音 | 要能分享链接 / 浏览器后退回来的独立页面（用路由 + `SubPage`） |
 | 返回键只关一层（U3 写法） | 打开时往地址加 `?edit=编号`（push），关闭时自己 push 的就 `navigate(-1)`、否则 replace 去掉参数；渲染时按参数决定显示哪个 `SubPageLayer`。样板：`custom-character.tsx` 的 `openRow` / `closeEditor` | 同页内二级页面 | 一页里有多个整页编辑、希望安卓返回键 / 浏览器后退只关掉编辑层（等同「取消」） | 只有一个简单弹层时不必 |
 | 字段编辑页（U3） | `LongTextPage`（大文本区 + 字数，可设最少字数）、`ListPage`（可增删条目，左红色减号、末行「添加…」）、`DialoguePage`（「我说 / TA 说」气泡，可切「按原文编辑」）、`BasisPage` / `AgePage`（`persona-editors.tsx`）；`CharacterVoicePage`（音色单选 + 试听 + >10 个出搜索，`character-voice-select.tsx`） | 都是 `SubPageLayer`：顶栏「取消 / 标题 / 完成」，编辑草稿，完成才写回 | 自建角色创建 / 编辑页各字段；用哪个由人设板块配置（`packages/client-core/src/persona-sections.ts`）决定 | 单行文字（用 `FieldPage`）；日期（用滚轮） |
-| 分段 Tab（U2，U7 改样子） | `SegmentedTabs`（`shell-kit.tsx`） | 左右通栏白底、两三个等宽页签；选中只变深色 + 绿色短下划线，字重不变 | 同一页内容的两种看法：角色生态「按角色 / 按动作」 | 页面顶部的一级切换（用 `TextTabs`） |
+| 分段 Tab（U2，U7 改样子） | `SegmentedTabs`（`shell-kit.tsx`） | 左右通栏白底、两三个等宽页签；选中加深并加粗，文字始终居中 | 同一页内容的两种看法：角色生态「按角色 / 按动作」 | 页面顶部的一级切换（用 `TextTabs`） |
 | 人设卡（U4） | `<PersonaCard source hideHead? avatar? headAside? headExtra? intro? asides? renders? renderText?>`（`persona-card.tsx`）；数据形状用 `{ kind: 'draft' \| 'profile' \| 'plaza' \| 'legacy', data }`，角色资料可直接用 `useCharacterPersona(id)`（`character-persona.tsx`） | 头部（头像、名字、一句身份、一句话介绍、标签，右侧可放点赞评论）+ 按配置分组的白色板块，板块间 8px 灰缝、板块内无边框；正文超 5 行折叠「展开」，口头禅浅色引用块，示例对话迷你气泡（左 TA 右我），生日 / 音色 / 来源是灰字键值小行，空子板块整块不显示 | 展示一个角色的人设：广场作品详情、微伴角色详情、资料页「TA 的人设」、补充设定对照原卡。后台预览用 `PersonaCardPreview`（`apps/admin`） | 编辑人设（用创建页 + 字段编辑页）；**不要在页面里自己拼人设字段**，新字段加到配置里 |
 | 全屏看图 Lightbox（U5） | `<Lightbox items index onClose menu? hint?>`（`lightbox.tsx`）；聊天里用 `ImageViewer`（`media.tsx`，内部就是 Lightbox） | 黑底全屏、左右滑切换、双指缩放 / 双击放大、下滑关闭（跟手）、单击关闭；右上「…」出 Action Sheet；挂到 body | 图片、聊天记录里的图、收藏里的图 | 不要再用底部弹层看图 |
 | 只读整页 PushLayer（U5） | `<PushLayer title onClose right?>`（`edit-page.tsx`） | 从右侧整页推入，顶栏返回箭头 + 标题，挂到 body | 看内容不编辑、又不值得开路由的整页：聊天记录详情 | 要编辑（用 `SubPageLayer`）；要能分享链接（用路由） |
@@ -62,7 +69,7 @@
 
 ### 页签、通栏与对齐（U7）
 
-1. **页签选中不加粗**：`TextTabs`、`SegmentedTabs`、我发布的 / 卡册（`.plaza-tabs`）、信箱（`.play-tabs`）、角色广场顶栏、表情商店，选中只换颜色 + 下划线，字重与未选中相同，切换时文字宽度不跳。
+1. **文字页签**按 2026-12-24 确认的样式执行。`TextTabs`、`SegmentedTabs`、我发布的、卡册、信箱、角色广场和表情商店用同一行高与内边距，选中使用中粗令牌并加深颜色（浅色 600、深色 500，未选中 400），去掉下划线。切换时文字中心和整栏高度保持不变。
 2. **左右拉齐，不要浮块**：页签条、白色列表、页面级提示条（`.inline-tip` / `.notice-bar` 作为页面直接子元素时）、卡册卡片区都左右通栏；旧式 `.rows` 列表行的行尾箭头统一灰色、贴最右。
 3. **说明文字**：页面底部说明用灰色小字 `.ui-foot-note`，不用彩色提示框。
 4. **块状主按钮**：链接做主按钮用 `className="button primary ui-block-button"`（文字上下左右居中；放在 `EmptyState` 里自动收窄到最小 184px）。

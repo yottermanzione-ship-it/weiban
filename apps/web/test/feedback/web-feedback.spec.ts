@@ -27,32 +27,43 @@ test('服务仅保留积分入口，积分页仍可充值；聊天流水无二�
     ),
   ).toBe(false);
 });
-test('排行榜保持默认顺序和唯一列表，不再提供搜索或反向排序', async ({ page }) => {
-  await page.goto(`${fixture}?page=rank`);
-  await expect(page.getByText('全部可选模型')).toHaveCount(0);
-  await expect(page.getByText('已排名模型', { exact: false })).toHaveCount(1);
-  await expect(page.getByText('无数据模型', { exact: false })).toHaveCount(1);
-  await expect(page.getByText(/暂无排名/)).toBeVisible();
-  await expect(page.getByText('受限模型', { exact: false })).toHaveCount(0);
-  await expect(page.locator('.rank-no')).toHaveText('1');
-  await expect(page.getByLabel('搜索模型', { exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /反向排序|恢复默认排序/ })).toHaveCount(0);
-  await expect(page.locator('.menu-row').filter({ hasText: /已排名模型|无数据模型/ })).toHaveText([
-    /已排名模型/,
-    /无数据模型/,
-  ]);
-  await page.getByRole('tab', { name: '热门榜' }).click();
-  // 11-03：不再显示选用人数与「按选用人数排序」提示，按服务端 hotOrder 排。
-  await expect(page.getByText(/人选用|选用人数/)).toHaveCount(0);
-  await expect(page.locator('.menu-row').filter({ hasText: /已排名模型|无数据模型/ })).toHaveText([
-    /无数据模型/,
-    /已排名模型/,
-  ]);
-  await page.getByRole('button').filter({ hasText: '无数据模型' }).click();
-  await expect(page.getByRole('status')).toContainText('已保存');
-  await page.goto(`${fixture}?page=models`);
-  await expect(page.getByText('发照片', { exact: true })).toHaveCount(0);
-});
+for (const viewport of [
+  { width: 390, height: 844 },
+  { width: 1280, height: 900 },
+]) {
+  test(`排行榜保持默认顺序和唯一列表，不再提供搜索或反向排序 (${viewport.width})`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize(viewport);
+    await page.goto(`${fixture}?page=rank`);
+    await expect(page.getByText('全部可选模型')).toHaveCount(0);
+    await expect(page.getByText('已排名模型', { exact: false })).toHaveCount(1);
+    await expect(page.getByText('无数据模型', { exact: false })).toHaveCount(1);
+    await expect(page.getByText(/暂无排名/)).toBeVisible();
+    await expect(page.getByText('受限模型', { exact: false })).toHaveCount(0);
+    await expect(page.locator('.rank-no')).toHaveText('1');
+    await expect(page.getByLabel('搜索模型', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /反向排序|恢复默认排序/ })).toHaveCount(0);
+    await expect(page.locator('.menu-row').filter({ hasText: /已排名模型|无数据模型/ })).toHaveText(
+      [/已排名模型/, /无数据模型/],
+    );
+    await expect(page.getByRole('link', { name: /Arena/ })).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath('arena.png'), fullPage: true });
+    await page.getByRole('tab', { name: '热门榜' }).click();
+    await expect(page.getByRole('link', { name: /Arena/ })).toHaveCount(0);
+    await expect(page.getByText(/人选用|选用人数|使用次数|利润率|成本价/)).toHaveCount(0);
+    await expect(page.getByText('受限模型', { exact: false })).toHaveCount(0);
+    await expect(page.locator('.menu-row').filter({ hasText: /已排名模型|无数据模型/ })).toHaveText(
+      [/无数据模型/, /已排名模型/],
+    );
+    await page.screenshot({ path: testInfo.outputPath('popular.png'), fullPage: true });
+    await page.getByRole('button').filter({ hasText: '无数据模型' }).click();
+    await expect(page.getByRole('status')).toContainText('已保存');
+    await page.screenshot({ path: testInfo.outputPath('popular-selected.png'), fullPage: true });
+    await page.goto(`${fixture}?page=models`);
+    await expect(page.getByText('发照片', { exact: true })).toHaveCount(0);
+  });
+}
 test('半下拉连续浅灰空白，标题搜索列表整体下移，轻甩不足阈值回弹', async ({ page }) => {
   await page.goto(fixture);
   const selectors = ['.chat-list-head', '.search-strip', '.virtual-list'];

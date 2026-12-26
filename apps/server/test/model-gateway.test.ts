@@ -4,13 +4,31 @@ import { Test } from '@nestjs/testing';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import type {
-  GenerateTextInput,
-  ModelGatewayPort,
-  ModelGatewayPlatformPort,
+import {
+  MODEL_TASK_OUTCOME_PORT,
+  type ChatGroupAdminPort,
+  type ChatParticipantPort,
+  type ChatReadPort,
+  type Conversation,
+  type GenerateTextInput,
+  type ModelGatewayPort,
+  type ModelGatewayPlatformPort,
+  type ModelTaskOutcomePort,
+  type PostMessageInput,
 } from '@weiban/contracts';
 import { AppModule } from '../src/app.module.js';
-import { DATABASE, TestClock, newId, type Database } from '../src/platform/index.js';
+import { DATABASE, TestClock, newId, modelTaskKey, type Database } from '../src/platform/index.js';
+import {
+  GroupChatService,
+  GroupReplyStore,
+  type GroupReplyPlan,
+} from '../src/modules/ai-runtime/testing.js';
+import {
+  CHAT_GROUP_ADMIN_PORT,
+  CHAT_GROUP_DIRECTORY,
+  CHAT_PARTICIPANT_PORT,
+  CHAT_READ_PORT,
+} from '../src/modules/chat/index.js';
 import { IdentityCommands } from '../src/modules/identity/index.js';
 import {
   BillingAdminService,
@@ -41,6 +59,7 @@ import {
   ModelTestService,
   ModelGatewayMedia,
   WebToolsStore,
+  hotUsageOrderSql,
 } from '../src/modules/model-access/testing.js';
 import { captureLogger, testConfig, testKekRing } from './support/fixtures.js';
 import { describeDb, resetTestDatabase } from './support/db.js';
@@ -80,7 +99,7 @@ it('S 搜索服务完整依赖图可装配（不启动数据库与任务）', as
   }
 });
 
-describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费', () => {
+function gatewaySuite(groupOnly: boolean) {
   let app: INestApplication;
   let fake: Server;
   let db: Database;
@@ -134,6 +153,18 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
         res.writeHead(503).end('{"error":{"code":"model_unavailable"}}');
         return;
       }
+      if (mode === 'reasoning-rate-limit' && calls > 1) {
+        res.writeHead(429, { 'Content-Type': 'application/json' }).end(
+          JSON.stringify({
+            error: { code: 'rate_limit_exceeded', message: 'WAKE_PRIVATE_CANARY' },
+          }),
+        );
+        return;
+      }
+      if (mode === 'reasoning-provider-error' && calls > 1) {
+        res.writeHead(503).end('WAKE_PRIVATE_CANARY');
+        return;
+      }
       if (mode === '429' && calls <= 3) {
         res.writeHead(429).end(JSON.stringify({ error: { message: key } }));
         return;
@@ -148,6 +179,18 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
       }
       if (mode === 'quota') {
         res.writeHead(429).end('{"error":{"code":"insufficient_quota"}}');
+        return;
+      }
+      if (mode === 'parameter-rejected' || mode === 'unknown-parameter') {
+        res.writeHead(400, { 'Content-Type': 'application/json' }).end(
+          JSON.stringify({
+            error: {
+              code: 'unsupported_parameter',
+              param: mode === 'parameter-rejected' ? 'response_format' : 'PRIVATE_FIELD_CANARY',
+              message: `PRIVATE_PROVIDER_CANARY ${key}`,
+            },
+          }),
+        );
         return;
       }
       // T-20261103j：上游安全策略拦截（Abliteration 生产实际返回的形状，正文自造）与不带安全策略正文的 403。
@@ -200,9 +243,17 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
           );
         return;
       }
-      if (mode === 'reasoning-model' || mode === 'reasoning-empty') {
+      if (
+        mode === 'reasoning-model' ||
+        mode === 'reasoning-empty' ||
+        mode === 'reasoning-recovery' ||
+        mode === 'reasoning-rate-limit' ||
+        mode === 'reasoning-provider-error'
+      ) {
         const limit = Number(requests.at(-1)?.max_tokens);
-        const exhausted = mode === 'reasoning-empty' || limit < 4096;
+        const exhausted =
+          mode === 'reasoning-empty' ||
+          (mode === 'reasoning-recovery' ? calls === 1 : limit < 4096);
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(
           JSON.stringify({
             choices: [
@@ -215,8 +266,10 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
             ],
             usage: {
               ...usage,
-              completion_tokens: exhausted ? limit : 3020,
-              completion_tokens_details: { reasoning_tokens: exhausted ? limit : 3000 },
+              completion_tokens: exhausted ? limit : Math.min(limit, 3020),
+              completion_tokens_details: {
+                reasoning_tokens: exhausted ? limit : Math.min(limit - 20, 3000),
+              },
             },
           }),
         );
@@ -286,6 +339,8 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
     })
       .overrideProvider(GATEWAY_RETRY_WAIT)
       .useValue(async () => undefined)
+      .overrideProvider(CHAT_GROUP_DIRECTORY)
+      .useValue({ isActiveContact: async () => true, displayName: async () => '合成角色' })
       .compile();
     app = module.createNestApplication({ logger: false });
     await app.init();
@@ -383,6 +438,16 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
     idempotencyKey: newId(),
     ...extra,
   });
+
+  if (groupOnly) {
+    // 为群聊重建独立的数据库夹具、应用和上游，普通网关组仍从空用量和账本开始。
+    it(
+      '群聊只按写入事务采用的用量排名，写入失败可从持久结果恢复且并发重放只发一次',
+      () => groupDelivery({ app, db, user, clock, gateway, modelKey, upstreamCalls: () => calls }),
+      60_000,
+    );
+    return;
+  }
   it('并发与重复只调用一次、扣一次；准确区分缓存输入；输出加密且用量表无正文', async () => {
     const request = input({ responseFormat: 'json' });
     const [a, b] = await Promise.all([
@@ -558,6 +623,160 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
       ).rows[0]!.n,
     ).toBe(before);
   });
+  it.each(['reasoning-recovery', 'reasoning-empty'])(
+    '角色唤醒最多重试一次，同一任务可恢复或保留最终原因（%s）',
+    async (scenario) => {
+      mode = scenario;
+      const wake = {
+        purpose: 'behavior_planning',
+        countAsBackground: true,
+        ecologyTask: true,
+        roleWakeDecision: true,
+        maxOutputTokens: 500,
+      } as const;
+      const task = input({ ...wake, taskKey: newId() });
+      const result = await gateway.generateText(task);
+      if (scenario === 'reasoning-recovery')
+        expect(result).toMatchObject({ ok: true, value: { text: output } });
+      else
+        expect(result).toEqual({
+          ok: false,
+          error: 'provider_unavailable',
+          message: 'truncated_reasoning',
+        });
+      expect(await gateway.generateText(task)).toEqual(result);
+      expect(calls).toBe(2);
+      expect(requests.map(({ model, max_tokens }) => ({ model, max_tokens }))).toEqual([
+        { model: 'fake', max_tokens: 500 },
+        { model: 'fake', max_tokens: 750 },
+      ]);
+      const attempts = await db.query(
+        'SELECT error_code, status, charged_micros FROM model_access.usage_records WHERE task_key=$1 ORDER BY retry_count',
+        [task.taskKey],
+      );
+      expect(attempts.rows).toHaveLength(2);
+      expect(attempts.rows[0]).toMatchObject({
+        error_code: 'truncated_reasoning',
+        status: 'failed',
+        charged_micros: '0',
+      });
+      if (scenario === 'reasoning-recovery')
+        expect(attempts.rows[1]).toMatchObject({ error_code: null, status: 'succeeded' });
+      else
+        expect(attempts.rows[1]).toMatchObject({
+          error_code: 'truncated_reasoning',
+          status: 'failed',
+          charged_micros: '0',
+        });
+    },
+  );
+
+  it.each([
+    ['reasoning-rate-limit', 'rate_limited'],
+    ['reasoning-provider-error', 'provider_error'],
+  ] as const)('截断后保留第二次实际失败 %s', async (scenario, reason) => {
+    mode = scenario;
+    const task = input({
+      purpose: 'behavior_planning',
+      countAsBackground: true,
+      ecologyTask: true,
+      roleWakeDecision: true,
+      maxOutputTokens: 500,
+      taskKey: newId(),
+    });
+    const failure = { ok: false, error: 'provider_unavailable', message: reason };
+    expect(await gateway.generateText(task)).toEqual(failure);
+    expect(await gateway.generateText(task)).toEqual(failure);
+    expect(requests.map(({ max_tokens }) => max_tokens)).toEqual([500, 750]);
+    const { rows } = await db.query(
+      'SELECT error_code, status, charged_micros FROM model_access.usage_records WHERE task_key=$1 ORDER BY retry_count',
+      [task.taskKey],
+    );
+    expect(rows).toEqual([
+      { error_code: 'truncated_reasoning', status: 'failed', charged_micros: '0' },
+      { error_code: reason, status: 'failed', charged_micros: '0' },
+    ]);
+    expect(logs.capture.text).not.toContain('WAKE_PRIVATE_CANARY');
+  });
+
+  it.each(['candidate-busy', 'deadline'] as const)(
+    '首次截断后未再次发送（%s），保留已发送的原因',
+    async (stop) => {
+      mode = 'reasoning-empty';
+      const scheduler = app.get(UpstreamScheduler);
+      const acquireAccount = vi.spyOn(scheduler, 'acquireAccount');
+      const recorder = app.get(UsageRecorder);
+      const finish = vi.spyOn(recorder, 'finish').mockImplementationOnce(async (...args) => {
+        await UsageRecorder.prototype.finish.apply(recorder, args);
+        if (stop === 'deadline') {
+          const now = performance.now.bind(performance);
+          const time = vi.spyOn(performance, 'now').mockImplementation(() => now() + 10_000);
+          restoredTime = () => time.mockRestore();
+        } else acquireAccount.mockReturnValue(false);
+      });
+      let restoredTime = () => {};
+      try {
+        const task = input({
+          purpose: 'behavior_planning',
+          countAsBackground: true,
+          ecologyTask: true,
+          roleWakeDecision: true,
+          maxOutputTokens: 500,
+          deadlineAt: new Date(clock.nowMs() + 5000).toISOString(),
+          taskKey: newId(),
+        });
+        expect(await gateway.generateText(task)).toEqual({
+          ok: false,
+          error: 'provider_unavailable',
+          message: 'truncated_reasoning',
+        });
+        expect(calls).toBe(1);
+        expect(requests[0]?.max_tokens).toBe(500);
+        expect(
+          (
+            await db.query(
+              'SELECT error_code, charged_micros FROM model_access.usage_records WHERE task_key=$1',
+              [task.taskKey],
+            )
+          ).rows,
+        ).toEqual([{ error_code: 'truncated_reasoning', charged_micros: '0' }]);
+      } finally {
+        restoredTime();
+        finish.mockRestore();
+        acquireAccount.mockRestore();
+      }
+    },
+  );
+
+  it.each(['parameter-rejected', 'unknown-parameter'])(
+    '聊天参数拒绝只留固定诊断，也不重试或扣用户（%s）',
+    async (scenario) => {
+      mode = scenario;
+      const taskKey = newId();
+      const result = await gateway.generateText(input({ taskKey, responseFormat: 'json' }));
+      const field = scenario === 'parameter-rejected' ? 'response_format' : undefined;
+      expect(result).toEqual({ ok: false, error: 'bad_request', ...(field && { message: field }) });
+      expect(calls).toBe(1);
+      const { rows } = await db.query<{ diagnostic: { requestField?: string } }>(
+        `SELECT u.error_code,u.charged_micros,a.bound_snapshot->'providerDiagnostic' AS diagnostic
+       FROM model_access.usage_records u JOIN model_access.generation_attempts a ON a.usage_record_id=u.id
+       WHERE u.task_key=$1`,
+        [taskKey],
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        error_code: 'bad_request',
+        charged_micros: '0',
+        diagnostic: { httpStatus: 400, providerCode: 'unsupported_parameter' },
+      });
+      expect(rows[0]!.diagnostic.requestField).toBe(field);
+      expect(JSON.stringify([result, rows, logs.capture.text])).not.toMatch(
+        /PRIVATE_(FIELD|PROVIDER)_CANARY/,
+      );
+      expect((await app.get(UpstreamService).get(upstreamId)).status).toBe('active');
+    },
+  );
+
   it('角色唤醒可以安静等待两分钟，尊重更早的截止，网络结果不明确时不再派发', async () => {
     const wake: Partial<GenerateTextInput> = {
       purpose: 'behavior_planning',
@@ -891,7 +1110,25 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
           expect((await service.test(admin, upstreamId)).status).toBe('quota_exhausted');
           expect(await scheduler.plan(modelKey, null)).toEqual([]);
         }
+        const recoveryCount = async () =>
+          (
+            await db.query(
+              "SELECT 1 FROM platform.outbox WHERE event_type='platform.admin_alert_raised' AND event->'payload'->>'kind'='upstream_recovered' AND event->'payload'->'refs'->>'upstreamId'=$1",
+              [upstreamId],
+            )
+          ).rowCount;
+        const priorRecoveries = await recoveryCount();
         expect((await service.test(admin, upstreamId, failure === 'quota')).status).toBe('active');
+        await service.reportStatus(upstreamId, 'active', 'probe');
+        expect(await recoveryCount()).toBe(priorRecoveries! + 1);
+        expect(
+          (
+            await db.query(
+              "SELECT 1 FROM platform.outbox WHERE event_type='platform.admin_alert_raised' AND event->'payload'->>'kind'=$1 AND event->'payload'->'refs'->>'upstreamId'=$2",
+              [alertKind, upstreamId],
+            )
+          ).rowCount,
+        ).toBe(raised.rowCount);
         if (failure === 'quota') {
           await service.reportStatus(upstreamId, 'quota_exhausted', 'gateway', 'quota_exhausted');
           const verified = await app.get(ModelTestService).test(admin, modelKey);
@@ -1380,4 +1617,225 @@ describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费',
       }
     },
   );
+}
+
+describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费', () => {
+  gatewaySuite(false);
 });
+
+describeDb('群聊采用回执（独立装配与数据库夹具）', () => {
+  gatewaySuite(true);
+});
+
+async function groupDelivery({
+  app,
+  db,
+  user,
+  clock,
+  gateway,
+  modelKey,
+  upstreamCalls,
+}: {
+  app: INestApplication;
+  db: Database;
+  user: string;
+  clock: TestClock;
+  gateway: ModelGatewayPort;
+  modelKey: string;
+  upstreamCalls: () => number;
+}) {
+  const writer = app.get<ChatParticipantPort>(CHAT_PARTICIPANT_PORT);
+  const chat = app.get<ChatReadPort>(CHAT_READ_PORT);
+  const store = app.get(GroupReplyStore);
+  const outcomes = app.get<ModelTaskOutcomePort>(MODEL_TASK_OUTCOME_PORT);
+  const groups = app.get<ChatGroupAdminPort>(CHAT_GROUP_ADMIN_PORT);
+  const start = clock.now();
+  const char = newId();
+  const created = await groups.createGroupConversation(null, {
+    ownerUserId: user,
+    characterIds: [char, newId()],
+    createdByCharacterId: null,
+    title: '合成测试群',
+    idempotencyKey: newId(),
+  });
+  if (!created.ok) throw Error('群聊夹具未创建');
+  const conversation = created.value;
+  const userParticipant = conversation.participants.find((p) => p.kind === 'user')!;
+  const speaker = {
+    participantId: conversation.participants.find((p) => p.refId === char)!.participantId,
+    characterId: char,
+    name: '测试角色',
+    aliases: [],
+    hobbies: [],
+    familiarity: 2,
+  };
+  async function postUser() {
+    const sent = await writer.postMessage({
+      conversationId: conversation.conversationId,
+      senderParticipantId: userParticipant.participantId,
+      idempotencyKey: newId(),
+      content: { type: 'text', text: '合成发言' },
+    });
+    if (!sent.ok) throw Error('用户夹具消息未写入');
+    return sent.value;
+  }
+  async function claim() {
+    const trigger = await postUser();
+    await db.transaction((tx) =>
+      store.enqueue(tx, {
+        userId: user,
+        conversationId: conversation.conversationId,
+        triggerMessageId: trigger.messageId,
+        triggerSeq: trigger.seq,
+        scope: 'normal',
+      }),
+    );
+    clock.advance(60_000);
+    const row = await store.claim(user, conversation.conversationId);
+    if (!row) throw Error('群聊夹具任务未获取');
+    return row;
+  }
+  const send = (body: PostMessageInput) => writer.postMessage(body);
+  const generate = vi.fn((request: GenerateTextInput) => gateway.generateText(request));
+  const receipts = vi.spyOn(outcomes, 'record');
+  function speak(row: GroupReplyPlan, post = send) {
+    const service = Object.assign(Object.create(GroupChatService.prototype), {
+      stillActive: async () => true,
+      history: async () => [],
+      typingIfPresent: async () => undefined,
+      newerUserMessage: async () => false, // 故意绕过写入前检查，验证会话写锁内的竞态保护。
+      characters: {
+        getForRuntime: async () => ({ profile: { name: speaker.name, aliases: [] }, card: null }),
+      },
+      policy: {
+        getCharacterPolicy: async () => ({
+          isRealPerson: false,
+          isMinor: false,
+          romanceAllowed: true,
+        }),
+      },
+      identity: { getProfile: async () => null },
+      brain: {
+        build: async () => ({ scope: 'normal', prefix: '合成测试', recall: '', daily: '' }),
+      },
+      gateway,
+      adultBoundary: { generate },
+      replies: store,
+      writer: { postMessage: post },
+      outcomes,
+    }) as {
+      speak(input: { conversation: Conversation } & Record<string, unknown>): Promise<unknown>;
+    };
+    return service.speak({
+      userId: user,
+      conversation,
+      members: [speaker],
+      speaker,
+      reason: 'picked',
+      instant: true,
+      scenarioMode: 'daily',
+      idempotencyKey: `group:${row.triggerMessageId}:0`,
+      purpose: 'chat_reply',
+      topic: null,
+      labels: [],
+      triggerSeq: row.triggerSeq,
+      durable: row,
+    });
+  }
+  const reads = () =>
+    chat.readMessages({
+      conversationId: conversation.conversationId,
+      scopes: ['normal'],
+      limit: 50,
+    });
+  const ranking = async () =>
+    (await db.query(hotUsageOrderSql, [start, new Date(clock.nowMs() + 1)])).rows;
+  try {
+    const stale = await claim();
+    expect(
+      await speak(stale, async (body) => {
+        await postUser(); // 在生成成功、准备写角色消息时有一条更新的用户消息抢先写入。
+        return send(body);
+      }),
+    ).toBeNull();
+    expect((await reads()).filter((m) => m.senderKind === 'character')).toHaveLength(0);
+    expect(await ranking()).toEqual([]);
+    expect(receipts).not.toHaveBeenCalled();
+
+    const first = await claim();
+    let unusedUsageId: string | undefined;
+    generate.mockImplementationOnce(async (request) => {
+      const result = await gateway.generateText(request);
+      if (!result.ok) return result;
+      unusedUsageId = result.value.usageRecordId;
+      return {
+        ok: true,
+        value: { ...result.value, text: '我们需要回答群聊。需要判断角色。没有指定是谁。' },
+      };
+    });
+    await expect(
+      speak(first, (body) =>
+        send({
+          ...body,
+          onInserted: async (tx) => {
+            await body.onInserted?.(tx);
+            throw Error('模拟消息事务提交失败');
+          },
+        }),
+      ),
+    ).rejects.toThrow('模拟消息事务提交失败');
+    expect((await reads()).filter((m) => m.senderKind === 'character')).toHaveLength(0);
+    expect(await ranking()).toEqual([]);
+    expect(receipts).toHaveBeenCalledTimes(1);
+    const adopted = receipts.mock.calls[0]?.[0].usageRecordId;
+    expect(adopted).toBeTruthy();
+    expect(unusedUsageId).toBeTruthy();
+    expect(adopted).not.toBe(unusedUsageId);
+
+    clock.advance(16 * 60_000);
+    const resumed = await store.claim(user, conversation.conversationId);
+    expect(resumed?.id).toBe(first.id);
+    if (!resumed) throw Error('未能从持久检查点恢复');
+    await Promise.all([speak(resumed), speak(resumed)]);
+    expect(generate).toHaveBeenCalledTimes(3);
+    expect(upstreamCalls()).toBe(3);
+    expect((await reads()).filter((m) => m.senderKind === 'character')).toHaveLength(1);
+    expect(receipts).toHaveBeenCalledTimes(2);
+    expect(receipts.mock.calls[1]?.[0].usageRecordId).toBe(adopted);
+    expect(await ranking()).toEqual([{ modelKey }]);
+    const task = modelTaskKey(user, `ai:group:${first.triggerMessageId}:0:epoch:0`);
+    const adoptedRows = await db.query(
+      `SELECT t.usage_record_id, t.state, u.requires_delivery_receipt
+        FROM model_access.task_outcomes t JOIN model_access.usage_records u ON u.id=t.usage_record_id
+        WHERE t.task_key=$1`,
+      [task],
+    );
+    expect(adoptedRows.rows).toEqual([
+      { usage_record_id: adopted, state: 'delivered', requires_delivery_receipt: true },
+    ]);
+
+    const local = await claim();
+    const localResult = await store.checkpoint(local, {
+      result: { text: '合成本地兜底', stopChain: true, adoptedUsageId: null },
+    });
+    if (!localResult) throw Error('本地兜底夹具未保存');
+    await speak(localResult);
+    expect(receipts.mock.calls.at(-1)?.[0]).toMatchObject({
+      state: 'delivered',
+      reason: 'local_reply_fallback',
+      usageRecordId: null,
+    });
+    expect(generate).toHaveBeenCalledTimes(3);
+    const charges = await db.query<{ usage_id: string; amount: string }>(
+      `SELECT l.usage_record_id AS usage_id, l.amount_micros AS amount FROM billing.ledger_entries l
+         JOIN model_access.usage_records u ON u.id=l.usage_record_id
+         WHERE l.type = 'charge' AND u.conversation_id = $1`,
+      [conversation.conversationId],
+    );
+    expect(charges.rows).toHaveLength(3);
+    expect(new Set(charges.rows.map((row) => row.usage_id)).size).toBe(3);
+    expect(charges.rows.every((row) => Number(row.amount) === -330)).toBe(true);
+  } finally {
+    receipts.mockRestore();
+  }
+}

@@ -14,6 +14,17 @@ test('角色表情包从设置进入，保存失败时保留原值，保存成�
     .getByRole('link', { name: '我', exact: true })
     .click();
   await page.getByRole('link', { name: '设置', exact: true }).click();
+  await page.getByRole('link', { name: '聊天设置', exact: true }).click();
+  await expect(page.getByRole('switch', { name: '显示消息已读状态' })).toBeVisible();
+  await page.getByRole('link', { name: '聊天背景', exact: true }).click();
+  await page
+    .getByRole('link', { name: /测试陪伴角色/ })
+    .first()
+    .click();
+  await expect(page.getByRole('heading', { name: '聊天背景' })).toBeVisible();
+  await page.getByRole('button', { name: '返回', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '选择聊天' })).toBeVisible();
+  await page.getByRole('button', { name: '返回', exact: true }).click();
   await page.getByRole('link', { name: '角色表情包', exact: true }).click();
 
   const allowed = page.getByRole('switch', { name: '允许角色发表情包' });

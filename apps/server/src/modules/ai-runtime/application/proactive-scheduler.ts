@@ -287,26 +287,14 @@ interface UserContext {
 // ---------------------------------------------------------------------------
 // 时区工具
 // ---------------------------------------------------------------------------
-export function localParts(
-  date: Date,
-  timeZone: string,
-): { date: string; hour: number; minute: number } {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(date);
-  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '00';
-  return {
-    date: `${get('year')}-${get('month')}-${get('day')}`,
-    hour: Number(get('hour')) % 24,
-    minute: Number(get('minute')),
-  };
-}
+import {
+  inDoNotDisturb,
+  localParts,
+  isBirthday,
+  reminderStatus,
+  type ReminderStatus,
+} from './personal-reminders.js';
+export { inDoNotDisturb, localParts };
 
 function shiftDate(localDate: string, days: number): string {
   const d = new Date(`${localDate}T00:00:00Z`);
@@ -322,24 +310,6 @@ function stableRandom(...keys: string[]): number {
     h = Math.imul(h, 16777619);
   }
   return ((h >>> 0) % 100000) / 100000;
-}
-
-/** 免打扰时段（ACC-03）：start>end 表示跨零点，起止相同表示全天。 */
-export function inDoNotDisturb(
-  dnd: { enabled: boolean; start: string; end: string } | undefined,
-  hour: number,
-  minute: number,
-): boolean {
-  if (!dnd?.enabled) return false;
-  const toMin = (s: string) => {
-    const [h, m] = s.split(':').map(Number);
-    return (h ?? 0) * 60 + (m ?? 0);
-  };
-  const now = hour * 60 + minute;
-  const start = toMin(dnd.start);
-  const end = toMin(dnd.end);
-  if (start === end) return true;
-  return start < end ? now >= start && now < end : now >= start || now < end;
 }
 
 /**
@@ -777,13 +747,17 @@ export class ProactiveSchedulerService {
     if (!(await this.inActiveWindow(ctx))) return;
 
     const contacts = await this.contacts.listActiveContacts(userId);
-    await this.continuity.restoreLetters(
-      userId,
-      ctx.localDate,
-      contacts.map((contact) => contact.characterId),
-    );
+    const reminders = await reminderStatus(this.identity, this.db, userId, ctx.timeZone, now);
+    if (reminders === 'allowed') {
+      await this.continuity.restoreLetters(
+        userId,
+        ctx.localDate,
+        contacts.map((c) => c.characterId),
+      );
+      if (isBirthday(ctx.birthday, ctx.localDate)) await this.planBirthday(ctx, contacts);
+    }
     await this.collectCandidates(ctx, contacts);
-    await this.processDue(ctx, contacts);
+    await this.processDue(ctx, contacts, reminders);
     // v5（17 号 §4.7，总经理 10-19）：角色不再主动打电话。原 T-072 主动来电（MED-07 / PRD P-10）
     // 的 this.calls.consider 不再调度；代码保留在 call-scheduler.ts。用户主动打给角色不受影响。
     void this.calls;
@@ -794,14 +768,39 @@ export class ProactiveSchedulerService {
     return planActionForSourceRef(plan.sourceRef);
   }
 
+  /** 只恢复生日的明确触发。每个合规好友独立候选，仍由同一用户的频率、预算及去重控制。 */
+  private async planBirthday(ctx: UserContext, contacts: Contact[]) {
+    if (!(await this.ecology.isActive(ctx.userId, null, 'message'))) return;
+    const sourceRef = 'birthday:' + ctx.localDate;
+    const generated = await this.db.db
+      .select({ id: proactivePlans.characterId })
+      .from(proactivePlans)
+      .where(and(eq(proactivePlans.userId, ctx.userId), eq(proactivePlans.sourceRef, sourceRef)));
+    const seen = new Set(generated.map((p) => p.id));
+    for (const { characterId, conversationId } of contacts) {
+      if (!conversationId || seen.has(characterId)) continue;
+      if (!(await this.ecology.isActive(ctx.userId, characterId, 'message'))) continue;
+      const settings = await this.settings.get(ctx.userId, characterId).catch(() => null);
+      if (!settings?.proactiveMessages) continue;
+      await this.request({
+        userId: ctx.userId,
+        characterId,
+        reason: 'anniversary',
+        sourceRef,
+        brief: '今天是对方的生日，按你们平时的相处方式送一句真诚的生日祝福。',
+        isHoliday: true,
+        priority: 100,
+      });
+    }
+  }
+
   // -------------------------------------------------------------------------
   // 候选：节日纪念日 / 生日、约定跟进、久未联系、日常事件分享
   // -------------------------------------------------------------------------
   private async collectCandidates(ctx: UserContext, contacts: Contact[]): Promise<void> {
     const now = this.clock.now();
     const nowMs = now.getTime();
-    // v5 角色生态：节日、纪念日、约定跟进、久未联系、日常分享、作品分享、提议领养这些「候选」不再由规则排期；
-    // 生态唤醒时它们进入统一快照，由决策模型挑（docs/ai/ecology-v1.md §4）。这里只保留把推演事件发布到时间线。
+    // 生日与纪念信各自独立排期。其余主动行为仍由生态决策模型选择，这里只把推演事件发布到时间线。
     for (const contact of contacts) {
       if (!contact.conversationId) continue;
       if (!(await this.ecology.isActive(ctx.userId, contact.characterId))) continue;
@@ -1063,7 +1062,11 @@ export class ProactiveSchedulerService {
   // -------------------------------------------------------------------------
   // 筛选与发送
   // -------------------------------------------------------------------------
-  private async processDue(ctx: UserContext, contacts: Contact[]): Promise<void> {
+  private async processDue(
+    ctx: UserContext,
+    contacts: Contact[],
+    reminders: ReminderStatus,
+  ): Promise<void> {
     const now = this.clock.now();
     const due = await this.db.db
       .select()
@@ -1124,6 +1127,20 @@ export class ProactiveSchedulerService {
       if (plan.deferredSince && now.getTime() - plan.deferredSince.getTime() > P09_DEFER.maxDeferMs)
         continue;
       if ((quietUntil || focusUntil) && plan.reason !== 'safety_follow_up') continue;
+      const personal =
+        plan.reason === 'anniversary' || plan.sourceRef.startsWith(CARE_SOURCE_PREFIX);
+      if (personal) {
+        if (reminders === 'quiet' || reminders === 'unknown') continue;
+        if (
+          reminders !== 'allowed' ||
+          (plan.sourceRef.startsWith('birthday:') &&
+            (!isBirthday(ctx.birthday, ctx.localDate) ||
+              plan.sourceRef !== 'birthday:' + ctx.localDate))
+        ) {
+          await this.drop(plan, 'reminder_inactive');
+          continue;
+        }
+      }
       const contact = contacts.find((c) => c.characterId === plan.characterId);
       if (!contact?.conversationId) {
         await this.drop(plan, 'contact_inactive');
@@ -1160,7 +1177,7 @@ export class ProactiveSchedulerService {
         continue;
       }
       const settings = await this.settings.get(ctx.userId, plan.characterId).catch(() => null);
-      if (!settings) {
+      if (!settings || (personal && !settings.proactiveMessages)) {
         await this.drop(plan, 'character_off');
         continue;
       }
@@ -1264,6 +1281,14 @@ export class ProactiveSchedulerService {
     }
     if (plan.sourceRef.startsWith(PET_VISIT_SOURCE) && !eco?.petVisit)
       return this.fail(plan, 'pet_visit_context_unavailable');
+    if (plan.reason === 'anniversary' || plan.sourceRef.startsWith(CARE_SOURCE_PREFIX)) {
+      const now = this.clock.now();
+      if (
+        localParts(now, ctx.timeZone).date !== ctx.localDate ||
+        (await reminderStatus(this.identity, this.db, ctx.userId, ctx.timeZone, now)) !== 'allowed'
+      )
+        return this.fail(plan, 'reminder_inactive');
+    }
     if (plan.reason === 'ecology' && plan.retryCount > 0 && !eco?.petVisit)
       eco = { extra: null, retryableMessage: true };
     // T-090：登记方自己发送的计划（如经期关怀，内容现取）。
@@ -1721,6 +1746,26 @@ ${careNote}`
         if ((await this.accounts.getAccountStatus(ctx.userId, tx)) !== 'active') return null;
         const current = await this.contacts.getActiveContactEpoch(ctx.userId, plan.characterId, tx);
         if (current?.version !== epoch.version) return null;
+        if (plan.sourceRef.startsWith('birthday:')) {
+          const profile = await this.identity.getProfile(ctx.userId, tx);
+          const now = this.clock.now();
+          if (
+            !profile ||
+            localParts(now, profile.timeZone).date !== ctx.localDate ||
+            !isBirthday(profile.birthday, ctx.localDate) ||
+            !(await this.settings.reminderEnabled(tx, ctx.userId, plan.characterId)) ||
+            (await reminderStatus(
+              this.identity,
+              this.db,
+              ctx.userId,
+              profile.timeZone,
+              now,
+              tx,
+            )) !== 'allowed' ||
+            !(await this.ecology.isActive(ctx.userId, plan.characterId, 'message', tx))
+          )
+            return null;
+        }
         if (
           petVisit &&
           !(await this.petVisitAllowed(

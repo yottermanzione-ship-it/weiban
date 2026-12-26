@@ -1,0 +1,317 @@
+/* 同一类表单入口共用整行触控和对齐方式。点击控件仍使用原生按钮事件。 */
+.setting-choices {
+  margin: var(--wb-size-group-gap) calc(-1 * var(--wb-space-5)) 0;
+  padding-left: var(--wb-space-5);
+  background: var(--wb-color-bg-surface);
+}
+.choice-line {
+  display: flex;
+  position: relative;
+  align-items: center;
+  min-height: 58px;
+  gap: 12px;
+  padding-right: var(--wb-space-5);
+  color: var(--wb-color-text-primary);
+}
+.choice-line + .choice-line {
+  border-top: 0.5px solid var(--wb-color-border-hairline);
+}
+.choice-line > span {
+  flex: none;
+  line-height: 1.45;
+}
+.choice-line .picker-field {
+  width: auto;
+  flex: 1;
+  justify-content: flex-end;
+  padding-inline: 0;
+  background: transparent;
+  border: none;
+  color: var(--wb-color-text-secondary);
+  text-align: right;
+  font-size: var(--wb-font-size-callout);
+}
+.choice-line .picker-field::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+.choice-line:has(.picker-field:active) {
+  background: var(--wb-color-bg-pressed);
+}
+.cycle-fallback,
+.period-sharing-note {
+  margin: 14px 0 18px;
+  line-height: 1.65;
+}
+.period-sharing .panel.rows {
+  margin-inline: calc(-1 * var(--wb-space-5));
+  border-radius: 0;
+}
+.period-sharing .panel.rows > div {
+  padding: 14px var(--wb-space-5);
+  gap: 12px;
+}
+.period-sharing .panel.rows .check {
+  flex-direction: row-reverse;
+  justify-content: space-between;
+  min-width: 0;
+  font-size: var(--wb-font-size-body);
+  overflow-wrap: anywhere;
+}
+.period-intro.stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: clamp(32px, 10dvh, 132px) 12px 0;
+  gap: 14px;
+
+  text-wrap: pretty;
+}
+.period-intro h2 {
+  font-size: var(--wb-font-size-title2);
+  line-height: 1.4;
+  margin: 12px 0 4px;
+}
+.period-intro p {
+  line-height: 1.68;
+  max-width: 26em;
+  text-align: left;
+  margin: 0;
+}
+
+.period-emblem {
+  display: grid;
+  place-items: center;
+  width: 92px;
+  height: 92px;
+  background: var(--wb-color-bg-surface);
+  border-radius: 28px;
+  color: var(--wb-color-brand-primary);
+}
+.period-day .day-record {
+  margin-top: var(--wb-size-group-gap);
+  gap: 12px;
+}
+.period-day .day-record > label.check-card {
+  display: flex;
+  flex-direction: row-reverse;
+  justify-content: space-between;
+  align-items: center;
+  border-radius: 0;
+  min-height: 56px;
+  padding: 12px var(--wb-space-5);
+  margin: 0 calc(-1 * var(--wb-space-5));
+}
+.day-record .group-label {
+  margin: 8px 0 0;
+  line-height: 1.45;
+}
+.day-record .chip {
+  min-height: 38px;
+  min-width: 54px;
+  background: var(--wb-color-bg-surface);
+  border: 1px solid var(--wb-color-border-hairline);
+}
+.day-record .chip[aria-pressed='true'] {
+  background: var(--wb-color-brand-primary);
+  border-color: var(--wb-color-brand-primary);
+  color: white;
+}
+.day-record textarea {
+  border: 0;
+  border-radius: 10px;
+  padding: 14px;
+  min-height: 112px;
+  width: 100%;
+  background: var(--wb-color-bg-surface);
+  line-height: 1.6;
+}
+.day-record label small {
+  display: block;
+  margin-top: 6px;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+.direct-settings .member-panel {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 16px;
+  padding: 20px var(--wb-space-5);
+}
+.direct-settings .member-cell:first-child {
+  display: flex;
+  flex-direction: row;
+  width: auto;
+  min-width: 0;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 14px;
+}
+.direct-settings .member-cell:first-child small {
+  font-weight: 500;
+  font-size: min(var(--wb-font-size-headline), 22px);
+  color: var(--wb-color-text-primary);
+  line-height: 1.45;
+  min-width: 0;
+  text-align: left;
+}
+.direct-settings .member-cell:first-child > :first-child {
+  flex: none;
+}
+.miniapp-frame .period-day .nav-bar-title h1 {
+  font-size: min(var(--wb-font-size-headline), calc((100vw - 214px) / 4.9));
+}
+.period-sharing-note > span {
+  display: block;
+}
+.period-sharing-note > span + span {
+  margin-top: 6px;
+}
+.relation-empty {
+  line-height: 1.5;
+  margin: 24px 0 0;
+  color: var(--wb-color-text-primary);
+}
+.direct-settings .member-cell:last-child {
+  width: 48px;
+  grid-template-columns: 1fr;
+}
+.direct-settings .member-cell:last-child small {
+  position: absolute;
+  clip-path: inset(100%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.direct-settings .member-action {
+  border: 1px dashed var(--wb-color-border-strong);
+  background: none;
+}
+.direct-settings .menu-row:has(.menu-value) .menu-text {
+  flex: none;
+  max-width: 56%;
+}
+.direct-settings .menu-value {
+  min-width: 0;
+  text-align: right;
+  flex: 1 1 0;
+  max-width: none;
+  line-height: 1.55;
+  margin-left: 12px;
+}
+.direct-settings .menu-row,
+.direct-settings .switch-row {
+  min-height: max(56px, 2.75em);
+}
+.switch-row.inline-hint .switch-text {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  line-height: 1.4;
+}
+.switch-row.inline-hint .switch-text small {
+  margin-top: 0;
+  white-space: nowrap;
+}
+.memory-owner {
+  gap: 14px;
+}
+.memory-owner > span:last-child {
+  font-size: var(--wb-font-size-headline);
+  line-height: 1.45;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.memory-owner small,
+.memory-entry small {
+  font-size: var(--wb-font-size-footnote);
+  line-height: 1.5;
+}
+.memory-entry {
+  gap: 4px;
+  padding-block: 16px;
+}
+.memory-entry .memory-entry-content {
+  line-height: 1.65;
+  margin-bottom: 3px;
+}
+.memory-explainer {
+  margin: 10px 0;
+}
+.memory-explainer summary {
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--wb-font-size-subhead);
+  color: var(--wb-color-text-link);
+  min-height: 46px;
+  line-height: 1.4;
+}
+.memory-explainer summary::-webkit-details-marker {
+  display: none;
+}
+.memory-explainer summary::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  flex: none;
+  transform: rotate(45deg);
+  border-top: 1.5px solid currentColor;
+  border-right: 1.5px solid currentColor;
+  margin-right: 6px;
+}
+.memory-explainer[open] summary::after {
+  transform: rotate(135deg);
+}
+.memory-explainer .group-header {
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  height: auto;
+  line-height: 1.5;
+  min-height: 38px;
+}
+.memory-explainer .menu-row {
+  flex-wrap: wrap;
+  padding-block: 12px;
+  gap: 4px;
+}
+.memory-explainer .menu-row .menu-text {
+  flex: 1 0 max-content;
+  max-width: 100%;
+}
+.memory-explainer .menu-value {
+  margin-left: auto;
+  max-width: 100%;
+  white-space: normal;
+  line-height: 1.4;
+}
+.memory-help {
+  margin: 0 calc(-1 * var(--wb-space-5));
+  padding: 16px var(--wb-space-5);
+  background: var(--wb-color-bg-surface);
+  color: var(--wb-color-text-secondary);
+  font-size: var(--wb-font-size-callout);
+}
+.memory-help p {
+  margin: 0;
+  line-height: 1.7;
+  text-wrap: pretty;
+}
+.memory-help p + p {
+  margin-top: 10px;
+}
+.memory-form .memory-select-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.memory-form .memory-select-field .picker-field {
+  max-width: 68%;
+}

@@ -31,7 +31,7 @@ export const Username = z
 export { Password } from '../password.js';
 
 /**
- * 登录时只校验“非空即可”：旧版微伴允许 6 位密码，迁移过来的账号在登录时不能再被长度规则挡住。
+ * 验证现有密码（登录、注销）时接受 1–128 位，兼容迁移账号的旧密码。
  * 新密码（注册、修改密码）仍必须满足上面的 Password。
  */
 export const LoginPassword = z.string().min(1).max(128);
@@ -326,7 +326,7 @@ export const IdentityEndpoints = {
     method: 'DELETE',
     path: `${API_PREFIX}/me`,
     auth: 'user',
-    body: z.object({ password: Password, confirm: z.literal('DELETE') }),
+    body: z.object({ password: LoginPassword, confirm: z.literal('DELETE') }),
     response: z.object({ status: z.literal('deleting') }),
     summary:
       '注销账号（ACC-06，L6 完成全部模块删除清单），成功 202。立即下线所有设备，各模块（含钱包与流水）随后物理删除。' +

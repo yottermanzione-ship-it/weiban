@@ -22,7 +22,7 @@ export function authFailureReason(error: unknown): AuthFailureReason {
 }
 
 export function authFailureMessage(error: unknown, stage: AuthFailureStage): string {
-  if (error instanceof ApiFailure) return error.message;
+  if (error instanceof ApiFailure && error.code !== 'invalid_response') return error.message;
   const reason = authFailureReason(error);
   if (stage === 'storage_check' || stage === 'session_save') {
     const prefix = stage === 'session_save' ? '验证已通过，但' : '';

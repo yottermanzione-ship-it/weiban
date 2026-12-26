@@ -71,6 +71,70 @@ test('全局搜索区分部分失败与无结果，重试只补失败的类别',
   await expect(page.locator(`a[href="/chat/${groupId}"]`)).toHaveCount(0);
 });
 
+test('断网只显示一次提示，底栏保持可操作，重置说明可滚动且两个确认阶段都能取消', async ({
+  page,
+  context,
+}) => {
+  await login(page);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.addInitScript(() => localStorage.setItem('weiban:font-scale', '1.35'));
+  await page.goto('/chat');
+  await page.getByRole('link', { name: /测试陪伴角色/ }).click();
+  const draft = page.getByLabel('消息', { exact: true });
+  await draft.fill('暂不发送');
+  await draft.blur();
+  try {
+    await context.setOffline(true);
+    await expect(page.getByText(/网络暂不可用/)).toHaveCount(1);
+    await expect(draft).toBeInViewport({ ratio: 0.98 });
+    await expect(page.getByRole('button', { name: '发送', exact: true })).toBeInViewport({
+      ratio: 0.98,
+    });
+  } finally {
+    await context.setOffline(false);
+  }
+  await expect(draft).toHaveValue('暂不发送');
+  await page.getByRole('link', { name: '聊天信息', exact: true }).click();
+  const action = page.getByRole('button', { name: '重置角色', exact: true });
+  await action.click();
+  const first = page.getByRole('dialog', { name: '重置角色？' });
+  const cancel = first.getByRole('button', { name: '取消' });
+  const next = first.getByRole('button', { name: '继续' });
+  await expect(cancel).toBeFocused();
+  await expect(first.getByText('清除的内容无法恢复')).toBeInViewport({ ratio: 0.98 });
+  await expect(next).toBeInViewport({ ratio: 0.98 });
+  await page.keyboard.press('Shift+Tab');
+  await expect(next).toBeFocused();
+  await first.locator('.dialog-body').evaluate((e) => {
+    e.scrollTop = e.scrollHeight;
+  });
+  await expect(cancel).toBeInViewport({ ratio: 0.98 });
+  await next.click();
+  const second = page.getByRole('dialog', { name: '再次确认重置' });
+  await expect(second.getByRole('button', { name: '取消' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(second).toHaveCount(0);
+  await expect(action).toBeFocused();
+});
+
+test('心愿单长标题不挡返回，人设卡只有一条导航', async ({ page }) => {
+  await login(page);
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.addInitScript(() => localStorage.setItem('weiban:font-scale', '1.2'));
+  await page.goto('/play/wishlists');
+  const row = page.locator('a[href^="/play/wishlists/"]').first();
+  await row.click();
+  await expect(page).toHaveURL(/\/play\/wishlists\/.+/);
+  const characterId = new URL(page.url()).pathname.split('/').pop();
+  const back = page.getByRole('button', { name: '返回', exact: true });
+  await expect(back).toBeVisible();
+  await back.click();
+  await expect(page).toHaveURL(/\/play\/wishlists$/);
+  await page.goto('/characters/' + characterId + '/persona');
+  await expect(page.getByRole('heading', { name: 'TA 的人设' })).toBeVisible();
+  await expect(page.locator('header .nav-bar-back,header.topbar')).toHaveCount(1);
+});
+
 test('会话图片、链接和日期定位使用真实服务器接口', async ({ page }) => {
   await login(page);
   await page.goto('/chat');
@@ -83,8 +147,12 @@ test('会话图片、链接和日期定位使用真实服务器接口', async ({
   await expect(page.locator('.wx-bubble').filter({ hasText: '日期定位独立测试消息' })).toHaveCount(
     1,
   );
-  await expect(page.getByText('已送达', { exact: true })).toBeVisible();
+  // 同一条消息必须真正送达，不能把发送队列里的临时气泡当成搜索准备完成。
+  const sent = page.locator('.wx-msg-row.mine').filter({ hasText: '日期定位独立测试消息' });
+  await expect(sent.getByText('已送达', { exact: true })).toBeVisible({ timeout: 15000 });
   await page.goto(`/chat/${conversationId}/search`);
+  await expect(page.getByRole('button', { name: '搜索', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '取消', exact: true })).toHaveCount(0);
   for (const [label, type] of [
     ['图片', 'image'],
     ['链接', 'link'],

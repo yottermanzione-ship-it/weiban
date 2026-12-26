@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { Pause, Play } from './old-icons.js';
 import { CompanionEndpoints, VoiceEndpoints } from '@weiban/contracts';
 import { api } from '../data/client.js';
 import { useRemote, friendlyError } from '../data/use-remote.js';
 import { showToast } from './toast.js';
-import { CheckSlot } from './shell-kit.js';
+import { CheckSlot, NavBar } from './shell-kit.js';
 
 /**
  * TA 的声音（media-l5.md 第 6 节；MED-03 第 1 条）：从音色库给角色换音色。
@@ -13,7 +13,6 @@ import { CheckSlot } from './shell-kit.js';
  */
 export function VoicePickerPage() {
   const { characterId = '' } = useParams();
-  const navigate = useNavigate();
   const voices = useRemote(VoiceEndpoints.listVoices, { networkOnly: true });
   const companion = useRemote(CompanionEndpoints.getForCharacter, { params: { characterId } });
   const [chosen, setChosen] = useState<string | null | undefined>(undefined);
@@ -68,14 +67,8 @@ export function VoicePickerPage() {
       });
   }
   return (
-    <main>
-      <header className="page-header">
-        <button className="text-button" onClick={() => void navigate(-1)}>
-          ‹ 返回
-        </button>
-        <h1>TA 的声音</h1>
-        <span />
-      </header>
+    <main className="voice-options">
+      <NavBar title="TA 的声音" fallback={`/characters/${characterId}`} />
       {voices.loading && !voices.data && (
         <div className="panel rows" aria-busy="true">
           {[0, 1, 2, 3, 4].map((i) => (
@@ -135,7 +128,10 @@ export function VoicePickerPage() {
         </div>
       )}
       <p className="hint">
-        所有声音都是合成音色，不模仿任何真人的声音。语音消息和通话使用所选音色；音色须与语音消息模型匹配，不会自动切换模型。
+        所有音色均为合成音，<span className="phrase">不模仿真人声音。</span>
+        <br />
+        语音消息和通话会使用所选音色。请选用与语音模型兼容的音色，
+        <span className="phrase">系统不会自动切换模型。</span>
       </p>
     </main>
   );

@@ -17,7 +17,7 @@ import {
   type DeviceInfo,
 } from '@weiban/contracts';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hash as bcryptHash } from '@node-rs/bcrypt';
 import { AppModule } from '../src/app.module.js';
 import { configureHttpApp } from '../src/main.js';
@@ -949,9 +949,32 @@ describeDb('identity 模块（真实 PostgreSQL）', () => {
     });
   });
 
-  // ---------- 注销（删除清单框架）——放在最后：会往登记处加一个假模块 ----------
+  // ---------- 注销（删除清单框架） ----------
 
   describe('注销 DELETE /me 与删除清单编排', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    async function unfinishedPurges() {
+      const { rows } = await database.query<{ n: number }>(
+        `SELECT (
+          (SELECT count(*) FROM pgboss.job
+            WHERE name = 'identity.purge_user_data' AND state <> 'completed')
+          + (SELECT count(*) FROM platform.outbox
+            WHERE event_type = 'identity.user_deletion_requested' AND dispatched_at IS NULL)
+        )::int AS n`,
+      );
+      return rows[0]?.n;
+    }
+
+    async function deletionAuditTargets(): Promise<(string | null)[]> {
+      const { rows } = await database.query<{ target_id: string | null }>(
+        `SELECT target_id FROM platform.audit_log WHERE action = 'user.deleted'`,
+      );
+      return rows.map(({ target_id }) => target_id);
+    }
+
     it('参数错误 400；密码错 403（不下线）', async () => {
       const { session } = await register();
       await http().delete('/api/v1/me', session.token).send({ password: PASSWORD }).expect(400);
@@ -967,7 +990,96 @@ describeDb('identity 模块（真实 PostgreSQL）', () => {
       await http().get('/api/v1/me', session.token).expect(200);
     });
 
+    it.each([6, 7])(
+      '迁移账号用 %i 位旧密码注销，各设备立即失效且清理完成',
+      async (length) => {
+        expect(await unfinishedPurges()).toBe(0);
+        const original = await register();
+        const password = 'g'.repeat(length);
+        const { username, userId } = original.user;
+        const legacy = await bcryptHash(password, { cost: 4, version: '2a' });
+        await database.query('UPDATE identity.users SET password_hash=$2 WHERE id=$1', [
+          userId,
+          legacy,
+        ]);
+        const web = AuthResponse.parse(
+          (await login(username, { password, device: DEVICE }).expect(200)).body,
+        );
+        const phone = AuthResponse.parse((await login(username, { password }).expect(200)).body);
+        const remove = (token: string) => http().delete('/api/v1/me', token);
+        for (const body of [
+          { password: '', confirm: 'DELETE' },
+          { password: 'x'.repeat(129), confirm: 'DELETE' },
+          { password, confirm: 'WRONG' },
+        ])
+          await remove(web.session.token).send(body).expect(400);
+        expect(
+          errorCode(
+            await remove(web.session.token)
+              .send({ password: 'wrong', confirm: 'DELETE' })
+              .expect(403),
+          ),
+        ).toBe('invalid_credentials');
+        await http().get('/api/v1/me', web.session.token).expect(200);
+        for (let tries = 0; tries < 4; tries++)
+          await remove(web.session.token)
+            .send({ password: 'wrong', confirm: 'DELETE' })
+            .expect(403);
+        expect(
+          errorCode(
+            await remove(web.session.token).send({ password, confirm: 'DELETE' }).expect(429),
+          ),
+        ).toBe('account_locked');
+        await http().get('/api/v1/me', web.session.token).expect(200);
+        clock.advance(15 * MINUTE + 1);
+
+        const results = await Promise.all(
+          [web, phone].map(({ session }) =>
+            remove(session.token).send({ password, confirm: 'DELETE' }),
+          ),
+        );
+        expect(results.map(({ status }) => status).sort()).toEqual([202, 401]);
+        expect(results.find(({ status }) => status === 202)?.body).toEqual({ status: 'deleting' });
+        await Promise.all(
+          [web, phone, original].map(({ session }) =>
+            http().get('/api/v1/me', session.token).expect(401),
+          ),
+        );
+        await remove(web.session.token).send({ password, confirm: 'DELETE' }).expect(401);
+        expect(await outbox('identity.user_deletion_requested', userId)).toHaveLength(1);
+
+        // 分发器与任务队列跨用例复用，离开夹具前真实消费该账号的删除工作。
+        const modules = registry
+          .modules()
+          .filter((module) => module !== 'identity')
+          .sort();
+        await dispatchAll();
+        await vi.waitFor(
+          async () => {
+            const reports = await outbox('platform.user_data_purged', userId);
+            expect(reports.map((report) => report.module).sort()).toEqual(modules);
+            expect(await unfinishedPurges()).toBe(0);
+          },
+          { timeout: 90_000, interval: 200 },
+        );
+        await dispatchAll();
+        expect(await q.userById(userId)).toBeNull();
+        expect(await commands.verifyPurged(userId)).toEqual(
+          registry.modules().map((module) => ({ module, count: 0 })),
+        );
+        const { rows } = await database.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM platform.outbox
+          WHERE event->'payload'->>'userId' = $1 AND (dead_at IS NOT NULL OR last_error IS NOT NULL)`,
+          [userId],
+        );
+        expect(rows[0]?.n).toBe(0);
+      },
+      120_000,
+    );
+
     it('注销：202，所有设备立即下线、不能登录、数据密钥删除；各模块回报后账号物理删除；重复投递无副作用', async () => {
+      expect(await unfinishedPurges()).toBe(0);
+      const auditBefore = new Set(await deletionAuditTargets());
       const purged: string[] = [];
       const growthOwner = registry.list().find((owner) => owner.module === 'growth');
       if (!growthOwner) throw new Error('growth 删除清单未登记');
@@ -1039,13 +1151,10 @@ describeDb('identity 模块（真实 PostgreSQL）', () => {
         registry.modules().map((module) => ({ module, count: 0 })),
       );
       expect((await q.dumpText()).includes(canary)).toBe(false);
-      const audit = await withClient(
-        async (c) =>
-          (await c.query(`SELECT target_id FROM platform.audit_log WHERE action = 'user.deleted'`))
-            .rows,
-      );
+      const audit = (await deletionAuditTargets()).filter((target) => !auditBefore.has(target));
       expect(audit).toHaveLength(1);
-      expect(audit[0]?.target_id).not.toBe(web.user.userId);
+      expect(audit[0]).toMatch(/^[a-f0-9]{64}$/);
+      expect(audit[0]).not.toBe(web.user.userId);
 
       // 事件重复投递：删除清单不重复执行，也不出错
       await withClient((c) =>

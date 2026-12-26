@@ -66,6 +66,9 @@ export class HealthLifecycle implements OnModuleInit {
 
   async purgeUser(userId: string): Promise<number> {
     return this.db.transaction(async (tx) => {
+      await tx.query("SELECT pg_advisory_xact_lock(hashtextextended('health:diary:' || $1,0))", [
+        userId,
+      ]);
       const a = await tx.db
         .delete(periodEntries)
         .where(eq(periodEntries.userId, userId))

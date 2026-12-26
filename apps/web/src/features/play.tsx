@@ -31,10 +31,18 @@ import { friendlyError, useRemote } from '../data/use-remote.js';
 import { useUpdates } from '../data/updates.js';
 import { useCharacterNames } from '../data/character-names.js';
 import { CharacterAvatar } from './character-avatar.js';
-import { DailyQuestionBubble, FocusCapsule, LetterBubble, useActiveFocus } from './play-bubbles.js';
+import { DailyQuestionBubble, LetterBubble, useActiveFocus } from './play-bubbles.js';
 import { openShare } from './share-entry.js';
-export { DailyQuestionBubble, FocusCapsule, LetterBubble, useActiveFocus };
-import { ActionSheet, EmptyState, NavBar, Sheet, useBack } from './shell-kit.js';
+export { DailyQuestionBubble, LetterBubble, useActiveFocus };
+import {
+  ActionSheet,
+  EmptyState,
+  MenuGroup,
+  NavBar,
+  Sheet,
+  SwitchRow,
+  useBack,
+} from './shell-kit.js';
 import { AlertDialog, showSnackbar, showToast } from './toast.js';
 import { SubPageLayer } from './edit-page.js';
 import { DateField, SelectField, TimeField } from './wheel-picker.js';
@@ -103,7 +111,7 @@ function CharacterPicker({
       </p>
     );
   return (
-    <div role="radiogroup" aria-label={label} className="chip-row">
+    <div role="radiogroup" aria-label={label} className="play-people">
       {friends.map((f) => (
         <button
           key={f.characterId}
@@ -114,7 +122,7 @@ function CharacterPicker({
           onClick={() => onChange(f.characterId)}
         >
           <CharacterAvatar id={f.characterId} size={40} />
-          <small>{nameOf(f.characterId)}</small>
+          <span className="play-name">{nameOf(f.characterId)}</span>
         </button>
       ))}
     </div>
@@ -219,7 +227,7 @@ export function DailyQuestionPage() {
   const name = selected ? nameOf(selected) : 'TA';
   const conversationId = friends.find((f) => f.characterId === today?.characterId)?.conversationId;
   return (
-    <main>
+    <main className="daily-play">
       <Header title="每日一问" right={<Link to="/play/daily/history">历史</Link>} />
       {state === 'loading' && (
         <>
@@ -302,7 +310,7 @@ export function DailyQuestionPage() {
               </Link>
             )
           ) : (
-            <div className="page-bottom">
+            <div className="action-footer">
               <button
                 className="primary full"
                 disabled={pending || !answer.trim() || over}
@@ -356,8 +364,8 @@ export function DailyHistoryPage() {
     void load();
   }, [load]);
   return (
-    <main>
-      <Header title="答过的问题" back="/play/daily" />
+    <main className="daily-history">
+      <Header title="问答记录" back="/play/daily" />
       {loading && items.length === 0 && (
         <p className="empty" role="status">
           正在读取答题记录…
@@ -578,9 +586,15 @@ function CharacterWishlist({ characterId }: { characterId: string }) {
     </div>
   );
   return (
-    <main>
-      <Header title={`和 ${nameOf(characterId)} 的心愿清单`} back="/play/wishlists" />
-      <p className="hint">想和 TA 一起做的事</p>
+    <main className="wish-list">
+      <Header title="心愿清单" back="/play/wishlists" />
+      <div className="play-person">
+        <CharacterAvatar id={characterId} size={44} />
+        <div>
+          <h2 className="play-name">{nameOf(characterId)}</h2>
+          <p className="hint">想和 TA 一起做的事</p>
+        </div>
+      </div>
       {list.error && (
         <div className="empty">
           <p role="alert">{list.error}</p>
@@ -595,12 +609,14 @@ function CharacterWishlist({ characterId }: { characterId: string }) {
         </p>
       )}
       {items && all.length === 0 && !adding && (
-        <div className="empty">
-          <p>和 TA 一起列下想做的事吧</p>
-          <button className="primary" onClick={() => setAdding(true)}>
-            添加第一件
-          </button>
-        </div>
+        <>
+          <p className="empty">和 TA 一起列下想做的事吧</p>
+          <div className="action-footer">
+            <button className="primary" onClick={() => setAdding(true)}>
+              添加第一件
+            </button>
+          </div>
+        </>
       )}
       {open.length > 0 && <div className="panel">{open.map(row)}</div>}
       {items &&
@@ -651,7 +667,7 @@ function CharacterWishlist({ characterId }: { characterId: string }) {
             </button>
           </form>
         ) : (
-          <button className="text-button" disabled={full} onClick={() => setAdding(true)}>
+          <button className="text-button wish-add" disabled={full} onClick={() => setAdding(true)}>
             <Plus size={16} /> 添加一件想一起做的事
           </button>
         ))}
@@ -659,11 +675,12 @@ function CharacterWishlist({ characterId }: { characterId: string }) {
       {done.length > 0 && (
         <>
           <button
-            className="row-button"
+            className="wish-done"
             aria-expanded={showDone}
             onClick={() => setShowDone(!showDone)}
           >
-            已完成 {done.length} {showDone ? '⌃' : '⌄'}
+            <span>已完成 {done.length}</span>
+            <span aria-hidden>{showDone ? '⌃' : '⌄'}</span>
           </button>
           {showDone && <div className="panel">{done.map(row)}</div>}
         </>
@@ -794,7 +811,7 @@ export function LettersPage() {
   }, [load, revision]);
   const firstLine = (body: string | null) => (body ?? '').split(/\n/)[0]?.slice(0, 40) ?? '';
   return (
-    <main>
+    <main className="letter-inbox">
       <Header
         title="信箱"
         back="/services"
@@ -813,7 +830,9 @@ export function LettersPage() {
           ] as const
         ).map(([key, label]) => (
           <button key={key} role="tab" aria-selected={box === key} onClick={() => setBox(key)}>
-            {label}
+            <span className="tab-label" data-tab={key}>
+              {label}
+            </span>
             {key === 'received' && unread > 0 && <span className="red-dot" aria-label="有未读" />}
           </button>
         ))}
@@ -903,8 +922,9 @@ export function WriteLetterPage() {
   const characterId = params.get('characterId');
   if (!characterId)
     return (
-      <main>
+      <main className="letter-recipient">
         <Header title="写信" />
+        <h2 className="section-label">写给谁</h2>
         <CharacterPicker
           value={null}
           label="写给谁"
@@ -1063,19 +1083,14 @@ function LetterEditor({ characterId }: { characterId: string }) {
   }
   return (
     <main className="play-letter-page">
-      <header className="page-header">
-        <button className="text-button" disabled={!!pending} onClick={back}>
-          取消
-        </button>
-        <h1>给 {name} 的信</h1>
-        <button
-          className="text-button primary-text"
-          disabled={!!pending || draftLoading || !!draftError || !body.trim() || over}
-          onClick={() => void send()}
-        >
-          {pending === 'sending' ? '正在寄出…' : '寄出'}
-        </button>
-      </header>
+      <NavBar
+        title="写信"
+        left={
+          <button className="text-button letter-cancel" disabled={!!pending} onClick={back}>
+            取消
+          </button>
+        }
+      />
       {draftLoading && (
         <p className="page-note" role="status">
           正在恢复草稿…
@@ -1113,6 +1128,15 @@ function LetterEditor({ characterId }: { characterId: string }) {
           ? 'TA 今天已经回过一封信了，这封的回信会晚一些到'
           : `回信会在 ${PLAY_LIMITS.letterReplyDelayMinHours}–${PLAY_LIMITS.letterReplyDelayMaxHours} 小时后寄到`}
       </p>
+      <div className="action-footer">
+        <button
+          className="primary"
+          disabled={!!pending || draftLoading || !!draftError || !body.trim() || over}
+          onClick={() => void send()}
+        >
+          {pending === 'sending' ? '正在寄出…' : '寄出'}
+        </button>
+      </div>
       {/* U2：离开写信页改微信式 Action Sheet（保存草稿 / 红字不保存 / 继续写） */}
       {blocker.state === 'blocked' && pending !== 'sending' && (
         <ActionSheet
@@ -1164,7 +1188,7 @@ export function LetterPage() {
   }
   return (
     <main className="play-letter-page">
-      <Header title="" back="/play/letters" />
+      <Header title="信件" back="/play/letters" />
       {letter.error && <p className="empty">{letter.error}</p>}
       {letter.loading && !l && <div className="skeleton-card" role="status" />}
       {l && (
@@ -1295,13 +1319,15 @@ export function FocusPage() {
     const done = left <= 0;
     return (
       <main className="play-focus">
-        <header className="page-header">
-          <span />
-          <span />
-          <button className="text-button" onClick={() => navigate(-1)}>
-            收起
-          </button>
-        </header>
+        <NavBar
+          title="陪你专注"
+          back={false}
+          right={
+            <button className="text-button" onClick={() => navigate(-1)}>
+              收起
+            </button>
+          }
+        />
         <div className="play-focus-body">
           <CharacterAvatar id={running.characterId} size={64} />
           <p className="hint">
@@ -1314,9 +1340,11 @@ export function FocusPage() {
         </div>
         {done ? (
           chatOf(running.characterId) && (
-            <Link className="button primary" to={`/chat/${chatOf(running.characterId)}`}>
-              去和 {name} 聊聊
-            </Link>
+            <div className="action-footer">
+              <Link className="button primary" to={`/chat/${chatOf(running.characterId)}`}>
+                去和 {name} 聊聊
+              </Link>
+            </div>
           )
         ) : (
           <button disabled={pending} aria-busy={pending} onClick={() => setConfirmEnd(true)}>
@@ -1346,9 +1374,11 @@ export function FocusPage() {
           <p>这次专注结束了</p>
         </div>
         {chatOf(finished.characterId) && (
-          <Link className="button primary" to={`/chat/${chatOf(finished.characterId)}`}>
-            去和 {name} 聊聊
-          </Link>
+          <div className="action-footer">
+            <Link className="button primary" to={`/chat/${chatOf(finished.characterId)}`}>
+              去和 {name} 聊聊
+            </Link>
+          </div>
         )}
       </main>
     );
@@ -1373,8 +1403,13 @@ export function FocusPage() {
     );
   return (
     <main className="play-focus-setup">
-      <Header title={characterId ? `和 ${nameOf(characterId)} 一起专注` : '陪你专注'} />
-      {!params.get('characterId') && (
+      <Header title="陪你专注" />
+      {params.get('characterId') && characterId ? (
+        <div className="play-person">
+          <CharacterAvatar id={characterId} size={40} />
+          <span className="play-name">{nameOf(characterId)}</span>
+        </div>
+      ) : (
         <>
           <h2 className="section-label">选一个 TA 陪你</h2>
           <CharacterPicker value={characterId} onChange={setCharacterId} label="选一个 TA 陪你" />
@@ -1416,14 +1451,16 @@ export function FocusPage() {
         <small className="hint">TA 可能会记住这件事</small>
       </label>
       {error && <p role="alert">{error}</p>}
-      <button
-        className="primary"
-        disabled={pending || !characterId || !validMinutes}
-        aria-busy={pending}
-        onClick={() => void start()}
-      >
-        {pending ? '正在开始…' : '开始专注'}
-      </button>
+      <div className="action-footer">
+        <button
+          className="primary"
+          disabled={pending || !characterId || !validMinutes}
+          aria-busy={pending}
+          onClick={() => void start()}
+        >
+          {pending ? '正在开始…' : '开始专注'}
+        </button>
+      </div>
     </main>
   );
 }
@@ -1472,7 +1509,7 @@ export function RemindersPage() {
     }
   }
   return (
-    <main>
+    <main className="reminders-page">
       <Header
         title="TA 的提醒"
         right={
@@ -1500,27 +1537,35 @@ export function RemindersPage() {
         </p>
       )}
       {items && all.length === 0 && (
-        <div className="empty">
-          <p>设一个提醒，让 TA 来叫你</p>
-          <Link className="button primary" to="/play/reminders/new">
-            新建提醒
-          </Link>
-        </div>
+        <>
+          <p className="empty">设一个提醒，让 TA 来叫你</p>
+          <div className="action-footer">
+            <Link className="button primary" to="/play/reminders/new">
+              新建提醒
+            </Link>
+          </div>
+        </>
       )}
       {all.length > 0 && (
         <div className="panel">
           {all.map((r) => (
             <div key={r.reminderId} className="play-reminder">
               <Link to={`/play/reminders/${r.reminderId}`} className="overview-name">
-                <span>
-                  <strong className="numeric">{r.time}</strong> {r.text}
-                  {r.health && <span className="tag">健康</span>}
+                <span className="reminder-title">
+                  <strong className="numeric">{r.time}</strong>
+                  <span>
+                    {r.text}
+                    {r.health && <span className="tag">健康</span>}
+                  </span>
                 </span>
-                <small className="hint role-row">
-                  <CharacterAvatar id={r.characterId} size={20} /> {nameOf(r.characterId)} 提醒 ·{' '}
-                  {repeatText(r.repeat)}
-                  {r.pausedByContactRemoval && ' · 已暂停'}
-                </small>
+                <span className="reminder-person">
+                  <CharacterAvatar id={r.characterId} size={32} />
+                  <span className="play-name">{nameOf(r.characterId)}</span>
+                  <small className="hint">
+                    {repeatText(r.repeat)}
+                    {r.pausedByContactRemoval && ' · 已暂停'}
+                  </small>
+                </span>
               </Link>
               <input
                 type="checkbox"
@@ -1602,7 +1647,6 @@ function ReminderForm({ reminder, onDone }: { reminder?: Reminder; onDone(): voi
   );
   const [health, setHealth] = useState(reminder?.health ?? false);
   const [bypass, setBypass] = useState(reminder?.bypassDoNotDisturb ?? false);
-  const [medicineHint, setMedicineHint] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -1659,7 +1703,8 @@ function ReminderForm({ reminder, onDone }: { reminder?: Reminder; onDone(): voi
     }
   }
   async function remove() {
-    if (!reminder) return;
+    if (!reminder || pending) return;
+    setPending(true);
     try {
       await api.call(ReminderEndpoints.deleteReminder, {
         params: { reminderId: reminder.reminderId },
@@ -1667,17 +1712,17 @@ function ReminderForm({ reminder, onDone }: { reminder?: Reminder; onDone(): voi
       showToast('已删除');
       onDone();
     } catch (e) {
+      setConfirmDelete(false);
       setError(friendlyError(e));
+    } finally {
+      setPending(false);
     }
   }
   return (
-    <main>
+    <main className="reminder-form">
       <Header title={reminder ? '编辑提醒' : '新建提醒'} />
-      <div className="panel stack">
-        <label>
-          提醒什么
-          <input value={text} onChange={(e) => setText(e.target.value)} />
-        </label>
+      <div className="panel reminder-message">
+        <label htmlFor="reminder-text">提醒什么</label>
         <small
           className={
             length > PLAY_LIMITS.reminderTextMaxChars ? 'char-count error' : 'char-count hint'
@@ -1685,30 +1730,35 @@ function ReminderForm({ reminder, onDone }: { reminder?: Reminder; onDone(): voi
         >
           {length}/{PLAY_LIMITS.reminderTextMaxChars}
         </small>
-        <div className="chip-row">
+        <input
+          disabled={pending}
+          id="reminder-text"
+          placeholder="写下提醒内容"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+        />
+        <div className="reminder-prompts">
           {quickTexts.map((q) => (
             <button
               key={q}
               type="button"
               className="chip"
-              onClick={() => {
-                setText(q);
-                setMedicineHint(q === '吃药');
-              }}
+              aria-pressed={text.trim() === q}
+              disabled={pending}
+              onClick={() => setText(q)}
             >
               {q}
             </button>
           ))}
         </div>
       </div>
-      <div className="panel stack">
-        {/* U2：原生时间 / 下拉 / 日期框换成滚轮与 Choice Sheet */}
-        <label>
-          时间
+      <div className="setting-choices">
+        <div className="choice-line">
+          <span>时间</span>
           <TimeField title="提醒时间" value={time} onChange={setTime} />
-        </label>
-        <label>
-          重复
+        </div>
+        <div className="choice-line">
+          <span>重复</span>
           <SelectField<ReminderRepeat['kind']>
             title="重复"
             value={kind}
@@ -1720,10 +1770,10 @@ function ReminderForm({ reminder, onDone }: { reminder?: Reminder; onDone(): voi
               { value: 'weekly', label: '自定义' },
             ]}
           />
-        </label>
+        </div>
         {kind === 'once' && (
-          <label>
-            日期
+          <div className="choice-line">
+            <span>日期</span>
             <DateField
               title="提醒日期"
               value={date}
@@ -1731,7 +1781,7 @@ function ReminderForm({ reminder, onDone }: { reminder?: Reminder; onDone(): voi
               max={`${new Date().getFullYear() + 5}-12-31`}
               onChange={setDate}
             />
-          </label>
+          </div>
         )}
         {kind === 'weekly' && (
           <div className="chip-row reminder-weekdays" role="group" aria-label="选星期">
@@ -1754,60 +1804,53 @@ function ReminderForm({ reminder, onDone }: { reminder?: Reminder; onDone(): voi
             })}
           </div>
         )}
-        <span>谁来提醒</span>
-        {reminder ? (
-          <span className="role-row">
-            <CharacterAvatar id={reminder.characterId} size={24} />
-            {nameOf(reminder.characterId)}
-          </span>
-        ) : (
-          <CharacterPicker value={characterId} onChange={setCharacterId} label="谁来提醒" />
-        )}
       </div>
-      <div className="panel stack">
-        <label className="switch-row">
-          <span>
-            归类为「健康」
-            <br />
-            <small className="hint">推送不显示内容，也不能生成分享图</small>
-          </span>
-          <input
-            type="checkbox"
-            role="switch"
-            aria-label="归类为健康"
-            checked={health}
-            onChange={(e) => setHealth(e.target.checked)}
-          />
-        </label>
-        {medicineHint && !health && <small className="hint">吃药类提醒建议归类为健康</small>}
-        <label className="switch-row">
-          <span>
-            免打扰时段也提醒
-            <br />
-            <small className="hint">默认会避开 服务 › 主动消息与免打扰 里的时段</small>
-          </span>
-          <input
-            type="checkbox"
-            role="switch"
-            aria-label="免打扰时段也提醒"
-            checked={bypass}
-            onChange={(e) => setBypass(e.target.checked)}
-          />
-        </label>
-      </div>
-      {error && <p role="alert">{error}</p>}
-      <button
-        className="primary reminder-save"
-        disabled={pending || !valid || unchanged}
-        onClick={() => void save()}
-      >
-        {pending ? '正在保存…' : '保存'}
-      </button>
-      {reminder && (
-        <button className="danger danger-row" onClick={() => setConfirmDelete(true)}>
-          删除提醒
-        </button>
+      <h2 className="section-label">谁来提醒</h2>
+      {reminder ? (
+        <div className="play-person">
+          <CharacterAvatar id={reminder.characterId} size={40} />
+          <span className="play-name">{nameOf(reminder.characterId)}</span>
+        </div>
+      ) : (
+        <CharacterPicker value={characterId} onChange={setCharacterId} label="谁来提醒" />
       )}
+      <MenuGroup>
+        <SwitchRow
+          label="归类为「健康」"
+          ariaLabel="归类为健康"
+          subtitle="推送隐藏内容，不生成分享图"
+          checked={health}
+          onChange={setHealth}
+        />
+        <SwitchRow
+          label="免打扰时段也提醒"
+          subtitle="默认遵守免打扰设置"
+          checked={bypass}
+          onChange={setBypass}
+        />
+      </MenuGroup>
+      {text.trim() === '吃药' && !health && (
+        <p className="hint medicine-note">吃药类提醒建议归类为健康</p>
+      )}
+      {error && <p role="alert">{error}</p>}
+      <div className="action-footer">
+        {reminder && (
+          <button
+            className="danger danger-row"
+            disabled={pending}
+            onClick={() => setConfirmDelete(true)}
+          >
+            删除提醒
+          </button>
+        )}
+        <button
+          className="primary"
+          disabled={pending || !valid || unchanged}
+          onClick={() => void save()}
+        >
+          {pending ? '正在保存…' : '保存'}
+        </button>
+      </div>
       {confirmDelete && (
         <AlertDialog
           title="删除这条提醒？"

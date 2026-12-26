@@ -248,7 +248,19 @@ for (const native of [true, false])
       expect((await audio()).messages).toContainEqual(
         expect.objectContaining({ type: 'theme', dark: false }),
       );
-    await page.getByRole('button', { name: /通话中 00:/ }).click();
+    const floating = page.getByRole('button', { name: /通话中 00:/ });
+    await expect(floating).toHaveText(/^\d+:\d\d$/);
+    const initial = (await floating.boundingBox())!;
+    expect(initial.y).toBeGreaterThan(52);
+    await page.mouse.move(initial.x + 25, initial.y + 25);
+    await page.mouse.down();
+    await page.mouse.move(35, 370, { steps: 9 });
+    await page.mouse.up();
+    await expect(dialog).toHaveCount(0);
+    await expect.poll(async () => (await floating.boundingBox())?.x).toBeLessThan(24);
+    await page.setViewportSize({ width: 320, height: 368 });
+    await expect(floating).toBeInViewport({ ratio: 0.98 });
+    await floating.click();
     await dialog.getByRole('button', { name: '挂断', exact: true }).click();
     await expect.poll(async () => (await audio()).stopped).toBe(true);
     if (native)

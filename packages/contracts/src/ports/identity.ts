@@ -16,7 +16,7 @@ export interface IdentityReadPort {
   getProfile(userId: string, tx?: Tx): Promise<Profile | null>;
   getNotificationSettings(userId: string, tx?: Tx): Promise<NotificationSettings | null>;
   /** 用户最近一次打开 App 的时间（用于 P-17 长期不活跃暂停推演）。 */
-  getLastActiveAt(userId: string): Promise<string | null>;
+  getLastActiveAt(userId: string, tx?: Tx): Promise<string | null>;
   // v1.0：isAgeConfirmed 删除（PRD v1.2 取消年龄确认）。
 }
 

@@ -14,6 +14,10 @@
 **/*.tsbuildinfo
 **/uploads
 **/generated
+# Build input tracked with the contacts index. Keep other generated output excluded.
+!apps/web/src/data/generated
+apps/web/src/data/generated/*
+!apps/web/src/data/generated/contact-initials.ts
 secrets
 backups
 apps/android

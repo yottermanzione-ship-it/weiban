@@ -18,6 +18,8 @@ import {
   AuthResponse,
   CharacterModelOverride,
   ModelInfo,
+  ModelLeaderboardInfo,
+  ModelsDevLookupResponse,
   ModelSelection,
   ModelStatus,
   Upstream,
@@ -27,7 +29,7 @@ import {
   type UsageCharge,
 } from '@weiban/contracts';
 import request from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { AppModule } from '../src/app.module.js';
 import { configureHttpApp } from '../src/main.js';
@@ -39,6 +41,8 @@ import {
 } from '../src/modules/model-access/index.js';
 import {
   ChargeQueryUnavailableError,
+  HOT_USAGE_TTL_MS,
+  HOT_USAGE_WINDOW_MS,
   MODEL_ACCESS_CHARGE_QUERY,
   MODEL_PRICE_SOURCE,
   ModelAccessLifecycle,
@@ -47,6 +51,7 @@ import {
   UpstreamService,
   UsageReconciliationService,
   UsageRecorder,
+  hotUsageOrderSql,
   type ChargeQuery,
   type ModelTextPrices,
 } from '../src/modules/model-access/testing.js';
@@ -1714,6 +1719,386 @@ describeDb('model-access 模块（真实 PostgreSQL）', () => {
       expect(await lifecycle.countUserData(u.userId)).toBe(0);
       expect(await lifecycle.purgeUser(u.userId)).toBe(0);
     });
+  });
+
+  it('热门榜按七天内有效聊天任务排序，缓存顺序不缓存可见性，接口不下发用量和金额', async () => {
+    const user = await newUser();
+    const upstream = await createUpstream('Ranking fixture');
+    const keys = {
+      first: 'rank/first',
+      tiedA: 'rank/tie-a',
+      tiedB: 'rank/tie-b',
+      deepseek: 'deepseek/ranking-zero',
+      zero: 'rank/00-zero',
+      disabled: 'rank/disabled',
+      deleted: 'rank/deleted',
+      private: 'rank/private',
+      voice: 'rank/voice',
+    };
+    for (const modelKey of [
+      keys.first,
+      keys.tiedA,
+      keys.tiedB,
+      keys.deepseek,
+      keys.zero,
+      keys.deleted,
+    ])
+      await addModel(modelKey, upstream.upstreamId);
+    await addModel(keys.disabled, upstream.upstreamId, { enabled: false });
+    await addModel(keys.private, upstream.upstreamId, {
+      scenarios: ['private'],
+      capabilities: ['adult_content'],
+    });
+    await addModel(keys.voice, upstream.upstreamId, { scenarios: ['voice_call'] });
+    await database.query(
+      `UPDATE model_access.model_catalog SET deleted_at=$2, original_model_key=$1, enabled=false WHERE model_key=$1`,
+      [keys.deleted, clock.now()],
+    );
+    const before = clock.now();
+    const start = new Date(clock.nowMs() - HOT_USAGE_WINDOW_MS);
+    const recent = new Date(clock.nowMs() - 600_000);
+    const conversation = newId();
+    await database.query(
+      `INSERT INTO model_access.scenario_selections
+      (user_id,scenario,model_key,updated_at) VALUES ($1,'chat',$2,$3)`,
+      [user.userId, keys.zero, before],
+    );
+    async function usage(
+      modelKey: string,
+      options: {
+        id?: string;
+        taskKey?: string;
+        at?: Date;
+        status?: string;
+        purpose?: string;
+        billingOwner?: string;
+        role?: string;
+        group?: boolean;
+        background?: boolean;
+        template?: string;
+        hasConversation?: boolean;
+        media?: boolean;
+        requiresDeliveryReceipt?: boolean;
+      } = {},
+    ) {
+      const id = options.id ?? newId();
+      await database.query(
+        `INSERT INTO model_access.usage_records
+        (id, task_key, created_at, completed_at, user_id, conversation_id, conversation_kind,
+         purpose, billing_owner, model_role, model_key, upstream_id, upstream_model_id,
+         idempotency_key, status, retry_count, input_tokens, cached_input_tokens, output_tokens,
+         estimated, latency_ms, safety_priority, counts_as_background, charged_micros, cost_micros,
+         absorbed_cost_micros, safety_overdraft, prompt_template_version, media_units, requires_delivery_receipt)
+        VALUES ($1,$2,$3,$3,$4,$5,$6,$7,$8,$9,$10,$11,'private-fixture-upstream-id',
+          $1::uuid::text || ':ranking',$12,0,0,0,1,false,1,false,$13,987654,456789,0,false,$14,$15,$16)`,
+        [
+          id,
+          options.taskKey ?? null,
+          options.at ?? recent,
+          user.userId,
+          options.hasConversation === false ? null : conversation,
+          options.group ? 'group' : 'direct',
+          options.purpose ?? 'chat_reply',
+          options.billingOwner ?? 'user',
+          options.role ?? 'chat',
+          modelKey,
+          upstream.upstreamId,
+          options.status ?? 'succeeded',
+          options.background ?? false,
+          options.template ?? null,
+          options.media ? { images: 1 } : null,
+          options.requiresDeliveryReceipt ?? false,
+        ],
+      );
+      return id;
+    }
+    async function outcome(taskKey: string, state: string, usageRecordId?: string) {
+      await database.query(
+        `INSERT INTO model_access.task_outcomes
+        (task_key, user_id, purpose, state, usage_record_id, created_at, updated_at)
+        VALUES ($1,$2,'chat_reply',$3,$4,$5,$5)`,
+        [taskKey, user.userId, state, usageRecordId ?? null, recent],
+      );
+    }
+
+    const rescued = newId();
+    await usage(keys.zero, {
+      taskKey: rescued,
+      status: 'failed',
+      at: new Date(start.getTime() - 1),
+    });
+    const adopted = await usage(keys.first, { taskKey: rescued });
+    await usage(keys.zero, { taskKey: rescued, at: new Date(recent.getTime() + 1) });
+    await outcome(rescued, 'delivered', adopted);
+    const groupTask = newId();
+    await usage(keys.zero, { taskKey: groupTask, group: true });
+    await usage(keys.first, {
+      taskKey: groupTask,
+      group: true,
+      at: new Date(recent.getTime() + 1),
+    });
+    const mixedTask = newId();
+    await usage(keys.zero, { taskKey: mixedTask, group: true });
+    await usage(keys.zero, { taskKey: mixedTask, group: true, requiresDeliveryReceipt: true });
+    await usage(keys.tiedA, { at: start }); // 左边界纳入，缺旧 task_key 仍能独立计数
+    await usage(keys.tiedB);
+    const cancelled = newId();
+    await usage(keys.zero, { taskKey: cancelled });
+    await outcome(cancelled, 'cancelled');
+    const legacyLocalFallback = newId();
+    const billedButNotAdopted = await usage(keys.zero, { taskKey: legacyLocalFallback });
+    await outcome(legacyLocalFallback, 'delivered');
+    await database.query(
+      `UPDATE model_access.task_outcomes
+      SET associated_usage_record_id=$1, reason='legacy_delivery_without_adoption' WHERE task_key=$2`,
+      [billedButNotAdopted, legacyLocalFallback],
+    );
+    for (const options of [
+      { at: new Date(start.getTime() - 1) },
+      { at: before },
+      { status: 'failed' },
+      { status: 'pending' },
+      { billingOwner: 'platform' },
+      { background: true },
+      { purpose: 'model_test' },
+      { role: 'adult' },
+      { template: 'brain-v4:call' },
+      { template: 'pet-v1' },
+      { template: 'play-v1' },
+      { media: true },
+      { hasConversation: false },
+    ])
+      await usage(keys.zero, options);
+    for (const modelKey of [keys.disabled, keys.deleted, keys.private, keys.voice])
+      await usage(modelKey);
+
+    const infoPath = '/api/v1/model/leaderboard-info';
+    await http().get(infoPath).expect(401);
+    const read = async () => {
+      const response = await http().get(infoPath, user.token).expect(200);
+      const serialized = JSON.stringify(response.body);
+      for (const canary of [
+        user.userId,
+        conversation,
+        adopted,
+        'private-fixture-upstream-id',
+        '987654',
+        '456789',
+      ])
+        expect(serialized).not.toContain(canary);
+      expect(Object.keys(response.body).sort()).toEqual([
+        'fetchedAt',
+        'hotOrder',
+        'lastError',
+        'method',
+        'popular',
+        'source',
+      ]);
+      const info = ModelLeaderboardInfo.parse(response.body);
+      expect(info.popular).toEqual([]);
+      return info.hotOrder?.filter((key) => Object.values(keys).includes(key));
+    };
+    const query = vi.spyOn(database, 'query');
+    try {
+      const expected = [keys.first, keys.tiedA, keys.tiedB, keys.deepseek, keys.zero];
+      expect(await Promise.all([read(), read()])).toEqual([expected, expected]);
+      expect(query.mock.calls.filter(([sqlText]) => sqlText === hotUsageOrderSql)).toHaveLength(1);
+      await database.query(
+        `UPDATE model_access.model_catalog SET enabled=false WHERE model_key=$1`,
+        [keys.first],
+      );
+      expect(await read()).toEqual(expected.slice(1));
+      expect(query.mock.calls.filter(([sqlText]) => sqlText === hotUsageOrderSql)).toHaveLength(1);
+      // 过期后新的成功次数生效、滑出七天边界的次数消失。
+      await usage(keys.tiedB);
+      await usage(keys.tiedB);
+      clock.advance(HOT_USAGE_TTL_MS);
+      // 右边界的记录现在也进了窗口。零用量顺序仍独立于价格和厂商。
+      expect(await read()).toEqual([keys.tiedB, keys.zero, keys.deepseek, keys.tiedA]);
+      expect(query.mock.calls.filter(([sqlText]) => sqlText === hotUsageOrderSql)).toHaveLength(2);
+
+      await database.query(
+        `INSERT INTO model_access.usage_records
+        (id, created_at, user_id, purpose, billing_owner, model_role, model_key, upstream_id,
+         upstream_model_id, idempotency_key, status, retry_count, input_tokens, cached_input_tokens,
+         output_tokens, estimated, latency_ms, safety_priority, counts_as_background, charged_micros,
+         cost_micros, absorbed_cost_micros, safety_overdraft)
+        SELECT gen_random_uuid(), $1::timestamptz - (n || ' seconds')::interval, $2,'chat_reply',
+          'user','chat',$3,$4,'history','ranking-history:'||n,'succeeded',0,0,0,1,false,1,
+          false,false,0,0,0,false FROM generate_series(1,40000) n`,
+        [start, user.userId, keys.zero, upstream.upstreamId],
+      );
+      await database.query('ANALYZE model_access.usage_records');
+      const plan = await database.query<{ 'QUERY PLAN': string }>(
+        `EXPLAIN (ANALYZE, BUFFERS) ${hotUsageOrderSql}`,
+        [start, before],
+      );
+      const explain = plan.rows.map((row) => row['QUERY PLAN']).join('\n');
+      expect(explain).toMatch(
+        /(?:Index Scan|Bitmap Index Scan) using usage_records_created_idx|Bitmap Index Scan on usage_records_created_idx/,
+      );
+      expect(explain).not.toMatch(/Seq Scan on usage_records/);
+      await database.query(
+        `INSERT INTO model_access.model_catalog
+        (model_key,display_name,vendor_name,upstream_id,upstream_model_id,capabilities,tags,
+         sort_order,default_for,enabled,scenarios,created_at,updated_at)
+        SELECT 'aaa/rank-page-'||n,'Extra chat model','Test Vendor',$1,'model-'||n,'{}','{}',0,
+          '{}',true,'{chat}',$2,$2 FROM generate_series(1,1001) n`,
+        [upstream.upstreamId, before],
+      );
+      const bounded = ModelLeaderboardInfo.parse(
+        (await http().get(infoPath, user.token).expect(200)).body,
+      ).hotOrder;
+      expect(bounded).toHaveLength(1000);
+      expect(bounded?.[0]).toBe(keys.tiedB); // 先排全局使用顺序，再截断目录。
+    } finally {
+      query.mockRestore();
+      clock.set(before);
+    }
+  });
+
+  it('同一 models.dev 接口支持编辑单条和导入批量查价，保留请求名且没有目录或价目表写入', async () => {
+    const snapshot = {
+      providers: {
+        openai: 'OpenAI',
+        one: 'One',
+        two: 'Two',
+        google: 'Google',
+        anthropic: 'Anthropic',
+        empty: 'Empty Provider',
+      },
+      models: [
+        ...[
+          ['one', 'named-pdz', 1],
+          ['two', 'named-pdz', 9],
+          ['one', 'sample-4.1', 1],
+          ['one', 'sample-4-1', 9],
+          ['one', 'vendor/openai/shared', 1],
+          ['two', 'other/shared', 9],
+          ['google', 'gemini-demo', 42],
+          ['anthropic', 'claude-unrelated', 99],
+          ['openai', 'sample-4.1', 1],
+        ].map(([p, id, price]) => ({
+          p,
+          id,
+          n: id,
+          c: [price, price, null, null],
+          ctx: null,
+          out: null,
+          img: null,
+        })),
+        {
+          p: 'openai',
+          id: 'demo-4.1',
+          n: 'Demo',
+          c: [1, 2, 0.25, null],
+          ctx: 128000,
+          out: 8000,
+          img: true,
+        },
+        {
+          p: 'openai',
+          id: 'demo-4.1-PDZ',
+          n: 'Literal',
+          c: [3, 4, null, null],
+          ctx: null,
+          out: null,
+          img: null,
+        },
+        {
+          p: 'one',
+          id: 'conflict',
+          n: 'One',
+          c: [5, 6, null, null],
+          ctx: null,
+          out: null,
+          img: null,
+        },
+        {
+          p: 'two',
+          id: 'conflict',
+          n: 'Two',
+          c: [7, 8, null, null],
+          ctx: null,
+          out: null,
+          img: null,
+        },
+      ],
+    };
+    const at = clock.now();
+    await database.query(
+      `INSERT INTO model_access.models_dev_snapshot (id,fetched_at,data,updated_at)
+      VALUES (1,$1,$2,$1) ON CONFLICT (id) DO UPDATE SET fetched_at=$1,data=$2,updated_at=$1`,
+      [at, snapshot],
+    );
+    async function catalogState() {
+      const result = await database.query<{ state: string }>(`SELECT
+        (SELECT count(*) || ':' || coalesce(max(updated_at)::text,'') FROM model_access.model_catalog) || '/' ||
+        (SELECT count(*) || ':' || coalesce(max(updated_at)::text,'') FROM model_access.model_routes) || '/' ||
+        (SELECT md5(coalesce(string_agg(to_jsonb(p)::text, ',' ORDER BY id), '')) FROM billing.price_versions p) AS state`);
+      return result.rows[0]?.state;
+    }
+    const before = await catalogState();
+    const path = '/api/v1/admin/model/models-dev/lookup';
+    const inputs = [
+      'openai/demo-4.1-P-D-Z:free',
+      'demo-4.1-PDZ',
+      'conflict-pdz',
+      'demo-4.1-mini-PDZ',
+    ].map((name) => ({ name, vendor: undefined as string | undefined }));
+    inputs.push(
+      { name: 'named-PDZ', vendor: undefined },
+      { name: 'named-PDZ', vendor: 'two' },
+      { name: 'sample-4.1-PDZ', vendor: undefined },
+      { name: 'sample_4_1', vendor: undefined },
+      { name: 'vendor/openai/shared-PDZ', vendor: 'two' },
+      { name: 'openai/sample-4.1-P-D-Z:free', vendor: 'Anthropic' },
+      { name: 'openai/gemini-demo-pdz', vendor: undefined },
+      { name: 'gemini-demo-PDZ', vendor: 'OpenAI' },
+      { name: 'gemini-demo', vendor: 'Empty Provider' },
+      { name: 'vendor/openai/gemini-demo', vendor: undefined },
+      { name: 'other/unrelated-model-PDZ', vendor: undefined },
+      { name: 'some-relay/gemini-demo-pdz', vendor: 'Some Relay' },
+    );
+    const batch = await http().post(path, adminToken).send({ items: inputs }).expect(200);
+    const { items } = ModelsDevLookupResponse.parse(batch.body);
+    expect(items.map((item) => item.name)).toEqual(inputs.map((item) => item.name));
+    for (const [index, item] of inputs.entries()) {
+      const single = await http()
+        .post(path, adminToken)
+        .send({ items: [item] })
+        .expect(200);
+      expect(ModelsDevLookupResponse.parse(single.body).items).toEqual(
+        items.slice(index, index + 1),
+      );
+    }
+    expect(items[0]?.match).toMatchObject({
+      modelId: 'demo-4.1',
+      exact: false,
+      priceUsd: { input: 1, cacheRead: 0.25 },
+    });
+    expect(items[1]?.match).toMatchObject({
+      modelId: 'demo-4.1-PDZ',
+      exact: true,
+      priceUsd: { input: 3 },
+    });
+    expect(items.slice(2).map((item) => item.match?.priceUsd.input ?? null)).toEqual([
+      null,
+      null,
+      null,
+      9,
+      1,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      42,
+    ]);
+    expect(await catalogState()).toBe(before);
   });
 
   // ---------- 最后：金丝雀密钥全局搜索 ----------

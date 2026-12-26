@@ -1,0 +1,245 @@
+/* 单独呈现每个平台的检查结果，确认与下载同屏完成。 */
+dialog.version-sheet {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  max-width: var(--wb-size-content-max-width);
+  height: 100vh;
+  height: 100dvh;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  margin: auto;
+  background: var(--wb-color-bg-page);
+  color: var(--wb-color-text-primary);
+  overscroll-behavior: contain;
+  overflow: auto;
+}
+.version-sheet::backdrop {
+  background: rgba(0, 0, 0, 0.36);
+}
+.version-content {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  margin: auto;
+  padding-bottom: calc(7px + env(safe-area-inset-bottom));
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+.version-head {
+  position: sticky;
+  top: 0;
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) 52px;
+  z-index: 1;
+  padding-top: env(safe-area-inset-top);
+  background: var(--wb-color-bg-page);
+  align-items: center;
+  min-height: calc(var(--wb-size-nav-bar) + env(safe-area-inset-top));
+}
+.version-head h1 {
+  font-size: var(--wb-font-size-headline);
+  font-weight: var(--wb-font-weight-medium);
+  line-height: 1.2;
+  text-align: center;
+  outline: none;
+  margin: 0;
+}
+.version-head button {
+  display: grid;
+  place-items: center start;
+  background: transparent;
+  border: 0;
+  padding: 0 0 0 var(--wb-space-5);
+  width: 48px;
+  height: 48px;
+}
+.version-hero {
+  text-align: center;
+  padding: clamp(24px, 5dvh, 66px) 20px clamp(32px, 6dvh, 76px);
+}
+.version-hero img {
+  display: block;
+  border-radius: 22%;
+  margin: auto;
+}
+.version-hero h2 {
+  margin: 12px 0 8px;
+  font-weight: var(--wb-font-weight-semibold);
+  font-size: var(--wb-font-size-title2);
+}
+.version-hero p,
+.version-ok {
+  font-size: var(--wb-font-size-subhead);
+  color: var(--wb-color-text-secondary);
+}
+.version-status,
+.version-notes,
+.version-confirm {
+  background: var(--wb-color-bg-surface);
+}
+.version-status-note {
+  text-align: center;
+  font-size: var(--wb-font-size-callout);
+  color: var(--wb-color-text-secondary);
+  line-height: 1.65;
+  margin: 0;
+  padding: 20px;
+}
+.version-item {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 20px;
+  min-height: 80px;
+  position: relative;
+}
+.version-item + .version-item::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 58px;
+  right: 0;
+  border-top: 0.5px solid var(--wb-color-border-hairline);
+}
+.version-item strong,
+.version-notes h2,
+.version-confirm h2 {
+  font-size: var(--wb-font-size-body);
+  font-weight: var(--wb-font-weight-medium);
+  line-height: 1.45;
+}
+.version-confirm p,
+.version-item p,
+.version-notes li {
+  margin: 4px 0 0;
+  color: var(--wb-color-text-secondary);
+  font-size: var(--wb-font-size-footnote);
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+.version-item button {
+  border: 0;
+  border-radius: 7px;
+  padding: 8px 13px;
+  white-space: nowrap;
+  min-height: 38px;
+  font-size: var(--wb-font-size-callout);
+  font-weight: var(--wb-font-weight-medium);
+}
+.version-item .web-also {
+  color: var(--wb-color-brand-on-soft);
+  background: var(--wb-color-brand-soft);
+}
+.version-platform,
+.version-check {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.version-check {
+  color: var(--wb-color-brand-primary);
+  stroke-width: 2.3;
+}
+.version-ok {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+}
+.version-ok svg {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  padding: 1px;
+  border: 1.5px solid currentColor;
+}
+.version-history,
+.version-retry {
+  min-height: 48px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  color: var(--wb-color-text-link);
+  line-height: 1.4;
+  padding: 14px;
+  font-size: var(--wb-font-size-callout);
+  gap: 6px;
+}
+.version-history {
+  margin: auto auto 0;
+  color: var(--wb-color-brand-on-soft);
+}
+.version-notes,
+.version-confirm {
+  margin: 12px 0 16px;
+  padding: 20px;
+}
+.version-notes ul {
+  padding-left: 1.1em;
+  margin: 12px 0 0;
+}
+.version-notes li {
+  font-size: var(--wb-font-size-callout);
+  margin: 6px 0;
+}
+.version-confirm p {
+  font-size: var(--wb-font-size-callout);
+  margin: 12px 0 20px;
+}
+.version-confirm > div {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.version-confirm button {
+  min-height: 48px;
+  padding: 8px 0;
+}
+.version-retry {
+  margin: 10px auto 0;
+  border: 0;
+  background: none;
+}
+.download-meter {
+  grid-column: 2/-1;
+}
+.download-meter progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin-top: 12px;
+  accent-color: var(--wb-color-brand-primary);
+}
+@media (max-width: 360px) {
+  .version-item {
+    gap: 8px;
+    padding: 14px;
+    grid-template-columns: 22px minmax(0, 1fr) auto;
+  }
+  .version-item button {
+    padding-inline: 10px;
+  }
+  .version-item:has(button) {
+    grid-template-columns: 22px minmax(0, 1fr);
+  }
+  .version-item button {
+    grid-column: 2;
+    justify-self: start;
+  }
+  .version-item + .version-item::before {
+    left: 44px;
+  }
+  .version-hero img {
+    width: 66px;
+    height: 66px;
+  }
+}

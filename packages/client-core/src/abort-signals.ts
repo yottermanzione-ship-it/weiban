@@ -2,10 +2,11 @@
 export function linkedAbort(
   signals: readonly (AbortSignal | undefined)[],
   timeoutMs?: number,
-): { signal: AbortSignal; dispose(): void } {
+): { signal: AbortSignal; timedOut(): boolean; dispose(): void } {
   const controller = new AbortController();
   const listeners: Array<() => void> = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let timeout = false;
   function dispose() {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
@@ -26,9 +27,9 @@ export function linkedAbort(
     listeners.push(() => signal.removeEventListener('abort', listener));
   }
   if (!controller.signal.aborted && timeoutMs !== undefined)
-    timer = setTimeout(
-      () => abort(new DOMException('Request timed out', 'TimeoutError')),
-      timeoutMs,
-    );
-  return { signal: controller.signal, dispose };
+    timer = setTimeout(() => {
+      timeout = true;
+      abort(new DOMException('Request timed out', 'TimeoutError'));
+    }, timeoutMs);
+  return { signal: controller.signal, timedOut: () => timeout, dispose };
 }

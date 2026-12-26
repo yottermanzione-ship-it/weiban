@@ -1,0 +1,79 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { OldIcon } from './old-icons.js';
+import { Sheet } from './shell-kit.js';
+
+/** 将说明放在用户主动打开的面板里，关闭后回到刚才的按钮。 */
+export function SelectionHelp({
+  title,
+  children,
+  inline = false,
+}: {
+  title: string;
+  children: ReactNode;
+  inline?: boolean;
+}) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const content = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const dialog = content.current?.closest<HTMLElement>('[role="dialog"]');
+    const close = dialog?.querySelector<HTMLButtonElement>('.sheet-head button');
+    if (!dialog || !close) return;
+    content.current?.focus({ preventScroll: true });
+    // 说明页只有关闭按钮可操作，Tab 不应选中面板背后的开关。
+    const keepFocus = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab') return;
+      event.preventDefault();
+      close.focus({ preventScroll: true });
+    };
+    dialog.addEventListener('keydown', keepFocus);
+    return () => dialog.removeEventListener('keydown', keepFocus);
+  }, [open]);
+  return (
+    <>
+      <button
+        type="button"
+        className={inline ? 'selection-detail' : 'nav-bar-icon'}
+        aria-label={title}
+        aria-haspopup="dialog"
+        ref={trigger}
+        onClick={() => setOpen(true)}
+      >
+        {inline ? (
+          <>
+            {title}
+            <OldIcon name="wechat/chevron_right" size={15} />
+          </>
+        ) : (
+          <svg
+            width="21"
+            height="21"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="9.3" />
+            <path d="M12 11.2v5.1" strokeLinecap="round" />
+            <circle cx="12" cy="7.7" r="1.1" fill="currentColor" stroke="none" />
+          </svg>
+        )}
+      </button>
+      {open && (
+        <Sheet
+          title={title}
+          onClose={() => {
+            setOpen(false);
+            trigger.current?.focus({ preventScroll: true });
+          }}
+        >
+          <div className="selection-help" tabIndex={-1} ref={content}>
+            {children}
+          </div>
+        </Sheet>
+      )}
+    </>
+  );
+}

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { and, eq, inArray } from 'drizzle-orm';
 import { ReplyPlanStore } from './plan-store.js';
 import { proactivePlans } from '../infra/db/schema.js';
+import { PERSONAL_REMINDER_WINDOW } from './personal-reminders.js';
 import type { DbTx } from '../../../platform/index.js';
 
 type Plan = typeof proactivePlans.$inferSelect;
@@ -124,8 +125,9 @@ export class PlayContinuityStore {
         plan_id: string;
         character_id: string;
         payload_ciphertext: Buffer;
+        created_at: Date;
       }>(
-        'SELECT plan_id,character_id,payload_ciphertext FROM ai_runtime.pending_anniversary_letters WHERE user_id=$1',
+        'SELECT plan_id,character_id,payload_ciphertext,created_at FROM ai_runtime.pending_anniversary_letters WHERE user_id=$1',
         [userId],
       );
       for (const row of pending.rows) {
@@ -133,7 +135,11 @@ export class PlayContinuityStore {
           .select()
           .from(proactivePlans)
           .where(eq(proactivePlans.id, row.plan_id));
-        if (!activeCharacters.includes(row.character_id) || existing?.status === 'sent') {
+        if (
+          this.store.clock.now().getTime() - row.created_at.getTime() > PERSONAL_REMINDER_WINDOW ||
+          !activeCharacters.includes(row.character_id) ||
+          existing?.status === 'sent'
+        ) {
           await tx.query('DELETE FROM ai_runtime.pending_anniversary_letters WHERE plan_id=$1', [
             row.plan_id,
           ]);

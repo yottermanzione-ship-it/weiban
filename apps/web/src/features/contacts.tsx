@@ -23,7 +23,7 @@ import { useOnboardingDraft } from '../data/onboarding-draft.js';
 import { AddFriendEntries } from './role-plaza.js';
 import { useCharacterDirectory } from '../data/character-names.js';
 import { useStars } from '../data/stars.js';
-import { CharacterName } from './chat.js';
+import { contactInitial, contactLabel } from '../data/contact-index.js';
 import { CharacterAvatar } from './character-avatar.js';
 import { CharacterStatus } from './character-status.js';
 import { ContactAvatarEditor } from './contact-avatar-editor.js';
@@ -36,7 +36,8 @@ import { PRIVATE_MODE_CALL_HINT, useCall, useCallAccess } from './call.js';
 import { PlazaOriginNote, PlazaTab } from './plaza.js';
 import { MediaImg } from './media.js';
 import { OldIcon } from './old-icons.js';
-import { useAchievementsDot, useCardsDot } from './cards.js';
+import { useCardsDot } from '../data/cards-dot.js';
+import { useAchievementsDot } from './achievement-watcher.js';
 import {
   ActionSheet,
   ComingSoonRow,
@@ -51,22 +52,7 @@ import {
 import { Dialog, showToast } from './toast.js';
 import { SubPageLayer } from './edit-page.js';
 
-/** 拼音首字母分组：用中文排序规则和每个字母的边界字比较（浏览器自带，不引第三方库）。 */
-const letterBounds = '阿八嚓哒妸发旮哈讥咔垃痳拏噢妑七呥扨它穵夕丫帀'.split('');
-const boundLetters = 'ABCDEFGHJKLMNOPQRSTWXYZ';
 const collator = new Intl.Collator('zh-CN-u-co-pinyin');
-function initialOf(name: string): string {
-  const first = name.trim().charAt(0);
-  if (!first) return '#';
-  if (/[a-z]/i.test(first)) return first.toUpperCase();
-  if (!/[一-鿿]/.test(first)) return '#';
-  let letter = '#';
-  for (let i = 0; i < letterBounds.length; i++) {
-    if (collator.compare(first, letterBounds[i]!) >= 0) letter = boundLetters[i]!;
-    else break;
-  }
-  return letter;
-}
 
 /**
  * 分组用的角色姓名：这次打开里读到过的名字记住，切回通讯录时先用上次的名字分组。
@@ -102,19 +88,17 @@ function stableNames(ids: string[], names: Record<string, string>): Record<strin
 
 function ContactRow({
   characterId,
-  remark,
+  name,
   pending,
 }: {
   characterId: string;
-  remark: string | null;
+  name: string;
   pending: boolean;
 }) {
   return (
     <Link to={`/characters/${characterId}`} className="contact-row">
       <CharacterAvatar id={characterId} size={40} radius={4} />
-      <span className="contact-name">
-        <CharacterName id={characterId} fallback={remark} />
-      </span>
+      <span className="contact-name">{name || '暂未读取到名字'}</span>
       {pending && <small className="pending-text">等待通过</small>}
     </Link>
   );
@@ -243,9 +227,10 @@ export function ContactsPage() {
   const stars = useStars();
   const [query, setQuery] = useState('');
   const contactIds = state.contacts.map((contact) => contact.characterId);
-  const directory = useCharacterDirectory(contactIds);
+  const directory = useCharacterDirectory(contactIds, true);
   const names = stableNames(contactIds, directory.names);
-  const label = (c: (typeof state.contacts)[number]) => c.remark || names[c.characterId] || '';
+  const label = (c: (typeof state.contacts)[number]) =>
+    contactLabel(c.remark, names[c.characterId]);
   const contacts = [...state.contacts]
     .filter((c) =>
       matchesContactQuery(query, {
@@ -257,8 +242,10 @@ export function ContactsPage() {
     .sort((a, b) => collator.compare(label(a), label(b)));
   const groups = new Map<string, typeof contacts>();
   for (const c of contacts) {
-    const letter = initialOf(label(c));
-    groups.set(letter, [...(groups.get(letter) ?? []), c]);
+    const letter = contactInitial(label(c));
+    const list = groups.get(letter);
+    if (list) list.push(c);
+    else groups.set(letter, [c]);
   }
   const ordered = [...groups.entries()].sort(([a], [b]) =>
     a === '#' ? 1 : b === '#' ? -1 : a.localeCompare(b),
@@ -269,9 +256,7 @@ export function ContactsPage() {
     ...ordered,
   ];
   const jump = (letter: string) => {
-    const scroller = page.current?.closest('.app-shell.with-tabs')
-      ? page.current.closest<HTMLElement>('.route-content')
-      : null;
+    const scroller = page.current?.closest<HTMLElement>('.route-content');
     if (letter === '↑') {
       (scroller ?? window).scrollTo({ top: 0, behavior: 'instant' });
       return;
@@ -357,7 +342,7 @@ export function ContactsPage() {
               <ContactRow
                 key={contact.characterId}
                 characterId={contact.characterId}
-                remark={contact.remark}
+                name={label(contact)}
                 pending={contact.status === 'pending'}
               />
             ))}
@@ -599,7 +584,8 @@ export function RolePlazaPage({ onboarding = false }: { onboarding?: boolean }) 
                     onClick={() => void draft.choose(role.characterId)}
                     leading={<CharacterAvatar id={role.characterId} profile={role} size={40} />}
                     label={role.name}
-                    subtitle={`${role.tagline}${role.added ? ' · 已添加' : ''}`}
+                    subtitle={role.tagline}
+                    value={role.added ? '已添加' : undefined}
                   />
                 ) : (
                   <MenuRow
@@ -607,7 +593,8 @@ export function RolePlazaPage({ onboarding = false }: { onboarding?: boolean }) 
                     to={`/characters/${role.characterId}`}
                     leading={<CharacterAvatar id={role.characterId} profile={role} size={40} />}
                     label={role.name}
-                    subtitle={`${role.tagline}${role.added ? ' · 已添加' : ''}`}
+                    subtitle={role.tagline}
+                    value={role.added ? '已添加' : undefined}
                   />
                 ),
               )}
@@ -883,7 +870,9 @@ export function CharacterPage({
             )}
           </h2>
           {contact?.remark && data && <p>昵称：{data.name}</p>}
-          {/* v5 角色生态：角色在生态里改过的状态 / 签名（只对自己可见）。 */}
+        </div>
+        <div className="profile-details">
+          {/* 生态里的状态和签名只对自己可见。 */}
           {!onboarding && active ? (
             <EcologySignatureLine characterId={characterId} tagline={data?.tagline} enabled />
           ) : (

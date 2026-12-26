@@ -22,6 +22,8 @@ export const ClientLogCode = z.enum([
   'syntax_error',
   'range_error',
   'network_error',
+  'no_response',
+  'invalid_response',
   'timeout',
   'server_error',
   'chunk_load_failed',

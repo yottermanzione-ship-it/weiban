@@ -319,6 +319,7 @@ export const usageRecords = modelAccessSchema.table(
   {
     id: uuid('id').primaryKey(),
     taskKey: uuid('task_key'),
+    requiresDeliveryReceipt: boolean('requires_delivery_receipt').notNull().default(false),
     requestPriceLimit: jsonb('request_price_limit').$type<RequestPriceLimit>(),
     cancellationReason: text('cancellation_reason').$type<VoiceCancellationReason>(),
     createdAt: tz('created_at').notNull(),

@@ -50,8 +50,8 @@ main {
   position: sticky;
   top: 0;
   z-index: calc(var(--wb-z-index-sticky) + 1);
-  height: var(--wb-size-nav-bar);
-  padding: 0;
+  height: var(--ui-page-header-height);
+  padding: env(safe-area-inset-top, 0px) 0 0;
   background: var(--wb-color-bg-nav-bar);
 }
 .topbar .text-button {
@@ -59,19 +59,19 @@ main {
   align-items: center;
   height: 100%;
   min-width: 56px;
-  padding: 0 var(--wb-space-3) 0 17.4px;
+  padding: 0 var(--wb-space-3) 0 16px;
   color: var(--wb-color-text-primary);
   font-size: 0;
 }
 .topbar + main > .page-title:first-child {
   position: sticky;
-  top: 0;
   z-index: calc(var(--wb-z-index-sticky) + 2);
   display: flex;
   align-items: center;
   justify-content: center;
   height: var(--wb-size-nav-bar);
   margin: calc(-1 * var(--wb-space-5) - var(--wb-size-nav-bar)) 64px var(--wb-space-3);
+  top: env(safe-area-inset-top, 0px);
   padding: 0;
   overflow: hidden;
   font-size: var(--wb-font-size-headline);
@@ -94,7 +94,7 @@ main {
   align-items: center;
   height: var(--wb-size-nav-bar);
   margin: calc(-1 * var(--wb-space-5)) calc(-1 * var(--wb-space-5)) var(--wb-space-3);
-  padding: 0 var(--wb-space-3) 0 var(--wb-space-5);
+  padding: 0 var(--wb-space-5);
   background: var(--wb-color-bg-nav-bar);
 }
 .page-header h1 {
@@ -447,7 +447,12 @@ label.check:has(input[type='radio']) {
   animation: fade-in var(--ui-motion-dialog) var(--wb-motion-easing-standard);
 }
 .dialog {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  max-height: calc(100vh - 40px);
+  max-height: calc(100dvh - 40px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   width: 100%;
   max-width: 320px;
   padding: 0;
@@ -461,6 +466,12 @@ label.check:has(input[type='radio']) {
 }
 .dialog-body {
   display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
   gap: 10px;
   padding: 28px 24px;
   font-size: var(--wb-font-size-body);
@@ -480,12 +491,27 @@ label.check:has(input[type='radio']) {
   font-size: var(--wb-font-size-callout);
   line-height: 1.45;
 }
+.reset-scope {
+  display: grid;
+  gap: 0.75em;
+  text-align: left;
+  line-break: strict;
+}
+.dialog-warning {
+  flex: none;
+  color: var(--wb-color-text-danger);
+  padding: 8px 14px 16px;
+  line-height: 1.4;
+  font-size: var(--wb-font-size-callout);
+}
 .dialog-actions {
+  flex: none;
   display: flex;
   border-top: 0.5px solid var(--wb-color-ui-popup-line);
 }
 .dialog-actions button {
   flex: 1;
+  min-width: 0;
   min-height: 52px;
   padding: 0;
   border: 0;

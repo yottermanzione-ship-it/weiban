@@ -24,6 +24,7 @@ import {
 } from '../domain/rules.js';
 import { localDate, PLATFORM_TIME_ZONE, safeTimeZone } from '../domain/local-time.js';
 import { accounts, ledgerEntries } from '../infra/db/schema.js';
+import { hasRecharged } from './paid-history.js';
 
 export type AccountRow = typeof accounts.$inferSelect;
 export type LedgerRow = typeof ledgerEntries.$inferSelect;
@@ -273,7 +274,12 @@ export class Ledger {
         }
         const today = localDate(now, account.timeZone);
         const threshold = account.lowBalanceThresholdMicros;
-        if (threshold > 0 && after < threshold && lowNotifiedOn !== today) {
+        if (
+          threshold > 0 &&
+          after < threshold &&
+          lowNotifiedOn !== today &&
+          (await hasRecharged(tx, account.id))
+        ) {
           await this.outbox.publish(tx, 'billing.balance_low', 'billing', {
             userId,
             availableMicros: after,

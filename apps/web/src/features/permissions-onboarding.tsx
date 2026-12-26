@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { HomeScreenGuide, iosDeviceInfo } from './home-screen-guide.js';
+import { iosDeviceInfo } from './home-screen-guide.js';
 import { subscribeWebPush } from '../notifications/client.js';
 import { openMicrophone } from './microphone.js';
 import { isAndroidShell } from '../data/shell-files.js';
 import { Dialog } from './toast.js';
+import { useInitialPrompt } from './initial-prompts.js';
 import {
   PermissionFlow,
   plannedSteps,
@@ -21,8 +22,7 @@ import {
  *   所以绝不在一次点击里连续发两个申请）。被拒绝、关掉或浏览器不支持时照常进入下一步；已授权的跳过。
  * - 本机 localStorage 记 `permissions-onboarded`（设备级、无账号数据），全部步骤走完后不再触发；
  *   被拒的单项记各自的 denial 键，下次用到时由现有提示复用，不另设二次弹窗。
- * - iPhone 矩阵（复用 home-screen-guide 的判断与文案）：未加主屏幕跳过通知、走完后打开现有加主屏幕引导；
- *   系统 <16.4 跳过通知。
+ * - iPhone 未加主屏幕或系统 <16.4 时跳过通知。主屏教程由聊天里的角色消息触发。
  * - VAPID 未配置时：通知权限照做，订阅一步抛错即跳过（不新建 push 基建）。
  * - 新手引导（guided-tour）正在高亮时不开始，避免说明框把引导打断；引导结束后的下一次点击再开始。
  */
@@ -94,9 +94,9 @@ async function microphoneStatus(): Promise<PermissionStatus> {
 async function readPlan(): Promise<Plan> {
   const { phone, supported, installed } = iosDeviceInfo();
   let notification: NotificationPlan = 'prompt';
-  if (isAndroidShell() || !('Notification' in window)) notification = 'unsupported';
-  else if (phone && !supported) notification = 'skip-old-ios';
-  else if (phone && supported && !installed) notification = 'skip-uninstalled';
+  if (phone && !supported) notification = 'skip-old-ios';
+  else if (phone && !installed) notification = 'skip-uninstalled';
+  else if (isAndroidShell() || !('Notification' in window)) notification = 'unsupported';
   return {
     notification,
     status: {
@@ -154,11 +154,20 @@ const COPY: Record<PermissionStep, { title: string; body: string; action: string
   },
 };
 
-type Stage = 'armed' | 'checking' | 'step' | 'requesting' | 'guide' | 'done';
+type Stage = 'armed' | 'checking' | 'step' | 'requesting' | 'done';
 
-export function PermissionsOnboarding() {
+export function PermissionsOnboarding({
+  onActiveChange,
+}: {
+  onActiveChange: (active: boolean) => void;
+}) {
   const [stage, setStage] = useState<Stage>(() => (readMarker(DONE_KEY) ? 'done' : 'armed'));
   const [step, setStep] = useState<PermissionStep | null>(null);
+  const { available, claim, isFree, ownsSlot, release } = useInitialPrompt();
+  useEffect(() => {
+    if (stage === 'step' && available) claim();
+    if (stage !== 'step' && stage !== 'requesting') release();
+  }, [available, claim, release, stage]);
   const flow = useRef<PermissionFlow | null>(null);
   const plan = useRef<Plan | null>(null);
   const alive = useRef(true);
@@ -166,8 +175,9 @@ export function PermissionsOnboarding() {
     alive.current = true;
     return () => {
       alive.current = false;
+      onActiveChange(false);
     };
-  }, []);
+  }, [onActiveChange]);
 
   /** 一步有结果（或被跳过）后：还有下一步就显示它的说明框，否则收尾。 */
   const next = useCallback(() => {
@@ -175,43 +185,58 @@ export function PermissionsOnboarding() {
     const current = flow.current;
     if (!current || current.done) {
       writeMarker(DONE_KEY);
+      onActiveChange(false);
       setStep(null);
-      setStage(plan.current?.notification === 'skip-uninstalled' ? 'guide' : 'done');
+      setStage('done');
       return;
     }
     setStep(current.current);
     setStage('step');
-  }, []);
+  }, [onActiveChange]);
 
   useEffect(() => {
     if (stage !== 'armed') return;
-    const arm = (event: PointerEvent | KeyboardEvent) => {
-      if (event instanceof PointerEvent && event.button !== 0) return;
-      if (event instanceof KeyboardEvent && event.key !== 'Enter' && event.key !== ' ') return;
-      if (document.querySelector('.guided-tour-layer')) return;
+    const arm = (event: MouseEvent) => {
+      if (!isFree()) return;
+      if (document.querySelector('.guided-tour-layer, .home-screen-guide[open]')) return;
+      if (
+        event.target instanceof Element &&
+        event.target.closest('.home-screen-guide, [data-guide="home-screen-guide-entry"]')
+      )
+        return;
+      onActiveChange(true);
       setStage('checking');
       // 查状态不发系统申请；系统申请只在说明框的按钮点击里发起。
       void readPlan()
         .then((value) => {
+          if (!alive.current) return;
+          const steps = plannedSteps(value.status);
+          // 权限查询期间用户仍可点开设置里的手动教程。让这次操作先完成。
+          if (steps.length && document.querySelector('.home-screen-guide[open]')) {
+            onActiveChange(false);
+            setStage('armed');
+            return;
+          }
           plan.current = value;
-          flow.current = new PermissionFlow(plannedSteps(value.status), requestStep);
+          flow.current = new PermissionFlow(steps, requestStep);
           next();
         })
         .catch(() => {
           // 查不了状态（极少见）：本次不打扰，不记 done，下次启动再试。
-          if (alive.current) setStage('done');
+          if (alive.current) {
+            onActiveChange(false);
+            setStage('done');
+          }
         });
     };
-    document.addEventListener('pointerdown', arm, true);
-    document.addEventListener('keydown', arm, true);
+    // 用 click 等原来的操作走完。pointerdown 可能先弹权限框，截断进入聊天的点击。
+    document.addEventListener('click', arm, true);
     return () => {
-      document.removeEventListener('pointerdown', arm, true);
-      document.removeEventListener('keydown', arm, true);
+      document.removeEventListener('click', arm, true);
     };
-  }, [stage, next]);
+  }, [stage, next, onActiveChange, isFree]);
 
-  if (stage === 'guide') return <HomeScreenGuide received />;
-  if (stage !== 'step' || !step || !flow.current) return null;
+  if (stage !== 'step' || !step || !flow.current || !ownsSlot) return null;
 
   const current = flow.current;
   const confirm = () => {
@@ -229,6 +254,7 @@ export function PermissionsOnboarding() {
   };
   const dismiss = () => {
     // Esc / 点蒙层 = 本次没决定：不记 done，下次首次点进时从还没有结果的那一步重新开始。
+    onActiveChange(false);
     setStep(null);
     setStage('armed');
   };
@@ -236,6 +262,7 @@ export function PermissionsOnboarding() {
 
   return (
     <Dialog
+      manageFocus
       title={copy.title}
       onDismiss={dismiss}
       actions={[
@@ -250,10 +277,7 @@ export function PermissionsOnboarding() {
       )}
       <p>{copy.body}</p>
       {step === 'microphone' && plan.current?.notification === 'skip-uninstalled' && (
-        <p>添加到主屏幕，才能收到 TA 的消息提醒。稍后会为你打开添加主屏幕的说明。</p>
-      )}
-      {step === 'microphone' && plan.current?.notification === 'skip-old-ios' && (
-        <p>当前系统版本收不到推送，消息会在打开微伴时显示。</p>
+        <p>想收到 TA 的消息提醒，可以在「设置 → 添加到主屏幕」查看教程。</p>
       )}
     </Dialog>
   );

@@ -11,7 +11,9 @@ import {
   Post,
   Put,
   Query,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { PlazaEndpoints as E } from '@weiban/contracts';
 import {
   ContractPipe,
@@ -106,8 +108,8 @@ export class PlazaController {
   }
 
   @Get('me/profile')
-  myProfile(@CurrentPrincipal() p: AuthPrincipal) {
-    return this.plaza.getMyProfile(p.userId);
+  async myProfile(@CurrentPrincipal() p: AuthPrincipal, @Res() res: Response) {
+    res.json(await this.plaza.getMyProfile(p.userId));
   }
 
   @Put('me/profile')

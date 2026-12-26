@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="1200" viewBox="0 0 600 600" preserveAspectRatio="xMidYMid slice">
+<defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#678ea6"/><stop offset="33%" stop-color="#efad91"/><stop offset="67%" stop-color="#ffe2ad"/><stop offset="100%" stop-color="#e29079"/></linearGradient><radialGradient id="glow"><stop offset="0%" stop-color="#fff8db" stop-opacity="0.5"/><stop offset="100%" stop-color="#fff8db" stop-opacity="0"/></radialGradient><linearGradient id="w" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#d69c90"/><stop offset="50%" stop-color="#956776"/><stop offset="100%" stop-color="#5b485b"/></linearGradient><g id="fir"><path fill="currentColor" d="M-1 0v-7l-9 2 5-7-3 1 5-8-3 1 4-7-2 1L0-37l4 13-2-1 4 7-2-1 5 8-4-1 6 7-10-2v7Z"/></g><g id="bird"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" d="M-8-3Q-2-4 0 2Q3-5 10-6"/></g></defs>
+<rect x="0" y="0" width="600" height="600" fill="url(#s)"/>
+<circle cx="246" cy="186" r="269.5" fill="url(#glow)"/>
+<circle cx="246" cy="186" r="77" fill="#fff9c5"/>
+<path fill="#fff8e7" d="M-5 128Q54 129 86 139T240 156Q115 152 0 151ZM316 107Q353 96 420 95L524 66H598L740 29V55L579 82L514 89L431 104ZM0 74Q50 78 121 97L40 85L-10 87Z" opacity="0.43"/>
+<g transform="translate(194 148) scale(0.59)">
+<use xlink:href="#bird" transform="translate(0 0) scale(1)" color="#24445b"/>
+<use xlink:href="#bird" transform="translate(34 -15) scale(0.7)" color="#24445b"/>
+<use xlink:href="#bird" transform="translate(61 -12) scale(0.4)" color="#24445b"/>
+</g>
+<path fill="#b88e8b" d="M0 256L105 215 186 249 235 238 385 280 495 242 601 353V610H-10Z"/>
+<path fill="#7c717d" d="M0 226Q136 329 317 286T615 233V610H-10Z"/>
+<g transform="translate(406 336) scale(1.16)">
+<rect x="-27" y="-76" width="54" height="76" fill="#4d475b"/>
+<path fill="#4d475b" d="M-62 -33q30 0 62-25Q33 -33 62 -33q-20 11 -62 8T-62 -33Z"/>
+<rect x="-17" y="-40" width="34" height="22" fill="#4d475b"/>
+<rect x="-7" y="-25" width="4" height="8" fill="#f4be6d"/>
+<rect x="5" y="-25" width="4" height="8" fill="#ffc785"/>
+<path fill="#4d475b" d="M-54 -60q30 0 54-25Q29 -60 54 -60q-20 11 -54 8T-54 -60Z"/>
+<rect x="-17" y="-67" width="34" height="22" fill="#4d475b"/>
+<rect x="-7" y="-52" width="4" height="8" fill="#f4be6d"/>
+<rect x="5" y="-52" width="4" height="8" fill="#ffc785"/>
+<path fill="#4d475b" d="M-46 -87q30 0 46-25Q25 -87 46 -87q-20 11 -46 8T-46 -87Z"/>
+<rect x="-17" y="-94" width="34" height="22" fill="#4d475b"/>
+<rect x="-7" y="-79" width="4" height="8" fill="#f4be6d"/>
+<rect x="5" y="-79" width="4" height="8" fill="#ffc785"/>
+<path fill="#4d475b" d="M-38 -114q30 0 38-25Q21 -114 38 -114q-20 11 -38 8T-38 -114Z"/>
+<rect x="-17" y="-121" width="34" height="22" fill="#4d475b"/>
+<rect x="-7" y="-106" width="4" height="8" fill="#f4be6d"/>
+<rect x="5" y="-106" width="4" height="8" fill="#ffc785"/>
+<path fill="none" stroke="#4d475b" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" d="M0-116V-167"/>
+</g>
+<path fill="#555268" d="M0 373L130 349 271 354 417 305 496 333 602 304V610H-10Z"/>
+<rect x="0" y="349" width="600" height="252" fill="url(#w)"/>
+<g transform="translate(235 350) scale(1.2)">
+<path fill="#fed295" d="M-28.4 0.6l18.8 1-5 0.5h-12ZM-41.7 8.7l14.9 1-5 1.4h-12ZM-33.2 14.3l5.4 1-5 2.3h-12ZM-48.1 18.9l41 1-5 1.9h-12ZM11.1 26.5l17.4 1-5 2.1h-12ZM14.5 30.2l24.3 1-5 1h-12ZM-46 38.2l15.4 1-5 2h-12ZM23.8 43.4l16.2 1-5 1.5h-12ZM-1.9 50.3l10.9 1-5 1.4h-12ZM28.1 56.5l21.1 1-5 1.6h-12ZM0.2 61.1l30.8 1-5 0.8h-12ZM-60.7 68.8l24.2 1-5 1.4h-12ZM-34.1 72.8l36.4 1-5 2.1h-12ZM-29.9 79.6l10.8 1-5 0.9h-12ZM-29.5 86.4l25.1 1-5 2.4h-12ZM-51.2 92.6l17.6 1-5 0.6h-12ZM52.7 96.8l11.2 1-5 0.9h-12ZM-17.7 103l24.2 1-5 1.3h-12ZM-51.8 108.9l37.9 1-5 0.8h-12ZM60 114.4l27.7 1-5 1.3h-12ZM-66.5 121.1l29.2 1-5 2.5h-12ZM30.1 126.4l34.5 1-5 2.4h-12ZM-29.7 133l16.1 1-5 1.6h-12ZM0 139.6l5.9 1-5 1.6h-12ZM28 146.9l12.1 1-5 0.6h-12ZM-6.7 152.5l26 1-5 0.8h-12ZM24.7 158.1l34.9 1-5 1h-12Z" opacity="0.71"/>
+</g>
+<path fill="#604e66" d="M0 345Q83 353 143 374L252 364 172 359H350L539 389 602 378V348Z"/>
+<path fill="#46405a" d="M256 433Q195 266 45 416L-20 418V380Q138 220 284 434Z"/>
+<path fill="none" stroke="#44374c" stroke-width="5" stroke-linejoin="round" stroke-linecap="round" d="M0 342Q120 241 253 374M0 330Q121 229 262 366"/>
+<path fill="#342e44" d="M270 414q74 9 119 0l-17 10h-83Z"/>
+<path fill="none" stroke="#473146" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round" d="M345 393l11 23m-11-21 22 30"/>
+<circle cx="342" cy="391" r="4" fill="#463048"/>
+<path fill="#353349" d="M0 417Q125 386 164 424T414 484L600 424V610H-10Z"/>
+<use xlink:href="#fir" transform="translate(59 426) scale(4.4)" color="#393449"/>
+<use xlink:href="#fir" transform="translate(541 457) scale(3.2)" color="#39364a"/>
+</svg>

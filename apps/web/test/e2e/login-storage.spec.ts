@@ -53,7 +53,11 @@ async function injectStorageFault(page: Page, fault: Fault) {
   }, fault);
 }
 
-async function setup(page: Page, fault: Fault, reply: 'ok' | 'password' | 'invalid' = 'ok') {
+async function setup(
+  page: Page,
+  fault: Fault,
+  reply: 'ok' | 'password' | 'limited' | 'invalid' | 'non-json' = 'ok',
+) {
   const events: ClientRuntimeEvent[] = [];
   const logins: Array<{ installationId?: string }> = [];
   await injectStorageFault(page, fault);
@@ -75,7 +79,22 @@ async function setup(page: Page, fault: Fault, reply: 'ok' | 'password' | 'inval
             error: { code: 'invalid_credentials', message: '用户名或密码错误', requestId: 'audit' },
           },
         });
-      return route.fulfill({ json: reply === 'invalid' ? { invalid: true } : auth });
+      if (reply === 'limited')
+        return route.fulfill({
+          status: 429,
+          json: {
+            error: {
+              code: 'account_locked',
+              message: '尝试次数过多，请稍后再试',
+              requestId: 'audit',
+            },
+          },
+        });
+      if (reply === 'non-json')
+        return route.fulfill({ contentType: 'text/html', body: '<p>CANARY_INVALID_RESPONSE</p>' });
+      return route.fulfill({
+        json: reply === 'invalid' ? { invalid: 'CANARY_INVALID_RESPONSE' } : auth,
+      });
     }
     return route.fulfill({
       status: 503,
@@ -158,9 +177,29 @@ test('真正密码错误沿用服务器说明', async ({ page }) => {
   expect(logins).toHaveLength(1);
 });
 
-test('登录响应格式异常明确提示并记录请求阶段，不能归因于输入密码', async ({ page }) => {
-  const { events } = await setup(page, 'none', 'invalid');
+test('登录限流沿用服务器说明', async ({ page }) => {
+  const { logins } = await setup(page, 'none', 'limited');
   await submit(page);
-  await expect(page.getByRole('alert')).toContainText('登录数据处理异常');
-  await expectDiagnostic(events, 'request', 'invalid_data');
+  await expect(page.getByRole('alert')).toHaveText('尝试次数过多，请稍后再试');
+  expect(logins).toHaveLength(1);
 });
+
+for (const reply of ['invalid', 'non-json'] as const) {
+  test(`登录响应格式异常明确提示并记录请求阶段，不能归因于输入密码（${reply}）`, async ({
+    page,
+  }, info) => {
+    const { events, logins } = await setup(page, 'none', reply);
+    await submit(page);
+    const alert = page.getByRole('alert');
+    await expect(alert).toContainText('登录数据处理异常');
+    await expect(alert).not.toContainText('密码');
+    await expectDiagnostic(events, 'request', 'invalid_data');
+    const authDiagnostics = events.filter((event) =>
+      event.components?.includes(clientLogCodeId('auth:request')),
+    );
+    expect(authDiagnostics.map((event) => event.count)).toEqual([1]);
+    expect(events.filter((event) => event.api?.route === '/api/v1/auth/login')).toHaveLength(0);
+    expect(logins).toHaveLength(1);
+    await page.screenshot({ path: info.outputPath(`login-${reply}.png`) });
+  });
+}

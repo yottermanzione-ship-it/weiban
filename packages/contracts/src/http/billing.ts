@@ -98,6 +98,8 @@ export const Wallet = z.object({
   heldPoints: NonNegativePoints.optional(),
   availablePoints: Points.optional(),
   lowBalanceThresholdPoints: NonNegativePoints.optional(),
+  /** 已实际充值过（扫码或人工代充），不含赠送的积分。旧服务省略时不能假定已充值。 */
+  hasRecharged: z.boolean().optional(),
   /** 3.17（会员 v5）：余额里属于赠送积分的部分（开通 PRO+、注册赠送，永久有效）；扣费先扣赠送，再扣充值。 */
   bonusMicros: z.number().int().nonnegative().optional(),
   bonusPoints: NonNegativePoints.optional(),

@@ -9,13 +9,18 @@ import {
 } from '../src/features/chat-drafts.js';
 import { clearListScroll, readListScroll, saveListScroll } from '../src/features/route-scroll.js';
 
-const { localStoreGet } = vi.hoisted(() => ({
+const { localStoreGet, owns, forgetIf } = vi.hoisted(() => ({
   localStoreGet: vi.fn(),
+  owns: vi.fn(() => true),
+  forgetIf: vi.fn(async (_owner: unknown) => {
+    window.dispatchEvent(new Event('weiban:unauthenticated'));
+    return true;
+  }),
 }));
 
 vi.mock('../src/data/client.js', () => ({
   localStore: { get: localStoreGet },
-  api: { ownerKey: () => 'u1:s1' },
+  api: { ownerKey: () => 'u1:s1', owns, forgetIf },
 }));
 
 vi.mock('../src/data/display-prefs.js', () => ({
@@ -31,6 +36,8 @@ beforeEach(() => {
   clearOwnerDrafts();
   clearListScroll();
   localStoreGet.mockReset();
+  owns.mockClear();
+  forgetIf.mockClear();
   vi.stubGlobal('sessionStorage', {
     getItem: (key: string) => store.get(key) ?? null,
     setItem: (key: string, value: string) => {
@@ -119,6 +126,9 @@ it('W-P1-7: uploadMedia 遇到 401 时派发 weiban:unauthenticated，500 不派
   vi.stubGlobal('window', win);
 
   let nextStatus = 401;
+  let nextEvent: 'load' | 'timeout' | 'error' = 'load';
+  let nonJson = false;
+  let calls = 0;
   class MockXHR {
     status = 0;
     responseText = '';
@@ -132,25 +142,62 @@ it('W-P1-7: uploadMedia 遇到 401 时派发 weiban:unauthenticated，500 不派
     setRequestHeader() {}
     abort() {}
     send() {
+      calls++;
       this.status = nextStatus;
-      this.responseText = JSON.stringify({
-        error: { code: nextStatus === 401 ? 'unauthenticated' : 'internal', message: 'fail' },
-      });
-      queueMicrotask(() => this.onload?.());
+      this.responseText = nonJson
+        ? '<html>fixture</html>'
+        : JSON.stringify({
+            error: {
+              code: nextStatus === 401 ? 'unauthenticated' : 'internal_error',
+              message: 'fail',
+              requestId: 'fixture',
+            },
+          });
+      queueMicrotask(() => this[`on${nextEvent}`]?.());
     }
   }
   vi.stubGlobal('XMLHttpRequest', MockXHR);
 
   await expect(
     uploadMedia('chat_image', new Blob(['img'], { type: 'image/png' })),
-  ).rejects.toThrow();
+  ).rejects.toMatchObject({ code: 'unauthenticated', status: 401 });
   expect(unauthenticated).toHaveBeenCalledTimes(1);
+  expect(forgetIf).toHaveBeenCalledWith({
+    userId: validSession.user.userId,
+    sessionId: validSession.session.sessionId,
+  });
 
   nextStatus = 500;
   await expect(
     uploadMedia('chat_image', new Blob(['img'], { type: 'image/png' })),
-  ).rejects.toThrow();
+  ).rejects.toMatchObject({ code: 'internal_error', status: 500, outcomeUnknown: true });
+  nextStatus = 401;
+  nonJson = true;
+  await expect(uploadMedia('chat_image', new Blob())).rejects.toMatchObject({
+    code: 'invalid_response',
+    status: 401,
+  });
   expect(unauthenticated).toHaveBeenCalledTimes(1);
+
+  nextEvent = 'timeout';
+  await expect(uploadMedia('chat_image', new Blob())).rejects.toMatchObject({
+    code: 'timeout',
+    status: 0,
+    outcomeUnknown: true,
+  });
+  nextEvent = 'error';
+  vi.stubGlobal('navigator', { onLine: true });
+  await expect(uploadMedia('chat_image', new Blob())).rejects.toMatchObject({
+    code: 'no_response',
+    status: 0,
+    outcomeUnknown: true,
+  });
+  const cancellation = new AbortController();
+  cancellation.abort();
+  await expect(
+    uploadMedia('chat_image', new Blob(), { signal: cancellation.signal }),
+  ).rejects.toMatchObject({ code: 'request_cancelled', outcomeUnknown: false });
+  expect(calls).toBe(5);
 });
 
 it('boot-splash: 进度条宽度与百分比文字逐帧严格同步，且保留 MIN_MS=1300 不提前消失', async () => {

@@ -125,6 +125,50 @@ describeDb('数据库迁移（真实 PostgreSQL）', () => {
     expect(await indexes()).toEqual([retained]);
   });
 
+  it('0190 两次回退重升均保留送达标记，回退期间仍可按旧列写入', async () => {
+    const tag = '0190_usage_requires_delivery_receipt';
+    const migrator = new Migrator(url, MIGRATIONS_DIR);
+    const steps =
+      readMigrations(MIGRATIONS_DIR)
+        .slice()
+        .reverse()
+        .findIndex((m) => m.tag === tag) + 1;
+    expect(steps).toBeGreaterThan(0);
+    await migrator.up();
+
+    await withClient(async (client) => {
+      async function insert(key: string, marked = false) {
+        const columns = marked ? ', requires_delivery_receipt' : '';
+        const values = marked ? ', true' : '';
+        await client.query(
+          `INSERT INTO model_access.usage_records (
+            id, created_at, user_id, purpose, billing_owner, model_role, model_key, upstream_id,
+            upstream_model_id, idempotency_key, status, retry_count, input_tokens, cached_input_tokens,
+            output_tokens, estimated, latency_ms, safety_priority, counts_as_background, charged_micros,
+            cost_micros, absorbed_cost_micros, safety_overdraft${columns}
+          ) VALUES (gen_random_uuid(), now(), gen_random_uuid(), 'chat_reply', 'user', 'chat', 'fixture',
+            gen_random_uuid(), 'fixture', $1, 'succeeded', 0, 0, 0, 1, false, 1, false, false, 0, 0, 0, false${values})`,
+          [key],
+        );
+      }
+      await insert('0190-marked', true);
+      for (const epoch of [1, 2]) {
+        expect(await migrator.down(steps)).toContain(tag);
+        expect((await migrator.status()).find((m) => m.tag === tag)?.applied).toBe(false);
+        await insert(`0190-old-${epoch}`);
+        expect(await migrator.up()).toContain(tag);
+        expect(await migrator.up()).toEqual([]);
+        expect(
+          (
+            await client.query(
+              `SELECT requires_delivery_receipt AS marked FROM model_access.usage_records WHERE idempotency_key LIKE '0190-%' ORDER BY idempotency_key`,
+            )
+          ).rows,
+        ).toEqual([{ marked: true }, ...Array.from({ length: epoch }, () => ({ marked: false }))]);
+      }
+    });
+  });
+
   it('已执行的迁移被改动时拒绝继续（迁移只增不改）', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'weiban-mig-'));
     cpSync(MIGRATIONS_DIR, dir, { recursive: true });

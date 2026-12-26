@@ -115,6 +115,8 @@ export const ROLE_WAKE_DECISION_TIMEOUT_MS = 120_000;
 export interface GenerateTextInput {
   /** 业务追踪键，仅在服务端使用，不传给供应商。 */
   taskKey?: string;
+  /** 服务端用量标记：这条请求只有在业务确认采用后才计入热门榜。 */
+  requiresDeliveryReceipt?: boolean;
   /** 发起调用的真实用户；可信平台用途也按此ID归属、限频和审计。 */
   userId: string;
   purpose: ModelPurpose;

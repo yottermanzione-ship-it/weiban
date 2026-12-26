@@ -2,6 +2,27 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { useLocation, useNavigationType } from 'react-router-dom';
 import { useRouteViewportScroll } from './route-scroll.js';
 
+function makeSnapshotInert(picture: HTMLElement) {
+  const nativeInert = 'inert' in HTMLElement.prototype;
+  picture.setAttribute('inert', '');
+  picture.setAttribute('aria-hidden', 'true');
+  if (nativeInert) return;
+
+  // Chromium 67 没有 inert。只移除退场副本的 Tab / 自动聚焦，并清理意外的脚本聚焦。
+  picture
+    .querySelectorAll(
+      'a[href], area[href], button, input, select, textarea, summary, iframe, audio[controls], video[controls], [tabindex], [contenteditable], [autofocus]',
+    )
+    .forEach((element) => {
+      element.setAttribute('tabindex', '-1');
+      element.removeAttribute('autofocus');
+    });
+  picture.addEventListener('focusin', (event) => {
+    const target = event.target;
+    if (target instanceof HTMLElement || target instanceof SVGElement) target.blur();
+  });
+}
+
 /** Capture only on a pathname change; the outgoing page is inert DOM, never a second React tree. */
 export function RouteMotion({ children }: { children: ReactNode }) {
   const location = useLocation();
@@ -39,14 +60,15 @@ export function RouteMotion({ children }: { children: ReactNode }) {
       const picture = node.cloneNode(true) as HTMLElement;
       const oldElements = node.querySelectorAll('*');
       const returning = navigation === 'POP';
-      picture.inert = true;
-      picture.setAttribute('aria-hidden', 'true');
+      makeSnapshotInert(picture);
       picture.className = `route-picture ${returning ? 'route-exit-right' : 'route-exit-left'}`;
       host.append(picture);
       picture.querySelectorAll('*').forEach((element, index) => {
         const scrollTop = oldElements[index]?.scrollTop ?? 0;
         if (scrollTop) element.scrollTop = scrollTop;
       });
+      // Returning from chat closes the tutorial. Don't leave a copy over the next prompt.
+      picture.querySelector('dialog.home-screen-guide[open]')?.remove();
       outgoing.current = picture;
       node.classList.add(returning ? 'route-enter-left' : 'route-enter-right');
       timer.current = window.setTimeout(() => {

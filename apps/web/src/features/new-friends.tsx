@@ -7,6 +7,7 @@ import { useCharacterNames } from '../data/character-names.js';
 import { useRemote, friendlyError } from '../data/use-remote.js';
 import { useUpdates } from '../data/updates.js';
 import { CharacterAvatar } from './character-avatar.js';
+import { OldIcon } from './old-icons.js';
 import { StatusTag } from './role-plaza.js';
 import { markNewFriendsSeen, useNewFriendsDot } from './tab-badges.js';
 import { NavBar, MenuGroup, MenuRow, GroupHeader } from './shell-kit.js';
@@ -53,7 +54,8 @@ function RoleRequestsSection() {
       <MenuGroup>
         <MenuRow
           to="/plaza"
-          icon="wechat/search"
+          chevron={false}
+          right={<OldIcon name="wechat/search" size={21} className="ink-muted" />}
           label="搜索角色"
           subtitle="搜名字、绰号都可以；搜不到可以申请制作"
         />

@@ -1,0 +1,317 @@
+/* 卡册和个人成就 */
+.album-index .big-count,
+.achievement-page .big-count {
+  padding: 22px 0 20px;
+  margin: 0;
+  line-height: 1.45;
+}
+.album-index .rows > a {
+  min-height: 78px;
+  gap: 14px;
+}
+.album-index .overview-name,
+.familiarity-index .overview-name {
+  min-width: 0;
+  font-size: min(var(--wb-font-size-headline), 21px);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+:is(.album-index, .familiarity-index) .rows > a > :not(.overview-name) {
+  flex: none;
+}
+.familiarity-index .rows > a {
+  min-height: 97px;
+  padding-block: 18px;
+  gap: 14px;
+}
+.familiarity-index .overview-name > small {
+  font-size: var(--wb-font-size-footnote);
+  line-height: 1.55;
+  margin: 3px 0 6px;
+  text-wrap: pretty;
+}
+.familiarity-index .rows + .hint {
+  margin: 18px auto;
+  line-height: 1.5;
+}
+.personal-album .nav-bar h1 {
+  white-space: nowrap;
+}
+.album-title {
+  padding: 28px 0 9px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.album-title svg {
+  color: var(--wb-color-text-link);
+  width: clamp(48px, 16vw, 76px);
+  flex: none;
+  opacity: 0.82;
+}
+.album-title h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: clamp(22px, calc(23px * var(--wb-font-scale)), 27px);
+  line-height: 1.36;
+  letter-spacing: 0.01em;
+  word-break: normal;
+  text-wrap: balance;
+  margin: 0;
+  font-weight: 600;
+}
+.personal-album .big-count {
+  margin: 0 0 22px;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 5px;
+  line-height: 1.5;
+}
+.personal-album .big-count .hint {
+  margin-left: 6px;
+  white-space: nowrap;
+}
+.personal-album .plaza-tabs {
+  margin-bottom: 0;
+  gap: var(--wb-space-8);
+}
+.personal-album .plaza-tabs button {
+  min-height: 49px;
+}
+.personal-album .section-label,
+.achievement-page .section-label {
+  display: flex;
+  align-items: center;
+  height: auto;
+  min-height: 44px;
+  padding: 16px var(--wb-space-5) 10px;
+  gap: 8px;
+  line-height: 1.4;
+  font-weight: 500;
+}
+.personal-album .type-dot {
+  flex: none;
+  margin: 0;
+  align-self: center;
+}
+.personal-album .card-grid {
+  margin-inline: calc(-1 * var(--wb-space-5));
+  padding: 16px var(--wb-space-5) 20px;
+  gap: 22px 12px;
+}
+.personal-album .card-tile {
+  min-width: 0;
+  align-items: stretch;
+  gap: 6px;
+}
+.card-tile .card-face {
+  position: relative;
+  isolation: isolate;
+  border-radius: 9px;
+  background: var(--selection-fill);
+}
+.card-tile .card-face::after {
+  pointer-events: none;
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border: 1px solid rgb(255 255 255 / 44%);
+  border-radius: 6px;
+}
+.card-tile .card-tile-title {
+  margin: 3px 0 0;
+  line-height: 1.4;
+  font-size: var(--wb-font-size-subhead);
+  font-weight: 500;
+  text-wrap: pretty;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--wb-color-text-primary);
+}
+.card-tile.locked .card-face img {
+  filter: saturate(0.72);
+  opacity: 0.84;
+}
+.card-face .card-lock,
+.card-face .card-serial {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  color: white;
+  display: flex;
+  border-radius: 5px;
+  background: rgb(6 28 48 / 59%);
+  align-items: center;
+  justify-content: center;
+}
+.card-face .card-lock {
+  width: 22px;
+  height: 22px;
+}
+.card-face .card-serial {
+  padding: 3px 5px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+}
+.card-side .card-serial {
+  display: none;
+}
+.personal-album .card-tile > small {
+  font-size: var(--wb-font-size-caption1);
+  line-height: 1.55;
+  text-wrap: pretty;
+  color: var(--wb-color-text-secondary);
+}
+.card-tile time {
+  display: block;
+  white-space: nowrap;
+  font-size: min(1em, 3.35vw);
+  font-variant-numeric: tabular-nums;
+}
+.personal-album section > .hint {
+  margin: 0 0 18px;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+.card-detail-scrim {
+  overflow: auto;
+  justify-content: safe center;
+  overscroll-behavior: contain;
+  padding-block: calc(env(safe-area-inset-top) + 20px) calc(env(safe-area-inset-bottom) + 20px);
+}
+.card-detail {
+  flex: none;
+  display: grid;
+  aspect-ratio: auto;
+  min-height: 340px;
+  max-width: 100%;
+}
+.card-detail .card-side {
+  position: static;
+  grid-area: 1/1;
+  min-width: 0;
+  line-height: 1.58;
+  overflow-wrap: anywhere;
+}
+.card-detail .card-side[aria-hidden='true'] {
+  pointer-events: none;
+}
+.card-side .card-face {
+  flex: none;
+}
+.card-detail-scrim .button-row {
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.achievement-page .badge-grid {
+  margin-inline: calc(-1 * var(--wb-space-5));
+  padding: 20px 10px;
+  gap: 22px 7px;
+  align-items: start;
+}
+.achievement-page .badge-cell {
+  display: flex;
+  gap: 7px;
+  max-width: 100%;
+  align-items: center;
+  min-width: 0;
+}
+.achievement-page .badge-cell .badge {
+  width: min(100%, 72px);
+  height: auto;
+  aspect-ratio: 76 / 82;
+  background: none;
+  opacity: 1;
+}
+.achievement-page .badge .award-art {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.achievement-page .badge.locked .award-art {
+  opacity: 0.75;
+  filter: saturate(0.58);
+}
+.achievement-page .badge-cell small {
+  line-height: 1.4;
+  font-size: min(var(--wb-font-size-footnote), 16px);
+  text-wrap: balance;
+}
+.badge-progress {
+  font-size: var(--wb-font-size-caption1);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  color: var(--wb-color-text-secondary);
+}
+.achievement-page .badge .red-dot {
+  width: 11px;
+  height: 11px;
+  top: 0;
+  right: 3px;
+  box-shadow: 0 0 0 2px var(--wb-color-bg-surface);
+}
+.achievement-page .badge-cell[data-unread]:focus .badge {
+  outline: 0;
+}
+.achievement-page .badge-cell[data-unread]:focus-visible {
+  outline: 2px solid var(--wb-color-text-link);
+  outline-offset: 4px;
+}
+.achievement-page .badge-cell[data-unread] small {
+  color: var(--wb-color-text-link);
+  font-weight: 600;
+}
+.achievement-page .achievement-jump {
+  margin-top: -12px;
+}
+.achievement-page .award-sheet {
+  display: grid;
+  gap: 12px;
+  text-align: center;
+  justify-items: center;
+  padding: 26px var(--wb-space-5);
+  line-height: 1.5;
+}
+.award-sheet > .award-art {
+  width: 104px;
+  height: 112px;
+}
+.award-sheet > strong {
+  font-size: var(--wb-font-size-headline);
+}
+.award-sheet > p {
+  margin: 0;
+  color: var(--wb-color-text-secondary);
+}
+.award-sheet > button {
+  min-width: 160px;
+  min-height: 44px;
+  margin-top: 8px;
+}
+@media (max-width: 359px) {
+  .personal-album .card-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 20px 14px;
+  }
+  .card-tile time {
+    font-size: var(--wb-font-size-caption1);
+  }
+  .album-title svg {
+    display: none;
+  }
+  .award-sheet > .award-art {
+    width: 80px;
+    height: 86px;
+  }
+}
+@media (min-width: 580px) {
+  .personal-album .card-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .achievement-page .badge-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   MemoryEndpoints,
@@ -34,6 +34,9 @@ const categories = {
 };
 export function MemoriesPage() {
   const { characterId = '' } = useParams();
+  return <MemoryList key={api.ownerKey() + '|' + characterId} characterId={characterId} />;
+}
+function MemoryList({ characterId }: { characterId: string }) {
   const { state, assertOwner } = useChat();
   const contact = state.contacts.find(
     (c) => c.characterId === characterId && c.status === 'active',
@@ -53,23 +56,41 @@ export function MemoriesPage() {
   const [removing, setRemoving] = useState<MemoryEntry | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  async function change(operation: () => Promise<unknown>) {
+  const changing = useRef(false);
+  async function change(operation: () => Promise<MemoryEntry | void | null>) {
+    if (changing.current) return;
+    changing.current = true;
     setBusy(true);
     setError('');
     try {
       assertOwner();
-      await operation();
+      const saved = await operation();
+      assertOwner();
+      const removedId = removing?.memoryId;
+      records.reconcile((list) => {
+        if (removedId)
+          return { ...list, items: list.items.filter((item) => item.memoryId !== removedId) };
+        if (!saved || saved.characterId !== characterId) return list;
+        const found = list.items.some((item) => item.memoryId === saved.memoryId);
+        return {
+          ...list,
+          items: found
+            ? list.items.map((item) => (item.memoryId === saved.memoryId ? saved : item))
+            : [saved, ...list.items],
+        };
+      });
       setEditing(null);
       setRemoving(null);
-      records.refresh();
       tier.refresh();
     } catch (e) {
       setError(friendlyError(e));
     } finally {
+      changing.current = false;
       setBusy(false);
     }
   }
   const open = (entry: MemoryEntry | 'new') => {
+    if (changing.current) return;
     setError('');
     setEditing(entry);
   };
@@ -97,11 +118,17 @@ export function MemoriesPage() {
               <small>你和 TA 共同记下的事</small>
             </span>
           </Link>
-          <p className="hint page-note">
-            你可以修改、删除，或告诉 TA
-            想记住的事。删除后旧消息不会再被用来记下它；再次主动提起时可以重新记下。
-          </p>
-          {tier.data && <MemoryRange status={tier.data} />}
+          {tier.data && (
+            <details className="memory-explainer">
+              <summary>查看 TA 能记住的范围</summary>
+              <MemoryRange status={tier.data} />
+            </details>
+          )}
+          {tier.error && !tier.data && (
+            <button className="text-button" onClick={tier.refresh}>
+              重新读取记忆范围
+            </button>
+          )}
           {records.loading && (
             <p role="status" className="empty">
               正在读取…
@@ -174,6 +201,16 @@ export function MemoriesPage() {
               </button>
             </nav>
           )}
+          <details className="memory-explainer">
+            <summary>如何编辑和删除记忆</summary>
+            <div className="memory-help">
+              <p>点一条记忆，可以修改内容，或把它标为过去的事。右上角的「＋」可以添加记忆。</p>
+              <p>
+                要删除，打开这条记忆，点「删除这条记忆」并确认。删除后不会再从旧消息中记下它，你再次提起时，TA
+                仍可重新记住。
+              </p>
+            </div>
+          </details>
         </>
       )}
       {editing && (
@@ -199,7 +236,10 @@ export function MemoriesPage() {
                 : api.call(MemoryEndpoints.update, {
                     networkOnly: true,
                     params: { characterId, memoryId: editing.memoryId },
-                    body: { content, status },
+                    body: {
+                      ...(content !== editing.content.trim() ? { content } : {}),
+                      ...(status !== editing.status ? { status } : {}),
+                    },
                   }),
             )
           }
@@ -317,7 +357,7 @@ function MemorySheet({
         onChange={() => setId(crypto.randomUUID())}
         onSubmit={(e) => {
           e.preventDefault();
-          if (!busy && content.trim()) onSave(content.trim(), category, status, id);
+          if (canSave) onSave(content.trim(), category, status, id);
         }}
       >
         <fieldset disabled={busy}>

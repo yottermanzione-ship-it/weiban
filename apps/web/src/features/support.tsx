@@ -237,10 +237,12 @@ export function SupportCreatePage() {
           ))}
         </div>
         {error && <p role="alert">{error}</p>}
-        <button className="primary" disabled={busy || (!complaint && !text.trim())}>
-          {busy ? '正在处理…' : '提交'}
-        </button>
-        <p className="hint">会附带最近的运行记录，不含聊天内容。</p>
+        <div className="action-footer">
+          <button className="primary" disabled={busy || (!complaint && !text.trim())}>
+            {busy ? '正在处理…' : '提交'}
+          </button>
+          <p className="hint action-note">会附带最近的运行记录，不含聊天内容。</p>
+        </div>
       </form>
     </main>
   );
@@ -329,9 +331,11 @@ function SupportDetail({ ticketId }: { ticketId: string }) {
                   onChange={(e) => setText(e.target.value)}
                 />
               </label>
-              <button className="primary" disabled={busy || !text.trim()}>
-                {busy ? '正在提交…' : '补充说明'}
-              </button>
+              <div className="action-footer">
+                <button className="primary" disabled={busy || !text.trim()}>
+                  {busy ? '正在提交…' : '补充说明'}
+                </button>
+              </div>
             </form>
           )}
         </>
