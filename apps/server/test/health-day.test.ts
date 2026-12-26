@@ -304,6 +304,39 @@ describeDb('经期日记单日写入，真实 HTTP 和隔离数据库', () => {
       clock.set('2026-12-25T04:00:00Z');
     }
   });
+  it('未拆分的唯一晚记关闭后不补回，下个正常周期另有名额', async () => {
+    const { user, session } = await register();
+    const who = 'Bearer ' + session.token;
+    const characterId = newId();
+    await withClient((c) =>
+      c.query(
+        'INSERT INTO health.grants (user_id, character_id, granted_at) VALUES ($1,$2,now())',
+        [user.userId, characterId],
+      ),
+    );
+    const context = () =>
+      app.get<HealthReadPort>(HEALTH_READ_PORT).getPeriodContext({
+        userId: user.userId,
+        characterId,
+        scene: 'proactive_direct',
+      });
+    const { cycleId } = (await create(who, '2026-12-01').expect(200)).body;
+    const late = '2026-12-25';
+    await legacy(who, cycleId, { ...log(late), pain: 'severe' }).expect(200);
+    const before = await context();
+    expect(before).toMatchObject({ dayOfPeriod: 1, todayPain: 'severe' });
+    await put(who, late, null, (await get(who, late)).revision).expect(200);
+    try {
+      const next = '2027-01-22';
+      clock.set(next + 'T04:00:00Z');
+      await put(who, next, { ...log(next), pain: 'severe' }).expect(200);
+      const after = await context();
+      expect(after).toMatchObject({ dayOfPeriod: 1, todayPain: 'severe' });
+      expect(after!.cycleKey).not.toBe(before!.cycleKey);
+    } finally {
+      clock.set('2026-12-25T04:00:00Z');
+    }
+  });
   it('未拆分旧周期连续三条晚记恢复中间一天，另一个晚记和间隔不受影响', async () => {
     const who = await owner();
     const { cycleId } = (await create(who, '2026-12-01').expect(200)).body;

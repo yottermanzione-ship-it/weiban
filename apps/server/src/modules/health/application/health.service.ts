@@ -59,6 +59,12 @@ const ALLOWED_SCENES: ReadonlySet<HealthReadScene> = new Set([
   'planning',
 ]);
 
+// 晚记关心与下一次正常周期使用不同的名额。删除最后一条晚记后，原周期 ID
+// 仍可能作为下一次经期的锚点；拆出的晚记则沿用之前的同一名额。
+function lateCareAnchor(cycle: LoadedCycle) {
+  return cycle.careAnchor ?? `late:${cycle.id}`;
+}
+
 function toRecord(c: LoadedCycle): CycleRecord {
   return CycleRecord.parse({
     cycleId: c.id,
@@ -215,7 +221,7 @@ export class HealthService implements HealthReadPort {
       const id = await this.store.insertCycle(tx, userId, {
         startDate: run[0]!.date,
         endDate: run.at(-1)!.date,
-        careAnchor: cycle.careAnchor ?? cycle.id,
+        careAnchor: lateCareAnchor(cycle),
       });
       await this.reassign(tx, userId, id, run);
     }
@@ -353,7 +359,7 @@ export class HealthService implements HealthReadPort {
                 startDate: previous.startDate,
                 endDate: previous.endDate,
                 careAnchor: previous.careAnchor,
-                careReentry: { anchor: cycle.careAnchor ?? cycle.id, validOn: today },
+                careReentry: { anchor: lateCareAnchor(cycle), validOn: today },
               });
           }
         }
@@ -663,7 +669,7 @@ export class HealthService implements HealthReadPort {
       if (restored) {
         anchor = restored;
       } else if (day.owner && (lateStart || day.owner.careAnchor)) {
-        anchor = day.owner.careAnchor ?? day.owner.id;
+        anchor = lateCareAnchor(day.owner);
       } else if (status.current) {
         const idx = ascending.findIndex((c) => c.id === status.current!.id);
         anchor = idx > 0 ? ascending[idx - 1]!.id : 'first';
