@@ -15,7 +15,7 @@ import {
   type LedgerEntry,
   type ModelInfo,
 } from '@weiban/contracts';
-import { ScanCheckout } from './scan-checkout.js';
+import { ScanCheckout, paymentBlocker } from './scan-checkout.js';
 import { api } from '../data/client.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import { useCharacterNames } from '../data/character-names.js';
@@ -30,7 +30,7 @@ import {
   NavBar,
   TextTabs,
 } from './shell-kit.js';
-import { Dialog, InlineAlert } from './toast.js';
+import { InlineAlert } from './toast.js';
 import { formatPoints, pointsText, signedPoints, spendCategoryName, yuanText } from './points.js';
 import { ModelPriceLine } from './models.js';
 import { isUserPriceModel } from './model-prices.js';
@@ -56,7 +56,6 @@ export function WalletPage() {
   });
   const navigate = useNavigate();
   const data = wallet.data;
-  const low = data != null && (data.availablePoints ?? 0) < (data.lowBalanceThresholdPoints ?? 0);
   const debt = data != null && (data.balancePoints ?? 0) < 0;
   return (
     <main className="wallet-page">
@@ -67,11 +66,7 @@ export function WalletPage() {
         <strong className={`wallet-number tabular ${data ? '' : 'pending'}`}>
           {data ? formatPoints(data.balancePoints) : '··'}
         </strong>
-        {debt ? (
-          <span className="low-tag">已欠费</span>
-        ) : (
-          low && <span className="low-tag">积分不足</span>
-        )}
+        {debt && <span className="low-tag">积分不足</span>}
         {debt && (
           // 3.27（H1 先用后扣、可欠一次）：余额扣成负数后一切付费调用暂停，充值转正后恢复。
           <p className="wallet-held wallet-debt" role="status">
@@ -128,8 +123,9 @@ export function WalletPage() {
 
 export function RechargePage() {
   const scan = useRemote(ScanPaymentEndpoints.options, { networkOnly: true });
-  const [checkout, setCheckout] = useState<number | null>(null);
-  const options = useRemote(BillingEndpoints.getRechargeOptions);
+  const [checkout, setCheckout] = useState<{ fen: number; points: number } | null>(null);
+  const options = useRemote(BillingEndpoints.getRechargeOptions, { networkOnly: true });
+  const blocker = paymentBlocker(scan);
   const [selected, setSelected] = useState<string | null>(null);
   const [amount, setAmount] = useState('');
   const [validateAmount, setValidateAmount] = useState(false);
@@ -137,7 +133,6 @@ export function RechargePage() {
   const amountErrorId = useId();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
-  const [contact, setContact] = useState<{ hint: string; points?: number } | null>(null);
   const data = options.data;
   const custom = selected === 'custom';
   const tier = data?.tiers.find((t) => t.tierId === selected) ?? data?.tiers[0];
@@ -162,23 +157,33 @@ export function RechargePage() {
     setError('');
   }
   async function quote() {
-    if (pending || !data || scan.loading) return;
+    if (pending || !data || options.error || options.loading || blocker) return;
     if (custom && amountError) {
       setValidateAmount(true);
       amountInput.current?.focus();
-      return;
-    }
-    if (scan.data?.enabled) {
-      setCheckout(custom ? fen : Math.round((tier?.priceMicros ?? 0) / 10_000));
       return;
     }
     setPending(true);
     setError('');
     try {
       if (custom) {
+        const owner = api.ownerKey();
         const result = await api.call(BillingEndpoints.quoteRecharge, { body: { amountFen: fen } });
-        setContact({ hint: result.contactHint, points: result.points });
-      } else setContact({ hint: data.contactHint || '请联系管理员充值', points: tier?.points });
+        if (api.ownerKey() !== owner) return;
+        if (result.priceMicros !== fen * 10_000 || result.points !== fen)
+          return setError('充值报价有变化，请重新核对金额');
+        setCheckout({ fen, points: result.points });
+      } else if (tier) {
+        const price = tier.priceMicros / 10_000;
+        if (
+          !Number.isInteger(price) ||
+          tier.points !== price ||
+          price < RECHARGE_MIN_FEN ||
+          price > RECHARGE_MAX_FEN
+        )
+          return setError('该档位暂时不可用，请使用自定义金额');
+        setCheckout({ fen: price, points: tier.points });
+      }
     } catch (e) {
       setError(friendlyError(e));
     } finally {
@@ -255,21 +260,27 @@ export function RechargePage() {
           )}
         </div>
         {options.loading && <p className="empty">正在读取档位…</p>}
-        <div className="recharge-bottom">
+        <div className="action-footer">
           <button
             type="submit"
             className="primary full"
-            disabled={!data || pending || scan.loading || (!custom && !tier)}
+            disabled={
+              !data ||
+              !!options.error ||
+              options.loading ||
+              pending ||
+              !!blocker ||
+              (!custom && !tier)
+            }
           >
-            {pending
-              ? '正在确认金额…'
-              : scan.loading
-                ? '正在确认支付方式…'
-                : scan.data?.enabled
-                  ? '扫码充值'
-                  : '联系管理员充值'}
+            {pending ? '正在确认金额…' : blocker || '扫码充值'}
           </button>
-          <p className="recharge-note">
+          {blocker && !scan.loading && !scan.error && (
+            <button type="button" className="text-button" onClick={scan.refresh}>
+              重新查询
+            </button>
+          )}
+          <p className="recharge-note action-note">
             积分仅用于本应用内的 AI 对话、通话等消耗，不可提现、不可转让。1 元 = 100 积分。
           </p>
         </div>
@@ -293,19 +304,13 @@ export function RechargePage() {
       )}
       {checkout !== null && (
         <ScanCheckout
-          purchase={{ kind: 'recharge', amountFen: checkout }}
+          purchase={{ kind: 'recharge', amountFen: checkout.fen }}
+          summary={`充值金额对应 ${pointsText(checkout.points)}`}
           onClose={() => {
             setCheckout(null);
             void api.call(BillingEndpoints.getWallet).catch(() => {});
           }}
         />
-      )}
-      {contact && (
-        <Dialog actions={[{ label: '知道了', tone: 'primary', onClick: () => setContact(null) }]}>
-          {contact.points != null && <p>充值金额对应 {pointsText(contact.points)}</p>}
-          <p>{contact.hint}</p>
-          <p className="hint">尚未支付或到账</p>
-        </Dialog>
       )}
     </main>
   );

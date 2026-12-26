@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 /*
  * 反馈类公共组件（docs/web/ui-components.md；26 号方案 §2）：
@@ -170,15 +170,43 @@ const toneClass: Record<ButtonTone, string> = { primary: 'confirm', danger: 'dan
 export function Dialog({
   title,
   children,
+  warning,
   actions,
   onDismiss,
+  manageFocus = false,
 }: {
   title?: string;
   children?: ReactNode;
+  warning?: string;
   actions: DialogAction[];
   onDismiss?(): void;
+  manageFocus?: boolean;
 }) {
   const titleId = useId();
+  const dialog = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!manageFocus) return;
+    const previous = document.activeElement;
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, [manageFocus]);
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    if (!manageFocus || !element) return;
+    const active = document.activeElement;
+    // A reused dialog can lose its action while a receipt is pending or when its label changes.
+    if (active && active !== element && element.contains(active) && !active.matches(':disabled'))
+      return;
+    // Keep the dialog focused while its main action waits for a result. Moving to a
+    // secondary action here would leave focus there when the next main action appears.
+    const action = actions[0]?.busy
+      ? null
+      : element.querySelector<HTMLButtonElement>('.dialog-actions button:enabled');
+    (action ?? element).focus({ preventScroll: true });
+  });
   useEffect(() => {
     if (!onDismiss) return;
     const listener = (event: KeyboardEvent) => {
@@ -190,16 +218,40 @@ export function Dialog({
   return (
     <div className="dialog-scrim" onClick={onDismiss}>
       <div
+        ref={dialog}
+        tabIndex={manageFocus ? -1 : undefined}
         className={`dialog ${title ? 'titled' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={title ? titleId : undefined}
         onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          if (!manageFocus || event.key !== 'Tab') return;
+          const available = Array.from(
+            event.currentTarget.querySelectorAll<HTMLElement>(
+              'a[href], button:enabled, input:enabled, textarea:enabled, select:enabled, [tabindex="0"]',
+            ),
+          ).filter((el) => el.getClientRects().length > 0 && !el.closest('[hidden],[inert]'));
+          const first = available[0],
+            last = available.at(-1);
+          if (!first || !last) {
+            event.preventDefault();
+            return;
+          }
+          if (
+            event.target === event.currentTarget ||
+            (event.shiftKey ? event.target === first : event.target === last)
+          ) {
+            event.preventDefault();
+            (event.shiftKey ? last : first).focus();
+          }
+        }}
       >
         <div className="dialog-body">
           {title && <strong id={titleId}>{title}</strong>}
           {children}
         </div>
+        {warning && <strong className="dialog-warning">{warning}</strong>}
         <div className="dialog-actions">
           {actions.map((action) => (
             <button
@@ -227,6 +279,7 @@ export function Dialog({
 export function AlertDialog({
   title,
   message,
+  warning,
   confirmLabel,
   onConfirm,
   onCancel,
@@ -235,6 +288,7 @@ export function AlertDialog({
 }: {
   title: string;
   message?: ReactNode;
+  warning?: string;
   /** 写清后果的动作，如「删除作品」「清空聊天记录」。 */
   confirmLabel: string;
   onConfirm(): void;
@@ -252,6 +306,8 @@ export function AlertDialog({
   return (
     <Dialog
       title={title}
+      warning={warning}
+      manageFocus
       actions={[
         { label: cancelLabel, disabled: pending, onClick: onCancel },
         { label: confirmLabel, tone: 'danger', busy: pending, onClick: onConfirm },

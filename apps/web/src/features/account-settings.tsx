@@ -1,8 +1,9 @@
 import { AliasRow } from './profile-edit.js';
 import { HistoryRecoveryRow } from './history-recovery.js';
+import { MicrophoneSettingsRow } from './microphone-settings.js';
 /*
  * 设置子页（docs/refactor/06-old-ui-spec.md 4.10）：账号与安全、隐私、通用、主动消息与免打扰。
- * 同样用 GroupHeader + MenuRow / SwitchRow。粉色主题已删除（tokens v3），通用页只留深色模式与字体大小（本机）。
+ * 字体大小、深色模式保存在本机。账号权限仍由各功能自己的设置页管理。
  */
 import { useEffect, useState } from 'react';
 import { IdentityEndpoints, MemorySharingEndpoints } from '@weiban/contracts';
@@ -18,7 +19,7 @@ import {
   type Scheme,
 } from '../data/display-prefs.js';
 import { OldIcon } from './old-icons.js';
-import { GroupHeader, MenuGroup, MenuRow, NavBar, SwitchRow } from './shell-kit.js';
+import { ComingSoonRow, GroupHeader, MenuGroup, MenuRow, NavBar, SwitchRow } from './shell-kit.js';
 import { ChoiceSheet } from './settings.js';
 import { AlertDialog, showToast } from './toast.js';
 import { TimeField } from './wheel-picker.js';
@@ -64,12 +65,12 @@ export function AccountSecurityPage() {
           正在读取登录设备…
         </p>
       )}
-      <MenuGroup>
+      <MenuGroup className="signed-in-devices">
         {sessions.data?.items.map((s) => (
           <MenuRow
             key={s.sessionId}
             label={s.current ? describeDevice().name : s.device.name}
-            subtitle={`${devicePlatformLabel(s.current ? describeDevice().platform : s.device.platform)}${!s.current && !s.device.installationId && s.device.name === '网页版' ? '（旧版记录，设备未识别）' : ''} · 最近活跃 ${new Date(s.lastActiveAt).toLocaleDateString('zh-CN')}`}
+            subtitle={`${devicePlatformLabel(s.current ? describeDevice().platform : s.device.platform)}${!s.current && !s.device.installationId && s.device.name === '网页版' ? '（未识别设备）' : ''} · 最近活跃 ${new Date(s.lastActiveAt).toLocaleDateString('zh-CN')}`}
             value={s.current ? '本设备' : undefined}
             chevron={false}
             right={
@@ -132,7 +133,7 @@ const sharingNames = {
 } as const;
 
 const sharingHints = {
-  friends: '互相认识的角色会转述和你有关的事',
+  friends: '互相认识的好友会聊到你的事',
   basic: '只共享称呼、生日这类信息',
   off: '谁都不会从别的角色那里听说你',
 } as const;
@@ -170,10 +171,10 @@ export function PrivacySettingsPage() {
   return (
     <main>
       <NavBar title="隐私" fallback="/settings" />
-      <p className="page-note">
-        为排查故障，微伴会自动上报不含聊天内容、输入内容和登录凭证的技术运行记录。明细保留 30
-        天，问题分组保留 180 天；注销时删除与你关联的记录。
-      </p>
+      <MenuGroup>
+        <MicrophoneSettingsRow />
+        <MenuRow to="/services/period/settings" label="经期日记相关" />
+      </MenuGroup>
       <MenuGroup>
         {['朋友权限', '黑名单', '不让TA看我的朋友圈', '不看TA的朋友圈'].map((label) => (
           <MenuRow key={label} label={label} onClick={() => showToast('暂未开放', 2000, 'info')} />
@@ -197,7 +198,7 @@ export function PrivacySettingsPage() {
             chevron={false}
             disabled={pending || !sharing.data}
             right={
-              (sharing.data?.level ?? 'friends') === level ? (
+              sharing.data?.level === level ? (
                 <OldIcon name="wechat/check" size={22} className="ink-brand" />
               ) : undefined
             }
@@ -205,13 +206,20 @@ export function PrivacySettingsPage() {
           />
         ))}
       </MenuGroup>
-      <p className="hint page-note">
-        这管的是「角色之间」：别的角色能不能从 TA
-        这里听说关于你的事。你自己和每个角色聊的内容，只有你们俩知道。
-      </p>
-      {(error || remote.error) && (
+      {(error || remote.error || sharing.error) && (
         <p role="alert" className="notice-bar">
-          {error || remote.error}
+          {error || remote.error || sharing.error}
+          {(remote.error || sharing.error) && (
+            <button
+              className="text-button"
+              onClick={() => {
+                remote.refresh();
+                sharing.refresh();
+              }}
+            >
+              重试
+            </button>
+          )}
         </p>
       )}
     </main>
@@ -245,6 +253,10 @@ export function GeneralSettingsPage() {
         />
       </MenuGroup>
       <p className="hint page-note">深色模式和字体大小只对这台设备生效。</p>
+      <MenuGroup>
+        <ComingSoonRow id="teen" withIcon={false} />
+        <ComingSoonRow id="care" withIcon={false} />
+      </MenuGroup>
       {choice === 'scheme' && (
         <ChoiceSheet
           title="深色模式"

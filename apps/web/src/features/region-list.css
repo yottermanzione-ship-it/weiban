@@ -1,0 +1,45 @@
+.region-find {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--wb-color-bg-page);
+}
+.region-option {
+  display: flex;
+  align-items: center;
+  position: relative;
+  background: var(--wb-color-bg-surface);
+}
+.region-option .pick-row {
+  min-width: 0;
+  min-height: 48px;
+  padding-block: 8px;
+  gap: 10px;
+}
+.region-option .pick-row > span {
+  min-width: 0;
+  flex: 1;
+}
+.region-description {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 10px;
+  row-gap: 3px;
+  overflow-wrap: anywhere;
+}
+.region-description small {
+  font-size: var(--wb-font-size-caption);
+  color: var(--wb-color-text-secondary);
+}
+.region-option .region-sub {
+  flex: none;
+  min-height: 44px;
+  padding-inline: 18px;
+}
+.region-list .region-more {
+  position: relative;
+  display: block;
+  min-height: 48px;
+  width: 100%;
+}

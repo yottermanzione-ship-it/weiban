@@ -5,7 +5,7 @@ import { useChat } from '../app/chat.js';
 import { useCharacterNames } from '../data/character-names.js';
 import { useRemote } from '../data/use-remote.js';
 import { useUpdates } from '../data/updates.js';
-import { EnvelopeSimple, Timer } from './old-icons.js';
+import { EnvelopeSimple } from './old-icons.js';
 
 function dateText(value: string) {
   return new Date(value.length === 10 ? `${value}T00:00:00` : value).toLocaleDateString('zh-CN', {
@@ -25,6 +25,7 @@ function useNow(active: boolean) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     if (!active) return;
+    setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [active]);
@@ -93,8 +94,7 @@ export function useActiveFocus() {
   };
 }
 
-/** 收起后顶部的 FocusCapsule（专注页以外显示）。 */
-export function FocusCapsule() {
+export function useFocusCountdown() {
   const location = useLocation();
   const { session } = useActiveFocus();
   const running = !!session && session.result === 'in_progress';
@@ -102,9 +102,5 @@ export function FocusCapsule() {
   if (!running || location.pathname.startsWith('/play/focus')) return null;
   const left = new Date(session.endsAt).getTime() - now;
   if (left <= 0) return null;
-  return (
-    <Link to="/play/focus" className="play-capsule" aria-label="正在专注">
-      <Timer size={16} aria-hidden="true" /> 专注中 {remainingText(left)}
-    </Link>
-  );
+  return remainingText(left);
 }

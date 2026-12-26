@@ -9,6 +9,7 @@
  * PRD：PLAY-01 第 4、5 条。
  */
 
+import type { Tx } from './common.js';
 // ---------- 场景枚举 ----------
 
 /**
@@ -82,11 +83,14 @@ export interface HealthReadPort {
    * @param scene - 读取目的，只允许私聊或规划场景
    * @returns PeriodContext 或 null（未授权 / 无记录 / 场景不允许）
    */
-  getPeriodContext(input: {
-    userId: string;
-    characterId: string;
-    scene: HealthReadScene;
-  }): Promise<PeriodContext | null>;
+  getPeriodContext(
+    input: {
+      userId: string;
+      characterId: string;
+      scene: HealthReadScene;
+    },
+    tx?: Tx,
+  ): Promise<PeriodContext | null>;
 
   /**
    * 查询用户已授权的角色 ID 列表（用于主动消息调度，由调度器判断「由一个角色发出」）。

@@ -15,8 +15,31 @@ const MODEL_CAUSES = new Set([
   'rate_limited',
   'quota_exhausted',
   'invalid_key',
+  'truncated_reasoning',
 ]);
 
-export function modelFailureReason(result: { error: string; message?: string }): string {
-  return result.message && MODEL_CAUSES.has(result.message) ? result.message : result.error;
+const WAKE_CAUSES = new Set([
+  'truncated_whitespace',
+  'truncated_repeat',
+  'truncated',
+  'empty_output',
+  'provider_error',
+  'provider_reported_error',
+  'stream_incomplete',
+  'response_parse_error',
+  'response_too_large',
+  'permission_denied',
+  'permission_unconfirmed',
+  'auth_check_unavailable',
+  'non_retryable_response',
+]);
+
+export function modelFailureReason(
+  result: { error: string; message?: string },
+  roleWakeDecision = false,
+): string {
+  const reason = result.message;
+  return reason && (MODEL_CAUSES.has(reason) || (roleWakeDecision && WAKE_CAUSES.has(reason)))
+    ? reason
+    : result.error;
 }

@@ -40,6 +40,7 @@ import { categoryOf } from '../domain/rules.js';
 import { accounts, ledgerEntries } from '../infra/db/schema.js';
 import { available, Ledger, type AccountRow, type LedgerRow } from './ledger.js';
 import { ReservationService } from './reservations.js';
+import { hasRecharged } from './paid-history.js';
 
 type UsageQuery = z.output<typeof UsageSummaryQuery>;
 
@@ -359,6 +360,7 @@ export class WalletService implements BillingReadPort {
       heldPoints: microsToPoints(account.heldMicros),
       availablePoints: microsToPoints(avail),
       lowBalanceThresholdPoints: microsToPoints(account.lowBalanceThresholdMicros),
+      hasRecharged: await hasRecharged(tx, account.id),
       bonusMicros: account.bonusBalanceMicros,
       bonusPoints: microsToPoints(account.bonusBalanceMicros),
       updatedAt: account.updatedAt.toISOString(),

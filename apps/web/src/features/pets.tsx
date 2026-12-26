@@ -13,9 +13,8 @@ import {
   HandTap,
   Plant,
   UsersThree,
-  CaretLeft,
   CaretRight,
-  DotsThree,
+  Gear,
   Hand,
   PawPrint,
   Plus,
@@ -172,23 +171,30 @@ export function PetsPage() {
     return (
       <Link key={pet.petId} to={`/pets/${pet.petId}`} className={memory || deleted ? 'muted' : ''}>
         <PetArt image={pet.image} alt={pet.name} size={56} />
-        <span className="overview-name">
-          {pet.name}
+        <span className="pet-list-info">
+          <span className="pet-list-name">
+            <strong>{pet.name}</strong>
+            {!memory && <span className="tag">{stageNames[pet.stage] ?? ''}</span>}
+          </span>
           <small className="hint">
-            {deleted
-              ? `${name(pet.characterId)} 已删除，恢复 TA 时${pet.name}会回来`
-              : memory
-                ? `和 ${name(pet.characterId)} · 养了 ${pet.daysAdopted} 天`
-                : `和 ${name(pet.characterId)} 一起养 · 第 ${pet.daysAdopted} 天`}
+            {deleted ? (
+              `${name(pet.characterId)} 已删除，恢复 TA 时${pet.name}会回来`
+            ) : (
+              <span className="pet-list-owner">
+                <span>和 {name(pet.characterId)}</span>
+                <span>
+                  {memory ? '养了' : '第'} {pet.daysAdopted} 天
+                </span>
+              </span>
+            )}
           </small>
-          {!memory && <span className="tag">{stageNames[pet.stage] ?? ''}</span>}
         </span>
         <CaretRight />
       </Link>
     );
   };
   return (
-    <main>
+    <main className="pet-list">
       <NavBar title="宠物" fallback="/miniapps" />
       {pets.loading && !pets.data && (
         <p className="page-note" role="status">
@@ -204,17 +210,21 @@ export function PetsPage() {
         </div>
       )}
       {pets.data && active.length === 0 && memories.length === 0 ? (
-        <div className="empty">
-          <PawPrint size={48} aria-hidden />
-          <p>和 TA 一起养一只小家伙吧</p>
-          <Link className="button primary" to="/pets/adopt">
-            开始领养
-          </Link>
-        </div>
+        <>
+          <div className="empty">
+            <PawPrint size={48} aria-hidden />
+            <p>和 TA 一起养一只小家伙吧</p>
+          </div>
+          <div className="action-footer">
+            <Link className="button primary" to="/pets/adopt">
+              开始领养
+            </Link>
+          </div>
+        </>
       ) : (
         pets.data && (
           <>
-            <p className="hint">
+            <p className="section-label">
               在养 {active.length} 只（最多 {PET_LIMITS.activeTotal} 只）
             </p>
             <div className="panel rows">{active.map((p) => row(p, false))}</div>
@@ -260,7 +270,7 @@ function PetGuide({ onStart }: { onStart(): void }) {
   return (
     <main>
       <NavBar title="宠物" fallback="/miniapps" />
-      <section className="pet-guide" aria-label="宠物是什么">
+      <section className="pet-guide adoption-guide" aria-label="宠物是什么">
         <div className="pet-guide-art" aria-hidden>
           {[guideCat, guideDog, guideRabbit].map((src) => (
             <img key={src} src={src} alt="" />
@@ -290,16 +300,21 @@ function PetGuide({ onStart }: { onStart(): void }) {
             </span>
           </p>
         </div>
-        {hasContacts ? (
-          <button className="primary" onClick={onStart}>
-            开始领养
-          </button>
-        ) : (
-          <Link className="button primary" to="/contacts/add">
-            先去添加一个 TA
-          </Link>
-        )}
-        <p className="hint center">每个 TA 可以一起养 1 只，最多 {PET_LIMITS.activeTotal} 只</p>
+        <div className="action-footer">
+          {hasContacts ? (
+            <button className="primary" onClick={onStart}>
+              开始领养
+            </button>
+          ) : (
+            <Link className="button primary" to="/contacts/add">
+              先去添加一个 TA
+            </Link>
+          )}
+          <p className="hint center action-note">
+            <span className="phrase">每位好友可合养 1 只，</span>
+            <span className="phrase">最多 {PET_LIMITS.activeTotal} 只</span>
+          </p>
+        </div>
       </section>
     </main>
   );
@@ -595,7 +610,7 @@ function AdoptForm() {
         )}
       </div>
       {error && <p role="alert">{error}</p>}
-      <div className="adopt-footer">
+      <div className="action-footer">
         <button className="primary" disabled={pending || !!missing} onClick={() => void adopt()}>
           {missing ?? `和 ${name(characterId!)} 一起领养「${petName.trim()}」`}
         </button>
@@ -760,13 +775,7 @@ function PetDetailPage({ petId }: { petId: string }) {
   }
 
   const header = (title: string, onBack: () => void, right?: ReactNode) => (
-    <header className="page-header">
-      <button className="text-button" aria-label="返回" onClick={onBack}>
-        <CaretLeft size={24} />
-      </button>
-      <h1>{title}</h1>
-      {right ?? <span />}
-    </header>
+    <NavBar title={title} onBack={onBack} right={right} />
   );
 
   if (view === 'timeline')
@@ -895,7 +904,7 @@ function PetDetailPage({ petId }: { petId: string }) {
           <span className="tag neutral">{memory ? '回忆' : '只读'}</span>
         ) : (
           <button className="icon-button" aria-label="宠物设置" onClick={() => setView('settings')}>
-            <DotsThree size={24} />
+            <Gear size={22} />
           </button>
         ),
       )}
@@ -970,29 +979,43 @@ function PetDetailPage({ petId }: { petId: string }) {
           </>
         )}
       </section>
-      <p className="hint pet-with">
-        <Link to={`/characters/${pet.characterId}`} aria-label="查看资料">
-          <CharacterAvatar id={pet.characterId} size={20} />
-        </Link>
-        {deleted
-          ? `${who} 已删除，恢复 TA 时${pet.name}会回来`
-          : `和 ${who} 一起养 · 领养第 ${pet.daysAdopted} 天`}
-      </p>
-      <p className="pet-intimacy">
-        亲密值 <strong className="numeric">{pet.intimacy}</strong>
-      </p>
-      <ol className="growth-steps" aria-label="成长阶段">
-        {stages.map((stage, i) => (
-          <li key={stage} className={i <= stageIndex ? 'done' : ''}>
-            <span aria-hidden />
-            <small>{stageNames[stage]}</small>
-          </li>
-        ))}
-      </ol>
-      <p className="hint center">
-        第 {PET_LIMITS.stageStartDay.junior} 天长成少年 · 第 {PET_LIMITS.stageStartDay.adult}{' '}
-        天长成成年
-      </p>
+      <section className="pet-growth" aria-label="成长记录摘要">
+        <div className="pet-with">
+          <Link to={`/characters/${pet.characterId}`} aria-label="查看资料">
+            <CharacterAvatar id={pet.characterId} size={42} />
+          </Link>
+          <div className="pet-companion">
+            <h2 className="play-name">{who}</h2>
+            <p className="hint">
+              {deleted ? (
+                <>好友已删除，恢复后{pet.name}会回来</>
+              ) : (
+                <>
+                  共同领养<span className="phrase">第 {pet.daysAdopted} 天</span>
+                </>
+              )}
+            </p>
+          </div>
+          <p className="pet-intimacy">
+            亲密值 <strong className="numeric">{pet.intimacy}</strong>
+          </p>
+        </div>
+        <ol className="growth-steps" aria-label="成长阶段">
+          {stages.map((stage, i) => (
+            <li
+              key={stage}
+              className={i <= stageIndex ? 'done' : ''}
+              aria-current={i === stageIndex ? 'step' : undefined}
+            >
+              <span aria-hidden />
+              <small>{stageNames[stage]}</small>
+              <small className="hint phrase">
+                第 {stage === 'baby' ? 1 : PET_LIMITS.stageStartDay[stage]} 天
+              </small>
+            </li>
+          ))}
+        </ol>
+      </section>
       <div className="panel rows">
         <button className="row-button" onClick={() => setView('timeline')}>
           成长记录 <small>›</small>
@@ -1070,24 +1093,22 @@ function PetAlbum({
   }
   return (
     <main>
-      <header className="page-header">
-        <button className="text-button" aria-label="返回" onClick={onBack}>
-          <CaretLeft size={24} />
-        </button>
-        <h1>相册</h1>
-        {readOnly ? (
-          <span />
-        ) : (
-          <button
-            className="icon-button"
-            aria-label="上传照片"
-            disabled={uploading}
-            onClick={() => input.current?.click()}
-          >
-            <Plus size={22} />
-          </button>
-        )}
-      </header>
+      <NavBar
+        title="相册"
+        onBack={onBack}
+        right={
+          !readOnly && (
+            <button
+              className="icon-button"
+              aria-label="上传照片"
+              disabled={uploading}
+              onClick={() => input.current?.click()}
+            >
+              <Plus size={22} />
+            </button>
+          )
+        }
+      />
       <input ref={input} type="file" accept="image/*" hidden onChange={(e) => void pick(e)} />
       {uploading && <span className="spinner" role="status" aria-label="正在上传" />}
       {album.loading && !album.data && (

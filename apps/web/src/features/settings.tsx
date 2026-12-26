@@ -2,30 +2,19 @@ import { SupportRow } from './support.js';
 import { WebUpdatePanel } from './web-update-panel.js';
 import { HistoryRecoveryRow } from './history-recovery.js';
 import { aiStickerSettingsPath } from './ai-sticker-settings.js';
-/*
- * 设置（docs/refactor/06-old-ui-spec.md 4.10）：每组前有分组标题；普通行 MenuRow，带说明的开关用 SwitchRow；
- * 选择类（深色模式、字体大小、提示音）用单列单选弹层，选中项右侧绿色 ✓。
- * 深色模式、字体大小、提示音是每台设备自己的设置（PRD SVC-01），存本机。粉色主题已删除（tokens v3）。
- */
-import { useEffect, useState } from 'react';
+/** 设置首页保留入口。通知绑定当前设备，聊天偏好按本机保存。 */
+import { useEffect, useRef, useState } from 'react';
 import { IdentityEndpoints } from '@weiban/contracts';
 import { ApiFailure } from '@weiban/client-core';
 import { HomeScreenGuide } from './home-screen-guide.js';
-import { MicrophoneSettingsRow } from './microphone-settings.js';
 import { useAuth } from '../app/auth.js';
 import { api } from '../data/client.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import {
-  fontScales,
-  getFontScale,
-  getScheme,
   getCharacterStatusVisible,
   setCharacterStatusVisible,
   getReadReceiptVisible,
   setReadReceiptVisible,
-  setFontScale,
-  setScheme,
-  type Scheme,
 } from '../data/display-prefs.js';
 import { enableWebPush, disableWebPush, webPushEnabled } from '../notifications/client.js';
 import { nativeNoticeRequest } from '../notifications/native.js';
@@ -42,8 +31,6 @@ import {
 import {
   CheckSlot,
   ChoiceSheet as SharedChoiceSheet,
-  ComingSoonRow,
-  GroupHeader,
   MenuGroup,
   MenuRow,
   NavBar,
@@ -53,11 +40,6 @@ import { useAnnouncementUnread } from './release.js';
 import { AlertDialog, Dialog, showToast } from './toast.js';
 import { SubPageLayer } from './edit-page.js';
 
-const schemeNames: Record<Scheme, string> = {
-  system: '跟随系统',
-  light: '浅色模式',
-  dark: '深色模式',
-};
 const sounds = noticeSounds;
 
 /** 设置里的单选：公共 Choice Sheet（shell-kit，26 号 §2）。 */
@@ -143,31 +125,120 @@ function SoundPage({
   );
 }
 
+function useDevicePush() {
+  const [enabled, setEnabled] = useState<boolean | null>();
+  const [attempt, setAttempt] = useState(0);
+  const version = useRef(0);
+  useEffect(() => {
+    let active = true;
+    const refresh = () => {
+      const request = ++version.current;
+      void webPushEnabled()
+        .then((value) => {
+          if (active && request === version.current) setEnabled(value);
+        })
+        .catch(() => {
+          if (active && request === version.current) setEnabled(null);
+        });
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', refresh);
+    };
+  }, [attempt]);
+  function setCurrent(value: boolean) {
+    version.current++;
+    setEnabled(value);
+  }
+  function retry() {
+    setEnabled(undefined);
+    setAttempt((value) => value + 1);
+  }
+  return [enabled, setCurrent, retry] as const;
+}
+
 export function SettingsPage() {
   const auth = useAuth();
   const announcements = useAnnouncementUnread();
-  const notification = useRemote(IdentityEndpoints.getNotificationSettings);
-  const [push, setPush] = useState(false);
-  const [pushProblem, setPushProblem] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
-  const [scheme, setSchemeState] = useState(getScheme);
-  const [font, setFont] = useState(getFontScale);
-  const [statusVisible, setStatusVisible] = useState(getCharacterStatusVisible);
-  const [readVisible, setReadVisible] = useState(getReadReceiptVisible);
-  const [sound, setSound] = useState(getNoticeSound);
-  const [messageSound, setMessageSound] = useState(getMessageSoundEnabled);
-  const [choice, setChoice] = useState<'scheme' | 'font' | 'sound' | null>(null);
+  const [enabled] = useDevicePush();
   const [logout, setLogout] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
-  useEffect(() => {
-    const refresh = () =>
-      void webPushEnabled()
-        .then(setPush)
-        .catch(() => {});
-    refresh();
-    window.addEventListener('focus', refresh);
-    return () => window.removeEventListener('focus', refresh);
-  }, []);
+  async function confirmLogout() {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      await auth.logout();
+      setLogout(false);
+    } catch (e) {
+      setLogout(false);
+      showToast(friendlyError(e), 3000, 'error');
+    } finally {
+      setLoggingOut(false);
+    }
+  }
+  return (
+    <main>
+      <NavBar title="设置" fallback="/me" />
+      <MenuGroup>
+        <MenuRow to="/settings/security" label="账号与安全" />
+      </MenuGroup>
+      <MenuGroup>
+        <MenuRow
+          to="/settings/notifications"
+          label="新消息通知"
+          value={enabled == null ? undefined : enabled ? '已开启' : '未开启'}
+        />
+        <MenuRow to="/settings/privacy" label="隐私" />
+        <MenuRow to="/settings/general" label="通用" />
+      </MenuGroup>
+      <MenuGroup>
+        <MenuRow to="/settings/chat" label="聊天设置" />
+        <MenuRow to="/models" label="模型配置" />
+        <MenuRow to="/settings/plugins" label="插件" />
+      </MenuGroup>
+      <MenuGroup>
+        <MenuRow to="/help/guide" label="新手引导" />
+        <SupportRow />
+        <MenuRow to="/settings/about" label="关于微伴" dot={announcements > 0} />
+      </MenuGroup>
+      <HomeScreenGuide manual />
+      <WebUpdatePanel />
+      <MenuGroup>
+        <MenuRow
+          label="退出登录"
+          danger
+          center
+          chevron={false}
+          disabled={loggingOut}
+          onClick={() => setLogout(true)}
+        />
+      </MenuGroup>
+      {logout && (
+        <AlertDialog
+          title="退出登录？"
+          message="退出后不会删除任何数据，下次登录仍可使用。"
+          confirmLabel="退出登录"
+          pending={loggingOut}
+          onCancel={() => {
+            if (!loggingOut) setLogout(false);
+          }}
+          onConfirm={() => void confirmLogout()}
+        />
+      )}
+    </main>
+  );
+}
+
+export function NotificationSettingsPage() {
+  const notification = useRemote(IdentityEndpoints.getNotificationSettings);
+  const [push, setPush, retryPush] = useDevicePush();
+  const [pushProblem, setPushProblem] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+  const [sound, setSound] = useState(getNoticeSound);
+  const [messageSound, setMessageSound] = useState(getMessageSoundEnabled);
+  const [pickSound, setPickSound] = useState(false);
   async function togglePush(enable: boolean) {
     setPending(true);
     setPushProblem(null);
@@ -198,35 +269,27 @@ export function SettingsPage() {
       setPending(false);
     }
   }
-  async function confirmLogout() {
-    if (loggingOut) return;
-    setLoggingOut(true);
-    try {
-      await auth.logout();
-      setLogout(false);
-    } catch (e) {
-      setLogout(false);
-      showToast(friendlyError(e), 3000, 'error');
-    } finally {
-      setLoggingOut(false);
-    }
-  }
   return (
     <main>
-      <NavBar title="设置" fallback="/me" />
-      <GroupHeader>账号</GroupHeader>
+      <NavBar title="新消息通知" fallback="/settings" />
       <MenuGroup>
-        <MenuRow to="/settings/security" label="账号与安全" />
-      </MenuGroup>
-      <GroupHeader>通知</GroupHeader>
-      <MenuGroup>
-        <SwitchRow
-          label="新消息通知"
-          subtitle="仅此设备"
-          checked={push}
-          disabled={pending}
-          onChange={(value) => void togglePush(value)}
-        />
+        {push == null ? (
+          <MenuRow
+            label="新消息通知"
+            value={push === null ? '读取失败，重试' : '读取中…'}
+            chevron={false}
+            disabled={push === undefined}
+            onClick={retryPush}
+          />
+        ) : (
+          <SwitchRow
+            label="新消息通知"
+            subtitle="仅此设备"
+            checked={push}
+            disabled={pending}
+            onChange={(value) => void togglePush(value)}
+          />
+        )}
         {isAndroidShell() && (
           <MenuRow
             label="系统通知设置"
@@ -281,17 +344,42 @@ export function SettingsPage() {
           <MenuRow
             label="提示音"
             value={sounds.find((s) => s.value === sound)?.label}
-            onClick={() => setChoice('sound')}
+            onClick={() => setPickSound(true)}
           />
         )}
       </MenuGroup>
-      <GroupHeader>隐私</GroupHeader>
+      {pushProblem && (
+        <Dialog
+          title="通知设置未完成"
+          actions={[{ label: '知道了', tone: 'primary', onClick: () => setPushProblem(null) }]}
+        >
+          <p className="hint">{pushProblem}</p>
+        </Dialog>
+      )}
+      {pickSound && (
+        <SoundPage
+          value={sound}
+          onSave={(value) => {
+            setNoticeSound(value as typeof sound);
+            setSound(value as typeof sound);
+          }}
+          onClose={() => setPickSound(false)}
+        />
+      )}
+    </main>
+  );
+}
+
+export function ChatPreferencesPage() {
+  const [statusVisible, setStatusVisible] = useState(getCharacterStatusVisible);
+  const [readVisible, setReadVisible] = useState(getReadReceiptVisible);
+  return (
+    <main>
+      <NavBar title="聊天设置" fallback="/settings" />
       <MenuGroup>
-        <MicrophoneSettingsRow />
-        <MenuRow to="/settings/privacy" label="角色之间共享我的信息" />
-        <MenuRow to="/services/period/settings" label="经期日记相关" />
+        <MenuRow to="/settings/backgrounds" label="聊天背景" />
+        <HistoryRecoveryRow />
       </MenuGroup>
-      <GroupHeader>通用</GroupHeader>
       <MenuGroup>
         <MenuRow to={aiStickerSettingsPath} label="角色表情包" />
         <SwitchRow
@@ -310,99 +398,7 @@ export function SettingsPage() {
             setReadVisible(visible);
           }}
         />
-        <MenuRow label="深色模式" value={schemeNames[scheme]} onClick={() => setChoice('scheme')} />
-        <MenuRow
-          label="字体大小"
-          value={fontScales.find((f) => f.value === font)?.label}
-          onClick={() => setChoice('font')}
-        />
-        <HistoryRecoveryRow />
-        <MenuRow
-          label="聊天背景"
-          onClick={() =>
-            showToast('全局聊天背景暂未开放，可在单个聊天右上角「…」中单独设置背景', 2500, 'info')
-          }
-        />
-        <ComingSoonRow id="teen" withIcon={false} />
-        <ComingSoonRow id="care" withIcon={false} />
-        <MenuRow to="/models" label="模型配置" />
-        <MenuRow to="/settings/plugins" label="插件" />
       </MenuGroup>
-      <GroupHeader>关于</GroupHeader>
-      <MenuGroup>
-        <MenuRow to="/help/guide" label="新手引导" />
-        <SupportRow />
-        <MenuRow to="/settings/about" label="关于微伴" dot={announcements > 0} />
-      </MenuGroup>
-      <HomeScreenGuide manual />
-      <WebUpdatePanel />
-      {pushProblem && (
-        <Dialog
-          title="通知设置未完成"
-          actions={[{ label: '知道了', tone: 'primary', onClick: () => setPushProblem(null) }]}
-        >
-          <p className="hint">{pushProblem}</p>
-        </Dialog>
-      )}
-      <MenuGroup>
-        <MenuRow
-          label="退出登录"
-          danger
-          center
-          chevron={false}
-          disabled={loggingOut}
-          onClick={() => setLogout(true)}
-        />
-      </MenuGroup>
-      {choice === 'scheme' && (
-        <ChoiceSheet
-          title="深色模式"
-          value={scheme}
-          options={(['system', 'light', 'dark'] as const).map((value) => ({
-            value,
-            label: schemeNames[value],
-          }))}
-          onPick={(value) => {
-            setScheme(value);
-            setSchemeState(value);
-          }}
-          onClose={() => setChoice(null)}
-        />
-      )}
-      {choice === 'font' && (
-        <ChoiceSheet
-          title="字体大小"
-          value={font}
-          options={fontScales.map((f) => ({ value: f.value, label: f.label }))}
-          onPick={(value) => {
-            setFontScale(value);
-            setFont(value);
-          }}
-          onClose={() => setChoice(null)}
-        />
-      )}
-      {choice === 'sound' && (
-        <SoundPage
-          value={sound}
-          onSave={(value) => {
-            setNoticeSound(value as typeof sound);
-            setSound(value as typeof sound);
-          }}
-          onClose={() => setChoice(null)}
-        />
-      )}
-      {logout && (
-        <AlertDialog
-          title="退出登录？"
-          message="退出后不会删除任何数据，下次登录仍可使用。"
-          confirmLabel="退出登录"
-          pending={loggingOut}
-          onCancel={() => {
-            if (!loggingOut) setLogout(false);
-          }}
-          onConfirm={() => void confirmLogout()}
-        />
-      )}
     </main>
   );
 }

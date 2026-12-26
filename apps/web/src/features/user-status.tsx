@@ -145,11 +145,9 @@ export function UserStatusPage() {
         <button type="button" className="status-close" aria-label="关闭" onClick={goBack}>
           <StatusIcon name="close" size={24} />
         </button>
-        <h1>
-          设个状态
-          <small>朋友 24 小时内可见</small>
-        </h1>
+        <h1>设个状态</h1>
       </header>
+      <p className="status-visibility">朋友 24 小时内可见</p>
       {remote.error && (
         <p className="status-tip" role="alert">
           {remote.error}{' '}

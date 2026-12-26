@@ -25,6 +25,7 @@ import {
 } from './guide-triggers.js';
 import { useGuideRecord } from './use-guide-record.js';
 import { AutoGuideContext, type AutoGuideApi } from './onboarding-auto.js';
+import { InitialPrompts } from './initial-prompts.js';
 import { GroupHeader, MenuGroup, MenuRow, NavBar, Sheet } from './shell-kit.js';
 import { Dialog, showToast } from './toast.js';
 import './onboarding-guide.css';
@@ -446,7 +447,9 @@ export function OnboardingGuideProvider({
   const auto = useMemo<AutoGuideApi>(() => ({ request }), [request]);
   return (
     <Context.Provider value={value}>
-      <AutoGuideContext.Provider value={auto}>{children}</AutoGuideContext.Provider>
+      <AutoGuideContext.Provider value={auto}>
+        <InitialPrompts>{children}</InitialPrompts>
+      </AutoGuideContext.Provider>
       {current && active && (
         <GuidedTour
           key={`${active.chapter}:${active.steps[0]!.id}:${active.index}`}
@@ -527,8 +530,7 @@ export function OnboardingGuidePage() {
     <main className="onboarding-guide-page">
       <NavBar title="新手引导" fallback="/settings" />
       <div className="onboarding-guide-intro">
-        <h2>跟着点几下，认识微伴。</h2>
-        <p>想学哪个就点哪个。跟着提示走一遍，下次就知道去哪里找了。</p>
+        <h2>认识微伴</h2>
       </div>
       {guide.paused && (
         <MenuGroup>
@@ -555,7 +557,6 @@ export function OnboardingGuidePage() {
           />
         ))}
       </MenuGroup>
-      <p className="hint page-note">学习记录保存在这台设备上，随时可以回来再看。</p>
       <MenuGroup>
         <MenuRow label="重新学习全部教程" onClick={guide.reset} />
       </MenuGroup>

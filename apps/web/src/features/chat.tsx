@@ -381,7 +381,11 @@ function ActionCardBubble({
   );
 }
 
-export function ConversationPage() {
+export function ConversationPage({
+  permissionPromptActive = false,
+}: {
+  permissionPromptActive?: boolean;
+}) {
   const { conversationId = '' } = useParams();
   const chat = useChat();
   const { focus } = chat;
@@ -403,12 +407,23 @@ export function ConversationPage() {
           <ChatHeading name="聊天" active={false} group={false} typing={false} />
           <span />
         </header>
+        {!chat.online && (
+          <p className="offline" role="status">
+            网络暂不可用，正在显示本机保存的内容
+          </p>
+        )}
         <p role="status" className="empty">
           {!chat.state.initialized ? '正在打开聊天…' : '会话不存在、已解散或已被删除'}
         </p>
       </main>
     );
-  return <ConversationView key={conversationId} conversation={conversation} />;
+  return (
+    <ConversationView
+      key={conversationId}
+      conversation={conversation}
+      permissionPromptActive={permissionPromptActive}
+    />
+  );
 }
 
 type Row =
@@ -546,7 +561,13 @@ function BackWithUnread({ excludeId }: { excludeId: string }) {
   );
 }
 
-function ConversationView({ conversation }: { conversation: Conversation }) {
+function ConversationView({
+  conversation,
+  permissionPromptActive,
+}: {
+  conversation: Conversation;
+  permissionPromptActive: boolean;
+}) {
   const chat = useChat();
   const id = conversation.conversationId;
   const group = conversation.type === 'group';
@@ -603,6 +624,7 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
   const prefill = (location.state as { prefill?: string } | null)?.prefill;
   const ownerKey = api.ownerKey();
   const composerRef = useRef<ChatComposerHandle | null>(null);
+  const chatHeaderRef = useRef<HTMLElement>(null);
   const [overrides, setOverrides] = useState<Record<string, Message>>({});
   const whileAway = useWhileAway(id, group ? undefined : role?.refId);
   const [awayOpen, setAwayOpen] = useState<boolean | null>(null);
@@ -1756,7 +1778,7 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
 
   return (
     <main className={`wx-chat ${panel !== 'none' ? 'with-panel' : ''}`}>
-      <header className="wx-chat-head">
+      <header className="wx-chat-head" ref={chatHeaderRef} tabIndex={-1}>
         {selecting ? (
           <button type="button" className="wx-head-text" onClick={endSelect}>
             取消
@@ -1790,12 +1812,16 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
         settingsPath={group ? `/chat/${id}/group` : `/chat/${id}/settings`}
       />
       <HomeScreenGuide
-        received={messages.some(
-          (message) =>
-            message.senderKind === 'character' &&
-            message.status === 'normal' &&
-            message.content !== null,
-        )}
+        fallbackFocus={chatHeaderRef}
+        received={
+          !permissionPromptActive &&
+          messages.some(
+            (message) =>
+              message.senderKind === 'character' &&
+              message.status === 'normal' &&
+              message.content !== null,
+          )
+        }
       />
       {modelGate.element}
       {modelGate.needsSetup && (
@@ -1804,7 +1830,11 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
           <Link to="/models">去配置 ›</Link>
         </p>
       )}
-      {!chat.online && <p className="notice-bar">网络暂不可用，消息保存在本机，联网后继续发送</p>}
+      {!chat.online && (
+        <p className="notice-bar offline" role="status">
+          网络暂不可用，消息保存在本机，联网后继续发送
+        </p>
+      )}
       {privateMode && platformPrivate.data && !platformPrivate.data.model?.available && (
         <p className="notice-bar" role="status">
           私密模型暂时不可用，当前消息仍保留在私密范围。请在「+ › 情景预设」里手动切换到其他模式。
@@ -1979,7 +2009,7 @@ function ConversationView({ conversation }: { conversation: Conversation }) {
           <PlusPanel page={plusPage} onPage={setPlusPage} cells={plusCells} />
           {(installedAndroidBuild()?.code ?? Infinity) < 128 && (
             <p className="hint">
-              选完照片没有反应时，请到<Link to="/settings">设置</Link>检查更新，下载安卓新版。
+              选完照片没有反应时，请到<Link to="/settings">设置</Link>里的「版本更新」下载安卓新版。
             </p>
           )}
         </>

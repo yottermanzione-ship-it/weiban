@@ -3,7 +3,8 @@ import { SearchField } from './search-field.js';
 import { WebCharacterSearch } from './web-character-search.js';
 import { SiteSearchResults, SiteSuggestions } from './site-search.js';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { CaretLeft, ChatCircle, DotsThree, Heart, Storefront, UserList } from './old-icons.js';
+import { ChatCircle, DotsThree, Storefront, UserList } from './old-icons.js';
+import { LikeHeart } from './moment-actions.js';
 import { z } from 'zod';
 import {
   CharacterEndpoints,
@@ -37,10 +38,11 @@ import { friendlyError, useRemote } from '../data/use-remote.js';
 import { useUpdates } from '../data/updates.js';
 import { uploadMedia, prepareImage } from '../data/upload.js';
 import { CharacterAvatar } from './character-avatar.js';
-import { SignedPicture } from './avatar-cache.js';
+import { AvatarEditor } from './avatar-editor.js';
+import { CachedPicture, SignedPicture, useMediaUrl } from './avatar-cache.js';
 import { VirtualList } from './virtual-list.js';
 import { AlertDialog, Dialog, showSnackbar, showToast } from './toast.js';
-import { ActionSheet, Sheet } from './shell-kit.js';
+import { ActionSheet, MenuGroup, NavBar, Sheet, SwitchRow } from './shell-kit.js';
 
 /*
  * 人设广场（PLZ-01～PLZ-07；设计 persona-plaza.md；契约 PlazaEndpoints）。
@@ -63,10 +65,10 @@ const realKindNames: Record<string, string> = {
   private_person: '身边真人',
 };
 const reasonNames = {
-  rights: '侵犯他人权益（肖像、隐私、版权）',
-  hard_boundary: '违反底线规则（例如儿童角色被标成成年、真人角色被标成原创）',
-  inappropriate: '不适宜的内容',
-  other: '其他',
+  rights: { name: '侵犯他人权益', hint: '肖像、隐私或版权受到侵犯' },
+  hard_boundary: { name: '角色信息违规', hint: '如把未成年角色标为成年，或将真人标为原创' },
+  inappropriate: { name: '不适宜的内容', hint: '' },
+  other: { name: '其他', hint: '' },
 } as const;
 const privacyNames: Record<string, string> = {
   phone: '手机号',
@@ -181,16 +183,7 @@ function KindTag({ work, highlight = false }: { work: PlazaWorkCard; highlight?:
   return <span className="tag neutral">{basisWord(work.basis) || '自定义'}</span>;
 }
 function PageHeader({ title, right }: { title: ReactNode; right?: ReactNode }) {
-  const navigate = useNavigate();
-  return (
-    <header className="page-header">
-      <button className="text-button" aria-label="返回" onClick={() => navigate(-1)}>
-        <CaretLeft size={24} />
-      </button>
-      <h1>{title}</h1>
-      {right ?? <span />}
-    </header>
-  );
+  return <NavBar title={title} right={right} fallback="/plaza" />;
 }
 
 /** 广场红点（PLZ-03 第 4 条：只有红点，不推送）。收到 data.changed(plaza_badge) 时重拉。 */
@@ -244,7 +237,7 @@ export function PlazaTab({ embedded = false }: { embedded?: boolean } = {}) {
       >
         <SearchField
           aria-label="搜索自定义角色"
-          placeholder="搜索角色、标签、作者、基于的角色"
+          placeholder="搜索角色、标签或作者"
           value={query}
           onClear={() => {
             setQuery('');
@@ -477,7 +470,7 @@ function WorkList({
     <PagedVirtualList
       items={items}
       itemKey={(w) => w.workId}
-      estimate={88}
+      estimate={authorId ? 88 : 93}
       label="人设广场作品"
       render={(work) => <WorkRow work={work} search={search} />}
       more={more}
@@ -501,16 +494,13 @@ function WorkRow({ work, search }: { work: PlazaWorkCard; search?: string }) {
       <span className="plaza-card-main">
         <span className="plaza-card-name">{work.name}</span>
         {work.tagline && <small className="plaza-card-tagline">{work.tagline}</small>}
-        <span className="plaza-card-tags">
+        <span className="plaza-card-tags plaza-work-meta">
           <KindTag work={work} highlight={hit} />
           <span className="plaza-card-author">{authorName(work.author)}</span>
         </span>
       </span>
-      <PlazaHeat
-        label="人添加"
-        count={work.adoptCount}
-        note={work.adoptedByMe ? '已添加' : undefined}
-      />
+      {work.adoptedByMe && <span className="plaza-already">已添加</span>}
+      <PlazaHeat label="人添加" count={work.adoptCount} />
     </Link>
   );
 }
@@ -520,24 +510,71 @@ export function PlazaHeat({
   count,
   label,
   icon,
-  note,
 }: {
   count: number;
   label?: string;
   icon?: ReactNode;
-  note?: string;
 }) {
   return (
     <span className="plaza-card-side">
       {count > 0 && (
         <span className="plaza-heat">
           {icon}
-          <b>{count}</b>
+          <b>{count.toLocaleString('en-US')}</b>
           {label}
         </span>
       )}
-      {note && <small>{note}</small>}
     </span>
+  );
+}
+
+const shortCount = new Intl.NumberFormat('zh-CN', {
+  notation: 'compact',
+  maximumSignificantDigits: 3,
+});
+
+/** 详情页保留可读的两行，万位以上仅缩短可见数字，读屏与悬停仍给出完整数值。 */
+export function PlazaReactions({
+  liked,
+  likes,
+  comments,
+  onLike,
+  commentsId,
+}: {
+  liked: boolean;
+  likes: number;
+  comments: number;
+  onLike(): void;
+  commentsId: string;
+}) {
+  return (
+    <>
+      <button
+        type="button"
+        className={`persona-count${liked ? ' on' : ''}`}
+        aria-pressed={liked}
+        aria-label={`${liked ? '取消点赞' : '点赞'}，${likes} 个赞`}
+        title={`${likes} 个赞`}
+        onClick={onLike}
+      >
+        <LikeHeart size={20} filled={liked} />
+        {likes < 10000 ? likes : shortCount.format(likes)}
+      </button>
+      <button
+        className="persona-count"
+        type="button"
+        onClick={() =>
+          document
+            .getElementById(commentsId)
+            ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        }
+        aria-label={`${comments} 条评论`}
+        title={`${comments} 条评论`}
+      >
+        <ChatCircle size={20} />
+        {comments < 10000 ? comments : shortCount.format(comments)}
+      </button>
+    </>
   );
 }
 
@@ -837,33 +874,13 @@ export function WorkPage() {
         avatar={<WorkAvatar work={w} size={64} />}
         renderText={(text) => <MaskedPublic text={text} />}
         headAside={
-          <>
-            <button
-              type="button"
-              className={`persona-count${w.likedByMe ? ' on' : ''}`}
-              aria-pressed={w.likedByMe}
-              aria-label={
-                w.likedByMe ? `取消点赞，${w.likeCount} 个赞` : `点赞，${w.likeCount} 个赞`
-              }
-              onClick={() => void toggleLike()}
-            >
-              <Heart size={20} weight={w.likedByMe ? 'fill' : 'regular'} />
-              {w.likeCount}
-            </button>
-            <button
-              className="persona-count"
-              type="button"
-              onClick={() =>
-                document
-                  .getElementById('work-comments')
-                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-              }
-              aria-label={`${w.commentCount} 条评论`}
-            >
-              <ChatCircle size={20} />
-              {w.commentCount}
-            </button>
-          </>
+          <PlazaReactions
+            liked={w.likedByMe}
+            likes={w.likeCount}
+            comments={w.commentCount}
+            onLike={() => void toggleLike()}
+            commentsId="work-comments"
+          />
         }
         headExtra={
           <>
@@ -1243,8 +1260,8 @@ export function AuthorPage() {
   const { authorId = '' } = useParams();
   const author = useRemote(PlazaEndpoints.getAuthor, { params: { authorId }, networkOnly: true });
   return (
-    <main>
-      <PageHeader title="" />
+    <main className="author-works">
+      <PageHeader title="作者主页" />
       {author.error && <p className="empty">{author.error}</p>}
       {author.data && (
         <div className="work-header">
@@ -1274,7 +1291,7 @@ export function ReportPage() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   async function submit() {
-    if (!reason) return;
+    if (!reason || pending || (!workId && !commentId)) return;
     setPending(true);
     setError('');
     const key = workId ? `work:${workId}` : `comment:${commentId}`;
@@ -1301,31 +1318,51 @@ export function ReportPage() {
     }
   }
   return (
-    <main>
+    <main className="work-report">
       <PageHeader title="举报" />
-      <fieldset className="panel rows">
-        <legend className="section-label">举报原因</legend>
+      <h2 id="report-reasons" className="section-label">
+        举报原因
+      </h2>
+      <fieldset className="report-reasons" aria-labelledby="report-reasons">
         {(Object.keys(reasonNames) as Array<keyof typeof reasonNames>).map((key) => (
-          <label key={key} className="check">
+          <label key={key} className="reason-choice">
             <input
               type="radio"
               name="reason"
               checked={reason === key}
               onChange={() => setReason(key)}
             />
-            {reasonNames[key]}
+            <span>
+              {reasonNames[key].name}
+              {reasonNames[key].hint && <small>{reasonNames[key].hint}</small>}
+            </span>
           </label>
         ))}
       </fieldset>
-      <label className="stack">
-        补充说明（选填）
-        <textarea value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} />
-        <small className="char-count hint">{chars(note)}/200</small>
-      </label>
+      <div className="report-description">
+        <label htmlFor="report-comment">
+          补充说明<span className="hint">（选填）</span>
+        </label>
+        <small className="hint">{chars(note)}/200</small>
+        <textarea
+          id="report-comment"
+          placeholder="描述你遇到的问题"
+          value={note}
+          maxLength={200}
+          onChange={(e) => setNote(e.target.value)}
+        />
+      </div>
       {error && <p role="alert">{error}</p>}
-      <button className="primary full" disabled={!reason || pending} onClick={() => void submit()}>
-        提交
-      </button>
+      {!workId && !commentId && <p role="alert">找不到举报对象，请从作品或评论重新进入。</p>}
+      <div className="action-footer">
+        <button
+          className="primary"
+          disabled={!reason || pending || (!workId && !commentId)}
+          onClick={() => void submit()}
+        >
+          提交
+        </button>
+      </div>
     </main>
   );
 }
@@ -1349,21 +1386,29 @@ export function PlazaProfilePage() {
 }
 
 function NicknameForm({ onDone }: { onDone(profile: NonNullable<MyProfile>): void }) {
+  return <AuthorForm key={api.ownerKey()} onDone={onDone} />;
+}
+function AuthorForm({ onDone }: { onDone(profile: NonNullable<MyProfile>): void }) {
   const mine = useRemote(PlazaEndpoints.getMyProfile, { networkOnly: true });
   const me = useRemote(IdentityEndpoints.getProfile);
   const [nickname, setNickname] = useState<string | null>(null);
   const [avatar, setAvatar] = useState<{ mediaId: string | null; url: string | null } | null>(null);
+  const mineAvatarUrl = useMediaUrl(
+    avatar && avatar.mediaId === me.data?.avatarMediaId ? avatar.mediaId : null,
+  );
+  const owner = api.ownerKey();
+  useEffect(
+    () => () => {
+      if (avatar?.url?.startsWith('blob:')) URL.revokeObjectURL(avatar.url);
+    },
+    [avatar],
+  );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const file = useRef<HTMLInputElement>(null);
-  const current =
-    nickname ??
-    mine.data?.nickname ??
-    Array.from(me.data?.nickname ?? '')
-      .slice(0, 12)
-      .join('');
+  const current = nickname ?? mine.data?.nickname ?? '';
   const chosen = avatar ?? {
-    mediaId: mine.data ? mine.data.avatarMediaId : (me.data?.avatarMediaId ?? null),
+    mediaId: mine.data?.avatarMediaId ?? null,
     url: mine.data?.avatarUrl ?? null,
   };
   async function pick(input: File) {
@@ -1380,9 +1425,29 @@ function NicknameForm({ onDone }: { onDone(profile: NonNullable<MyProfile>): voi
     }
   }
   async function save() {
+    if (
+      pending ||
+      mine.loading ||
+      mine.error ||
+      mine.data === undefined ||
+      api.ownerKey() !== owner
+    )
+      return;
     setPending(true);
     setError('');
     try {
+      const fresh = await api.call(PlazaEndpoints.getMyProfile, {
+        networkOnly: true,
+        signal: new AbortController().signal,
+      });
+      if (api.ownerKey() !== owner) return;
+      if (
+        fresh?.nickname !== mine.data?.nickname ||
+        fresh?.avatarMediaId !== mine.data?.avatarMediaId
+      ) {
+        mine.refresh();
+        return setError('广场资料刚刚有变化，请核对公开昵称和头像。');
+      }
       const profile = await api.call(PlazaEndpoints.putMyProfile, {
         body: { nickname: current.trim(), avatarMediaId: chosen.mediaId },
       });
@@ -1395,17 +1460,39 @@ function NicknameForm({ onDone }: { onDone(profile: NonNullable<MyProfile>): voi
     }
   }
   const length = chars(current.trim());
+  if (mine.error)
+    return (
+      <div className="action-footer state-retry">
+        <p role="alert">广场资料读取失败</p>
+        <button className="primary" onClick={mine.refresh}>
+          重新加载
+        </button>
+      </div>
+    );
+  if (mine.loading || mine.data === undefined)
+    return <span className="spinner" role="status" aria-label="正在读取广场资料" />;
   return (
-    <div className="stack">
+    <div className="stack plaza-author-editor">
       <div className="work-header">
-        <PlazaAvatar id="plaza-me" name={current || '我'} url={chosen.url} size={64} />
+        <PlazaAvatar
+          id="plaza-me"
+          name={current || '我'}
+          url={chosen.url ?? mineAvatarUrl ?? null}
+          size={64}
+        />
         <div className="button-row">
-          <button type="button" className="text-button" onClick={() => file.current?.click()}>
+          <button
+            type="button"
+            className="text-button"
+            disabled={pending}
+            onClick={() => file.current?.click()}
+          >
             从相册选择
           </button>
           <button
             type="button"
             className="text-button"
+            disabled={pending || !me.data?.avatarMediaId}
             onClick={() => setAvatar({ mediaId: me.data?.avatarMediaId ?? null, url: null })}
           >
             使用我的头像
@@ -1425,20 +1512,29 @@ function NicknameForm({ onDone }: { onDone(profile: NonNullable<MyProfile>): voi
       </div>
       <label>
         广场昵称
-        <input value={current} onChange={(e) => setNickname(e.target.value)} />
+        <input
+          value={current}
+          disabled={pending}
+          placeholder="填写公开昵称"
+          onChange={(e) => setNickname(e.target.value)}
+        />
       </label>
       <small className={length > 12 ? 'char-count over-limit' : 'char-count hint'}>
         {length}/12
       </small>
-      <p className="hint">ⓘ 其他用户会看到你的广场昵称和头像，不会看到你的通讯录、朋友圈和聊天</p>
+      <p className="hint">
+        广场会展示你的昵称和头像，<span className="phrase">不会公开通讯录、朋友圈或聊天。</span>
+      </p>
       {error && <p role="alert">{error}</p>}
-      <button
-        className="primary"
-        disabled={pending || length === 0 || length > 12}
-        onClick={() => void save()}
-      >
-        下一步
-      </button>
+      <div className="action-footer">
+        <button
+          className="primary"
+          disabled={pending || length === 0 || length > 12}
+          onClick={() => void save()}
+        >
+          下一步
+        </button>
+      </div>
     </div>
   );
 }
@@ -1460,7 +1556,7 @@ export function MyWorksPage() {
   const badge = usePlazaBadge();
   const unseen = (badge?.myWorksUnseen ?? 0) + (badge?.reportResultsUnseen ?? 0);
   return (
-    <main>
+    <main className="my-works">
       <PageHeader title="我发布的" />
       <Link to="/plaza/profile" className="panel row-link">
         <span className="role-row">
@@ -1470,7 +1566,16 @@ export function MyWorksPage() {
             url={profile.data?.avatarUrl ?? null}
             size={40}
           />
-          广场昵称：{profile.data?.nickname ?? '未设置'}
+          <span className="work-publisher">
+            <small>广场昵称</small>
+            <span>
+              {profile.error
+                ? '读取失败'
+                : profile.data === undefined
+                  ? '正在读取…'
+                  : (profile.data?.nickname ?? '未设置')}
+            </span>
+          </span>
         </span>
         <small>›</small>
       </Link>
@@ -1483,10 +1588,10 @@ export function MyWorksPage() {
       )}
       <div className="plaza-tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'works'} onClick={() => setTab('works')}>
-          作品
+          <span className="tab-label">作品</span>
         </button>
         <button role="tab" aria-selected={tab === 'notices'} onClick={() => setTab('notices')}>
-          消息
+          <span className="tab-label">消息</span>
           {unseen > 0 && tab !== 'notices' && <span className="red-dot" aria-label="有未读" />}
         </button>
       </div>
@@ -1516,7 +1621,7 @@ export function MyWorksPage() {
                   <WorkAvatar work={w} />
                   <span className="work-row-main">
                     <span className="work-row-title">
-                      {w.name}
+                      <span className="work-name">{w.name}</span>
                       {(w.unreadCount ?? 0) > 0 && (
                         <span className="red-dot" aria-label={`${w.unreadCount} 条未读`} />
                       )}
@@ -1618,6 +1723,9 @@ type Step = 'form' | 'nickname' | 'checking' | 'check_failed' | 'confirm';
 
 export function PublishPage() {
   const [params] = useSearchParams();
+  return <PublishForm key={params.toString()} params={params} />;
+}
+function PublishForm({ params }: { params: URLSearchParams }) {
   const navigate = useNavigate();
   const characterId = params.get('characterId');
   const presetId = params.get('presetId');
@@ -1635,14 +1743,22 @@ export function PublishPage() {
     params: { characterId: subjectId },
   });
   const [step, setStep] = useState<Step>('form');
-  const [tagline, setTagline] = useState('');
-  const [note, setNote] = useState('');
-  const [allowRemix, setAllowRemix] = useState(true);
-  const [commentsOpen, setCommentsOpen] = useState(true);
+  // 旧作品的设置可能晚于用户输入到达。只为从未编辑过的字段提供默认值。
+  const [editedTagline, setTagline] = useState<string>();
+  const [editedNote, setNote] = useState<string>();
+  const [editedRemix, setAllowRemix] = useState<boolean>();
+  const [editedComments, setCommentsOpen] = useState<boolean>();
   const [useAvatar, setUseAvatar] = useState(true);
-  const [rights, setRights] = useState(false);
+  const [approvedImage, setApprovedImage] = useState<string | null>(null);
+  const [editingAvatar, setEditingAvatar] = useState(false);
+  const [preparing, setPreparing] = useState(false);
+  const profileId = profile.data?.characterId;
   const [changeNote, setChangeNote] = useState('');
   const [existing, setExisting] = useState<PlazaWorkDetail | null>(null);
+  const tagline = editedTagline ?? existing?.settings.tagline ?? '';
+  const note = editedNote ?? existing?.settings.publishNote ?? '';
+  const allowRemix = editedRemix ?? existing?.settings.allowRemix ?? true;
+  const commentsOpen = editedComments ?? existing?.settings.commentsOpen ?? true;
   const [draft, setDraft] = useState<PlazaPublishDraft | null>(null);
   const [kept, setKept] = useState<string[]>([]);
   const [confirmKeep, setConfirmKeep] = useState<string | null>(null);
@@ -1656,7 +1772,7 @@ export function PublishPage() {
 
   // 已发布过时预填上一版的设置（发布新版本，PLZ-05 第 1 条）。
   useEffect(() => {
-    if (!source || !profile.data) return;
+    if (!source || !profileId) return;
     let active = true;
     void api
       .call(PlazaEndpoints.listMyWorks, { networkOnly: true })
@@ -1669,16 +1785,12 @@ export function PublishPage() {
         );
         if (!active || !match) return;
         setExisting(match);
-        setTagline(match.settings.tagline);
-        setNote(match.settings.publishNote);
-        setAllowRemix(match.settings.allowRemix);
-        setCommentsOpen(match.settings.commentsOpen);
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [source, profile.data]);
+  }, [source, profileId]);
 
   useEffect(() => {
     if (step !== 'checking') return;
@@ -1696,34 +1808,65 @@ export function PublishPage() {
     );
   const classification = profile.data?.classification;
   const isReal = profile.data?.basis === 'real_person';
-  const hasAvatar = source.kind === 'custom_character' && !!profile.data?.avatar.image;
+  const image = source.kind === 'custom_character' ? profile.data?.avatar.image : null;
+  const rights = !!image && approvedImage === image.mediaId;
+  // 仅向当前草稿传递对同一张图片的授权。角色头像可能已在另一台设备上变更。
+  const publishImage =
+    !isReal &&
+    useAvatar &&
+    rights &&
+    draft?.snapshot.kind === 'custom_character' &&
+    draft.snapshot.avatarMediaId === approvedImage
+      ? image
+      : null;
   const newVersion = !!(draft?.workId ?? existing);
   const formReady =
     chars(tagline.trim()) > 0 &&
     chars(tagline) <= 30 &&
     chars(note) <= 300 &&
     (!newVersion || (chars(changeNote.trim()) > 0 && chars(changeNote) <= 100)) &&
-    (!hasAvatar || isReal || !useAvatar || rights);
+    (source.kind !== 'custom_character' || !!profile.data) &&
+    !editingAvatar &&
+    !preparing &&
+    (!image || isReal || !useAvatar || rights);
 
   async function next() {
-    setError('');
-    setBalanceShort(false);
+    if (!formReady) return;
+    setPreparing(true);
     try {
-      const mine = await api.call(PlazaEndpoints.getMyProfile, { networkOnly: true });
-      if (!mine) {
-        setStep('nickname');
-        return;
+      setError('');
+      setBalanceShort(false);
+      try {
+        const mine = await api.call(PlazaEndpoints.getMyProfile, { networkOnly: true });
+        if (!mine) {
+          setStep('nickname');
+          return;
+        }
+      } catch {
+        /* 读不到时交给生成草稿判断 */
       }
-    } catch {
-      /* 读不到时交给生成草稿判断 */
+      await check();
+    } finally {
+      setPreparing(false);
     }
-    await check();
   }
   async function check() {
     if (!source) return;
     setStep('checking');
     try {
       const value = await api.call(PlazaEndpoints.createPublishDraft, { body: { source } });
+      if (
+        value.snapshot.kind === 'custom_character' &&
+        useAvatar &&
+        !isReal &&
+        value.snapshot.avatarMediaId !== (image?.mediaId ?? null)
+      ) {
+        setApprovedImage(null);
+        profile.refresh();
+        setError('头像已变更，请重新确认后再继续');
+        setStep('form');
+        return;
+      }
       if (value.needsAuthorProfile) {
         setDraft(value);
         setStep('nickname');
@@ -1759,7 +1902,7 @@ export function PublishPage() {
         body: {
           settings: { tagline: tagline.trim(), publishNote: note, allowRemix, commentsOpen },
           keptSpanIds: kept,
-          avatarRightsConfirmed: hasAvatar && !isReal && useAvatar && rights,
+          avatarRightsConfirmed: !!publishImage,
           changeNote: draft.workId ? changeNote.trim() || null : null,
         },
       });
@@ -1914,6 +2057,25 @@ export function PublishPage() {
           {loosened && <dd className="error">新版本的分类不能比上一版更宽</dd>}
         </ContentPreview>
         <dl className="panel content-preview">
+          {draft.snapshot.kind === 'custom_character' && (
+            <>
+              <dt>广场头像</dt>
+              <dd>
+                {publishImage ? (
+                  <CachedPicture
+                    mediaId={publishImage.mediaId}
+                    hintUrl={publishImage.url}
+                    width={40}
+                    height={40}
+                    alt="将公开的角色头像"
+                    fallback={<span>已选角色头像，图片暂时无法显示</span>}
+                  />
+                ) : (
+                  '默认头像'
+                )}
+              </dd>
+            </>
+          )}
           <dt>一句话介绍</dt>
           <dd>{tagline}</dd>
           {note && (
@@ -1944,9 +2106,9 @@ export function PublishPage() {
           <small>›</small>
         </button>
         {error && <p role="alert">{error}</p>}
-        <div className="work-action-bar">
+        <div className="action-footer">
           <button
-            className="primary grow"
+            className="primary"
             disabled={
               publishing ||
               loosened ||
@@ -2001,7 +2163,7 @@ export function PublishPage() {
 
   // 第 1 步：填写发布信息
   return (
-    <main>
+    <main className="publish-persona">
       <PageHeader
         title={newVersion ? '发布新版本' : '发布到人设广场'}
         right={<span className="plaza-step">1/2</span>}
@@ -2020,14 +2182,22 @@ export function PublishPage() {
       <div className="panel stack">
         <label>
           一句话介绍
-          <input value={tagline} onChange={(e) => setTagline(e.target.value)} />
+          <input
+            placeholder="用一句话介绍 TA"
+            value={tagline}
+            onChange={(e) => setTagline(e.target.value)}
+          />
         </label>
         <small className={chars(tagline) > 30 ? 'char-count over-limit' : 'char-count hint'}>
           {chars(tagline)}/30
         </small>
         <label>
           发布说明（选填）
-          <textarea value={note} onChange={(e) => setNote(e.target.value)} />
+          <textarea
+            placeholder="写给想要添加 TA 的人"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+          />
         </label>
         <small className={chars(note) > 300 ? 'char-count over-limit' : 'char-count hint'}>
           {chars(note)}/300
@@ -2039,11 +2209,19 @@ export function PublishPage() {
           <div className="panel stack">
             {isReal ? (
               <p className="hint">真人角色的头像不会发布，广场上显示默认头像</p>
-            ) : hasAvatar ? (
+            ) : image ? (
               <>
                 <label className="switch-row">
                   <span className="role-row">
-                    <CharacterAvatar id={source.characterId} size={40} />
+                    <CachedPicture
+                      key={image.mediaId}
+                      mediaId={image.mediaId}
+                      hintUrl={image.url}
+                      width={40}
+                      height={40}
+                      alt="角色头像"
+                      fallback={<span>头像加载失败</span>}
+                    />
                     使用这张头像
                   </span>
                   <input
@@ -2058,43 +2236,61 @@ export function PublishPage() {
                     <input
                       type="checkbox"
                       checked={rights}
-                      onChange={(e) => setRights(e.target.checked)}
+                      onChange={(e) => setApprovedImage(e.target.checked ? image.mediaId : null)}
                     />
                     我有权使用这张图片
                   </label>
                 )}
               </>
             ) : (
-              <p className="hint">这个角色没有上传头像，广场上显示默认头像</p>
+              <p className="hint">
+                {profile.error || (profile.data ? '未设置时，广场将显示默认头像' : '正在读取头像…')}
+              </p>
+            )}
+            {profile.error && (
+              <button className="text-button" onClick={profile.refresh}>
+                重新读取角色资料
+              </button>
+            )}
+            {!isReal && profile.data?.kind === 'custom' && (
+              <>
+                <div className="publish-avatar-choice">
+                  <button
+                    type="button"
+                    className="text-button"
+                    disabled={preparing || editingAvatar || !!blocked}
+                    onClick={() => setEditingAvatar(true)}
+                  >
+                    {image ? '更换头像' : '上传头像'}
+                  </button>
+                  <small className="hint">保存后也会更新角色资料中的头像</small>
+                </div>
+                {editingAvatar && (
+                  <AvatarEditor
+                    sheet
+                    purpose="custom_character_avatar"
+                    onClose={() => setEditingAvatar(false)}
+                    onSaved={async (mediaId) => {
+                      const saved = await api.call(UserCustomEndpoints.update, {
+                        params: { characterId: source.characterId },
+                        body: { avatarMediaId: mediaId },
+                      });
+                      setApprovedImage(null);
+                      setUseAvatar(true);
+                      profile.reconcile(() => saved);
+                    }}
+                  />
+                )}
+              </>
             )}
           </div>
         </>
       )}
       <h2 className="section-label">设置</h2>
-      <div className="panel stack">
-        <label className="switch-row">
-          <span>
-            允许改编后再发布
-            <br />
-            <small className="hint">别人添加后修改，可以再发布为新作品，并标注改编自你</small>
-          </span>
-          <input
-            type="checkbox"
-            role="switch"
-            checked={allowRemix}
-            onChange={(e) => setAllowRemix(e.target.checked)}
-          />
-        </label>
-        <label className="switch-row">
-          开放评论
-          <input
-            type="checkbox"
-            role="switch"
-            checked={commentsOpen}
-            onChange={(e) => setCommentsOpen(e.target.checked)}
-          />
-        </label>
-      </div>
+      <MenuGroup>
+        <SwitchRow label="允许改编后再发布" checked={allowRemix} onChange={setAllowRemix} />
+        <SwitchRow label="开放评论" checked={commentsOpen} onChange={setCommentsOpen} />
+      </MenuGroup>
       {classification && <p className="hint">分类：{classificationText(classification)}</p>}
       {balanceShort && (
         <p role="alert">
@@ -2102,9 +2298,11 @@ export function PublishPage() {
         </p>
       )}
       {error && <p role="alert">{error}</p>}
-      <button className="primary" disabled={!formReady || !!blocked} onClick={() => void next()}>
-        下一步
-      </button>
+      <div className="action-footer">
+        <button className="primary" disabled={!formReady || !!blocked} onClick={() => void next()}>
+          下一步
+        </button>
+      </div>
     </main>
   );
 }

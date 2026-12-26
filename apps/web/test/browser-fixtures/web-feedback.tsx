@@ -1,15 +1,21 @@
 /** 开发浏览器夹具：挂载真实页面/手势组件；接口为固定夹具，不表示供应商或真实数据库联调。 */
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
-import { BillingEndpoints, ModelAccessEndpoints } from '@weiban/contracts';
+import { BillingEndpoints, GrowthCardEndpoints, ModelAccessEndpoints } from '@weiban/contracts';
 import '../../../../docs/design/tokens.css';
+import '../../src/app/tokens.css';
 import '../../src/app/styles.css';
 import '../../src/app/shell.css';
 import '../../src/app/old-ui.css';
 import '../../src/app/pages-old.css';
+import '../../src/app/common-fixes.css';
+import '../../src/app/ui-components.css';
+import '../../src/app/selection-pages.css';
+import '../../src/app/reading.css';
 import { AuthProvider } from '../../src/app/auth.js';
 import { ChatProvider } from '../../src/app/chat.js';
 import { api } from '../../src/data/client.js';
+import { AchievementWatcher } from '../../src/features/achievement-watcher.js';
 import { ToastHost } from '../../src/features/toast.js';
 import { ServicesPage } from '../../src/features/me.js';
 import { LedgerPage, WalletPage } from '../../src/features/wallet.js';
@@ -30,6 +36,8 @@ const models = [
   {
     modelKey: 'test/known',
     displayName: '已排名模型',
+    pointsPerReply: 1.8,
+    displayMultiplier: 1,
     vendorName: '测试厂商',
     leaderboardRank: 2,
     available: true,
@@ -48,9 +56,22 @@ const models = [
     tags: [],
   },
 ];
+const params = new URLSearchParams(location.search);
+if (params.has('longRanking')) {
+  for (let rank = 3; rank <= 14; rank++) {
+    models.push({
+      ...models[1]!,
+      modelKey: `test/rank-${rank}`,
+      displayName: `文本模型 ${rank}`,
+      leaderboardRank: rank,
+    });
+  }
+}
+const saveCase = params.get('saveCase');
 let chosen = 'test/known';
 const calls: string[] = [];
-Object.assign(window, { feedbackCalls: calls });
+const saves: string[] = [];
+Object.assign(window, { feedbackCalls: calls, modelSaves: saves });
 Object.assign(api, {
   restore: async () => null,
   cached: async () => undefined,
@@ -59,6 +80,12 @@ Object.assign(api, {
     options: { body?: { selections?: { chat?: { modelKey: string } } } } = {},
   ) => {
     calls.push(endpoint.path);
+    if (
+      endpoint === GrowthCardEndpoints.listAchievements ||
+      endpoint === GrowthCardEndpoints.listAlbums
+    ) {
+      return { items: [] };
+    }
     if (endpoint === ModelAccessEndpoints.listModels) return { items: models };
     if (endpoint === ModelAccessEndpoints.getLeaderboardInfo)
       return {
@@ -69,12 +96,21 @@ Object.assign(api, {
         },
         fetchedAt: '2026-10-22T08:00:00Z',
         method: 'fetch',
-        popular: [{ modelKey: 'test/known', users: 12 }],
-        // 5.1：热门榜按服务端顺序排（与排行榜顺序相反，便于确认用的是 hotOrder 而不是名次或选用人数）。
+        popular: [],
+        // 与 Arena 顺序相反，确认两个页签各用自己的数据。
         hotOrder: ['test/unknown', 'test/known'],
       };
-    if (endpoint === ModelAccessEndpoints.updateScenarioConfig)
+    if (endpoint === ModelAccessEndpoints.updateScenarioConfig) {
+      saves.push(options.body?.selections?.chat?.modelKey ?? '');
+      if (saveCase === 'rejected') throw new Error('rejected');
       chosen = options.body?.selections?.chat?.modelKey ?? chosen;
+    }
+    if (
+      endpoint === ModelAccessEndpoints.getScenarioConfig &&
+      saveCase === 'offlineAfterSave' &&
+      chosen === 'test/unknown'
+    )
+      throw new Error('offline');
     if (
       endpoint === ModelAccessEndpoints.getScenarioConfig ||
       endpoint === ModelAccessEndpoints.updateScenarioConfig
@@ -144,7 +180,14 @@ createRoot(document.getElementById('root')!).render(
       <ToastHost />
       <ChatProvider>
         <Routes>
-          <Route path="/pull" element={<PullFixture />} />
+          <Route
+            path="/pull"
+            element={
+              <AchievementWatcher>
+                <PullFixture />
+              </AchievementWatcher>
+            }
+          />
           <Route path="/services" element={<ServicesPage />} />
           <Route path="/wallet" element={<WalletPage />} />
           <Route path="/ledger" element={<LedgerPage />} />

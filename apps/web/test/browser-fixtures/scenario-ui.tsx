@@ -4,12 +4,15 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { CompanionEndpoints, ModelAccessEndpoints } from '@weiban/contracts';
 import '../../../../docs/design/tokens.css';
+import '../../src/app/tokens.css';
 import '../../src/app/styles.css';
 import '../../src/app/shell.css';
 import '../../src/app/old-ui.css';
 import '../../src/app/pages-old.css';
 import '../../src/app/chat-old.css';
 import '../../src/app/scenario.css';
+import '../../src/app/ui-components.css';
+import { BackArrow } from '../../src/features/shell-kit.js';
 import { AuthProvider } from '../../src/app/auth.js';
 import { api } from '../../src/data/client.js';
 import type { PlatformPrivateModel } from '../../src/data/platform-private-model.js';
@@ -148,9 +151,16 @@ function Harness() {
   return (
     <div className="wx-chat">
       <header className="wx-chat-head" data-testid="chat-head">
-        <span />
+        <button type="button" className="wx-back" aria-label="返回微伴">
+          <BackArrow />
+          {query.has('unread') && <span className="wx-back-pill">99+</span>}
+        </button>
         <ChatHeading
-          name="这是一个非常非常长的角色昵称用来测试省略号不会挤掉右侧按钮"
+          name={
+            query.has('normalName')
+              ? '测试陪伴角色'
+              : '这是一个非常非常长的角色昵称用来测试省略号不会挤掉右侧按钮'
+          }
           mode={mode}
           active
           group={false}

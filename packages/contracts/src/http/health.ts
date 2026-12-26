@@ -40,6 +40,44 @@ export const DayLog = z.object({
 });
 export type DayLog = z.infer<typeof DayLog>;
 
+/** 旧客户端允许在连续推算截止日后继续记单日。只将实际相邻的日期归为一段。 */
+export function latePeriodRuns<T extends Pick<DayLog, 'date'>>(
+  logs: readonly T[],
+  end: string,
+): T[][] {
+  const runs: T[][] = [];
+  const late = logs.filter((log) => log.date > end).sort((a, b) => a.date.localeCompare(b.date));
+  for (const log of late) {
+    const previous = runs.at(-1);
+    if (previous && Date.parse(log.date) - Date.parse(previous.at(-1)!.date) === 86_400_000)
+      previous.push(log);
+    else runs.push([log]);
+  }
+  return runs;
+}
+
+/** 日期只放在请求体中。log 为空表示不在经期，空白日记表示在经期但还没有填详细信息。 */
+export const ReadPeriodDay = z.object({ date: LocalDate }).strict();
+const DayRevision = z
+  .string()
+  .regex(/^[a-f0-9]{64}$/)
+  .nullable();
+export const PeriodDay = z.object({
+  date: LocalDate,
+  revision: DayRevision,
+  log: DayLog.nullable(),
+  startDate: LocalDate.nullable(),
+});
+export type PeriodDay = z.infer<typeof PeriodDay>;
+export const WritePeriodDay = z
+  .object({
+    date: LocalDate,
+    expectedRevision: DayRevision,
+    log: DayLog.nullable(),
+  })
+  .strict()
+  .refine(({ date, log }) => !log || log.date === date, { message: '日记日期不一致' });
+
 // ---------- 经期记录（一次经期） ----------
 
 /** 一次经期的完整记录，含该周期内所有日记条目。 */
@@ -129,6 +167,22 @@ const CycleParams = z.object({ cycleId: Id });
 // ---------- 接口 ----------
 
 export const HealthEndpoints = {
+  readDay: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/me/health/day/read`,
+    auth: 'user',
+    body: ReadPeriodDay,
+    response: PeriodDay,
+    summary: 'PLAY-01 只读取本人的单日记录，不在 URL 暴露日期',
+  }),
+  writeDay: defineEndpoint({
+    method: 'PUT',
+    path: `${API_PREFIX}/me/health/day`,
+    auth: 'user',
+    body: WritePeriodDay,
+    response: PeriodDay,
+    summary: 'PLAY-01 保存或取消单日记录，保留其他天日记',
+  }),
   /** 记录经期开始日（PLAY-01 第 2 条）。 */
   createCycle: defineEndpoint({
     method: 'POST',

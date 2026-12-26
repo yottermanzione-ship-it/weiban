@@ -1,4 +1,12 @@
-import { lazy, useCallback, useEffect, useState, type ComponentType } from 'react';
+import { AccountDeletedPage } from '../features/account-deleted.js';
+import {
+  lazy,
+  useCallback,
+  useEffect,
+  useState,
+  type ComponentType,
+  type PropsWithChildren,
+} from 'react';
 import { loadChunk, RouteBoundary } from './route-boundary.js';
 import { NavLink, Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
 import { RouteMotion } from '../features/route-motion.js';
@@ -19,8 +27,8 @@ import { ReleaseCenter, useAnnouncementUnread } from '../features/release-center
 import { aiStickerSettingsPath } from '../features/ai-sticker-notice.js';
 import { CallProvider } from '../features/call.js';
 import { SnackbarHost, ToastHost } from '../features/toast.js';
-import { AchievementWatcher } from '../features/achievement-watcher.js';
-import { FocusCapsule } from '../features/play-bubbles.js';
+import { AchievementWatcher, useAchievementsDot } from '../features/achievement-watcher.js';
+import { ActivityDock } from '../features/activity-dock.js';
 import { useMomentsBadge, useNewFriendsDot } from '../features/tab-badges.js';
 
 function lazyRoute<K extends string, M extends Record<K, ComponentType>>(
@@ -103,6 +111,18 @@ const CharacterRemarkPage = lazyRoute(
   'CharacterRemarkPage',
 );
 const SettingsPage = lazyRoute(() => import('../features/settings.js'), 'SettingsPage');
+const NotificationSettingsPage = lazyRoute(
+  () => import('../features/settings.js'),
+  'NotificationSettingsPage',
+);
+const ChatPreferencesPage = lazyRoute(
+  () => import('../features/settings.js'),
+  'ChatPreferencesPage',
+);
+const BackgroundListPage = lazyRoute(
+  () => import('../features/chat-background.js'),
+  'BackgroundListPage',
+);
 const AiStickerSettingsPage = lazyRoute(
   () => import('../features/ai-sticker-settings.js'),
   'AiStickerSettingsPage',
@@ -265,7 +285,7 @@ const ownHeader = [
   /^\/(sticker-store|support)(\/|$)/,
   /^\/me\/status$/,
   /^\/settings\/plugins$/,
-  /^\/characters\/[^/]+\/(timeline|anniversaries|moments|relations|voice|cards|supplement|memories|murmurs)$/,
+  /^\/characters\/[^/]+\/(timeline|anniversaries|moments|relations|voice|cards|supplement|memories|murmurs|persona)\/?$/,
   /^\/(imports|pets|plaza|play|roles|role-requests)(\/|$)/,
   /^\/settings\/delete-account$/,
   /^\/(share|search)(\/|$)/,
@@ -279,7 +299,7 @@ const ownHeader = [
   // 含「某场景用哪个模型」子页：它自己也挂了 NavBar，漏登记会出现两条返回箭头
   /^\/characters\/[^/]+\/model(\/[^/]+)?$/,
   // 旧版界面（06-old-ui-spec）改用 NavBar 的页面
-  /^\/settings\/(security|privacy|general|ai-stickers)$/,
+  /^\/settings\/(security|privacy|general|ai-stickers|notifications|chat|backgrounds)$/,
   /^\/services\/proactive$/,
   /^\/services\/ecology$/,
   // 10-25：好感度总览自带 NavBar；漏登记时通用顶栏会再画一条返回箭头（截图的「两个 <」）
@@ -341,6 +361,7 @@ function TabGlyph({ index }: { index: number }) {
 /** 底部标签栏（规格 4.1）：单色线条图标随选中变色，10 号字，角标。 */
 export function TabBar({ hidden }: { hidden: boolean }) {
   const badge = useMomentsBadge();
+  const achievements = useAchievementsDot();
   const friends = useNewFriendsDot();
   const announcements = useAnnouncementUnread();
   const { state } = useChat();
@@ -355,7 +376,7 @@ export function TabBar({ hidden }: { hidden: boolean }) {
       label: '发现',
       index: 2,
       count: badge?.unseenInteractionCount ?? 0,
-      dot: !!badge && badge.unseenPostCount > 0,
+      dot: achievements.any || (!!badge && badge.unseenPostCount > 0),
     },
     { to: '/me', label: '我', index: 3, count: 0, dot: announcements > 0 },
   ];
@@ -395,6 +416,7 @@ function Shell() {
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const [offline, setOffline] = useState(!navigator.onLine);
+  const [permissionPromptActive, setPermissionPromptActive] = useState(false);
   useEffect(() => {
     if (auth.session) void preloadIcons();
   }, [auth.session]);
@@ -409,6 +431,7 @@ function Shell() {
   }, []);
   // 加载中由上层的启动页盖住
   if (auth.loading) return null;
+  if (auth.accountDeleted) return <AccountDeletedPage />;
   if (!auth.session)
     return (
       <>
@@ -427,7 +450,7 @@ function Shell() {
   // 旧版（微信）规则：标签栏只在四个标签页出现（规格 4.1）。
   const showTabs = !onboarding && !miniApp && roots.includes(location.pathname);
   return (
-    <CallProvider>
+    <SessionProviders key={auth.session.session.sessionId}>
       <OnboardingGuideProvider
         key={`${auth.session.user.userId}:${auth.session.session.sessionId}`}
         userId={auth.session.user.userId}
@@ -437,8 +460,8 @@ function Shell() {
           className={`app-shell ${showTabs ? 'with-tabs' : ''} ${location.pathname === '/chat' ? 'on-chat-list' : ''}`}
           key={`${auth.session.user.userId}:${auth.session.session.sessionId}`}
         >
-          <FocusCapsule />
-          {offline && (
+          <ActivityDock />
+          {offline && !/^\/chat\/[^/]+\/?$/.test(location.pathname) && (
             <div role="status" className="offline">
               网络暂不可用，正在显示本机保存的内容
             </div>
@@ -498,6 +521,9 @@ function Shell() {
                     <Route path="/profile/alias" element={<AliasInfoPage />} />
                     <Route path="/profile/alias/edit" element={<AliasEditPage />} />
                     <Route path="/settings" element={<SettingsPage />} />
+                    <Route path="/settings/notifications" element={<NotificationSettingsPage />} />
+                    <Route path="/settings/chat" element={<ChatPreferencesPage />} />
+                    <Route path="/settings/backgrounds" element={<BackgroundListPage />} />
                     <Route path="/help/guide" element={<OnboardingGuidePage />} />
                     <Route path="/services" element={<ServicesPage />} />
                     <Route path="/wallet" element={<WalletPage />} />
@@ -533,7 +559,10 @@ function Shell() {
                     />
                     <Route path="/services/period/settings" element={<PeriodSettingsPage />} />
                     <Route path="/chat" element={<ConversationListPage />} />
-                    <Route path="/chat/:conversationId" element={<ConversationPage />} />
+                    <Route
+                      path="/chat/:conversationId"
+                      element={<ConversationPage permissionPromptActive={permissionPromptActive} />}
+                    />
                     <Route path="/chat/:conversationId/settings" element={<ChatSettingsPage />} />
                     <Route
                       path="/chat/:conversationId/background"
@@ -660,8 +689,9 @@ function Shell() {
             })()}
           </RouteMotion>
           {showTabs && <TabBar hidden={false} />}
-          <AchievementWatcher />
-          {!firstProfile && !onboarding && <PermissionsOnboarding />}
+          {!firstProfile && !onboarding && (
+            <PermissionsOnboarding onActiveChange={setPermissionPromptActive} />
+          )}
           {!firstProfile && <ReleaseCenter />}
           {!firstProfile && <RecapAutoShow />}
           <ToastHost />
@@ -674,6 +704,13 @@ function Shell() {
           )}
         </div>
       </OnboardingGuideProvider>
+    </SessionProviders>
+  );
+}
+function SessionProviders({ children }: PropsWithChildren) {
+  return (
+    <CallProvider>
+      <AchievementWatcher>{children}</AchievementWatcher>
     </CallProvider>
   );
 }

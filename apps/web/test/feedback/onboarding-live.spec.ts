@@ -37,14 +37,18 @@ test('真实生态页面：免费用户可以完成了解，全程不改变开�
   await page.locator('[data-guide="nav-me"]').click();
   await at(page, 'live-ecology-services');
   await page.locator('[data-guide="services-entry"]').click();
-  await page.locator('[data-guide="ecology-entry"]').click();
+  await page.locator('.route-content [data-guide="ecology-entry"]').click();
   await at(page, 'live-ecology-master');
-  await expect(page.getByRole('switch', { name: '角色生态', exact: true })).not.toBeChecked();
+  await expect(
+    page.getByRole('switch', { name: '允许角色主动互动', exact: true }),
+  ).not.toBeChecked();
   await page.getByRole('button', { name: '继续' }).click();
   await at(page, 'live-ecology-cost');
   await page.getByRole('button', { name: '了解了' }).click();
   await expect(page.getByRole('dialog', { name: '这一节完成了' })).toBeVisible();
-  await expect(page.getByRole('switch', { name: '角色生态', exact: true })).not.toBeChecked();
+  await expect(
+    page.getByRole('switch', { name: '允许角色主动互动', exact: true }),
+  ).not.toBeChecked();
   await noWrites(page);
 });
 test('真实私聊与情景面板：本人选择会话，不发送消息也不切换模式', async ({ page }) => {
@@ -52,7 +56,7 @@ test('真实私聊与情景面板：本人选择会话，不发送消息也不�
   await page.getByRole('button', { name: /情景预设 认识聊天/ }).click();
   await page.getByRole('button', { name: /引导测试角色 打开聊天/ }).click();
   await at(page, 'live-scenario-plus');
-  await page.locator('[data-guide="chat-plus"]').click();
+  await page.locator('.route-content [data-guide="chat-plus"]').click();
   await at(page, 'live-scenario-open');
   await page.locator('[data-guide="scenario-entry"]').click();
   await at(page, 'live-scenario-options');
@@ -109,7 +113,7 @@ test('自动弹出：第一次进私聊页弹情景预设，退出后再进不�
   expect(record).toMatchObject({ shown: ['scenario'], paused: 'scenario', tier: 'free' });
   await page.goto(`${fixture}?start=chat`);
   await page.getByRole('link', { name: /引导测试角色/ }).click();
-  await expect(page.locator('[data-guide="chat-plus"]')).toBeVisible();
+  await expect(page.locator('.route-content [data-guide="chat-plus"]')).toBeVisible();
   await page.waitForTimeout(1500);
   await expect(layer(page)).toHaveCount(0);
   await noWrites(page);
@@ -129,6 +133,9 @@ test('自动弹出：第一次下拉打开小程序面板弹面板版引导，�
   }
   await pullOpen();
   await at(page, 'live-pull-grid');
+  // 下拉面板始终是深底，系统浅色时猫的轮廓也必须清晰。
+  const cat = panel.locator('[data-app="pets"] .miniapp-art path').first();
+  await expect(cat).toHaveCSS('fill', 'rgb(254, 200, 108)');
   await page.getByRole('button', { name: '继续' }).click();
   await at(page, 'live-pull-cards');
   await page.locator('[data-guide="pull-cards"]').click();

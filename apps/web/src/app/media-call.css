@@ -652,21 +652,6 @@ button.danger {
   background: var(--wb-color-call-control-active);
   color: var(--wb-color-call-bg-top);
 }
-.call-capsule {
-  position: fixed;
-  top: env(safe-area-inset-top);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: var(--wb-z-index-sticky);
-  min-height: 28px;
-  padding: 0 var(--wb-space-4);
-  border: 0;
-  border-radius: var(--wb-radius-full);
-  background: var(--wb-color-call-accept);
-  color: var(--wb-color-text-on-brand);
-  font-size: var(--wb-font-size-footnote);
-  font-variant-numeric: tabular-nums;
-}
 @media (prefers-reduced-motion: reduce) {
   .call-avatar.ringing::before,
   .call-avatar.ringing::after,

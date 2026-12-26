@@ -62,7 +62,7 @@ export function AiStickerSettingsPage() {
 
   return (
     <main>
-      <NavBar title="角色表情包" fallback="/settings" />
+      <NavBar title="角色表情包" fallback="/settings/chat" />
       {remote.loading && !current && (
         <p className="empty" role="status">
           正在读取表情包设置…
@@ -146,7 +146,15 @@ export function ConversationStickerFrequency({
       {enabled ? (
         <MenuRow
           label="角色表情包频率"
-          value={label}
+          value={
+            frequency === 'follow' ? (
+              <>
+                跟随全局<span className="setting-detail">设置</span>
+              </>
+            ) : (
+              label
+            )
+          }
           disabled={pending}
           onClick={() => setPicking(true)}
         />

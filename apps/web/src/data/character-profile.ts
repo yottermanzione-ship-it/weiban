@@ -3,6 +3,7 @@ import { CharacterEndpoints, type CharacterProfile } from '@weiban/contracts';
 import { ApiFailure } from '@weiban/client-core';
 import { useAuth } from '../app/auth.js';
 import { api } from './client.js';
+import { requestErrorCode } from './use-remote.js';
 
 type Owner = { userId: string; sessionId: string };
 const pending = new Map<string, Promise<CharacterProfile>>();
@@ -91,7 +92,7 @@ export function useCharacterProfile(id: string) {
             key,
             data: previous.key === key ? previous.data : undefined,
             loading: false,
-            errorCode: error instanceof ApiFailure ? error.code : 'network_error',
+            errorCode: requestErrorCode(error),
           }));
       }
     })();
@@ -104,7 +105,7 @@ export function useCharacterProfile(id: string) {
    * 不做全局重试；成功或换账号后监听自动卸载。4xx/5xx 等非网络错误不在此列。
    */
   useEffect(() => {
-    if (state.errorCode !== 'network_error') return;
+    if (!['network_error', 'no_response', 'timeout'].includes(state.errorCode ?? '')) return;
     const retry = () => setRevision((value) => value + 1);
     const visible = () => {
       if (document.visibilityState === 'visible') retry();

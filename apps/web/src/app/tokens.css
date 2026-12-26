@@ -11,6 +11,8 @@
  */
 
 :root {
+  /* 56px 操作区上方避让系统栏，二级吸顶元素复用同一高度。 */
+  --ui-page-header-height: calc(var(--wb-size-nav-bar) + env(safe-area-inset-top, 0px));
   /* ---------- 圆角：只三档 4 / 8 / 12（外圆角 = 内圆角 + 间距） ---------- */
   --wb-radius-xs: 4px; /* 小件：标签、缩略图、输入框、顶栏小按钮、头像 */
   --wb-radius-md: 8px; /* 中件：按钮、气泡、卡片里的块 */
@@ -98,6 +100,16 @@
   --ui-float-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
   /* 最浅一层灰（3%）：白底上的图片占位、表情格 */
   --ui-fill-0: rgba(0, 0, 0, 0.03);
+
+  /* 广场、模型榜单和角色生态的列表与说明文字。 */
+  --selection-surface: #fff;
+  --selection-ink: #16191c;
+  --selection-muted: #636a70;
+  --selection-quiet: #6b7379;
+  --selection-fill: #f2f3f5;
+  --selection-line: #e8e9eb;
+  --selection-accent: var(--wb-color-brand-primary);
+  --selection-ground: #f4f5f6;
 }
 
 /*
@@ -107,7 +119,18 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-scheme='light']) {
     --wb-font-weight-medium: 400;
+    --mini-cat: #fec86c;
+    --mini-cat-eye: #443021;
+    --mini-nose: #885523;
+    --mini-blue: #56a7ff;
     --ui-pressed-strong: #2c2c2c;
+    --selection-surface: #1c1d1f;
+    --selection-ink: #f0f1f2;
+    --selection-muted: #b9bdc1;
+    --selection-quiet: #a1a6ab;
+    --selection-fill: #2a2b2e;
+    --selection-line: #303235;
+    --selection-ground: #101113;
     --ui-avatar-initial: #c9c9c9;
     --wb-font-weight-semibold: 500;
     --wb-font-weight-bold: 600;
@@ -118,9 +141,24 @@
     --ui-float-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
   }
 }
+/* 首页下拉面板在浅色模式下也使用深色背景。 */
+:root[data-scheme='dark'],
+.pull-panel {
+  --mini-cat: #fec86c;
+  --mini-cat-eye: #443021;
+  --mini-nose: #885523;
+  --mini-blue: #56a7ff;
+}
 :root[data-scheme='dark'] {
   --wb-font-weight-medium: 400;
   --ui-pressed-strong: #2c2c2c;
+  --selection-surface: #1c1d1f;
+  --selection-ink: #f0f1f2;
+  --selection-muted: #b9bdc1;
+  --selection-quiet: #a1a6ab;
+  --selection-fill: #2a2b2e;
+  --selection-line: #303235;
+  --selection-ground: #101113;
   --ui-avatar-initial: #c9c9c9;
   --wb-font-weight-semibold: 500;
   --wb-font-weight-bold: 600;

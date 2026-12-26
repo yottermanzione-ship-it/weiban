@@ -10,7 +10,9 @@ import {
   Post,
   Put,
   Query,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import {
   HealthEndpoints as E,
   HealthTagAdminEndpoints as TA,
@@ -31,6 +33,23 @@ import { SymptomTagService } from '../application/symptom-tags.js';
 @RequireAuth('user')
 export class HealthController {
   constructor(@Inject(HealthService) private readonly health: HealthService) {}
+
+  @Post('day/read')
+  @HttpCode(200)
+  readDay(
+    @CurrentPrincipal() p: AuthPrincipal,
+    @Body(new ContractPipe(E.readDay.body!)) body: unknown,
+  ) {
+    return this.health.readDay(p.userId, body);
+  }
+
+  @Put('day')
+  writeDay(
+    @CurrentPrincipal() p: AuthPrincipal,
+    @Body(new ContractPipe(E.writeDay.body!)) body: unknown,
+  ) {
+    return this.health.writeDay(p.userId, body);
+  }
 
   @Post('cycles')
   @HttpCode(200)
@@ -103,9 +122,11 @@ export class HealthController {
   async clearAll(
     @CurrentPrincipal() p: AuthPrincipal,
     @Body(new ContractPipe(E.clearAll.body!)) body: unknown,
+    @Res() res: Response,
   ) {
     await this.health.clearAll(p.userId, body);
-    return null;
+    // 保留 200 和契约约定的 JSON null，避免空响应被客户端判为清空失败。
+    res.json(null);
   }
 }
 

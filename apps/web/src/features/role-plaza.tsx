@@ -8,7 +8,7 @@ import { webPrefillDescription } from './site-search-logic.js';
 import { SiteSearchResults, SiteSuggestions } from './site-search.js';
 /*
  * 总经理 2026-10-14 裁定 2.3：通讯录右上「添加朋友」下的两个入口。
- * - 角色广场（/plaza）：一个页面两个 tab ——「自定义角色」（用户分享，原人设广场）与「微伴角色」（官方制作）；
+ * - 角色广场（/plaza）：一个页面两个 tab ——「微伴角色」（官方制作）与「自定义角色」（用户分享，原人设广场）；
  *   两边都能点赞、评论、添加、查看基本人设。其他所有角色广场入口统一到这一页。
  * - 角色创建（/roles/create）：自定义人设 / 聊天导入 / 申请制作。
  *   申请制作（/role-requests/new）：提交表单 → 我的申请（/role-requests）→ 申请详情（/role-requests/:id，推送会打开它）。
@@ -16,6 +16,7 @@ import { SiteSearchResults, SiteSuggestions } from './site-search.js';
  * 契约：PlazaOfficialEndpoints、RoleRequestEndpoints（3.15）。
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import './form-errors.css';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   CharacterEndpoints,
@@ -38,10 +39,12 @@ import { prepareImage, uploadMedia } from '../data/upload.js';
 import { CharacterAvatar } from './character-avatar.js';
 import { PersonaCard } from './persona-card.js';
 import { OldIcon } from './old-icons.js';
+import { LikeHeart } from './moment-actions.js';
 import {
   PagedVirtualList,
   PlazaAvatar,
   PlazaHeat,
+  PlazaReactions,
   PlazaTab,
   authorName,
   timeText,
@@ -117,6 +120,8 @@ export function RolePlazaHubPage() {
     official: null,
   });
   const savedScroll = useRef<Record<PlazaTabKey, number>>({ custom: 0, official: 0 });
+  const officialTab = useRef<HTMLButtonElement>(null);
+  const customTab = useRef<HTMLButtonElement>(null);
   const badge = usePlazaBadge();
   useLayoutEffect(() => {
     const activePanel = panelRefs.current[tab];
@@ -138,22 +143,54 @@ export function RolePlazaHubPage() {
     <main className="role-plaza-hub">
       <NavBar
         title={
-          <span className="role-plaza-tabs" role="tablist" aria-label="角色广场分类">
+          <span
+            className="role-plaza-tabs"
+            role="tablist"
+            aria-label="角色广场分类"
+            onKeyDown={(event) => {
+              const next =
+                event.key === 'Home'
+                  ? 'official'
+                  : event.key === 'End'
+                    ? 'custom'
+                    : event.key === 'ArrowLeft' || event.key === 'ArrowRight'
+                      ? tab === 'official'
+                        ? 'custom'
+                        : 'official'
+                      : null;
+              if (!next) return;
+              event.preventDefault();
+              (next === 'official' ? officialTab : customTab).current?.focus();
+              choose(next);
+            }}
+          >
             <button
+              ref={officialTab}
               type="button"
               role="tab"
-              aria-selected={tab === 'custom'}
-              onClick={() => choose('custom')}
-            >
-              <span className="role-plaza-tab-label">自定义角色</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
+              id="role-plaza-tab-official"
               aria-selected={tab === 'official'}
+              aria-controls={officialMounted ? 'role-plaza-panel-official' : undefined}
+              tabIndex={tab === 'official' ? 0 : -1}
               onClick={() => choose('official')}
             >
-              <span className="role-plaza-tab-label">微伴角色</span>
+              <span className="role-plaza-tab-label">
+                <span className="tab-label">微伴角色</span>
+              </span>
+            </button>
+            <button
+              ref={customTab}
+              type="button"
+              role="tab"
+              id="role-plaza-tab-custom"
+              aria-selected={tab === 'custom'}
+              aria-controls={customMounted ? 'role-plaza-panel-custom' : undefined}
+              tabIndex={tab === 'custom' ? 0 : -1}
+              onClick={() => choose('custom')}
+            >
+              <span className="role-plaza-tab-label">
+                <span className="tab-label">自定义角色</span>
+              </span>
             </button>
           </span>
         }
@@ -176,7 +213,8 @@ export function RolePlazaHubPage() {
           }}
           className="plaza-tab-panel"
           role="tabpanel"
-          aria-label="自定义角色"
+          id="role-plaza-panel-custom"
+          aria-labelledby="role-plaza-tab-custom"
           hidden={tab !== 'custom'}
         >
           <PlazaTab embedded />
@@ -189,7 +227,8 @@ export function RolePlazaHubPage() {
           }}
           className="plaza-tab-panel"
           role="tabpanel"
-          aria-label="微伴角色"
+          id="role-plaza-panel-official"
+          aria-labelledby="role-plaza-tab-official"
           hidden={tab !== 'official'}
         >
           <OfficialList />
@@ -331,7 +370,7 @@ function OfficialList() {
         <PagedVirtualList
           items={items}
           itemKey={(card) => card.character.characterId}
-          estimate={88}
+          estimate={93}
           label="微伴角色列表"
           render={(card) => <OfficialRow card={card} />}
           more={more}
@@ -353,8 +392,8 @@ function OfficialRow({ card }: { card: PlazaOfficialCard }) {
   const role = card.character;
   const tags = role.tags.slice(0, 3);
   return (
-    <Link to={`/plaza/official/${role.characterId}`} className="plaza-card">
-      <CharacterAvatar id={role.characterId} profile={role} size={52} />
+    <Link to={`/plaza/official/${role.characterId}`} className="plaza-card official-entry">
+      <CharacterAvatar id={role.characterId} profile={role} size={52} radius={8} />
       <span className="plaza-card-main">
         <span className="plaza-card-name">{role.name}</span>
         {role.tagline && <small className="plaza-card-tagline">{role.tagline}</small>}
@@ -368,11 +407,8 @@ function OfficialRow({ card }: { card: PlazaOfficialCard }) {
           </span>
         )}
       </span>
-      <PlazaHeat
-        count={card.likeCount}
-        icon={<OldIcon name="wechat/like" size={14} />}
-        note={role.added ? '已添加' : undefined}
-      />
+      {role.added && <span className="plaza-already">已添加</span>}
+      <PlazaHeat count={card.likeCount} icon={<LikeHeart size={14} />} />
     </Link>
   );
 }
@@ -446,38 +482,13 @@ export function OfficialRolePage() {
               <CharacterAvatar id={characterId} profile={data.character} size={64} radius={8} />
             }
             headAside={
-              <>
-                <button
-                  type="button"
-                  className={`persona-count${liked?.likedByMe ? ' on' : ''}`}
-                  aria-pressed={liked?.likedByMe}
-                  aria-label={
-                    liked?.likedByMe
-                      ? `取消点赞，${liked.likeCount} 个赞`
-                      : `点赞，${liked?.likeCount ?? 0} 个赞`
-                  }
-                  onClick={() => void toggleLike()}
-                >
-                  <OldIcon
-                    name={liked?.likedByMe ? 'wechat/like_filled' : 'wechat/like'}
-                    size={20}
-                  />
-                  {liked?.likeCount ?? 0}
-                </button>
-                <button
-                  className="persona-count"
-                  type="button"
-                  onClick={() =>
-                    document
-                      .getElementById('official-comments')
-                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                  }
-                  aria-label={`${comments ?? data.commentCount} 条评论`}
-                >
-                  <OldIcon name="wechat/chat" size={20} />
-                  {comments ?? data.commentCount}
-                </button>
-              </>
+              <PlazaReactions
+                liked={liked?.likedByMe ?? false}
+                likes={liked?.likeCount ?? 0}
+                comments={comments ?? data.commentCount}
+                onLike={() => void toggleLike()}
+                commentsId="official-comments"
+              />
             }
           />
           {data.character.showPublicSourceNotice && (
@@ -801,7 +812,7 @@ function dateText(iso: string) {
   });
 }
 
-/** 我的申请（进入即清全部红点）+ 右上「新申请」。 */
+/** 我的申请（进入即清全部红点）和底部申请入口。 */
 export function RoleRequestListPage() {
   const config = useRemote(RoleRequestEndpoints.getConfig, { networkOnly: true });
   const [items, setItems] = useState<RoleRequest[]>([]);
@@ -841,28 +852,6 @@ export function RoleRequestListPage() {
   return (
     <main className="role-requests">
       <NavBar title="申请制作" fallback="/roles/create" />
-      <div className="request-intro">
-        <p>说说你想要的角色，官方会为你制作，做好后自动加到你的通讯录。</p>
-        {config.data && (
-          <p className="hint">
-            还剩 {config.data.quota.remaining} 次免费申请，用完后每次 {config.data.pointsCost}{' '}
-            积分。
-          </p>
-        )}
-        <Link
-          className={`button primary ${enabled ? '' : 'disabled'}`}
-          to={enabled ? '/role-requests/new' : '#'}
-          aria-disabled={!enabled}
-          onClick={(event) => {
-            if (!enabled) {
-              event.preventDefault();
-              showToast('暂未开放', 2000, 'info');
-            }
-          }}
-        >
-          提交新申请
-        </Link>
-      </div>
       <GroupHeader>我的申请</GroupHeader>
       {state === 'loading' && items.length === 0 && (
         <p role="status" className="empty">
@@ -917,6 +906,31 @@ export function RoleRequestListPage() {
           </button>
         </div>
       )}
+      <div className="request-intro action-footer">
+        <p>
+          <span className="phrase">角色制作完成后，</span>
+          <span className="phrase">可在通讯录中找到 TA。</span>
+        </p>
+        {config.data && (
+          <p className="hint">
+            <span className="phrase">还剩 {config.data.quota.remaining} 次免费申请，</span>
+            <span className="phrase">用完后每次 {config.data.pointsCost} 积分。</span>
+          </p>
+        )}
+        <Link
+          className={`button primary ${enabled ? '' : 'disabled'}`}
+          to={enabled ? '/role-requests/new' : '#'}
+          aria-disabled={!enabled}
+          onClick={(event) => {
+            if (!enabled) {
+              event.preventDefault();
+              showToast('暂未开放', 2000, 'info');
+            }
+          }}
+        >
+          提交新申请
+        </Link>
+      </div>
     </main>
   );
 }
@@ -927,6 +941,13 @@ export function RoleRequestFormPage() {
   const config = useRemote(RoleRequestEndpoints.getConfig, { networkOnly: true });
   const categories = useRemote(CharacterEndpoints.listCategories);
   const [roleName, setRoleName] = useState('');
+  const [attempted, setAttempted] = useState(false);
+  const roleField = useRef<HTMLInputElement>(null);
+  const invalidName = !roleName.trim()
+    ? '请填写想要制作的角色名'
+    : roleName.trim().length > 32
+      ? '角色名不能超过 32 个字'
+      : '';
   const [basis, setBasis] = useState<'' | CharacterBasis>('');
   const [categoryId, setCategoryId] = useState('');
   const [sourceWork, setSourceWork] = useState('');
@@ -982,7 +1003,14 @@ export function RoleRequestFormPage() {
     }
   }
   async function submit() {
-    if (!roleName.trim() || !config.data || blockedKey) return;
+    if (pending || uploading || !config.data || config.loading || config.error || blockedKey)
+      return;
+    if (invalidName) {
+      setAttempted(true);
+      roleField.current?.focus({ preventScroll: true });
+      roleField.current?.scrollIntoView({ block: 'center', behavior: 'instant' });
+      return;
+    }
     setPending(true);
     setError('');
     try {
@@ -1050,6 +1078,7 @@ export function RoleRequestFormPage() {
       {params.get('candidate') && <CandidatePrefillNote prefill={prefill} />}
       <form
         className="panel stack"
+        noValidate
         onSubmit={(event) => {
           event.preventDefault();
           void submit();
@@ -1058,12 +1087,20 @@ export function RoleRequestFormPage() {
         <label>
           角色名（必填）
           <input
+            ref={roleField}
+            aria-invalid={attempted && !!invalidName}
+            aria-describedby={attempted && invalidName ? 'role-name-problem' : undefined}
             value={roleName}
             maxLength={32}
             required
             placeholder="想要的角色叫什么"
             onChange={(e) => setRoleName(e.target.value)}
           />
+          {attempted && invalidName && (
+            <small id="role-name-problem" role="alert" className="field-problem">
+              {invalidName}
+            </small>
+          )}
         </label>
         <details
           className="role-request-details"
@@ -1116,7 +1153,7 @@ export function RoleRequestFormPage() {
               value={referenceText}
               maxLength={3000}
               rows={6}
-              placeholder="人物介绍、性格、说话方式、你希望 TA 怎样和你相处……也可以贴链接"
+              placeholder="介绍 TA 的性格和说话方式，或粘贴参考链接"
               onChange={(e) => setReferenceText(e.target.value)}
             />
             <span className="hint char-count">{chars(referenceText)} / 3000</span>
@@ -1174,23 +1211,33 @@ export function RoleRequestFormPage() {
           />
         </label>
         {config.data && (
-          <div className="hint">
-            <p>
-              {config.data.quota.tier === 'pro_plus'
-                ? `PRO+ 每周免费 ${config.data.proPlusWeeklyFreeCount} 次，本周还剩 ${config.data.quota.remaining} 次`
-                : `终身免费 ${config.data.lifetimeFreeCount} 次，还剩 ${config.data.quota.remaining} 次`}
-              。本次{' '}
-              {config.data.quota.nextPointsCost === 0
-                ? '免费'
-                : `冻结${config.data.quota.nextPointsCost}积分`}
-              。
-            </p>
-            <p>
-              免费用户终身 {config.data.lifetimeFreeCount} 次；PRO+ 每周{' '}
-              {config.data.proPlusWeeklyFreeCount} 次，按北京时间周一 0
-              点重置、不累积，不与终身次数叠加。
-              被拒绝或撤回的申请会退还次数；免费次数用完后每次按配置价格收费，收费申请完成时扣除，拒绝或撤回退回冻结积分。
-            </p>
+          <div className="request-cost">
+            <div className="cost-overview">
+              <span>{config.data.quota.tier === 'pro_plus' ? '本周免费次数' : '免费次数'}</span>
+              <strong className="phrase">还剩 {config.data.quota.remaining} 次</strong>
+            </div>
+            <div className="cost-overview">
+              <span>本次申请</span>
+              <strong className="phrase">
+                {config.data.quota.nextPointsCost === 0
+                  ? '免费'
+                  : `冻结 ${config.data.quota.nextPointsCost} 积分`}
+              </strong>
+            </div>
+            <details>
+              <summary>免费次数与扣费规则</summary>
+              <p>
+                免费用户终身可申请
+                <span className="phrase"> {config.data.lifetimeFreeCount} 次。</span>
+                <span className="phrase">PRO+ 每周 {config.data.proPlusWeeklyFreeCount} 次，</span>
+                不与终身次数叠加。每周一<span className="phrase">北京时间 0 点</span>
+                重置，未用次数不累积。
+              </p>
+              <p>
+                免费次数用完后，<span className="phrase">每次 {config.data.pointsCost} 积分。</span>
+                提交时冻结，制作完成后扣除。申请被拒绝或撤回时，退回免费次数或解冻积分。
+              </p>
+            </details>
           </div>
         )}
         {error && (
@@ -1213,21 +1260,34 @@ export function RoleRequestFormPage() {
             更换新编号
           </button>
         )}
-        <button
-          className="primary"
-          disabled={
-            pending || uploading || blockedKey || !config.data || config.loading || !roleName.trim()
-          }
-        >
-          {pending
-            ? '正在提交…'
-            : (config.data?.quota.nextPointsCost ?? 0) > 0
-              ? `确认冻结${config.data?.quota.nextPointsCost}积分并提交`
-              : '免费提交申请'}
-        </button>
+        <div className="action-footer">
+          <button
+            className="primary"
+            disabled={
+              pending || uploading || blockedKey || !config.data || config.loading || !!config.error
+            }
+          >
+            {pending
+              ? '正在提交…'
+              : (config.data?.quota.nextPointsCost ?? 0) > 0
+                ? `确认冻结${config.data?.quota.nextPointsCost}积分并提交`
+                : '免费提交申请'}
+          </button>
+        </div>
       </form>
     </main>
   );
+}
+
+function requestFeeLabel(data: RoleRequest): string {
+  if (data.pointsCharged > 0) return `已扣 ${data.pointsCharged} 积分`;
+  if (data.freeQuotaApplied) {
+    return ['cancelled', 'rejected'].includes(data.status) ? '免费次数已退回' : '使用免费次数';
+  }
+  if (!data.pointsCost) return '免费';
+  if (data.status === 'pending' || data.status === 'in_progress')
+    return `冻结 ${data.pointsCost} 积分`;
+  return '未扣积分';
 }
 
 /** 申请详情（推送 deepLink /role-requests/{id} 打开这里；查看即清该条红点）。 */
@@ -1336,16 +1396,7 @@ export function RoleRequestDetailPage() {
             />
             {data.sourceWork && <MenuRow label="出处" chevron={false} value={data.sourceWork} />}
             <MenuRow label="提交时间" chevron={false} value={dateText(data.createdAt)} />
-            {data.freeQuotaApplied && (
-              <MenuRow label="申请费用" chevron={false} value="使用免费次数" />
-            )}
-            {data.pointsCost > 0 && (
-              <MenuRow
-                label="积分"
-                chevron={false}
-                value={`${data.pointsCharged} / ${data.pointsCost}`}
-              />
-            )}
+            <MenuRow label="申请费用" chevron={false} value={requestFeeLabel(data)} />
           </MenuGroup>
           {data.referenceText && (
             <div className="request-message">

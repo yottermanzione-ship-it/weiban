@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { AdminLedgerEntry } from '@weiban/contracts';
 
 test('昵称选择保留同名用户编号，完整编号和多用户查询仍准确', async ({ page }) => {
   await login(page);
@@ -331,24 +332,35 @@ test('积分提交丢失响应后手动重试，不重复赠送', async ({ page 
   await page.getByLabel('积分数', { exact: true }).fill('12.3456');
   await page.getByLabel('原因', { exact: true }).fill('浏览器幂等重试');
   let first = true;
+  let firstEntryId: string | undefined;
   const keys: string[] = [];
   await page.route('**/admin/billing/accounts/*/adjustments', async (route) => {
     keys.push(route.request().postDataJSON().idempotencyKey);
     if (first) {
       first = false;
-      expect((await route.fetch()).ok()).toBe(true);
+      const response = await route.fetch();
+      expect(response.status()).toBe(201);
+      firstEntryId = AdminLedgerEntry.parse(await response.json()).entryId;
       await route.abort('failed');
     } else await route.continue();
   });
   // The loading icon can remain in the accessible name during its exit animation.
   const submit = page.getByRole('button', { name: /^(loading )?确认加积分$/ });
   await submit.click();
-  await expect(page.getByRole('alert')).toHaveText('网络暂不可用，请稍后重试');
+  await expect(page.getByRole('alert')).toHaveText('未收到服务器响应');
+  expect(firstEntryId).toBeDefined();
   expect(keys).toHaveLength(1);
   await expect(submit).not.toHaveClass(/\bant-btn-loading\b/);
   await expect(submit).toBeEnabled();
+  expect(keys).toHaveLength(1);
+  const retry = page.waitForResponse(
+    (response) => response.request().method() === 'POST' && response.url().endsWith('/adjustments'),
+  );
   await submit.click();
   await expect(page.getByText('已加 12.3456 积分', { exact: true })).toBeVisible();
+  const retryResponse = await retry;
+  expect(retryResponse.status()).toBe(201);
+  expect(AdminLedgerEntry.parse(await retryResponse.json()).entryId).toBe(firstEntryId);
   expect(keys).toHaveLength(2);
   expect(keys[0]).toBe(keys[1]);
   await expect(page.getByRole('cell', { name: /浏览器幂等重试/ })).toHaveCount(1);

@@ -16,7 +16,7 @@ import { runtimeLogs } from '../data/runtime-logs.js';
 import { friendlyError } from '../data/use-remote.js';
 import { getChatDraft, setChatDraft } from './chat-drafts.js';
 import { CharacterAvatar } from './character-avatar.js';
-import { editEmoji } from './emoji-edit.js';
+import { editEmoji, useEmojiCursor } from './emoji-edit.js';
 import { isImeEnter } from './ime.js';
 import { HoldToTalk, StickerPanel, type RecordResult } from './media.js';
 import { checkMicrophone, microphoneProblem, type MicrophoneProblem } from './microphone.js';
@@ -103,6 +103,7 @@ export const ChatComposer = memo(function ChatComposer({
   const [micProblem, setMicProblem] = useState<MicrophoneProblem | null>(null);
   const [micPending, setMicPending] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
+  const placeEmojiCursor = useEmojiCursor(input, text);
 
   const persistDraft = useCallback(
     (nextText: string, nextQuoteId: string | null) => {
@@ -205,8 +206,8 @@ export const ChatComposer = memo(function ChatComposer({
       showToast('消息已达到字数上限');
       return;
     }
+    placeEmojiCursor(edited);
     editText(edited.value);
-    requestAnimationFrame(() => input.current?.setSelectionRange(edited.cursor, edited.cursor));
   }
 
   async function submit(event?: FormEvent) {

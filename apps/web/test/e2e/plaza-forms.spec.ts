@@ -1,0 +1,80 @@
+import { test, expect } from './fixtures.js';
+import { loginUser } from './persona-ui.js';
+import { PlazaEndpoints } from '@weiban/contracts';
+
+test('举报理由整行可点，只提交所选目标和说明，缺失对象时禁止提交', async ({ page }) => {
+  await loginUser(page, 'browser_avatar');
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.addInitScript(() => localStorage.setItem('weiban:font-scale', '1.35'));
+  const writes: unknown[] = [];
+  await page.route('**' + PlazaEndpoints.report.path, (route) => {
+    writes.push(route.request().postDataJSON());
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto('/plaza/report');
+  await page.getByText('其他', { exact: true }).click();
+  const submit = page.getByRole('button', { name: '提交', exact: true });
+  await expect(submit).toBeDisabled();
+  await expect(page.getByRole('alert')).toContainText('找不到举报对象');
+  const id = '918fb3c7-d6af-4503-9fa4-84f25408329a';
+  for (const kind of ['work', 'comment']) {
+    await page.goto('/plaza/report?' + kind + '=' + id);
+    await expect(submit).toBeDisabled();
+    await page.getByText('肖像、隐私或版权受到侵犯', { exact: true }).click();
+    await expect(page.getByRole('radio', { name: /侵犯他人权益/ })).toBeChecked();
+    const radio = page.getByRole('radio', { name: /角色信息违规/ });
+    await page.getByText('如把未成年角色标为成年，或将真人标为原创', { exact: true }).click();
+    await expect(radio).toBeChecked();
+    await expect(page.getByRole('radio', { name: /侵犯他人权益/ })).not.toBeChecked();
+    await page.getByRole('textbox', { name: /补充说明/ }).fill('  合成测试  ');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+    const sent = page.waitForResponse((r) => r.url().endsWith(PlazaEndpoints.report.path));
+    await submit.click();
+    await sent;
+    expect(writes.at(-1)).toEqual({
+      target: { kind, [kind + 'Id']: id },
+      reason: 'hard_boundary',
+      note: '合成测试',
+    });
+    await expect(page).not.toHaveURL(new RegExp('/plaza/report\\?' + kind + '='));
+  }
+  expect(writes).toHaveLength(2);
+});
+
+test('会员表不把公开渠道写成付费专属，链接进入真实的插件状态页', async ({ page }) => {
+  await loginUser(page, 'browser_avatar');
+  await page.goto('/membership');
+  await expect(page.getByRole('table')).not.toContainText('接入 QQ / 微信');
+  await page.getByRole('link', { name: /微信与 QQ 接入/ }).click();
+  await expect(page).toHaveURL(/\/settings\/plugins$/);
+  await expect(page.getByRole('button', { name: /微信接入/ })).toBeVisible();
+});
+
+test('微伴角色详情点赞后变实心，取消后恢复空心，评论入口可以跳转', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.addInitScript(() => localStorage.setItem('weiban:font-scale', '1.35'));
+  await loginUser(page, 'browser_avatar');
+  await page.goto('/plaza');
+  await page.locator('.official-entry').first().click();
+  const side = page.locator('.official-page .persona-head-aside');
+  const like = side.getByRole('button', { name: /点赞/ });
+  const comments = side.getByRole('button', { name: /条评论/ });
+  const heart = like.locator('svg');
+  await expect(heart).toHaveAttribute('fill', 'none');
+  const start = (await like.boundingBox())!;
+  const end = (await comments.boundingBox())!;
+  expect(start.height).toBeGreaterThanOrEqual(44);
+  expect(end.height).toBeGreaterThanOrEqual(44);
+  expect(start.x).toBe(end.x);
+  expect(start.y + start.height).toBeLessThanOrEqual(end.y);
+  await like.click();
+  await expect(like).toHaveAttribute('aria-pressed', 'true');
+  await expect(heart).toHaveAttribute('fill', 'currentColor');
+  await like.click();
+  await expect(like).toHaveAttribute('aria-pressed', 'false');
+  await expect(heart).toHaveAttribute('fill', 'none');
+  await comments.click();
+  await expect(page.locator('#official-comments')).toBeInViewport();
+});

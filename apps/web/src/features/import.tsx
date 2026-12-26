@@ -1,7 +1,7 @@
 import { MiddleEllipsis } from './middle-ellipsis.js';
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { BookOpen, CaretLeft, Warning } from './old-icons.js';
+import { BookOpen, Warning } from './old-icons.js';
 import {
   CharacterEndpoints,
   CharacterSupplementEndpoints,
@@ -113,13 +113,7 @@ export function ImportPage() {
   const title = (job?.kind ?? kind) === 'supplement' ? '导入资料' : '导入聊天记录';
   return (
     <main className="import-page">
-      <header className="page-header">
-        <button className="text-button" aria-label="返回" onClick={() => navigate(-1)}>
-          <CaretLeft size={24} />
-        </button>
-        <h1>{title}</h1>
-        <span />
-      </header>
+      <NavBar title={title} onBack={() => navigate(-1)} />
       {error && <p role="alert">{error}</p>}
       {!jobId ? (
         <NewImport
@@ -229,11 +223,17 @@ function NewImport({
 
   if (!source)
     return (
-      <div className="stack">
+      <div className="stack import-intro">
         <p className="callout">
-          {supplement
-            ? '把你收集的采访、语录导入进来，让这里的 TA 更像 TA。'
-            : '从聊天记录里读懂 TA 的说话方式，生成一个像 TA 的角色草稿。'}
+          {supplement ? (
+            <>
+              导入采访或语录，<span className="phrase">补充 TA 的说话习惯。</span>
+            </>
+          ) : (
+            <>
+              根据聊天记录，<span className="phrase">生成角色草稿。</span>
+            </>
+          )}
         </p>
         {/* U7：三种方式是标准白色通栏列表行，箭头贴右；说明放页面底部灰色小字 */}
         <MenuGroup>
@@ -257,9 +257,13 @@ function NewImport({
           )}
         </MenuGroup>
         <p className="ui-foot-note">
-          微伴不直接读取微信数据，可以先用第三方工具把聊天记录导出成文字或 csv。
-          <br />
-          聊天记录里有其他人的信息，请只导入你有权使用的内容。
+          微伴不会直接读取微信数据。
+          {!supplement && (
+            <>
+              可先将记录导出为<span className="phrase">文字或 CSV 文件。</span>
+            </>
+          )}
+          <span className="import-privacy">请只导入你有权使用的内容。</span>
         </p>
       </div>
     );
@@ -347,13 +351,15 @@ function NewImport({
       )}
       {progress && <p role="status">{progress}</p>}
       {error && <p role="alert">{error}</p>}
-      <button
-        className="primary"
-        disabled={pending || (source === 'text' ? !text.trim() : files.length === 0)}
-        onClick={() => void next()}
-      >
-        {pending ? '请稍候…' : '下一步'}
-      </button>
+      <div className="action-footer">
+        <button
+          className="primary"
+          disabled={pending || (source === 'text' ? !text.trim() : files.length === 0)}
+          onClick={() => void next()}
+        >
+          {pending ? '请稍候…' : '下一步'}
+        </button>
+      </div>
       {sample && <FormatSample onClose={() => setSample(false)} />}
     </div>
   );
@@ -507,15 +513,17 @@ export function JobStep({ job, onJob }: { job: ImportJob; onJob(job: ImportJob):
               {error.startsWith('积分不足') && <Link to="/wallet"> 查看积分</Link>}
             </p>
           )}
-          <button
-            className="primary"
-            disabled={pending}
-            onClick={() =>
-              void run(() => api.call(ImporterEndpoints.start, { params, body: { keepRaw } }))
-            }
-          >
-            开始生成
-          </button>
+          <div className="action-footer">
+            <button
+              className="primary"
+              disabled={pending}
+              onClick={() =>
+                void run(() => api.call(ImporterEndpoints.start, { params, body: { keepRaw } }))
+              }
+            >
+              开始生成
+            </button>
+          </div>
         </div>
       );
     case 'analyzing':
@@ -539,27 +547,34 @@ export function JobStep({ job, onJob }: { job: ImportJob; onJob(job: ImportJob):
       return job.kind === 'supplement' ? (
         <SupplementResult job={job} />
       ) : (
-        <div className="empty">
-          <p>草稿生成好了</p>
-          <button
-            className="primary"
-            onClick={() => navigate(`/characters/custom/new?import=${job.jobId}`)}
-          >
-            去编辑草稿
-          </button>
-          <ContinueImport job={job} />
+        <div className="completion-body">
+          <BookOpen size={56} aria-hidden />
+          <h2>草稿生成好了</h2>
+          <div className="action-footer">
+            <button
+              className="primary"
+              onClick={() => navigate(`/characters/custom/new?import=${job.jobId}`)}
+            >
+              去编辑草稿
+            </button>
+            <div className="action-note">
+              <ContinueImport job={job} />
+            </div>
+          </div>
         </div>
       );
     case 'failed':
       return (
-        <div className="empty">
+        <div className="stack import-failure">
           <Warning size={64} aria-hidden />
           {job.failure === 'format_unrecognized' ? (
             <>
               <p>没认出是谁在说话</p>
               <p className="hint">每行需要带上说话人的名字</p>
-              <div className="button-row">
-                <button onClick={() => setSample(true)}>查看格式示例</button>
+              <div className="action-footer">
+                <button className="text-button text-action" onClick={() => setSample(true)}>
+                  查看格式示例
+                </button>
                 <button
                   className="primary"
                   onClick={() => void cancel().then(() => navigate('/imports/new'))}
@@ -572,7 +587,7 @@ export function JobStep({ job, onJob }: { job: ImportJob; onJob(job: ImportJob):
             <>
               <p>没能生成草稿：{failureText[job.failure ?? 'internal'] ?? failureText.internal}</p>
               {job.failure === 'insufficient_balance' && <Link to="/wallet">查看积分</Link>}
-              <div className="button-row">
+              <div className="action-footer">
                 <button
                   className="primary"
                   disabled={pending}
@@ -584,7 +599,7 @@ export function JobStep({ job, onJob }: { job: ImportJob; onJob(job: ImportJob):
                 >
                   重试
                 </button>
-                <button className="text-button" onClick={() => setAbandon(true)}>
+                <button className="action-note text-button" onClick={() => setAbandon(true)}>
                   放弃这次导入
                 </button>
               </div>
@@ -605,10 +620,14 @@ export function JobStep({ job, onJob }: { job: ImportJob; onJob(job: ImportJob):
       );
     default:
       return (
-        <div className="empty">
-          <p>这次导入已取消</p>
-          <Link to="/imports">返回</Link>
-        </div>
+        <>
+          <p className="empty">这次导入已取消</p>
+          <div className="action-footer">
+            <Link className="button primary" to="/imports">
+              返回
+            </Link>
+          </div>
+        </>
       );
   }
 }
@@ -683,24 +702,26 @@ function ConfirmDialogue({ job, onJob }: { job: ImportJob; onJob(job: ImportJob)
         ))}
       </div>
       {error && <p role="alert">{error}</p>}
-      <button
-        className="primary"
-        disabled={pending || !lines}
-        onClick={() => {
-          setPending(true);
-          setError('');
-          void api
-            .call(ImporterEndpoints.confirmDialogue, {
-              params: { jobId: job.jobId },
-              body: edited && lines ? { lines } : {},
-            })
-            .then(onJob)
-            .catch((e) => setError(friendlyError(e)))
-            .finally(() => setPending(false));
-        }}
-      >
-        下一步
-      </button>
+      <div className="action-footer">
+        <button
+          className="primary"
+          disabled={pending || !lines}
+          onClick={() => {
+            setPending(true);
+            setError('');
+            void api
+              .call(ImporterEndpoints.confirmDialogue, {
+                params: { jobId: job.jobId },
+                body: edited && lines ? { lines } : {},
+              })
+              .then(onJob)
+              .catch((e) => setError(friendlyError(e)))
+              .finally(() => setPending(false));
+          }}
+        >
+          下一步
+        </button>
+      </div>
     </div>
   );
 }
@@ -760,9 +781,12 @@ function SupplementResult({ job }: { job: ImportJob }) {
     setError('');
     try {
       if (custom) {
-        const mine = await api.call(UserCustomEndpoints.list);
+        const mine = await api.call(UserCustomEndpoints.list, { networkOnly: true });
         const current = mine.items.find((c) => c.characterId === characterId);
-        const description = [current?.description ?? '', ...picked].join('\n').slice(0, 2000);
+        if (!current) return setError('未读到原人设，请重新加载后再试。');
+        const description = [current.description ?? '', ...picked].filter(Boolean).join('\n');
+        if (description.length > 2000)
+          return setError(`合并后超过 2000 字，请减少 ${description.length - 2000} 字再导入。`);
         await api.call(UserCustomEndpoints.update, {
           params: { characterId },
           body: { description },
@@ -770,11 +794,15 @@ function SupplementResult({ job }: { job: ImportJob }) {
       } else {
         const existing = await api.call(CharacterSupplementEndpoints.getSupplement, {
           params: { characterId },
+          networkOnly: true,
         });
-        const text = [existing?.text ?? '', ...picked].filter(Boolean).join('\n').slice(0, 5000);
+        if (existing && !existing.revision) return setError('未取得设定版本，请重新加载后再试。');
+        const text = [existing?.text ?? '', ...picked].filter(Boolean).join('\n');
+        if (text.length > 5000)
+          return setError(`合并后超过 5000 字，请减少 ${text.length - 5000} 字再导入。`);
         await api.call(CharacterSupplementEndpoints.putSupplement, {
           params: { characterId },
-          body: { text },
+          body: { text, expectedRevision: existing?.revision ?? null },
         });
       }
       showToast(`已添加 ${picked.length} 条`);
@@ -826,13 +854,15 @@ function SupplementResult({ job }: { job: ImportJob }) {
       </button>
       <ContinueImport job={job} />
       {error && <p role="alert">{error}</p>}
-      <button
-        className="primary"
-        disabled={pending || chosen.size === 0}
-        onClick={() => void save()}
-      >
-        添加 {chosen.size} 条
-      </button>
+      <div className="action-footer">
+        <button
+          className="primary"
+          disabled={pending || chosen.size === 0}
+          onClick={() => void save()}
+        >
+          添加 {chosen.size} 条
+        </button>
+      </div>
     </div>
   );
 }
@@ -894,19 +924,14 @@ export function ImportEntryRow() {
 export function ImportListPage() {
   const jobs = useActiveImports();
   return (
-    <main>
+    <main className="import-list">
       <NavBar title="进行中的导入" fallback="/me" />
-      {/* U7：空状态居中说明 + 下方主按钮；有任务时列表下方一个通栏主按钮，文字居中 */}
+
       {jobs.length === 0 ? (
         <EmptyState
           icon="wechat/chat"
           title="没有进行中的导入"
           desc="导入和 TA 的聊天记录，生成一个像 TA 的角色"
-          action={
-            <Link className="button primary ui-block-button" to="/imports/new">
-              导入聊天记录
-            </Link>
-          }
         />
       ) : (
         <>
@@ -920,13 +945,13 @@ export function ImportListPage() {
               />
             ))}
           </MenuGroup>
-          <div className="page-bottom">
-            <Link className="button primary ui-block-button" to="/imports/new">
-              导入新的聊天记录
-            </Link>
-          </div>
         </>
       )}
+      <div className="action-footer">
+        <Link className="button primary" to="/imports/new">
+          {jobs.length ? '导入新的聊天记录' : '导入聊天记录'}
+        </Link>
+      </div>
     </main>
   );
 }

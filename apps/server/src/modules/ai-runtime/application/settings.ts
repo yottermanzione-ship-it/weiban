@@ -73,6 +73,12 @@ export class CompanionSettingsService {
     if ((await this.accounts.getAccountStatus(userId, tx)) !== 'active')
       throw new AppError('unauthenticated', '账号已失效');
   }
+  /** 生成期间可能关掉主动消息，写入前在现有事务里读取，避免嵌套事务抢同一把用户锁。 */
+  async reminderEnabled(tx: DbTx, userId: string, characterId: string): Promise<boolean> {
+    await this.lock(tx, userId);
+    if (!(await this.contacts.getActiveContact(userId, characterId, tx))) return false;
+    return (await this.load(tx, userId, characterId)).proactiveMessages === true;
+  }
   private async load(
     tx: DbTx,
     userId: string,

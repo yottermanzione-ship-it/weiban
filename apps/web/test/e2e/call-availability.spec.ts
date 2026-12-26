@@ -68,7 +68,7 @@ test('状态预读挂起时，点击通话独立重新核对并进入拨号', as
   }
 });
 
-test('通话状态读取失败提示网络，再次点击可以恢复拨号', async ({ page }) => {
+test('通话状态未收到响应时提示原因，再次点击可以恢复拨号', async ({ page }, info) => {
   let reads = 0;
   await page.route('**/calls/availability?*', async (route) => {
     if (++reads <= 2) await route.abort('failed');
@@ -81,8 +81,11 @@ test('通话状态读取失败提示网络，再次点击可以恢复拨号', as
   await chat(page);
   await failed;
   await dial(page);
-  await expect(page.getByText('网络暂不可用，请稍后重试', { exact: true })).toBeVisible();
+  await expect(page.getByText('未收到服务器响应', { exact: true })).toBeVisible();
+  expect(reads).toBe(2);
   expect(requests()).toBe(0);
+  await expect(page.getByText(/需先开通语音服务/)).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath('call-no-response.png') });
   await dial(page);
   await expect.poll(requests).toBe(1);
   expect(reads).toBe(3);

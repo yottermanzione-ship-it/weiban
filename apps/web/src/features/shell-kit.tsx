@@ -6,6 +6,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -167,6 +168,7 @@ export function Chevron() {
  */
 export function MenuRow({
   guideId,
+  issue,
   to,
   onClick,
   icon,
@@ -189,6 +191,7 @@ export function MenuRow({
   disabled = false,
 }: {
   guideId?: string;
+  issue?: { id: string; message: string };
   to?: string;
   onClick?: () => void;
   icon?: IconSource;
@@ -239,7 +242,13 @@ export function MenuRow({
           {badge}
           {dot && <span className="red-dot" aria-label="有新内容" />}
         </span>
-        {subtitle != null && <small className="menu-subtitle">{subtitle}</small>}
+        {issue ? (
+          <small className="menu-subtitle field-problem" id={issue.id}>
+            {issue.message}
+          </small>
+        ) : (
+          subtitle != null && <small className="menu-subtitle">{subtitle}</small>
+        )}
       </span>
       {extra}
       {value != null && <span className="menu-value">{value}</span>}
@@ -247,7 +256,7 @@ export function MenuRow({
       {chevron && !centered && (to || onClick) && <Chevron />}
     </>
   );
-  const className = `menu-row ${subtitle != null ? 'two-line' : ''} ${danger ? 'danger' : ''}`;
+  const className = `menu-row ${subtitle != null || issue ? 'two-line' : ''} ${danger ? 'danger' : ''}`;
   if (!to && !onClick)
     return (
       <div className={className} data-guide={guideId} aria-disabled={disabled || undefined}>
@@ -263,6 +272,8 @@ export function MenuRow({
       type="button"
       className={className}
       data-guide={guideId}
+      aria-invalid={issue ? true : undefined}
+      aria-describedby={issue?.id}
       onClick={onClick}
       disabled={disabled}
     >
@@ -304,11 +315,13 @@ export function Switch({
   onChange,
   disabled,
   label,
+  describedBy,
 }: {
   checked: boolean;
   onChange(value: boolean): void;
   disabled?: boolean;
   label?: string;
+  describedBy?: string;
 }) {
   return (
     <button
@@ -316,6 +329,7 @@ export function Switch({
       role="switch"
       aria-checked={checked}
       aria-label={label}
+      aria-describedby={describedBy}
       disabled={disabled}
       className="ios-switch"
       onClick={(event) => {
@@ -335,6 +349,7 @@ export function SwitchRow({
   label,
   ariaLabel,
   subtitle,
+  inline,
   checked,
   disabled,
   onChange,
@@ -343,21 +358,27 @@ export function SwitchRow({
   ariaLabel?: string;
   guideId?: string;
   subtitle?: ReactNode;
+  inline?: boolean;
   checked: boolean;
   disabled?: boolean;
   onChange(value: boolean): void;
 }) {
+  const subtitleId = useId();
   return (
-    <div className={`switch-row ${subtitle ? 'with-subtitle' : ''}`} data-guide={guideId}>
+    <div
+      className={`switch-row ${subtitle ? 'with-subtitle' : ''} ${inline ? 'inline-hint' : ''}`}
+      data-guide={guideId}
+    >
       <span className="switch-text">
         <span>{label}</span>
-        {subtitle && <small>{subtitle}</small>}
+        {subtitle && <small id={subtitleId}>{subtitle}</small>}
       </span>
       <Switch
         checked={checked}
         disabled={disabled}
         onChange={onChange}
         label={ariaLabel ?? (typeof label === 'string' ? label : undefined)}
+        describedBy={subtitle ? subtitleId : undefined}
       />
     </div>
   );
@@ -429,7 +450,7 @@ export function EmptyState({
 }
 
 /**
- * 分段 Tab（U2 建立，U7 改样子）：左右通栏白底、两三个等宽页签，选中只变深色 + 绿色短下划线、字重不变；
+ * 分段 Tab（U2 建立，U7 改样子）：左右通栏白底、两三个等宽页签，选中加深并加粗；
  * 用于同一页内容的两种看法（角色生态「按角色 / 按动作」）。和 TextTabs（顶部一排靠左的文字页签）区分：这里等宽平分。
  */
 export function SegmentedTabs<T extends string>({
@@ -453,14 +474,16 @@ export function SegmentedTabs<T extends string>({
           aria-selected={item.value === value}
           onClick={() => onChange(item.value)}
         >
-          {item.label}
+          <span className="tab-label" data-tab={item.value}>
+            {item.label}
+          </span>
         </button>
       ))}
     </div>
   );
 }
 
-/** 一排文字切换（规格 5 表）：选中只变深色 + 下方 2 高绿色短线，字重不变（U7：切换时文字宽度不跳）。 */
+/** 文字页签选中时加深、加粗。只校正字形，保留按钮和右侧说明的布局。 */
 export function TextTabs<T extends string>({
   items,
   value,
@@ -482,7 +505,9 @@ export function TextTabs<T extends string>({
           aria-selected={item.value === value}
           onClick={() => onChange(item.value)}
         >
-          {item.label}
+          <span className="tab-label" data-tab={item.value}>
+            {item.label}
+          </span>
         </button>
       ))}
       {right && <span className="text-tabs-right">{right}</span>}
@@ -1219,20 +1244,25 @@ export function ComingSoonPage() {
   const { feature = '' } = useParams();
   const item = (comingSoon as Record<string, (typeof comingSoon)[ComingSoonKey]>)[feature];
   const back = useBack('/discover');
-  const name = item?.name ?? '这个功能';
   return (
     <main className="coming-soon">
-      <NavBar title={name} fallback="/discover" />
+      <NavBar title="暂未开放" fallback="/discover" />
       <EmptyState
         icon={item && !/\.(png|webp)$/.test(item.icon) ? item.icon : 'wechat/info'}
-        title={`${name}暂未开放`}
-        desc="微伴还在长大，这个功能以后再见。先去和 TA 聊聊吧。"
-        action={
-          <button type="button" className="primary" onClick={back}>
-            返回
-          </button>
+        title="该功能暂未开放"
+        desc={
+          <>
+            微伴还在长大，该功能以后再见。
+            <br />
+            先去和 TA 聊聊吧。
+          </>
         }
       />
+      <div className="action-footer">
+        <button type="button" className="primary" onClick={back}>
+          返回
+        </button>
+      </div>
     </main>
   );
 }

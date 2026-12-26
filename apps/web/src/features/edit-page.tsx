@@ -4,7 +4,7 @@
  * - ClearInput：白色通栏输入行 + 右侧圆形清除按钮；
  * - CountTextarea：多行输入 + 右下角剩余字数；
  * - FormPage：白底，左上「×」、大标题、上下细线输入框、说明、底部灰 → 绿「确定」（微信「设置拍一拍」）；
- * - InfoPage：白底，左上返回、大图标、标题、说明、底部灰色按钮（微信「微信号」页）。
+ * - InfoPage：白底，左上返回、大图标、标题、说明、底部主按钮（微信「微信号」页）。
  * 这些页面都是独立路由，进入 / 返回沿用 RouteMotion 的整页推入转场。
  */
 import { isImeEnter } from './ime.js';
@@ -296,6 +296,7 @@ export function CountTextarea({
   placeholder,
   disabled,
   rows = 3,
+  allowOverflow = false,
 }: {
   value: string;
   onChange(value: string): void;
@@ -305,20 +306,28 @@ export function CountTextarea({
   disabled?: boolean;
   /** 长文本（U3 自建角色人设描述）用大文本区，默认 3 行。 */
   rows?: number;
+  /** 允许完整粘贴，由页面根据总长提示并阻止超限提交。 */
+  allowOverflow?: boolean;
 }) {
   return (
     <div className="edit-textarea">
       <textarea
         aria-label={label}
         value={value}
-        maxLength={maxLength}
+        maxLength={allowOverflow ? undefined : maxLength}
         placeholder={placeholder}
         disabled={disabled}
         autoFocus
         rows={rows}
         onChange={(event) => onChange(event.target.value)}
       />
-      <small aria-label={`还能输入 ${maxLength - value.length} 字`}>
+      <small
+        aria-label={
+          value.length > maxLength
+            ? `已超出 ${value.length - maxLength} 字`
+            : `还能输入 ${maxLength - value.length} 字`
+        }
+      >
         {maxLength - value.length}
       </small>
     </div>
@@ -391,7 +400,7 @@ export function FormPage({
       </div>
       {description && <div className="form-page-desc">{description}</div>}
       {children}
-      <div className="form-page-bottom">
+      <div className="action-footer">
         <button
           type="button"
           className="primary form-page-submit"
@@ -439,13 +448,8 @@ export function InfoPage({
       <h1 className="info-page-title">{title}</h1>
       {description && <div className="info-page-desc">{description}</div>}
       {children}
-      <div className="form-page-bottom info">
-        <button
-          type="button"
-          className="secondary-button"
-          disabled={actionDisabled}
-          onClick={onAction}
-        >
+      <div className="action-footer">
+        <button type="button" className="primary" disabled={actionDisabled} onClick={onAction}>
           {actionLabel}
         </button>
       </div>

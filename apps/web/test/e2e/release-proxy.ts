@@ -7,6 +7,7 @@ import { ChatEndpoints, SendMessageRequest } from '@weiban/contracts';
 export async function releaseProxy(messageText: string) {
   let mode: 'up' | 'http' | 'down' | 'stalled' = 'up';
   let stateReads = 0;
+  let holdMessage = false;
   const sentIds: string[] = [];
   const sockets = new Set<Duplex>();
   const server = createServer((incoming, outgoing) => {
@@ -15,9 +16,11 @@ export async function releaseProxy(messageText: string) {
       incoming.url ?? '',
     );
     if (incoming.method === 'POST' && sendPath) {
+      const hold = holdMessage;
       const chunks: Buffer[] = [];
       incoming.on('data', (chunk: Buffer) => chunks.push(chunk));
       incoming.on('end', () => {
+        let target = false;
         try {
           const body: unknown = JSON.parse(Buffer.concat(chunks).toString());
           const items =
@@ -25,12 +28,16 @@ export async function releaseProxy(messageText: string) {
               ? ChatEndpoints.sendBatch.body!.parse(body).items
               : [SendMessageRequest.parse(body)];
           for (const item of items)
-            if (item.content.type === 'text' && item.content.text === messageText)
+            if (item.content.type === 'text' && item.content.text === messageText) {
               sentIds.push(item.clientMsgId);
+              target = true;
+            }
         } catch {
           /* Only fixture message IDs are observed. */
         }
+        if (hold && !target) forward(Buffer.concat(chunks));
       });
+      if (hold) return;
     }
     if (mode === 'stalled' && incoming.url?.startsWith('/api/')) {
       incoming.resume();
@@ -43,28 +50,32 @@ export async function releaseProxy(messageText: string) {
       outgoing.end('controlled local release interruption');
       return;
     }
-    const upstream = request(
-      {
-        hostname: '127.0.0.1',
-        port: 5173,
-        path: incoming.url,
-        method: incoming.method,
-        headers: incoming.headers,
-      },
-      (response) => {
-        outgoing.writeHead(response.statusCode ?? 502, response.headers);
-        response.pipe(outgoing);
-      },
-    );
-    upstream.on('error', () => {
-      if (!outgoing.headersSent) outgoing.writeHead(502);
-      outgoing.end();
-    });
-    incoming.on('aborted', () => upstream.destroy());
-    outgoing.on('close', () => {
-      if (!outgoing.writableEnded) upstream.destroy();
-    });
-    incoming.pipe(upstream);
+    forward();
+    function forward(body?: Buffer) {
+      const upstream = request(
+        {
+          hostname: '127.0.0.1',
+          port: 5173,
+          path: incoming.url,
+          method: incoming.method,
+          headers: incoming.headers,
+        },
+        (response) => {
+          outgoing.writeHead(response.statusCode ?? 502, response.headers);
+          response.pipe(outgoing);
+        },
+      );
+      upstream.on('error', () => {
+        if (!outgoing.headersSent) outgoing.writeHead(502);
+        outgoing.end();
+      });
+      incoming.on('aborted', () => upstream.destroy());
+      outgoing.on('close', () => {
+        if (!outgoing.writableEnded) upstream.destroy();
+      });
+      if (body) upstream.end(body);
+      else incoming.pipe(upstream);
+    }
   });
   server.on('upgrade', (incoming, socket, head) => {
     if (mode !== 'up') {
@@ -108,6 +119,9 @@ export async function releaseProxy(messageText: string) {
       return stateReads;
     },
     sentIds,
+    holdTargetMessage(value: boolean) {
+      holdMessage = value;
+    },
     mode(value: typeof mode) {
       mode = value;
       if (mode !== 'up') for (const socket of sockets) socket.destroy();

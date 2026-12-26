@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
+import { createPortal } from 'react-dom';
 import type { z } from 'zod';
 import { MediaEndpoints, type UserMediaPurpose } from '@weiban/contracts';
 import { ApiFailure } from '@weiban/client-core';
@@ -39,29 +40,29 @@ export function AvatarEditor({
     ? { userId: session.user.userId, sessionId: session.session.sessionId }
     : null;
   const [choosing, setChoosing] = useState(sheet);
-  /** 已点「拍照 / 从相册选择」：Action Sheet 关掉不算放弃，等系统选图结果。 */
-  const picking = useRef(false);
   const onCloseRef = useRef(onClose);
   useEffect(() => {
     onCloseRef.current = onClose;
   });
   const gallery = useRef<HTMLInputElement>(null);
   const camera = useRef<HTMLInputElement>(null);
-  const [source, setSource] = useState('');
+  const [preview, setPreview] = useState<{ url: string; image?: HTMLImageElement }>();
+  const source = preview?.url;
+  const photo = preview?.image;
   const [zoom, setZoom] = useState(1);
   const [x, setX] = useState(0);
   const [y, setY] = useState(0);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
-  const [dimensions, setDimensions] = useState({ x: 1, y: 1 });
-  const gesture = useAvatarGesture({ zoom, x, y }, dimensions, pending, (crop) => {
+  const dimensions = { x: photo?.width ?? 1, y: photo?.height ?? 1 };
+  const gesture = useAvatarGesture({ zoom, x, y }, dimensions, pending || !photo, (crop) => {
     setZoom(crop.zoom);
     setX(crop.x);
     setY(crop.y);
   });
   const canvas = useRef<HTMLCanvasElement>(null);
   const groupUpload = useRef<{ key: string; mediaId: string } | null>(null);
-  // 系统选图界面点了取消（浏览器支持 cancel 事件时）：直接弹出模式下整个流程结束
+  // 系统选图器可能发 cancel、返回空文件列表，或直接关闭。最后一种情形保留来源菜单供重选或取消。
   useEffect(() => {
     if (!sheet) return;
     const inputs = [gallery.current, camera.current];
@@ -71,48 +72,52 @@ export function AvatarEditor({
   }, [sheet]);
   useEffect(() => {
     if (!source) return;
-    let active = true;
     const image = new Image();
+    function fail(message: string) {
+      if (!canvas.current) return;
+      setError(message);
+      setPreview(undefined);
+      if (sheet) {
+        showToast(message, 2500, 'warning');
+        onCloseRef.current?.();
+      }
+    }
     image.onload = () => {
-      if (!active || !canvas.current) return;
+      if (!canvas.current) return;
       if (image.width * image.height > 40_000_000) {
-        setError('图片尺寸过大，请选择较小的照片');
-        setSource('');
+        fail('图片尺寸过大，请选择较小的照片');
         return;
       }
-      setDimensions((old) =>
-        old.x === image.width && old.y === image.height ? old : { x: image.width, y: image.height },
-      );
-      const target = canvas.current;
-      const context = target.getContext('2d');
-      if (!context) return;
-      const scale = (512 / Math.min(image.width, image.height)) * zoom;
-      const width = image.width * scale,
-        height = image.height * scale;
-      context.clearRect(0, 0, 512, 512);
-      context.drawImage(
-        image,
-        (512 - width) / 2 + (x * (width - 512)) / 2,
-        (512 - height) / 2 + (y * (height - 512)) / 2,
-        width,
-        height,
-      );
-    };
-    image.onerror = () => {
-      if (active) {
-        setError('图片无法读取，请重新选择');
-        setSource('');
-        if (sheet) {
-          showToast('图片无法读取，请重新选择', 2500, 'warning');
-          onCloseRef.current?.();
-        }
+      if (!image.width || !image.height || !canvas.current.getContext('2d')) {
+        fail('图片无法读取，请重新选择');
+        return;
       }
+      setPreview((current) => (current?.url === source ? { url: source, image } : current));
     };
+    image.onerror = () => fail('图片无法读取，请重新选择');
     image.src = source;
     return () => {
-      active = false;
+      image.onload = null;
+      image.onerror = null;
     };
-  }, [source, zoom, x, y, sheet]);
+  }, [source, sheet]);
+  // 选图只解码一次。缩放和拖动直接重绘，保证「完成」可用时画布已是当前裁剪结果。
+  useLayoutEffect(() => {
+    if (!photo) return;
+    const context = canvas.current?.getContext('2d');
+    if (!context) return;
+    const scale = (512 / Math.min(photo.width, photo.height)) * zoom;
+    const width = photo.width * scale;
+    const height = photo.height * scale;
+    context.clearRect(0, 0, 512, 512);
+    context.drawImage(
+      photo,
+      (512 - width) / 2 + (x * (width - 512)) / 2,
+      (512 - height) / 2 + (y * (height - 512)) / 2,
+      width,
+      height,
+    );
+  }, [photo, zoom, x, y]);
   useEffect(
     () => () => {
       if (source) URL.revokeObjectURL(source);
@@ -122,31 +127,35 @@ export function AvatarEditor({
   async function select(event: ChangeEvent<HTMLInputElement>) {
     if (pending) return;
     const file = event.target.files?.[0];
-    if (!file) return;
+    setChoosing(false);
+    if (!file) {
+      if (sheet) onCloseRef.current?.();
+      return;
+    }
     event.target.value = '';
     setPending(true);
     try {
       const { blob } = await prepareImage(file, { resize: false });
       if (!gallery.current) return;
-      setChoosing(false);
-      setSource(URL.createObjectURL(blob));
+      setPreview({ url: URL.createObjectURL(blob) });
       setZoom(1);
       setX(0);
       setY(0);
       setError('');
     } catch (e) {
+      if (!gallery.current) return;
       const message = friendlyError(e);
       setError(message);
       if (sheet) {
         showToast(message, 2500, 'warning');
-        onClose?.();
+        onCloseRef.current?.();
       }
     } finally {
       setPending(false);
     }
   }
   async function save() {
-    if (!canvas.current) return;
+    if (pending || !photo || !canvas.current) return;
     setPending(true);
     onPendingChange?.(true);
     setError('');
@@ -167,10 +176,12 @@ export function AvatarEditor({
       if (purpose === 'group_avatar' || purpose === 'moments_cover')
         groupUpload.current = { key: uploadKey, mediaId: media.mediaId };
       if (!api.owns(owner)) throw new ApiFailure('session_changed', '登录状态已改变', 0);
+      // 用户已离开裁剪页时，不再触发第二步资料写入。
+      if (!canvas.current) return;
       await onSaved(media.mediaId);
       groupUpload.current = null;
-      setSource('');
-      if (sheet) onClose?.();
+      setPreview(undefined);
+      if (sheet) onCloseRef.current?.();
     } catch (e) {
       setError(friendlyError(e));
     } finally {
@@ -179,10 +190,18 @@ export function AvatarEditor({
     }
   }
   const close = () => {
-    if (sheet) onClose?.();
+    if (sheet) onCloseRef.current?.();
   };
   return (
     <section className={sheet ? 'avatar-editor-sheet' : 'stack'}>
+      {pending &&
+        !source &&
+        createPortal(
+          <div className="toast long avatar-reading" role="status">
+            正在读取图片…
+          </div>,
+          document.body,
+        )}
       {!sheet && (
         <button
           type="button"
@@ -220,26 +239,18 @@ export function AvatarEditor({
         <ActionSheet
           onClose={() => {
             setChoosing(false);
-            // Action Sheet 先关闭再执行所点的项：等这一轮点击处理完，再判断是不是直接取消
-            window.setTimeout(() => {
-              if (!picking.current) close();
-              picking.current = false;
-            }, 0);
+            close();
           }}
           items={[
             {
               label: '拍照',
-              onClick: () => {
-                picking.current = true;
-                camera.current?.click();
-              },
+              keepOpen: sheet,
+              onClick: () => camera.current?.click(),
             },
             {
               label: '从相册选择',
-              onClick: () => {
-                picking.current = true;
-                gallery.current?.click();
-              },
+              keepOpen: sheet,
+              onClick: () => gallery.current?.click(),
             },
             ...(onRestore
               ? [
@@ -260,7 +271,7 @@ export function AvatarEditor({
           crop
           busy={pending}
           onDismiss={() => {
-            setSource('');
+            setPreview(undefined);
             close();
           }}
         >
@@ -270,7 +281,9 @@ export function AvatarEditor({
               {error}
             </p>
           )}
-          <p className="avatar-crop-tip">拖动调整位置，双指缩放</p>
+          <p className="avatar-crop-tip" role="status">
+            {photo ? '拖动调整位置，双指缩放' : '正在读取图片…'}
+          </p>
           <canvas
             {...gesture}
             className="avatar-crop"
@@ -286,7 +299,7 @@ export function AvatarEditor({
                 缩放
                 <input
                   type="range"
-                  disabled={pending}
+                  disabled={pending || !photo}
                   min="1"
                   max="3"
                   step="0.01"
@@ -298,7 +311,7 @@ export function AvatarEditor({
                 左右位置
                 <input
                   type="range"
-                  disabled={pending}
+                  disabled={pending || !photo}
                   min="-1"
                   max="1"
                   step="0.01"
@@ -310,7 +323,7 @@ export function AvatarEditor({
                 上下位置
                 <input
                   type="range"
-                  disabled={pending}
+                  disabled={pending || !photo}
                   min="-1"
                   max="1"
                   step="0.01"
@@ -326,7 +339,7 @@ export function AvatarEditor({
               className="avatar-crop-cancel"
               disabled={pending}
               onClick={() => {
-                setSource('');
+                setPreview(undefined);
                 close();
               }}
             >
@@ -335,7 +348,7 @@ export function AvatarEditor({
             <button
               type="button"
               className="primary avatar-crop-done"
-              disabled={pending}
+              disabled={pending || !photo}
               aria-busy={pending}
               onClick={() => void save()}
             >

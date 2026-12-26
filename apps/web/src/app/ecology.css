@@ -59,29 +59,190 @@
   max-width: 55%;
 }
 
-/* 「预计每天」不是独立浮动卡片，而是和上下分组同一条通栏：
-   复用 .menu-group 的满宽容器（抵消 main 的页面内边距），内容仍按 16px 内边距对齐。
-   只去掉组间距里的下边距，保持插入前的上下留白。 */
-.ecology-total {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px 12px;
+/* 角色生态的开关、档位及日均费用。 */
+.ecology-page,
+.ecology-page > .nav-bar {
+  background: var(--selection-ground);
+}
+.ecology-page .nav-bar + .ecology-master {
+  margin-top: 5px;
   margin-bottom: 0;
-  padding: 14px var(--wb-space-5);
-  font-size: var(--wb-font-size-subhead);
+}
+.ecology-master .switch-row.with-subtitle {
+  min-height: 82px;
+  padding: 14px var(--page-edge);
+}
+.ecology-master .switch-text {
+  display: block;
+  font-size: min(var(--wb-font-size-body), 20px);
+  font-weight: 500;
+}
+.ecology-master .switch-text small {
+  display: block;
+  margin-top: 5px;
+  color: var(--selection-muted);
+  font-size: min(var(--wb-font-size-subhead), 16.5px);
+  line-height: 1.35;
+  font-weight: var(--wb-font-weight-regular);
+}
+.ecology-page .ios-switch {
+  width: 48px;
+  height: 29px;
+}
+.ecology-page .ios-switch i {
+  width: 25px;
+  height: 25px;
+}
+.ecology-page .ios-switch[aria-checked='true'] i {
+  transform: translateX(19px);
+}
+.ecology-page .ios-switch::after {
+  content: '';
+  position: absolute;
+  inset: -8px -2px;
+}
+.ecology-page .group-header {
+  height: auto;
+  min-height: 42px;
+  padding: 12px var(--page-edge) 9px;
+  color: var(--selection-muted);
+  font-size: min(var(--wb-font-size-subhead), 16.5px);
+  line-height: 1.35;
+}
+.ecology-page .ecology-level {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 23px;
+  padding: 8px var(--page-edge);
+  column-gap: clamp(8px, calc(15vw - 40px), 19px);
+  min-height: 52px;
+  font-size: min(var(--wb-font-size-body), 20.5px);
+}
+.ecology-level[aria-pressed='true'] > :first-child {
+  font-weight: 500;
+}
+.ecology-page .ecology-level + .ecology-level::before,
+.ecology-character + .ecology-character::before {
+  content: '';
+  position: absolute;
+  left: var(--page-edge);
+  right: 0;
+  top: 0;
+  border-top: 0.5px solid var(--selection-line);
+}
+.ecology-frequency {
+  color: var(--selection-muted);
+  font-size: min(var(--wb-font-size-callout), 17.5px);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ecology-check {
+  display: flex;
+  align-items: center;
+}
+.ecology-page .ecology-levels {
+  margin-bottom: 10px;
+}
+.ecology-page .ecology-total {
+  margin-bottom: 11px;
+  padding: 14px var(--page-edge) 4px;
+}
+.ecology-estimate,
+.ecology-cost-note,
+.ecology-costs > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+.ecology-estimate {
+  font-size: min(var(--wb-font-size-body), 19px);
+}
+.ecology-estimate strong {
+  color: var(--selection-accent);
+  font-size: min(calc(18px * var(--wb-font-scale)), 20px);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  margin-left: auto;
+}
+.ecology-cost-note {
+  color: var(--selection-muted);
+  font-size: min(var(--wb-font-size-footnote), 16px);
+}
+.selection-detail {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  min-height: 44px;
+  color: var(--selection-muted);
+  background: transparent;
+  gap: 2px;
+  font-size: min(var(--wb-font-size-footnote), 15px);
+}
+.ecology-costs {
+  margin: 8px 0 0;
+}
+.ecology-costs > div {
+  padding: 6px 0;
+}
+.ecology-unit {
+  margin: 0 0 0 auto;
+  overflow-wrap: anywhere;
+}
+.ecology-page .ecology-total + .segmented-tabs {
+  height: 50px;
+  border-bottom: 0.5px solid var(--selection-line);
+}
+.ecology-character {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--wb-space-4);
+  padding-left: var(--page-edge);
+}
+.ecology-character .switch-row {
+  background: transparent;
+  flex: 1;
+  min-width: 0;
+  padding-left: 0;
+  min-height: 65px;
+  padding-right: var(--page-edge);
+}
+.ecology-character .switch-text {
+  font-size: min(var(--wb-font-size-body), 20px);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 355px) {
+  .ecology-master .switch-row.with-subtitle {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 6px;
+  }
+  .ecology-master .switch-text {
+    display: contents;
+  }
+  .ecology-master .ios-switch {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .ecology-master .switch-text small {
+    margin-top: 0;
+    grid-column: 1 / -1;
+  }
+  .ecology-page .group-header {
+    min-height: 37px;
+    padding-block: 9px 6px;
+  }
+  .ecology-page .ecology-levels,
+  .ecology-page .ecology-total {
+    margin-bottom: 8px;
+  }
+  .ecology-character .switch-row {
+    min-height: 60px;
+  }
 }
 
-.ecology-total strong {
-  color: var(--wb-color-brand-primary);
-  font-weight: var(--wb-font-weight-medium);
-}
-.ecology-total small {
-  flex-basis: 100%;
-  color: var(--wb-color-text-secondary);
-  font-size: var(--wb-font-size-caption1);
-}
 .ecology-section-note {
   margin: 0 16px 8px;
   color: var(--wb-color-text-secondary);
@@ -92,21 +253,7 @@
   opacity: 1;
 }
 
-.ecology-footnote {
-  margin: 16px;
-  color: var(--wb-color-text-secondary);
-  font-size: var(--wb-font-size-caption1);
-  line-height: 1.6;
-}
-
 /* v5 批 C：真实设置页与碎碎念。 */
-.ecology-lead {
-  margin: 12px 16px;
-  color: var(--wb-color-text-secondary);
-  font-size: var(--wb-font-size-footnote);
-  line-height: 1.6;
-}
-
 .ecology-note {
   margin: 8px 16px;
   font-size: var(--wb-font-size-footnote);
@@ -115,18 +262,6 @@
 }
 .ecology-note.warn {
   color: var(--wb-color-text-danger);
-}
-
-.ecology-character {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding-left: 16px;
-}
-.ecology-character .switch-row {
-  flex: 1;
-  min-width: 0;
-  padding-left: 0;
 }
 
 .ecology-status {
@@ -151,7 +286,7 @@
   font-size: var(--wb-font-size-caption1);
 }
 .murmur-text {
-  margin: 4px 0;
+  margin: 8px 0;
   color: var(--wb-color-text-primary);
   font-size: var(--wb-font-size-callout);
   line-height: 1.6;
@@ -165,4 +300,14 @@
 .murmur-more {
   display: block;
   margin: 12px auto;
+}
+.murmurs-page .ecology-footnote {
+  margin: 12px 16px;
+  color: var(--wb-color-text-secondary);
+  font-size: var(--wb-font-size-footnote);
+  line-height: 1.65;
+}
+.murmurs-page .ecology-footnote a {
+  white-space: nowrap;
+  color: var(--wb-color-text-link);
 }

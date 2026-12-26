@@ -38,7 +38,7 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--wb-space-2);
 }
-/* 本弹层按总经理要求用设置页链接蓝 + 浅底；生成、打开、复制三种操作同色同字重。 */
+/* 次要操作沿用设置页的链接色，生成绑定码使用主操作色。 */
 .channel-sheet-content .channel-action-button {
   display: flex;
   align-items: center;
@@ -104,4 +104,170 @@
   box-sizing: border-box;
   min-width: 0;
   max-width: 100%;
+}
+.qq-setup-guide {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px 12px;
+  margin: 0 calc(-1 * var(--wb-space-5));
+  padding: 14px var(--wb-space-5) 18px;
+  border-bottom: 8px solid var(--wb-color-bg-page);
+  background: var(--wb-color-bg-surface);
+}
+.qq-setup-guide h3,
+.qq-setup-guide .page-note {
+  margin: 0;
+}
+.qq-setup-guide h3 {
+  font-size: var(--wb-font-size-headline);
+}
+.qq-manager-link {
+  color: var(--wb-color-text-link);
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+.qq-setup-guide ol {
+  display: grid;
+  gap: var(--wb-space-1);
+  margin: var(--wb-space-1) 0;
+  padding-inline-start: 1.5em;
+  font-size: var(--wb-font-size-subhead);
+}
+.channel-sheet-content .qq-setup-guide .channel-action-button {
+  background: var(--wb-color-bg-surface);
+}
+.qq-bind-submit {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding: var(--wb-space-2) 0;
+  background: var(--wb-color-bg-surface);
+}
+.qq-setup-guide h3 {
+  grid-column: 1;
+}
+.qq-manager-link {
+  grid-column: 1 / -1;
+  line-height: 1.55;
+  font-size: var(--wb-font-size-footnote);
+  display: block;
+  padding: 10px 12px;
+  background: var(--ui-fill-1);
+  border-radius: 8px;
+}
+.channel-sheet-content .qq-setup-guide .channel-action-button {
+  grid-row: 1;
+  grid-column: 2;
+  padding: 4px 0 4px 8px;
+  border: none;
+  min-height: 40px;
+  line-height: 1.4;
+}
+.qq-setup-guide ol,
+.qq-setup-guide .page-note {
+  grid-column: 1 / -1;
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+.qq-setup-guide ol {
+  gap: 8px;
+}
+.qq-setup-guide ol li::marker {
+  font-variant-numeric: tabular-nums;
+  color: var(--wb-color-text-secondary);
+}
+.channel-sheet-content .page-note {
+  margin-block: 14px;
+  line-height: 1.7;
+  text-wrap: pretty;
+}
+.channel-sheet-content .qq-setup-guide .page-note {
+  margin-block: 0;
+}
+.channel-sheet-content .qq-bind-submit .channel-action-button:enabled {
+  background: var(--wb-color-brand-primary);
+  border: none;
+  color: white;
+  font-weight: 500;
+}
+.channel-sheet-content .qq-bind-submit .channel-action-button:enabled:active {
+  background: var(--wb-color-brand-primary-pressed);
+}
+.channel-sheet-content .group-header {
+  height: auto;
+  min-height: 46px;
+  line-height: 1.5;
+  padding-block: 14px 8px;
+  text-wrap: pretty;
+}
+.channel-sheet-content .channel-character-picker {
+  margin: 0 calc(-1 * var(--wb-space-5));
+  background: var(--wb-color-bg-surface);
+}
+.channel-character-picker .menu-row {
+  padding-inline: var(--wb-space-5);
+  min-height: 54px;
+}
+.channel-sheet-content .wx-auth-field {
+  gap: 12px;
+  min-height: 58px;
+  height: auto;
+}
+.channel-sheet-content .wx-auth-field input {
+  min-height: 46px;
+}
+.channel-sheet-content .wx-auth-field > span {
+  width: auto;
+  min-width: 5.7em;
+}
+.channel-sheet-content .wx-auth-field--credentials {
+  align-items: stretch;
+  flex-direction: column;
+  margin-top: 14px;
+  padding-bottom: 14px;
+}
+.channel-sheet-content .wx-auth-field--credentials > span {
+  min-width: 0;
+  width: 100%;
+  line-height: 1.5;
+}
+.channel-sheet-content .wx-auth-field--credentials .wechat-bind-url {
+  text-align: center;
+  padding: 12px;
+  background: var(--ui-fill-1);
+  border-radius: 8px;
+  font-size: var(--wb-font-size-headline);
+}
+.channel-sheet-content .channel-bound-actions {
+  margin-block: 4px 12px;
+  padding-block: 14px;
+  gap: 12px;
+}
+.channel-sheet-content .channel-bound-actions button {
+  text-wrap: balance;
+}
+.channel-sheet-content .menu-value {
+  font-variant-numeric: tabular-nums;
+}
+.plugins-page > .page-note {
+  line-height: 1.7;
+  margin-top: 14px;
+  text-wrap: pretty;
+}
+@media (max-width: 360px) {
+  .channel-sheet-content .channel-bound-actions {
+    grid-template-columns: 1fr;
+    gap: 7px;
+    position: static;
+  }
+  .channel-sheet-content .wx-auth-fields .wx-auth-field {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 3px;
+    padding-block: 12px;
+  }
+  .channel-sheet-content .wx-auth-field input {
+    font-size: var(--wb-font-size-callout);
+  }
 }

@@ -6,7 +6,7 @@ test.use({ hasTouch: true });
 test('自定义充值在原行输入，提交时提示错误并按整数分报价', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   await page.route(`**${ScanPaymentEndpoints.options.path}`, (route) =>
-    route.fulfill({ json: { enabled: false, monitorOnline: false, channels: [] } }),
+    route.fulfill({ json: { enabled: true, monitorOnline: true, channels: ['wechat'] } }),
   );
   await page.goto('/');
   await page.getByRole('button', { name: '登录', exact: true }).click();
@@ -17,7 +17,7 @@ test('自定义充值在原行输入，提交时提示错误并按整数分报�
   await page.goto('/wallet/recharge');
 
   const custom = page.getByRole('button', { name: '自定义金额', exact: true });
-  const submit = page.getByRole('button', { name: '联系管理员充值', exact: true });
+  const submit = page.getByRole('button', { name: '扫码充值', exact: true });
   const preset = page.getByRole('button', { pressed: true }).first();
   await expect(preset).toBeVisible();
   const entry = await custom.boundingBox();
@@ -66,4 +66,5 @@ test('自定义充值在原行输入，提交时提示错误并按整数分报�
   expect(response.request().postDataJSON()).toEqual({ amountFen: 501 });
   expect(response.ok()).toBe(true);
   await expect(page.getByText('充值金额对应 501 积分')).toBeVisible();
+  await expect(page.getByRole('button', { name: '微信扫码付款' })).toBeEnabled();
 });

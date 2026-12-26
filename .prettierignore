@@ -11,6 +11,7 @@ apps/android/
 
 # 生成物
 **/generated/
+apps/web/public/regions/
 
 # Claude Code 本地工作副本与配置
 .claude/

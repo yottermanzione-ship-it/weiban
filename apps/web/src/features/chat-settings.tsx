@@ -143,9 +143,13 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
   const chatKey = ownChat?.selection?.modelKey ?? ownChat?.effective?.modelKey;
   const modelName = chatKey
     ? `${models.data?.items.find((m) => m.modelKey === chatKey)?.displayName ?? chatKey.split('/').pop()}${ownChat?.selection ? '' : '（跟随）'}`
-    : '未配置';
+    : scenarios.data
+      ? '未配置'
+      : scenarios.error
+        ? '读取失败'
+        : '—';
   return (
-    <main className="chat-info-page">
+    <main className="chat-info-page direct-settings">
       <NavBar title="聊天信息" fallback={`/chat/${id}`} />
       <div className="member-panel">
         <Link className="member-cell" to={`/characters/${characterId}`}>
@@ -215,12 +219,20 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
           <MenuGroup>
             <MenuRow
               to={`/characters/${characterId}/model`}
-              label="TA 用的模型"
-              value={modelName}
+              label="聊天模型"
+              value={<span title={modelName}>{modelName}</span>}
             />
             <MenuRow
               label="聊天记忆"
-              value={memoryModes[data.memoryMode ?? 'model_window']}
+              value={
+                data.memoryMode === 'recent_summary' ? (
+                  memoryModes.recent_summary
+                ) : (
+                  <>
+                    长期记忆<span className="setting-detail">（按模型容量）</span>
+                  </>
+                )
+              }
               disabled={pending}
               onClick={() => setSheet('memory')}
             />
@@ -234,7 +246,8 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
             />
             <SwitchRow
               label="消息拆分"
-              subtitle="一次回复拆成几条，一句一个气泡"
+              subtitle="一句一条"
+              inline
               checked={switchValues.splitBubbles ?? data.splitBubbles}
               disabled={!!switchBusy.splitBubbles}
               onChange={(splitBubbles) =>
@@ -440,11 +453,30 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
                 : '再次确认重置'
           }
           message={
+            confirmation === 'remove' ? (
+              '角色和聊天将从列表移除，30 天内重新添加可恢复，30 天后自动彻底删除。'
+            ) : confirmation === 'reset' ? (
+              <div className="reset-scope">
+                <p>好友关系会保留，不用重新申请。</p>
+                <p>
+                  将清除聊天记录、记忆、好感度、卡片、宠物及养成数据，包括你上传的宠物相册图片。
+                </p>
+                <p>私人朋友圈的动态和互动会被删除。微博同步的公开动态会保留，评论和点赞会清空。</p>
+                <p>
+                  未送达的慢信会作废，生态开关需要重新打开。TA
+                  会退出你们共同的群聊，之后需要重新邀请。
+                </p>
+              </div>
+            ) : (
+              '好友关系会保留，可以直接继续聊天。'
+            )
+          }
+          warning={
             confirmation === 'remove'
-              ? '角色和聊天将从列表移除，30 天内重新添加可恢复，30 天后自动彻底删除。'
+              ? undefined
               : confirmation === 'reset'
-                ? '好友关系保留，不用重新申请。会清除你和 TA 的全部互动内容：聊天记录、记忆、熟悉度、卡片、宠物和养成数据，还有私人朋友圈的动态、评论、回复和点赞。微博同步过来的公开动态会保留，但下面的评论和点赞会一起删除。生态开关需要重新打开，没送到的慢信会作废，宠物相册里你上传的图片会删除。还会退出你们共同的群聊，之后需要重新拉群。重置后这些内容无法恢复。'
-                : '重置后全部互动内容无法恢复，好友关系保留，可以直接继续聊天。'
+                ? '清除的内容无法恢复'
+                : '重置后全部互动内容无法恢复'
           }
           confirmLabel={
             confirmation === 'remove' ? '删除好友' : confirmation === 'reset' ? '继续' : '重置角色'

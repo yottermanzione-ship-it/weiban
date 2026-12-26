@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   CharacterEndpoints,
@@ -8,7 +8,7 @@ import {
 } from '@weiban/contracts';
 import { api } from '../data/client.js';
 import { useUpdates } from '../data/updates.js';
-import { friendlyError, useRemote } from '../data/use-remote.js';
+import { friendlyError, requestErrorCode, useRemote } from '../data/use-remote.js';
 import { AlertDialog, Dialog, showSnackbar, showToast } from './toast.js';
 import { CountTextarea, SubPageLayer } from './edit-page.js';
 import { NavBar } from './shell-kit.js';
@@ -28,184 +28,304 @@ function splitLines(text: string) {
     .filter(Boolean);
 }
 
+type Stored = UserSupplement | null;
+type Draft = { index: number; text: string; base: Stored };
+const writable = (data: Stored | undefined): data is Stored => data === null || !!data?.revision;
 export function SupplementPage() {
   const { characterId = '' } = useParams();
+  return <SupplementEditor key={api.ownerKey() + '|' + characterId} characterId={characterId} />;
+}
+function SupplementEditor({ characterId }: { characterId: string }) {
   const navigate = useNavigate();
   const profile = useRemote(CharacterEndpoints.getProfile, { params: { characterId } });
-  const [data, setData] = useState<UserSupplement | null | undefined>(undefined);
+  const custom = profile.data?.kind === 'custom';
+  const hasProfile = !!profile.data;
+  const original = useCharacterPersona(characterId);
+  const [data, setData] = useState<Stored>();
   const [error, setError] = useState('');
-  const [editing, setEditing] = useState<{ index: number; text: string } | null>(null);
-  const [confirmClear, setConfirmClear] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [editing, setEditing] = useState<Draft | null>(null);
+  const [confirmClear, setConfirmClear] = useState<UserSupplement | null>(null);
   const [revision, setRevision] = useState(0);
+  const [pending, setPending] = useState(false);
+  const [refreshing, setRefreshing] = useState(true);
+  const [conflict, setConflict] = useState(false);
+  const active = useRef(false),
+    saving = useRef(false),
+    sequence = useRef(0);
+  const owner = api.ownerKey();
+  const current = () => active.current && api.ownerKey() === owner;
+  const retry = () => setRevision((n) => n + 1);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
   useUpdates((update) => {
-    const data = update.data as { section?: string; characterId?: string } | undefined;
+    const change = update.data as { section?: string; characterId?: string } | undefined;
     if (
       update.type === 'data.changed' &&
-      data?.section === 'supplement' &&
-      data.characterId === characterId
+      change?.section === 'supplement' &&
+      change.characterId === characterId
     )
-      setRevision((value) => value + 1);
+      retry();
   });
-  const custom = profile.data?.kind === 'custom';
-  const original = useCharacterPersona(characterId);
   useEffect(() => {
-    let active = true;
+    if (custom || !hasProfile || pending) return;
+    const read = ++sequence.current,
+      controller = new AbortController();
+    const live = () =>
+      !controller.signal.aborted && api.ownerKey() === owner && read === sequence.current;
+    setRefreshing(true);
+    setLoadError('');
     void api
       .call(CharacterSupplementEndpoints.getSupplement, {
         params: { characterId },
         networkOnly: true,
+        signal: controller.signal,
       })
       .then((value) => {
-        if (active) setData(value);
+        if (live()) setData(value);
       })
       .catch((e) => {
-        if (active) setError(friendlyError(e));
+        if (live()) setLoadError(friendlyError(e));
+      })
+      .finally(() => {
+        if (live()) setRefreshing(false);
       });
-    return () => {
-      active = false;
-    };
-  }, [characterId, revision]);
+    return () => controller.abort();
+  }, [characterId, custom, owner, pending, hasProfile, revision]);
   const lines = splitLines(data?.text ?? '');
-  async function save(next: string[], done: string | null = '已保存') {
+  const ready =
+    !!profile.data &&
+    !profile.error &&
+    !custom &&
+    !pending &&
+    !refreshing &&
+    !loadError &&
+    writable(data);
+  const changed =
+    !!editing && (conflict || (writable(data) && editing.base?.revision !== data?.revision));
+  const editingLines = splitLines(editing?.base?.text ?? '');
+  const line = editing?.text.trim().replace(/\r?\n/g, ' ') ?? '';
+  const nextLines =
+    editing && editing.index >= 0
+      ? editingLines.map((s, i) => (i === editing.index ? line : s))
+      : [...editingLines, line];
+  const excess = nextLines.join('\n').length - 5000;
+  function open(index: number) {
+    if (!ready || !writable(data)) return;
+    setError('');
+    setConflict(false);
+    setEditing({ index, text: lines[index] ?? '', base: data });
+  }
+  async function save(
+    base: Stored,
+    next: string[],
+    done: string | null = '已保存',
+  ): Promise<Stored | undefined> {
+    if (!current() || !writable(base) || saving.current) return;
+    const text = next.join('\n');
+    if (text.length > 5000) {
+      setError('设定合计超过 5000 字，请减少 ' + (text.length - 5000) + ' 字。');
+      return;
+    }
+    if (!text && !base) return;
+    saving.current = true;
+    sequence.current++;
+    setPending(true);
     setError('');
     try {
-      if (next.length === 0) {
-        await api.call(CharacterSupplementEndpoints.deleteSupplement, { params: { characterId } });
-        setData(null);
+      let result: Stored = null;
+      if (!text && base?.revision) {
+        await api.call(CharacterSupplementEndpoints.deleteSupplement, {
+          params: { characterId },
+          query: { expectedRevision: base.revision },
+        });
       } else {
-        setData(
-          await api.call(CharacterSupplementEndpoints.putSupplement, {
-            params: { characterId },
-            body: { text: next.join('\n').slice(0, 5000) },
-          }),
-        );
-        // 冲突项由 AI 在保存后几秒内检出（T-081 交接），稍后再拉一次。
-        window.setTimeout(() => setRevision((v) => v + 1), 5000);
+        result = await api.call(CharacterSupplementEndpoints.putSupplement, {
+          params: { characterId },
+          body: { text, expectedRevision: base?.revision ?? null },
+        });
       }
+      if (!current()) return;
+      setData(result);
+      setEditing(null);
+      setConfirmClear(null);
+      setConflict(false);
       if (done) showToast(done);
-      return true;
+      return result;
     } catch (e) {
-      setError(friendlyError(e));
-      return false;
+      if (!current()) return;
+      const stale = requestErrorCode(e) === 'conflict';
+      setConflict(stale);
+      setConfirmClear(null);
+      setError(stale ? '设定已在其他地方修改，请核对最新内容。' : friendlyError(e));
+      return;
+    } finally {
+      saving.current = false;
+      if (current()) {
+        setPending(false);
+        retry();
+      }
     }
   }
-  // U2：删掉一条设定可撤销——立即保存，底部撤销条「撤销」用原来的整段设定再保存一次
-  async function removeLine(index: number) {
-    const before = lines;
-    if (
-      !(await save(
-        before.filter((_, i) => i !== index),
-        null,
-      ))
-    )
-      return;
-    showSnackbar({ text: '已删除这条设定', onAction: () => void save(before, '已恢复') });
+  async function removeLine(draft: Draft) {
+    const before = splitLines(draft.base?.text ?? '');
+    const result = await save(
+      draft.base,
+      before.filter((_, i) => i !== draft.index),
+      null,
+    );
+    if (result === undefined || !current()) return;
+    showSnackbar({
+      text: '已删除这条设定',
+      onAction: () => {
+        if (current() && !saving.current) void save(result, before, '已恢复');
+      },
+    });
   }
-  const conflictOf = (line: string) =>
-    data?.conflicts.find((c) => line.includes(c.supplementValue));
+  const conflictOf = (s: string) => data?.conflicts.find((c) => s.includes(c.supplementValue));
+  const failure =
+    profile.error ||
+    loadError ||
+    (!refreshing && !custom && data !== undefined && !writable(data)
+      ? '服务暂未支持安全编辑，请刷新后再试。'
+      : '');
   return (
-    <main>
+    <main className="supplement-page">
       <NavBar
         title="我的补充设定"
-        subtitle={
-          profile.data?.name ? (
-            <small className="nav-subtitle">{profile.data.name}</small>
-          ) : undefined
-        }
         fallback={`/characters/${characterId}`}
         onBack={() => navigate(-1)}
       />
-      {custom ? (
-        <p className="hint">导入的资料确认后会直接合并进 TA 的人设。</p>
-      ) : (
-        <p className="hint">只对你这里的 TA 生效，不会改变其他人看到的 TA。</p>
+      {profile.data?.name && <h2 className="supplement-owner">{profile.data.name}</h2>}
+      {custom && <p className="hint">导入的资料会合并进 TA 的人设。</p>}
+      {!custom && !failure && data === undefined && (
+        <span className="spinner" role="status" aria-label="正在读取补充设定" />
       )}
-      {error && <p role="alert">{error}</p>}
-      {!custom && data === undefined && !error && <span className="spinner" role="status" />}
-      {!custom && data !== undefined && (
+      {!custom && !failure && data !== undefined && (
         <>
-          <h2 className="section-label">已添加的设定</h2>
-          {lines.length === 0 ? (
-            <p className="hint">可以把你收集的采访、语录导入进来，让这里的 TA 更像 TA</p>
-          ) : (
-            <div className="panel rows">
-              {lines.map((line, i) => {
-                const conflict = conflictOf(line);
-                return (
+          {lines.length ? (
+            <>
+              <h2 className="section-label">已添加的设定</h2>
+              <div className="panel rows">
+                {lines.map((s, i) => (
                   <button
-                    key={`${i}-${line}`}
+                    key={i + '-' + s}
                     className="row-button"
-                    onClick={() => setEditing({ index: i, text: line })}
+                    disabled={!ready}
+                    onClick={() => open(i)}
                   >
                     <span className="overview-name">
-                      {line}
-                      {conflict && <small className="hint">与公开资料冲突，不生效</small>}
+                      {s}
+                      {conflictOf(s) && <small className="hint">与公开资料冲突，不生效</small>}
                     </span>
                   </button>
-                );
-              })}
-            </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <p className="hint">还没有补充设定</p>
           )}
           {data?.plazaSource && <SupplementSourceNote characterId={characterId} />}
         </>
       )}
-      <div className="button-row">
-        <Link
-          className="button tonal"
-          to={`/imports/new?kind=supplement&characterId=${characterId}`}
-        >
-          导入资料
-        </Link>
-        {!custom && <button onClick={() => setEditing({ index: -1, text: '' })}>手写一条</button>}
-      </div>
-      {!custom && lines.length > 0 && <VariantPublishLink characterId={characterId} />}
-      {/* U4：对照原卡——同一张人设卡，不带头部 */}
-      {!custom && original.source && personaHasBody(original.source) && (
+      {!editing && error && <p role="alert">{error}</p>}
+      {(custom || ready || !!data) && !failure && (
+        <div className="supplement-actions">
+          {(custom || ready) && (
+            <Link to={`/imports/new?kind=supplement&characterId=${characterId}`}>导入资料</Link>
+          )}
+          {!custom && (
+            <button disabled={!ready} onClick={() => open(-1)}>
+              手写一条
+            </button>
+          )}
+        </div>
+      )}
+      {ready && lines.length > 0 && <VariantPublishLink characterId={characterId} />}
+      {!custom && !failure && original.source && personaHasBody(original.source) && (
         <>
           <h2 className="section-label">TA 的原设定</h2>
           <PersonaCard source={original.source} hideHead />
         </>
       )}
-      {!custom && lines.length > 0 && (
-        <button className="danger danger-row" onClick={() => setConfirmClear(true)}>
+      {ready && data && lines.length > 0 && (
+        <button className="danger danger-row" onClick={() => setConfirmClear(data)}>
           删除全部补充设定
         </button>
       )}
-      {/* U2：手写 / 编辑一条改整页二级页面；删除这条红字，可撤销 */}
+      {!editing && failure && (
+        <div className="action-footer state-retry">
+          <p role="alert">{failure}</p>
+          <button className="primary" onClick={profile.error ? profile.refresh : retry}>
+            重新加载
+          </button>
+        </div>
+      )}
       {editing && (
         <SubPageLayer
           title={editing.index < 0 ? '手写一条' : '编辑设定'}
+          pending={pending}
           canSave={
-            !!editing.text.trim() &&
-            !(editing.index >= 0 && editing.text.trim() === lines[editing.index]?.trim())
+            !!ready &&
+            !changed &&
+            !!line &&
+            excess <= 0 &&
+            (editing.index < 0 || line !== editingLines[editing.index])
           }
-          onCancel={() => setEditing(null)}
+          onCancel={() => {
+            if (!pending) {
+              setEditing(null);
+              setConflict(false);
+              setError('');
+            }
+          }}
           onSave={() => {
-            const text = editing.text.trim().replace(/\r?\n/g, ' ');
-            if (!text) return;
-            void save(
-              editing.index < 0
-                ? [...lines, text]
-                : lines.map((l, i) => (i === editing.index ? text : l)),
-            );
-            setEditing(null);
+            if (ready && !changed && line && excess <= 0) void save(editing.base, nextLines);
           }}
         >
           <CountTextarea
             label={editing.index < 0 ? '手写一条' : '编辑设定'}
             value={editing.text}
-            maxLength={200}
+            maxLength={5000}
+            allowOverflow
+            disabled={pending}
             onChange={(text) => setEditing({ ...editing, text })}
           />
-          {editing.index >= 0 && (
+          {excess > 0 && <p role="alert">合计超过 5000 字，请减少 {excess} 字。</p>}
+          {(error || failure) && <p role="alert">{failure || error}</p>}
+          {failure && (
+            <button type="button" onClick={profile.error ? profile.refresh : retry}>
+              重新加载
+            </button>
+          )}
+          {changed && ready && writable(data) && (
+            <div className="supplement-conflict">
+              <h2 className="section-label">最新设定</h2>
+              <p className="pre-wrap">{data?.text || '其他设备已清空设定'}</p>
+              <button
+                type="button"
+                className="text-button"
+                disabled={!line}
+                onClick={() => {
+                  setEditing({ ...editing, base: data, index: -1 });
+                  setConflict(false);
+                  setError('');
+                }}
+              >
+                保留最新内容，把我的输入另加一条
+              </button>
+            </div>
+          )}
+          {editing.index >= 0 && !changed && (
             <button
               type="button"
+              disabled={!ready}
               className="danger danger-row subpage-danger"
-              onClick={() => {
-                const index = editing.index;
-                setEditing(null);
-                void removeLine(index);
-              }}
+              onClick={() => void removeLine(editing)}
             >
               删除这条设定
             </button>
@@ -217,10 +337,12 @@ export function SupplementPage() {
           title="删除全部补充设定？"
           message={<p className="hint">删除后，TA 会回到原本的设定。</p>}
           confirmLabel="删除全部"
-          onCancel={() => setConfirmClear(false)}
+          pending={pending}
+          onCancel={() => {
+            if (!pending) setConfirmClear(null);
+          }}
           onConfirm={() => {
-            setConfirmClear(false);
-            void save([]);
+            if (ready) void save(confirmClear, []);
           }}
         />
       )}

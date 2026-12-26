@@ -4,7 +4,8 @@ export { ReplyEngine } from './application/reply-engine.js';
 export { AdultBoundaryService } from './application/adult-boundary.js';
 export { adultBoundaryStates } from './infra/db/schema.js';
 export { groupReplyPlans } from './infra/db/schema.js';
-export { GroupReplyStore } from './application/group-reply-store.js';
+export { GroupReplyStore, type GroupReplyPlan } from './application/group-reply-store.js';
+export { GroupChatService } from './application/group-chat.js';
 export { AiRuntimeLifecycle } from './application/lifecycle.js';
 export { companionSettings, replyPlans } from './infra/db/schema.js';
 
@@ -33,6 +34,14 @@ export { CharacterImageService, type ImageUse } from './application/character-im
 export { MediaAiService } from './application/media-ai.js';
 export { ProactiveSchedulerService } from './application/proactive-scheduler.js';
 export { HealthCareService } from './application/health-care.js';
+export {
+  reminderStatus,
+  recentEnough,
+  localParts,
+  isBirthday,
+  PERSONAL_REMINDER_WINDOW,
+} from './application/personal-reminders.js';
+export { healthCareLedger, simulationStates } from './infra/db/schema.js';
 export { SocialService, stableRandom } from './application/social.js';
 export { EcologySettingsService } from './application/ecology-settings.js';
 export { brainPrefix, brainPromptParts, type BrainInput } from './domain/brain.js';

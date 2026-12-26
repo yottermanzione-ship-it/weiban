@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="1200" viewBox="0 0 600 600" preserveAspectRatio="xMidYMid slice">
+<defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#3884a8"/><stop offset="33%" stop-color="#93d2cc"/><stop offset="67%" stop-color="#fbf1c8"/><stop offset="100%" stop-color="#f4a070"/></linearGradient><radialGradient id="glow"><stop offset="0%" stop-color="#fff8db" stop-opacity="0.5"/><stop offset="100%" stop-color="#fff8db" stop-opacity="0"/></radialGradient><linearGradient id="w" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#5db0b0"/><stop offset="50%" stop-color="#16809a"/><stop offset="100%" stop-color="#124464"/></linearGradient><g id="bird"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" d="M-8-3Q-2-4 0 2Q3-5 10-6"/></g></defs>
+<rect x="0" y="0" width="600" height="600" fill="url(#s)"/>
+<circle cx="371" cy="243" r="192.5" fill="url(#glow)"/>
+<circle cx="371" cy="243" r="55" fill="#fff9c5"/>
+<path fill="#fff8e7" d="M-5 128Q54 129 86 139T240 156Q115 152 0 151ZM316 107Q353 96 420 95L524 66H598L740 29V55L579 82L514 89L431 104ZM0 74Q50 78 121 97L40 85L-10 87Z" opacity="0.43"/>
+<g transform="translate(205 169) scale(1.1)">
+<use xlink:href="#bird" transform="translate(0 0) scale(1)" color="#24445b"/>
+<use xlink:href="#bird" transform="translate(34 -15) scale(0.7)" color="#24445b"/>
+<use xlink:href="#bird" transform="translate(61 -12) scale(0.4)" color="#24445b"/>
+</g>
+<g transform="translate(445 206) scale(1.3)">
+<path fill="#fff6db" d="M0 0q4-17 27-11 1-19 27-18 4-30 36-24 22-38 62-17 26 16 20 38 24-5 34 10 41-5 60 23Z" opacity="0.82"/>
+<path fill="#f6bb9d" d="M42-1L57-16H79Q80-40 117-31Q142-28 155-17L184-13L193-2Z" opacity="0.24"/>
+</g>
+<g transform="translate(-75 244) scale(0.94)">
+<path fill="#fff6db" d="M0 0q4-17 27-11 1-19 27-18 4-30 36-24 22-38 62-17 26 16 20 38 24-5 34 10 41-5 60 23Z" opacity="0.82"/>
+<path fill="#f6bb9d" d="M42-1L57-16H79Q80-40 117-31Q142-28 155-17L184-13L193-2Z" opacity="0.24"/>
+</g>
+<path fill="#748998" d="M0 318 68 289 112 300 179 283 277 314 321 310 381 340H0"/>
+<path fill="#70979d" d="M600 272L481 303 438 302 341 338H600Z"/>
+<rect x="0" y="327" width="600" height="280" fill="url(#w)"/>
+<g transform="translate(366 328) scale(0.82)">
+<path fill="#fff7d9" d="M-23 2.3l27.5 1-5 0.6h-12ZM4.1 6.9l30.5 1-5 1.7h-12ZM-16.3 14.7l34.7 1-5 2.2h-12ZM-6.9 18.6l37.3 1-5 1.3h-12ZM-23.3 25.9l33 1-5 0.5h-12ZM-29.8 32.7l5.3 1-5 0.7h-12ZM-54.7 38.2l10.7 1-5 0.6h-12ZM-22.5 44.9l25.9 1-5 1.7h-12ZM33.2 49.9l40.5 1-5 1h-12ZM29.5 55.1l9.5 1-5 1.5h-12ZM-10.9 62.9l14.5 1-5 1.5h-12ZM-75.1 67.5l38.9 1-5 2.3h-12ZM-12 73.2l28.2 1-5 0.8h-12ZM-40.5 78.9l41.9 1-5 1.8h-12ZM-8 86.8l6.3 1-5 1.2h-12ZM-13.2 92.6l36 1-5 1.9h-12ZM-25.6 96.5l15.2 1-5 1.8h-12ZM18.8 103.4l33.5 1-5 2.1h-12ZM58 108.9l7.6 1-5 2.5h-12ZM-46.5 115.6l24.8 1-5 2.4h-12ZM-29.8 120.2l25.9 1-5 2.4h-12ZM-50.2 127l40.3 1-5 1.2h-12ZM-44.7 132.8l27.4 1-5 1h-12ZM-29.7 140.1l24.6 1-5 1.3h-12ZM-71.3 145.2l16.5 1-5 1.6h-12ZM8.2 150.7l17.2 1-5 1.7h-12ZM-29.4 158.6l26.7 1-5 2.2h-12Z" opacity="0.71"/>
+</g>
+<g transform="translate(262 376) scale(1.13)">
+<path fill="#fffada" d="M0-105L-58-8H0ZM5-84V-8H39Z"/>
+<path fill="#cf9e83" d="M0-104L-16-8H0ZM5-84V-8H11Z" opacity="0.4"/>
+<path fill="#173548" d="M-64-3H52L36 9H-35Z"/>
+<path fill="#f17d54" d="M0-102L-18-95L0-92"/>
+<path fill="none" stroke="#572b31" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" d="M2-106V0"/>
+</g>
+<path fill="#ffeecc" d="M202 393h112l-63 4-35 12 41 2-19 10 34 2-45 22 13-15-77-6 48-4-26-6 69-7Z" opacity="0.3"/>
+<path fill="#156276" d="M0 432Q101 477 201 483T405 464L548 437 600 417V610H-10Z"/>
+<path fill="#7ad6c6" d="M0 451Q87 482 228 487L225 490 371 476Q254 558 66 560L0 538Z" opacity="0.6"/>
+<path fill="#0c4964" d="M0 485Q153 525 275 513T600 456V610H-10Z"/>
+<path fill="none" stroke="#bce7d3" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" d="M0 386l127-1m284-16 140-2M346 415l244-5m-370 58 63-2" opacity="0.58"/>
+</svg>

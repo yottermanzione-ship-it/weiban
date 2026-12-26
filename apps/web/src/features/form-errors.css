@@ -1,0 +1,22 @@
+.menu-row[aria-invalid='true'] .menu-label,
+.menu-row .field-problem,
+.role-request-form .field-problem {
+  color: var(--wb-color-text-danger);
+}
+.menu-row[aria-invalid='true'],
+.role-request-form input[aria-invalid='true'] {
+  scroll-margin-block: calc(58px + env(safe-area-inset-top)) 100px;
+}
+.menu-row[aria-invalid='true']:focus-visible,
+.role-request-form input[aria-invalid='true'] {
+  outline: 2px solid var(--wb-color-text-danger);
+  outline-offset: -2px;
+}
+.menu-row .menu-subtitle.field-problem,
+.role-request-form .field-problem {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+  margin-top: 4px;
+}

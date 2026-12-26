@@ -151,11 +151,11 @@ test.describe('微信内浏览器', () => {
   });
 });
 
-test('已绑定首屏能解除新站绑定，取消不调用接口，只有本人确认才解绑', async ({ page }) => {
+test('已绑定首屏能解除绑定，取消不调用接口，只有本人确认才解绑', async ({ page }) => {
   await page.setViewportSize({ width: 351, height: 755 });
   await page.goto(fixture + '?bound=1');
   await page.getByRole('button', { name: '微信接入', exact: false }).click();
-  const unbind = page.getByRole('button', { name: '解除新站绑定', exact: true });
+  const unbind = page.getByRole('button', { name: '解除绑定', exact: true });
   await expect(unbind).toBeInViewport({ ratio: 1 });
   await page.screenshot({ path: '.ci-channel-bound-polish.png' });
   const calls = () =>
@@ -166,12 +166,12 @@ test('已绑定首屏能解除新站绑定，取消不调用接口，只有本�
         ).length,
     );
   await unbind.click();
-  await expect(page.getByText('只解除当前新站的微信连接', { exact: false })).toBeVisible();
+  await expect(page.getByText('只解除当前的微信连接', { exact: false })).toBeVisible();
   expect(await calls()).toBe(0);
   await page.getByRole('button', { name: '取消', exact: true }).click();
   expect(await calls()).toBe(0);
   await unbind.click();
-  await page.getByRole('button', { name: '解除绑定', exact: true }).click();
+  await page.getByRole('button', { name: '确认解绑', exact: true }).click();
   await expect(page.getByRole('dialog', { name: '微信接入' })).toHaveCount(0);
   expect(await calls()).toBe(1);
   await page.getByRole('button', { name: '微信接入', exact: false }).click();

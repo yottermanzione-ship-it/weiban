@@ -107,6 +107,7 @@ test('设备占用不会误说权限拒绝，设置里可以重新检查并释�
   await expect(page.getByRole('dialog', { name: '麦克风暂时无法使用' })).toContainText('占用');
   await page.goto('/settings');
   await allow(page);
+  await page.getByRole('link', { name: '隐私', exact: true }).click();
   await page.getByRole('button', { name: /麦克风权限/ }).click();
   await expect(page.getByRole('dialog', { name: '麦克风可以使用' })).toContainText(
     '不会每次都弹授权框',
@@ -162,6 +163,7 @@ test('缺少浏览器录音接口时给出真实原因，聊天与设置均可�
   await page.getByRole('button', { name: '知道了', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.goto('/settings');
+  await page.getByRole('link', { name: '隐私', exact: true }).click();
   await page.getByRole('button', { name: /麦克风权限/ }).click();
   await expect(page.getByRole('dialog', { name: '当前浏览器不支持录音' })).toBeVisible();
 });

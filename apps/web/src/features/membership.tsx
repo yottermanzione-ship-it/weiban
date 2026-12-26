@@ -1,6 +1,6 @@
 /*
  * 3.17 会员 v5（docs/refactor/16-membership-v5.md §3、§5、§6）：PRO+ 价格与权益对照页。
- * - 现阶段没有在线支付：显示价格，点「开通」提示联系管理员（由后台「会员与订单」替用户开通，开通即送积分）。
+ * - 会员报价与扫码收款分别确认，查不到支付方式时保留权益和报价。
  * - 权益对照是星野式两列 Free / PRO+ 逐行打勾。
  * - 总经理 10-19 明确：不放任何诱导开通的文案（不渲染「还差 N」「立即开通享…」之类），只如实列出两档区别。
  * - 记忆数字读批 B 的记忆分档参数（MemoryTierEndpoints.plans，后台「系统 › 记忆分档」可调）；读不到时按 16 号 §5.3 默认显示。
@@ -20,12 +20,11 @@ import {
   type MemoryTierLimits,
 } from '@weiban/contracts';
 import { useRemote } from '../data/use-remote.js';
-import { NavBar } from './shell-kit.js';
-import { ScanCheckout } from './scan-checkout.js';
-import { Dialog } from './toast.js';
+import { MenuGroup, MenuRow, NavBar } from './shell-kit.js';
+import { ScanCheckout, paymentBlocker } from './scan-checkout.js';
 import { formatPoints } from './points.js';
 
-const yuan = (fen: number) => (fen % 100 === 0 ? String(fen / 100) : (fen / 100).toFixed(1));
+const yuan = (fen: number) => String(fen / 100);
 
 function dateText(iso: string) {
   const d = new Date(iso);
@@ -81,14 +80,15 @@ function CellView({ value }: { value: Cell }) {
 }
 
 export function MembershipPage() {
-  const scan = useRemote(ScanPaymentEndpoints.options);
-  const offer = useRemote(MembershipOfferEndpoints.getOffer);
+  const scan = useRemote(ScanPaymentEndpoints.options, { networkOnly: true });
+  const blocker = paymentBlocker(scan);
+  const offer = useRemote(MembershipOfferEndpoints.getOffer, { networkOnly: true });
   const membership = useRemote(MembershipEndpoints.get);
   const roleConfig = useRemote(RoleRequestEndpoints.getConfig);
   const tiers = useRemote(MemoryTierEndpoints.plans);
   const mf = tiers.data?.free ?? DEFAULT_FREE;
   const mp = tiers.data?.proPlus ?? DEFAULT_PRO;
-  const [picked, setPicked] = useState<MembershipPlan | null>(null);
+  const [picked, setPicked] = useState<{ plan: MembershipPlan; price: number } | null>(null);
   const data = offer.data;
   const member = data?.membership ?? membership.data;
   const pro = member?.tier === 'pro_plus';
@@ -122,7 +122,6 @@ export function MembershipPage() {
       pro: `${mp.retrieveLimit} 条`,
     },
     { label: '角色生态', free: false, pro: true },
-    { label: '接入 QQ / 微信', free: false, pro: true },
     { label: '好感度加成', free: false, pro: true },
     // 3.25（G1-7）：从未充值且非会员的账号，好感度最高到「亲密好友」；充值或开通会员后解除。
     { label: '好感度最高阶段', free: '亲密好友', pro: '伴侣' },
@@ -138,11 +137,24 @@ export function MembershipPage() {
     <main className="membership-page">
       <NavBar title="PRO+ 会员" fallback="/me" />
       <section className="membership-status">
-        <strong>{pro ? 'PRO+ 会员' : '免费用户'}</strong>
+        <strong>
+          {!member
+            ? membership.loading || offer.loading
+              ? '正在查询会员状态…'
+              : '暂时无法确认会员状态'
+            : pro
+              ? 'PRO+ 会员'
+              : '免费用户'}
+        </strong>
         <p>
-          {pro && member?.expiresAt
-            ? `有效期至 ${dateText(member.expiresAt)}`
-            : '所有 AI 回复按积分计费，开通即送积分'}
+          {pro && member?.expiresAt ? (
+            `有效期至 ${dateText(member.expiresAt)}`
+          ) : (
+            <>
+              <span className="phrase">所有 AI 回复按积分计费，</span>
+              <span className="phrase">开通即送积分</span>
+            </>
+          )}
         </p>
       </section>
 
@@ -157,7 +169,8 @@ export function MembershipPage() {
               key={plan.planId}
               type="button"
               className="recharge-tier"
-              onClick={() => setPicked(plan)}
+              disabled={!!blocker || !!offer.error || offer.loading}
+              onClick={() => setPicked({ plan, price: first ? plan.firstPriceFen : plan.priceFen })}
             >
               <span className="recharge-points">
                 <b>{plan.name}</b>
@@ -168,14 +181,35 @@ export function MembershipPage() {
                   ¥{yuan(first ? plan.firstPriceFen : plan.priceFen)}
                 </span>
                 {first && <s className="hint">¥{yuan(plan.priceFen)}</s>}
-                {first && <small className="hint">首次价，每档各一次</small>}
+                {first && <small className="hint">每档首购价</small>}
               </span>
             </button>
           );
         })}
       </div>
-      <p className="hint page-note">
-        会员可叠加续期；赠送积分开通即到账，会员到期后也能继续用，扣费时先用赠送积分。
+      {(blocker || offer.error) && (
+        <div className="notice-bar" role="status">
+          {offer.error ? '暂时无法读取会员价格' : blocker}
+          {!scan.loading && !offer.loading && (
+            <button
+              type="button"
+              className="notice-bar-action"
+              onClick={() => {
+                scan.refresh();
+                offer.refresh();
+                membership.refresh();
+              }}
+            >
+              重试
+            </button>
+          )}
+        </div>
+      )}
+      <p className="hint page-note membership-notes">
+        <span>会员可叠加续期。</span>
+        <span>赠送积分开通即到账，</span>
+        <span>会员到期后仍可使用。</span>
+        <span>扣费时优先使用赠送积分。</span>
       </p>
 
       <p className="recharge-section">权益对照</p>
@@ -200,29 +234,28 @@ export function MembershipPage() {
         ))}
       </div>
 
-      {(offer.error || roleConfig.error) && (
+      <MenuGroup>
+        <MenuRow
+          to="/settings/plugins"
+          label="微信与 QQ 接入"
+          subtitle="公开渠道免费账号也能绑定，聊天按积分计费"
+        />
+      </MenuGroup>
+      {roleConfig.error && (
         <p role="alert" className="notice-bar">
-          {offer.error ?? roleConfig.error}
+          {roleConfig.error}
         </p>
       )}
-      {picked && scan.data?.enabled && (
+      {picked && (
         <ScanCheckout
-          purchase={{ kind: 'membership', planId: picked.planId }}
+          purchase={{ kind: 'membership', planId: picked.plan.planId }}
+          summary={`PRO+ ${picked.plan.name} · ¥${yuan(picked.price)}`}
           onClose={() => {
             setPicked(null);
             offer.refresh();
             membership.refresh();
           }}
         />
-      )}
-      {picked && data && !scan.data?.enabled && (
-        <Dialog
-          title={`开通 PRO+ ${picked.name}`}
-          actions={[{ label: '知道了', tone: 'primary', onClick: () => setPicked(null) }]}
-        >
-          <p>{data.contactHint || '暂未开放在线支付，请联系管理员开通'}</p>
-          <p className="hint">管理员开通后，赠送积分会自动到账。</p>
-        </Dialog>
       )}
     </main>
   );
