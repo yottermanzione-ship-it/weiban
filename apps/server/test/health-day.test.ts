@@ -13,6 +13,7 @@ import { JOB_QUEUE, newId, TestClock, type JobQueue } from '../src/platform/inde
 describeDb('经期日记单日写入，真实 HTTP 和隔离数据库', () => {
   let app: INestApplication;
   const { logger, capture } = captureLogger();
+  const clock = new TestClock('2026-12-25T04:00:00Z');
   const http = () => request(app.getHttpServer());
   const root = '/api/v1/me/health';
   let counter = 0;
@@ -82,7 +83,7 @@ describeDb('经期日记单日写入，真实 HTTP 和隔离数据库', () => {
       imports: [
         AppModule.forRoot({
           config: testConfig({ APP_ROLE: 'web' }),
-          clock: new TestClock('2026-12-25T04:00:00Z'),
+          clock,
           kekRing: testKekRing().ring,
           logger,
           background: false,
@@ -245,6 +246,80 @@ describeDb('经期日记单日写入，真实 HTTP 和隔离数据库', () => {
       todayPain: null,
       todaySymptoms: [],
     });
+  });
+  it.each([false, true])('晚记关掉再补回可合并两侧，保留已用名额（先拆分 %s）', async (split) => {
+    const { user, session } = await register();
+    const who = 'Bearer ' + session.token;
+    const characterId = newId();
+    const context = () =>
+      app.get<HealthReadPort>(HEALTH_READ_PORT).getPeriodContext({
+        userId: user.userId,
+        characterId,
+        scene: 'proactive_direct',
+      });
+    await withClient((c) =>
+      c.query(
+        'INSERT INTO health.grants (user_id, character_id, granted_at) VALUES ($1,$2,now())',
+        [user.userId, characterId],
+      ),
+    );
+    const { cycleId } = (await create(who, '2026-12-01').expect(200)).body;
+    const first = '2026-12-23',
+      middle = '2026-12-24',
+      today = '2026-12-25';
+    const close = async (date: string) => {
+      const day = await get(who, date);
+      await put(who, date, null, day.revision).expect(200);
+      return day;
+    };
+    const entry = { ...log(today, '不会回填的备注'), pain: 'severe' as const };
+    await legacy(who, cycleId, entry).expect(200);
+    const original = await context();
+    expect(original).toMatchObject({ dayOfPeriod: 1, todayPain: 'severe' });
+    if (split) await close('2026-12-13');
+    await close(today);
+    expect((await get(who, today)).log).toBeNull();
+    expect((await context())?.todayPain).toBeNull();
+    await put(who, today, entry).expect(200);
+    expect((await context())?.cycleKey).toBe(original!.cycleKey);
+    expect((await list(who))[0].endDate).toBe(today);
+    await put(who, first, log(first, '保留')).expect(200);
+    await put(who, middle, log(middle)).expect(200);
+    const prev = await close(middle);
+    expect((await context())?.dayOfPeriod).toBe(1);
+    await put(who, middle, prev.log).expect(200);
+    expect(await context()).toMatchObject({ dayOfPeriod: 3, cycleKey: original!.cycleKey });
+    for (const date of [first, middle, today]) expect((await get(who, date)).startDate).toBe(first);
+    expect((await get(who, first)).log?.notes).toBe('保留');
+    expect((await get(who, '2026-12-22')).log).toBeNull();
+    expect(JSON.stringify(await list(who))).not.toContain('careReentry');
+    await close(today);
+    try {
+      clock.set('2027-01-22T04:00:00Z');
+      await put(who, '2027-01-22', log('2027-01-22')).expect(200);
+      const next = await context();
+      expect(next?.dayOfPeriod).toBe(1);
+      expect(next?.cycleKey).not.toBe(original!.cycleKey);
+    } finally {
+      clock.set('2026-12-25T04:00:00Z');
+    }
+  });
+  it('未拆分旧周期连续三条晚记恢复中间一天，另一个晚记和间隔不受影响', async () => {
+    const who = await owner();
+    const { cycleId } = (await create(who, '2026-12-01').expect(200)).body;
+    const days = ['2026-12-23', '2026-12-24', '2026-12-25'];
+    for (const date of ['2026-12-16', ...days])
+      await legacy(who, cycleId, log(date, date)).expect(200);
+    const day = await get(who, '2026-12-24');
+    await put(who, day.date, null, day.revision).expect(200);
+    expect((await get(who, '2026-12-25')).startDate).toBe('2026-12-25');
+    const saved = (await put(who, day.date, day.log).expect(200)).body;
+    expect((await put(who, day.date, day.log).expect(200)).body).toEqual(saved);
+    for (const date of days)
+      expect(await get(who, date)).toMatchObject({ startDate: days[0], log: { notes: date } });
+    expect((await get(who, '2026-12-22')).log).toBeNull();
+    expect((await get(who, '2026-12-16')).log?.notes).toBe('2026-12-16');
+    expect(await list(who)).toHaveLength(2);
   });
   it('旧版与单日接口并发写入超出推算范围的同一天，只允许一个创建成功', async () => {
     const who = await owner(),

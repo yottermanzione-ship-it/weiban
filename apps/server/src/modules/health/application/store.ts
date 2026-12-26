@@ -21,6 +21,8 @@ export interface CyclePayload {
   endDate: string | null;
   /** 旧版晚记拆段后仍共用原来的关心配额，仅保存在经期密文中。 */
   careAnchor?: string;
+  /** 纯配额信息，限本地当天恢复使用，不含日记内容。随已有周期一起加密。 */
+  careReentry?: { anchor: string; validOn: string };
 }
 
 export interface DayLogPayload extends DayLog {
@@ -80,6 +82,7 @@ export class HealthStore {
           startDate: data.startDate,
           endDate: data.endDate,
           careAnchor: data.careAnchor,
+          careReentry: data.careReentry,
           createdAt: row.createdAt,
           updatedAt: row.updatedAt,
           dayLogs: [],

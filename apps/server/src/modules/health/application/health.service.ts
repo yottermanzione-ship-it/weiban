@@ -198,8 +198,20 @@ export class HealthService implements HealthReadPort {
   }
 
   /** 拆并周期会写入明确的结束日。将旧版超出推算范围的日记按实际日期保留，避免挂在已结束的周期之外。 */
-  private async separateLateLogs(tx: DbTx, userId: string, cycle: LoadedCycle, end: string) {
+  private async separateLateLogs(
+    tx: DbTx,
+    userId: string,
+    cycle: LoadedCycle,
+    end: string,
+    adjacentTo?: string,
+  ) {
     for (const run of latePeriodRuns(cycle.dayLogs, end)) {
+      if (
+        adjacentTo &&
+        run[0]!.date !== addDays(adjacentTo, 1) &&
+        run.at(-1)!.date !== addDays(adjacentTo, -1)
+      )
+        continue;
       const id = await this.store.insertCycle(tx, userId, {
         startDate: run[0]!.date,
         endDate: run.at(-1)!.date,
@@ -236,12 +248,14 @@ export class HealthService implements HealthReadPort {
         startDate: cycle.startDate,
         endDate: addDays(date, -1),
         careAnchor: cycle.careAnchor,
+        careReentry: cycle.careReentry,
       });
     if (right) {
       const span = {
         startDate: addDays(date, 1),
         endDate: cycle.endDate ?? (end < today ? end : null),
         careAnchor: cycle.careAnchor,
+        careReentry: cycle.careReentry,
       };
       if (left) {
         const id = await this.store.insertCycle(tx, userId, span);
@@ -255,6 +269,10 @@ export class HealthService implements HealthReadPort {
     }
   }
 
+  private reentryAnchor(cycles: LoadedCycle[], today: string) {
+    return cycles.find((cycle) => cycle.careReentry?.validOn === today)?.careReentry?.anchor;
+  }
+
   private async includeDay(
     tx: DbTx,
     userId: string,
@@ -262,12 +280,28 @@ export class HealthService implements HealthReadPort {
     date: string,
     today: string,
   ) {
-    const before = cycles.find((c) => c.endDate === addDays(date, -1));
-    const after = cycles.find((c) => c.startDate === addDays(date, 1));
+    // 补回空白日时，两边可能仍是旧版日记，而不是独立周期。只拆出紧邻的实际连续段。
+    const left = addDays(date, -1);
+    const right = addDays(date, 1);
+    const adjacent = new Set<LoadedCycle>();
+    for (const day of [left, right]) {
+      if (day > today) continue;
+      const owner = this.containing(cycles, day, today);
+      if (owner && day > effectiveEnd(owner, today)) adjacent.add(owner);
+    }
+    for (const owner of adjacent) {
+      await this.separateLateLogs(tx, userId, owner, effectiveEnd(owner, today), date);
+    }
+    const spans = adjacent.size ? await this.store.loadAll(tx, userId) : cycles;
+    const before = spans.find((c) => c.endDate === left);
+    const after = spans.find((c) => c.startDate === right);
+    const restored = date === today ? this.reentryAnchor(spans, today) : undefined;
     if (!before && !after)
       return this.store.insertCycle(tx, userId, {
         startDate: date,
-        endDate: date === today ? null : date,
+        // 补回当天晚记仍是明确的一天，不能让明天自动变成经期。
+        endDate: date === today && !restored ? null : date,
+        careAnchor: restored,
       });
     const startDate = before?.startDate ?? date;
     const id = (before ?? after)!.id;
@@ -278,7 +312,8 @@ export class HealthService implements HealthReadPort {
     await this.store.updateCycle(tx, userId, id, {
       startDate,
       endDate: open ? null : end,
-      careAnchor: after?.careAnchor ?? before?.careAnchor,
+      careAnchor: restored ?? after?.careAnchor ?? before?.careAnchor,
+      careReentry: after?.careReentry ?? before?.careReentry,
     });
     if (before && after) {
       await this.reassign(
@@ -307,7 +342,21 @@ export class HealthService implements HealthReadPort {
       if (expectedRevision !== current.revision)
         throw new AppError('conflict', '这一天的记录已变化，请重新核对');
       if (!desired) {
-        if (cycle) await this.excludeDay(tx, userId, cycle, date, today);
+        if (cycle) {
+          await this.excludeDay(tx, userId, cycle, date, today);
+          // 关闭最后一条晚记可能删除了唯一持有锚点的周期。只在仍有历史时延续当天的配额，
+          // 不保留删除的日记或建立新记录，次日及以后的正常新周期不继承。
+          if (date === today && (cycle.careAnchor || date > effectiveEnd(cycle, today))) {
+            const [previous] = await this.store.loadAll(tx, userId);
+            if (previous)
+              await this.store.updateCycle(tx, userId, previous.id, {
+                startDate: previous.startDate,
+                endDate: previous.endDate,
+                careAnchor: previous.careAnchor,
+                careReentry: { anchor: cycle.careAnchor ?? cycle.id, validOn: today },
+              });
+          }
+        }
         return this.day(undefined, date);
       }
       const existing = cycle?.dayLogs.find((d) => d.date === date);
@@ -355,6 +404,7 @@ export class HealthService implements HealthReadPort {
       const id = await this.store.insertCycle(tx, userId, {
         startDate: body.startDate,
         endDate: null,
+        careAnchor: body.startDate === today ? this.reentryAnchor(cycles, today) : undefined,
       });
       const created = (await this.store.loadAll(tx, userId)).find((c) => c.id === id);
       if (!created) throw new AppError('internal_error', '记录未能保存');
@@ -380,6 +430,7 @@ export class HealthService implements HealthReadPort {
           startDate: cycle.startDate,
           endDate: body.endDate,
           careAnchor: cycle.careAnchor,
+          careReentry: cycle.careReentry,
         });
         // 结束日提前后，落在范围外的日记一并删除（它们已不属于这次经期）。
         const outside = cycle.dayLogs.filter((l) => l.date > body.endDate!);
@@ -608,7 +659,10 @@ export class HealthService implements HealthReadPort {
       // 落在同一个 key 下（提醒时锚点是最近一次经期；进入新经期后锚点是它的前一次）。
       const ascending = [...cycles].sort((a, b) => a.startDate.localeCompare(b.startDate));
       let anchor: string;
-      if (day.owner && (lateStart || day.owner.careAnchor)) {
+      const restored = day.owner && this.reentryAnchor(cycles, today);
+      if (restored) {
+        anchor = restored;
+      } else if (day.owner && (lateStart || day.owner.careAnchor)) {
         anchor = day.owner.careAnchor ?? day.owner.id;
       } else if (status.current) {
         const idx = ascending.findIndex((c) => c.id === status.current!.id);
