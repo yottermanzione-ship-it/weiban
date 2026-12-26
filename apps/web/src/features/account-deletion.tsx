@@ -245,6 +245,7 @@ export function AccountDeletionPage() {
       {dialog && (
         <Dialog
           title="输入密码确认注销"
+          manageFocus
           actions={[
             {
               label: uncertain ? '关闭' : '取消',

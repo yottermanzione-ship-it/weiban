@@ -90,6 +90,11 @@ for (const [layout, name, password, width, height] of [
     const input = dialog.getByLabel('密码');
     const submit = dialog.getByRole('button', { name: '注销账号' });
     await expect(submit).toBeDisabled();
+    await expect(input).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(dialog.getByRole('button', { name: '取消' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(input).toBeFocused();
     await input.fill('x'.repeat(129));
     await input.press('Enter');
     await expect(dialog.getByRole('alert')).toHaveText('请输入 1–128 位的登录密码');

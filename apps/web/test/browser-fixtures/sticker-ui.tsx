@@ -14,7 +14,7 @@ import { api } from '../../src/data/client.js';
 import { AuthProvider } from '../../src/app/auth.js';
 import { StickerPanel } from '../../src/features/sticker-panel.js';
 import { StickerStorePage } from '../../src/features/sticker-store.js';
-import { editEmoji } from '../../src/features/emoji-edit.js';
+import { editEmoji, useEmojiCursor } from '../../src/features/emoji-edit.js';
 const image =
   'data:image/svg+xml,' +
   encodeURIComponent(
@@ -140,6 +140,7 @@ function PanelFixture() {
   const [text, setText] = useState('');
   const [sent, setSent] = useState('');
   const input = useRef<HTMLTextAreaElement>(null);
+  const placeEmojiCursor = useEmojiCursor(input, text);
   function edit(value?: string) {
     const result = editEmoji(
       text,
@@ -147,8 +148,8 @@ function PanelFixture() {
       input.current?.selectionEnd ?? text.length,
       value,
     );
+    placeEmojiCursor(result);
     setText(result.value);
-    requestAnimationFrame(() => input.current?.setSelectionRange(result.cursor, result.cursor));
   }
   return (
     <main>

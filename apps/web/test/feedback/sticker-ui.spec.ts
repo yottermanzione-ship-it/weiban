@@ -13,6 +13,12 @@ test('表情面板默认emoji、个人单图、角色专属及系列依次显示
   await draft.evaluate((el) => (el as HTMLTextAreaElement).setSelectionRange(1, 1));
   await page.getByRole('button', { name: '开心', exact: true }).click();
   await expect(draft).toHaveValue('前😀后');
+  await expect(draft).toHaveJSProperty('selectionStart', 3);
+  await draft.evaluate((el) => (el as HTMLTextAreaElement).setSelectionRange(1, 3));
+  await page.getByRole('button', { name: '开心', exact: true }).first().click();
+  await expect(draft).toHaveValue('前😀后');
+  await expect(draft).toHaveJSProperty('selectionStart', 3);
+  await expect(draft).toHaveJSProperty('selectionEnd', 3);
   await draft.fill('前👨‍👩‍👧‍👦');
   await page.getByRole('button', { name: '删除上一个字符' }).click();
   await expect(draft).toHaveValue('前');
