@@ -1,13 +1,13 @@
 {
   "version": "3.0.0",
-  "versionCode": 130,
+  "versionCode": 131,
   "minimumVersionCode": 127,
   "applicationId": "com.weiban.weiban",
-  "sizeBytes": 5574918,
-  "sha256": "2eb8c0137a24e885cd580fed002c7d1e7c38ff027de40c72b50da149438e4c2a",
+  "sizeBytes": 5619888,
+  "sha256": "24edc6437bbdd4d2df17e229c7227f89e87af8f286dc50894e48faf1ce0a6706",
   "certificateSha256": "2eea5e32df600c2eacd709d712cb86d6a18e7cb68faca8f2962694a5f9b3a865",
-  "filename": "weiban-3.0.0-130-2eb8c0137a24.apk",
-  "downloadUrl": "https://app.weiban.online/download-assets/weiban-3.0.0-130-2eb8c0137a24.apk",
+  "filename": "weiban-3.0.0-131-24edc6437bbd.apk",
+  "downloadUrl": "https://app.weiban.online/download-assets/weiban-3.0.0-131-24edc6437bbd.apk",
   "webUrl": "https://app.weiban.online",
-  "notes": "更新安卓窗口，让朋友圈封面能延伸到状态栏并随页面滚动。可直接覆盖安装，保留本机数据。"
+  "notes": "优化拍照、选择图片和应用内更新，改善弱网下的重试提示。可直接覆盖安装，保留本机数据。"
 }
