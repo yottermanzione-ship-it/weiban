@@ -40,6 +40,22 @@ export const DayLog = z.object({
 });
 export type DayLog = z.infer<typeof DayLog>;
 
+/** 旧客户端允许在连续推算截止日后继续记单日。只将实际相邻的日期归为一段。 */
+export function latePeriodRuns<T extends Pick<DayLog, 'date'>>(
+  logs: readonly T[],
+  end: string,
+): T[][] {
+  const runs: T[][] = [];
+  const late = logs.filter((log) => log.date > end).sort((a, b) => a.date.localeCompare(b.date));
+  for (const log of late) {
+    const previous = runs.at(-1);
+    if (previous && Date.parse(log.date) - Date.parse(previous.at(-1)!.date) === 86_400_000)
+      previous.push(log);
+    else runs.push([log]);
+  }
+  return runs;
+}
+
 /** 日期只放在请求体中。log 为空表示不在经期，空白日记表示在经期但还没有填详细信息。 */
 export const ReadPeriodDay = z.object({ date: LocalDate }).strict();
 const DayRevision = z

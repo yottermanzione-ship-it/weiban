@@ -3,11 +3,12 @@ import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import { afterAll, beforeAll, it, expect } from 'vitest';
 import request from 'supertest';
-import { AuthResponse, PeriodDay, type DayLog } from '@weiban/contracts';
+import { AuthResponse, PeriodDay, type DayLog, type HealthReadPort } from '@weiban/contracts';
 import { AppModule } from '../src/app.module.js';
+import { HEALTH_READ_PORT } from '../src/modules/health/index.js';
 import { describeDb, resetTestDatabase, withClient } from './support/db.js';
 import { captureLogger, testConfig, testKekRing } from './support/fixtures.js';
-import { JOB_QUEUE, type JobQueue } from '../src/platform/index.js';
+import { JOB_QUEUE, newId, TestClock, type JobQueue } from '../src/platform/index.js';
 
 describeDb('经期日记单日写入，真实 HTTP 和隔离数据库', () => {
   let app: INestApplication;
@@ -15,7 +16,7 @@ describeDb('经期日记单日写入，真实 HTTP 和隔离数据库', () => {
   const http = () => request(app.getHttpServer());
   const root = '/api/v1/me/health';
   let counter = 0;
-  const owner = async () => {
+  const register = async () => {
     const response = await http()
       .post('/api/v1/auth/register')
       .set('X-Forwarded-For', '10.17.0.' + ++counter)
@@ -25,8 +26,9 @@ describeDb('经期日记单日写入，真实 HTTP 和隔离数据库', () => {
         device: { platform: 'web', name: 'test', appVersion: '0.1.0', timeZone: 'Asia/Shanghai' },
       })
       .expect(201);
-    return 'Bearer ' + AuthResponse.parse(response.body).session.token;
+    return AuthResponse.parse(response.body);
   };
+  const owner = async () => 'Bearer ' + (await register()).session.token;
   async function get(auth: string, date: string) {
     return PeriodDay.parse(
       (
@@ -80,6 +82,7 @@ describeDb('经期日记单日写入，真实 HTTP 和隔离数据库', () => {
       imports: [
         AppModule.forRoot({
           config: testConfig({ APP_ROLE: 'web' }),
+          clock: new TestClock('2026-12-25T04:00:00Z'),
           kekRing: testKekRing().ring,
           logger,
           background: false,
@@ -196,6 +199,52 @@ describeDb('经期日记单日写入，真实 HTTP 和隔离数据库', () => {
     expect((await get(who, later)).log?.notes).toBe('保留');
     expect((await get(who, '2024-05-20')).log).toBeNull();
     expect((await get(who, day)).log).toBeNull();
+  });
+  it('明确晚记按连续日期计数，拆分较早日期不改变当天状态或重置关心配额', async () => {
+    const { user, session } = await register();
+    const who = 'Bearer ' + session.token;
+    const characterId = newId();
+    const port = app.get<HealthReadPort>(HEALTH_READ_PORT);
+    const context = () =>
+      port.getPeriodContext({ userId: user.userId, characterId, scene: 'direct_reply' });
+    const { cycleId } = (await create(who, '2026-12-01').expect(200)).body;
+    const today = '2026-12-25';
+    await legacy(who, cycleId, log('2026-12-16', '上一段')).expect(200);
+    await legacy(who, cycleId, log('2026-12-24')).expect(200);
+    await legacy(who, cycleId, { ...log(today, '私人备注'), pain: 'severe' }).expect(200);
+    expect(await context()).toBeNull();
+    await withClient((c) =>
+      c.query(
+        'INSERT INTO health.grants (user_id, character_id, granted_at) VALUES ($1,$2,now())',
+        [user.userId, characterId],
+      ),
+    );
+    const before = await context();
+    expect(before).toMatchObject({
+      inPeriod: true,
+      dayOfPeriod: 2,
+      todayPain: 'severe',
+      longPeriodHint: false,
+    });
+    expect(JSON.stringify(before)).not.toContain('私人备注');
+    expect((await get(who, today)).startDate).toBe('2026-12-24');
+    expect((await get(who, '2026-12-23')).log).toBeNull();
+    await put(who, '2026-12-13', null, (await get(who, '2026-12-13')).revision).expect(200);
+    expect(await context()).toMatchObject({
+      inPeriod: true,
+      dayOfPeriod: 2,
+      todayPain: 'severe',
+      cycleKey: before!.cycleKey,
+    });
+    const current = await get(who, today);
+    expect(current.startDate).toBe('2026-12-24');
+    await put(who, today, null, current.revision).expect(200);
+    expect(await context()).toMatchObject({
+      inPeriod: false,
+      dayOfPeriod: null,
+      todayPain: null,
+      todaySymptoms: [],
+    });
   });
   it('旧版与单日接口并发写入超出推算范围的同一天，只允许一个创建成功', async () => {
     const who = await owner(),

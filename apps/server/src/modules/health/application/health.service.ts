@@ -9,6 +9,7 @@ import {
   CreateCycleRequest,
   CycleRecord,
   HealthEndpoints,
+  latePeriodRuns,
   type DayLog,
   type PeriodDay,
   Id,
@@ -156,7 +157,7 @@ export class HealthService implements HealthReadPort {
     return {
       date,
       revision,
-      startDate: cycle.startDate,
+      startDate: this.lateRunStart(cycle, date) ?? cycle.startDate,
       log: {
         date,
         flow: existing?.flow ?? null,
@@ -165,6 +166,14 @@ export class HealthService implements HealthReadPort {
         notes: existing?.notes ?? null,
       },
     };
+  }
+
+  private lateRunStart(cycle: LoadedCycle, date: string) {
+    const end = effectiveEnd(cycle, date);
+    if (date <= end) return undefined;
+    return latePeriodRuns(cycle.dayLogs, end).find((run) =>
+      run.some((log) => log.date === date),
+    )?.[0]?.date;
   }
 
   async readDay(userId: string, input: unknown): Promise<PeriodDay> {
@@ -190,17 +199,11 @@ export class HealthService implements HealthReadPort {
 
   /** 拆并周期会写入明确的结束日。将旧版超出推算范围的日记按实际日期保留，避免挂在已结束的周期之外。 */
   private async separateLateLogs(tx: DbTx, userId: string, cycle: LoadedCycle, end: string) {
-    const runs: LoadedCycle['dayLogs'][] = [];
-    for (const log of cycle.dayLogs) {
-      if (log.date <= end) continue;
-      const run = runs.at(-1);
-      if (run && addDays(run.at(-1)!.date, 1) === log.date) run.push(log);
-      else runs.push([log]);
-    }
-    for (const run of runs) {
+    for (const run of latePeriodRuns(cycle.dayLogs, end)) {
       const id = await this.store.insertCycle(tx, userId, {
         startDate: run[0]!.date,
         endDate: run.at(-1)!.date,
+        careAnchor: cycle.careAnchor ?? cycle.id,
       });
       await this.reassign(tx, userId, id, run);
     }
@@ -232,11 +235,13 @@ export class HealthService implements HealthReadPort {
       await this.store.updateCycle(tx, userId, cycle.id, {
         startDate: cycle.startDate,
         endDate: addDays(date, -1),
+        careAnchor: cycle.careAnchor,
       });
     if (right) {
       const span = {
         startDate: addDays(date, 1),
         endDate: cycle.endDate ?? (end < today ? end : null),
+        careAnchor: cycle.careAnchor,
       };
       if (left) {
         const id = await this.store.insertCycle(tx, userId, span);
@@ -270,7 +275,11 @@ export class HealthService implements HealthReadPort {
     if (after) await this.separateLateLogs(tx, userId, after, end);
     const open =
       after?.endDate === null && end === today && addDays(startDate, P37.staleOpenDays - 1) >= end;
-    await this.store.updateCycle(tx, userId, id, { startDate, endDate: open ? null : end });
+    await this.store.updateCycle(tx, userId, id, {
+      startDate,
+      endDate: open ? null : end,
+      careAnchor: after?.careAnchor ?? before?.careAnchor,
+    });
     if (before && after) {
       await this.reassign(
         tx,
@@ -370,6 +379,7 @@ export class HealthService implements HealthReadPort {
         await this.store.updateCycle(tx, userId, cycle.id, {
           startDate: cycle.startDate,
           endDate: body.endDate,
+          careAnchor: cycle.careAnchor,
         });
         // 结束日提前后，落在范围外的日记一并删除（它们已不属于这次经期）。
         const outside = cycle.dayLogs.filter((l) => l.date > body.endDate!);
@@ -584,17 +594,23 @@ export class HealthService implements HealthReadPort {
       const cycles = await this.store.loadAll(tx, input.userId);
       if (!cycles.length) return null;
       const today = await this.today(input.userId, tx);
-      const status = currentStatus(cycles, today);
-      const prediction = predict(cycles, today, await this.defaults(tx, input.userId));
       // 已有数据冲突时不猜测哪份有效，也不把冲突的内容传入角色上下文。
       const day = this.locateDay(cycles, today, today);
       if (day.conflict) return null;
       const todayLog = day.owner?.dayLogs.find((log) => log.date === today);
+      const lateStart = day.owner && this.lateRunStart(day.owner, today);
+      const status =
+        lateStart && day.owner
+          ? currentStatus([{ id: day.owner.id, startDate: lateStart, endDate: today }], today)
+          : currentStatus(cycles, today);
+      const prediction = predict(cycles, today, await this.defaults(tx, input.userId));
       // cycleKey：以「上一次经期」为锚点的不透明哈希，不含日期。经期前提醒与该次经期中的关心
       // 落在同一个 key 下（提醒时锚点是最近一次经期；进入新经期后锚点是它的前一次）。
       const ascending = [...cycles].sort((a, b) => a.startDate.localeCompare(b.startDate));
       let anchor: string;
-      if (status.current) {
+      if (day.owner && (lateStart || day.owner.careAnchor)) {
+        anchor = day.owner.careAnchor ?? day.owner.id;
+      } else if (status.current) {
         const idx = ascending.findIndex((c) => c.id === status.current!.id);
         anchor = idx > 0 ? ascending[idx - 1]!.id : 'first';
       } else {

@@ -4,6 +4,7 @@ import { CaretLeft, CaretRight } from './old-icons.js';
 import {
   HealthEndpoints,
   HealthTagEndpoints,
+  latePeriodRuns,
   LocalDate,
   type PeriodDay,
   type CycleRecord,
@@ -57,7 +58,17 @@ function cycleEnd(cycle: CycleRecord): string {
   return cycle.endDate ?? (cap < today() ? cap : today());
 }
 function cycleOf(cycles: CycleRecord[], date: string): CycleRecord | undefined {
-  return cycles.find((c) => c.startDate <= date && date <= cycleEnd(c));
+  for (const cycle of cycles) {
+    const end = cycleEnd(cycle);
+    if (cycle.startDate <= date && date <= end) return cycle;
+    if (date <= end) continue;
+    const run = latePeriodRuns(cycle.dayLogs, end).find((days) =>
+      days.some((day) => day.date === date),
+    );
+    // 晚记是已发生的短段，不提供会改写原周期的「经期结束了」操作。
+    if (run) return { ...cycle, startDate: run[0]!.date, endDate: run.at(-1)!.date };
+  }
+  return undefined;
 }
 
 const introKey = (userId: string) => `weiban:period-intro:${userId}`;

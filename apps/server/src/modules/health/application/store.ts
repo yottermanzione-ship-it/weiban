@@ -19,6 +19,8 @@ import { grants, periodEntries, periodSettings } from '../infra/db/schema.js';
 export interface CyclePayload {
   startDate: string;
   endDate: string | null;
+  /** 旧版晚记拆段后仍共用原来的关心配额，仅保存在经期密文中。 */
+  careAnchor?: string;
 }
 
 export interface DayLogPayload extends DayLog {
@@ -77,6 +79,7 @@ export class HealthStore {
           revision,
           startDate: data.startDate,
           endDate: data.endDate,
+          careAnchor: data.careAnchor,
           createdAt: row.createdAt,
           updatedAt: row.updatedAt,
           dayLogs: [],
