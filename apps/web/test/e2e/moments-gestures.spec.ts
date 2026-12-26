@@ -76,9 +76,20 @@ function scrollTop(list: Locator) {
 }
 
 /** Send input through the browser compositor so hit testing chooses the scroll container. */
-async function drag(session: CDPSession, x: number, fromY: number, toY: number) {
+async function drag(session: CDPSession, x: number, fromY: number, toY: number, measure?: Locator) {
   const point = (y: number) => [{ x, y, radiusX: 4, radiusY: 4, force: 1 }];
   await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: point(fromY) });
+  // 前一次甩动可能仍在合成线程上滚动。按住导航栏取消惯性，等本帧提交，
+  // 再取反向拖动的起点；不改动滚动位置，也不等反向移动后再取样。
+  if (measure) {
+    await measure.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+  }
+  const start = measure ? await scrollTop(measure) : undefined;
   for (let step = 1; step <= 6; step++) {
     await session.send('Input.dispatchTouchEvent', {
       type: 'touchMove',
@@ -87,6 +98,7 @@ async function drag(session: CDPSession, x: number, fromY: number, toY: number) 
     await new Promise((resolve) => setTimeout(resolve, 12));
   }
   await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  return start;
 }
 
 test.use({ hasTouch: true, viewport: { width: 402, height: 812 }, deviceScaleFactor: 1 });
@@ -129,10 +141,11 @@ test('朋友圈来回甩动，手指从标题与导航留白开始也能正常�
     await drag(session, 198, 670, 170);
     await expect.poll(() => scrollTop(list)).toBeGreaterThan(370);
     await expect(nav.getByRole('heading', { name: '朋友圈' })).toBeVisible();
-    const before = await scrollTop(list);
     const bounds = (await nav.boundingBox())!;
     const navY = Math.round(bounds.y + bounds.height / 2);
-    await drag(session, x, navY, navY + 225);
+    const before = await drag(session, x, navY, navY + 225, list);
+    if (before === undefined) throw new Error('未取到反向拖动起点');
+    expect(before).toBeGreaterThan(370);
     await expect.poll(() => scrollTop(list)).toBeLessThan(before - 60);
   }
   await expect.poll(lastPage).toBeGreaterThan(0);
