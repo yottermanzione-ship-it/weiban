@@ -66,7 +66,7 @@ export class WeiboSpace {
   private headroom(count: number) {
     return Math.min(Math.floor(this.budget.limit / 4), count * cost(maxMain, true));
   }
-  private trimming?: Promise<{ changed: number; failed: number }>;
+  private trimming?: Promise<{ changed: number; failed: number; failedIds?: string[] }>;
   private offset = 0;
   async report(executor: Sql = this.db) {
     const { rows } = await executor.query<{
@@ -380,8 +380,10 @@ export class WeiboSpace {
       await this.retryRetired();
       start = await this.report();
     }
-    if (start.reservedBytes - start.retiringBytes <= start.trimTargetBytes)
+    if (start.reservedBytes - start.retiringBytes <= start.trimTargetBytes) {
+      this.offset = 0;
       return { changed: 0, failed: 0 };
+    }
     // Keep the newest week sharp while old single-file previews still have room
     // to shrink. Within each age band, reduce main images before small previews.
     const recent = new Date(this.clock.nowMs() - 7 * 86_400_000);
@@ -394,6 +396,7 @@ export class WeiboSpace {
     );
     let changed = 0,
       failed = 0;
+    const failedIds: string[] = [];
     for (const item of rows) {
       if (changed >= batch) break;
       try {
@@ -420,11 +423,12 @@ export class WeiboSpace {
         }
       } catch {
         failed++;
+        if (failedIds.length < 3) failedIds.push(item.id);
       }
     }
     // Bound work per sweep and rotate past corrupt rows on the next sweep.
-    this.offset = failed && rows.length === 2 * batch ? this.offset + failed : 0;
-    return { changed, failed };
+    this.offset = rows.length === 2 * batch ? this.offset + failed : 0;
+    return { changed, failed, ...(failedIds.length ? { failedIds } : {}) };
   }
 
   /** Read back actual encrypted bodies and previews. Never return payloads or paths. */
@@ -452,6 +456,8 @@ export class WeiboSpace {
         checked++;
       } catch {
         failed++;
+        // A lost maintenance session is not a corrupt file. Do not advance the cursor.
+        await this.db.query('SELECT 1');
         if (failures.length < 10) failures.push({ id: row.id, stage: 'verify' });
       }
     }
@@ -526,6 +532,7 @@ export class WeiboSpace {
           original.fill(0);
         }
       } catch (error) {
+        await this.db.query('SELECT 1');
         failures.push({ id, stage: error instanceof WeiboStorageFull ? 'capacity' : stage });
         failed++;
         if (failed >= 3 || error instanceof WeiboStorageFull) break;

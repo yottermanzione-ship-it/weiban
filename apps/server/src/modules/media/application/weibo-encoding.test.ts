@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { crc32 } from 'node:zlib';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { encodeWeibo, publicPreview, smallPreviewBytes } from './weibo-encoding.js';
@@ -95,6 +96,23 @@ describe('公开微博图片分级', () => {
       expect(transformed.body.includes(Buffer.from('synthetic-canary'))).toBe(false);
       expect((await sharp(transformed.body).metadata()).exif).toBeUndefined();
     }
+  });
+
+  it('标准 PNG 内的文本块不可随小图透传', async () => {
+    const png = await sharp({
+      create: { width: 160, height: 160, channels: 3, background: '#335577' },
+    })
+      .png()
+      .toBuffer();
+    const block = Buffer.from('tEXtComment\0png-text-canary', 'ascii');
+    const length = Buffer.alloc(4),
+      crc = Buffer.alloc(4);
+    length.writeUInt32BE(block.length - 4);
+    crc.writeUInt32BE(crc32(block));
+    const input = Buffer.concat([png.subarray(0, -12), length, block, crc, png.subarray(-12)]);
+    const result = await encodeWeibo(input, 'image/png');
+    expect(result.body.includes(Buffer.from('png-text-canary'))).toBe(false);
+    expect([result.width, result.height]).toEqual([160, 160]);
   });
 
   it('总帧像素超限时只解码第一帧做预览', async () => {

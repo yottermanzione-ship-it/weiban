@@ -82,6 +82,7 @@ async function main() {
     phase = 'database';
     if (!write) await db.query('SET default_transaction_read_only=on');
     if (mode !== 'report') {
+      phase = 'encryption';
       ring = loadKekRing(config);
       if (!ring) throw new Error();
     }
@@ -99,7 +100,8 @@ async function main() {
       crypto,
       audit,
       config,
-      apply: mode !== 'report',
+      apply: write,
+      readOnlyStorage: mode === 'preview' || mode === 'verify',
     });
     phase = 'report';
     const library = service.weiboSpace;

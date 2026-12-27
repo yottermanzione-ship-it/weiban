@@ -315,7 +315,8 @@ describeDb('公开微博图片空间（真实事务、密文文件和既有签�
     }
     const good = await space().put(randomUUID(), source, 'image/jpeg');
     const [a, b] = await Promise.all([spaceUnderPressure.trim(2), spaceUnderPressure.trim(2)]);
-    expect(a).toEqual({ changed: 0, failed: 4 });
+    expect(a).toMatchObject({ changed: 0, failed: 4 });
+    expect(a.failedIds).toHaveLength(3);
     expect(b).toEqual(a);
     expect(await spaceUnderPressure.trim(2)).toMatchObject({ changed: 1, failed: 2 });
     expect((await media.getMedia(randomUUID(), good.id)).width).toBeLessThanOrEqual(640);
@@ -346,6 +347,58 @@ describeDb('公开微博图片空间（真实事务、密文文件和既有签�
     put.mockRestore();
     await expect(storage.get(key)).rejects.toMatchObject({ code: 'ENOENT' });
     expect((await space().report()).objects).toBe(0);
+  });
+
+  it('维护连接在读图中途丢失应拒绝整批，不能把好图误报为坏图并推进游标', async () => {
+    await legacy();
+    for (const mode of ['preview', 'verify'] as const) {
+      const dedicated = new Database({ url: requireTestDatabaseUrl(), singleSession: true });
+      const lib = new WeiboSpace(dedicated, clock, crypto, storage);
+      const failure = vi.spyOn(storage, 'get').mockImplementationOnce(async () => {
+        const conn = await dedicated.pool.connect();
+        conn.release(true);
+        throw new Error('模拟连接中断');
+      });
+      try {
+        const run =
+          mode === 'preview'
+            ? lib.legacyBatch({ before: after(), limit: 10, apply: false })
+            : lib.verifyBatch(10);
+        await expect(run).rejects.toThrow('Maintenance session disconnected');
+      } finally {
+        failure.mockRestore();
+        await dedicated.close();
+      }
+    }
+    expect(await space().verifyBatch(10)).toMatchObject({ checked: 1, failed: 0 });
+  });
+
+  it('只读存储能验证图片，即使误调用写入逻辑也不会触及磁盘写删方法', async () => {
+    const original = await legacy();
+    const svc = createImportMediaService({
+      clock,
+      crypto,
+      database: db,
+      audit: new AuditLog(db, clock),
+      config: testConfig({ MEDIA_DISK_ROOT: dir }),
+      apply: false,
+      readOnlyStorage: true,
+    });
+    const put = vi.spyOn(DiskStorage.prototype, 'put');
+    const del = vi.spyOn(DiskStorage.prototype, 'delete');
+    try {
+      expect(await svc.weiboSpace.verifyBatch(5)).toMatchObject({ checked: 1, failed: 0 });
+      await expect(svc.weiboSpace.put(randomUUID(), tiny, 'image/jpeg')).rejects.toThrow(
+        'PREVIEW_STORAGE_ACCESS_REJECTED',
+      );
+      expect(put).not.toHaveBeenCalled();
+      expect(del).not.toHaveBeenCalled();
+      expect((await media.readBytes(original.id)).bytes).toEqual(source);
+    } finally {
+      put.mockRestore();
+      del.mockRestore();
+    }
+    await media.runLifecycle();
   });
 
   it('维护连接被淘汰后禁止隐式重连，防止会话锁和只读状态静默丢失', async () => {

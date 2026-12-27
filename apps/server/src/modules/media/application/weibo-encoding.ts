@@ -93,8 +93,12 @@ export async function encodeWeibo(source: Buffer, mime: string): Promise<WeiboIm
       (mime === 'image/webp' && source.readUInt32LE(4) + 8 === source.length) ||
       (mime === 'image/gif' && source.at(-1) === 59);
     // Only retain bytes of small files without EXIF, GPS or other private metadata.
+    // libvips does not surface all PNG text fields in metadata.comments.
+    // A match inside pixel data simply takes the safe re-encoding path.
+    const pngText =
+      mime === 'image/png' && ['tEXt', 'iTXt', 'zTXt'].some((chunk) => source.includes(chunk));
     const passthrough =
-      endsCleanly && !meta.exif && !meta.iptc && !meta.xmp && !meta.comments?.length;
+      endsCleanly && !pngText && !meta.exif && !meta.iptc && !meta.xmp && !meta.comments?.length;
     const keepSmall =
       passthrough && longest <= 1600 && source.length <= (moving ? maxMain : 64 * KiB);
     // Preserve the orientation-aware dimensions and animation of already small files. Even
