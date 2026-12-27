@@ -30,6 +30,7 @@ import { MomentsService } from '../src/modules/moments/testing.js';
 import {
   MEDIA_READ_PORT,
   PublicMomentPhotos,
+  WeiboStorageFull,
   LinkPreviewService,
   MEDIA_SYSTEM_PORT,
 } from '../src/modules/media/index.js';
@@ -732,6 +733,63 @@ describeDb('Muse 公开微博：HTTP、PostgreSQL、朋友圈', () => {
       fetching.mockRestore();
     }
   }, 60_000);
+
+  it('缩略图也放不下时只降级为原帖入口，保留已成功的配图且同稿不重复发布', async () => {
+    const pictures = ['first', 'second'].map((name) => ({
+      url: 'https://wx1.sinaimg.cn/large/budget-' + name + '.jpg',
+    }));
+    const image = await (
+      await import('sharp')
+    )
+      .default({
+        create: { width: 240, height: 180, channels: 3, background: '#995523' },
+      })
+      .jpeg()
+      .toBuffer();
+    const fetch = vi
+      .spyOn(app.get(LinkPreviewService), 'safeFetch')
+      .mockImplementation(async (url) => ({
+        status: 200,
+        finalUrl: new URL(url),
+        contentType: 'image/jpeg',
+        body: Buffer.from(image),
+      }));
+    const port = app.get<MediaSystemPort>(MEDIA_SYSTEM_PORT);
+    const real = port.putObject.bind(port);
+    const put = vi
+      .spyOn(port, 'putObject')
+      .mockImplementationOnce(real)
+      .mockRejectedValue(new WeiboStorageFull());
+    try {
+      for (const [i, source] of [post('Quota1'), post('Quota2')].entries()) {
+        const packet = {
+          characterId: role,
+          authorNickname: author,
+          sourceUrl: source,
+          publishedOn,
+          text: '',
+          images: pictures,
+        };
+        const accepted = (await submit(key, packet).expect(202)).body;
+        await muse.sweep();
+        expect(await muse.get(accepted.receiptId)).toMatchObject({
+          state: 'published',
+          storedImageCount: 1 - i,
+          lastError: 'image_capacity_original_link',
+          imageAttempts: 1,
+        });
+        expect((await submit(key, packet).expect(202)).body.receiptId).toBe(accepted.receiptId);
+        await muse.sweep();
+        const rows = (await feed(friend.token)).filter((p) => p.link?.url === source);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]!.images).toHaveLength(1 - i);
+      }
+      expect(put).toHaveBeenCalledTimes(3);
+    } finally {
+      put.mockRestore();
+      fetch.mockRestore();
+    }
+  });
 
   it('图片按稿件最多六次尝试，暂停不计数，并发及重复投稿不会重开失败稿', async () => {
     const packet = {

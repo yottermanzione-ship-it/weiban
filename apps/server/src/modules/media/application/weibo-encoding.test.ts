@@ -1,0 +1,61 @@
+import { randomBytes } from 'node:crypto';
+import sharp from 'sharp';
+import { describe, expect, it } from 'vitest';
+import { encodeWeibo, publicPreview, smallPreviewBytes } from './weibo-encoding.js';
+
+describe('公开微博图片分级', () => {
+  it('高细节照片按字节回退，旋转后保持比例，主图与两级预览均有上限', async () => {
+    const width = 1920,
+      height = 1280;
+    const source = await sharp(randomBytes(width * height * 3), {
+      raw: { width, height, channels: 3 },
+    })
+      .withMetadata({ orientation: 6 })
+      .jpeg({ quality: 92 })
+      .toBuffer();
+    const main = await encodeWeibo(source, 'image/jpeg');
+    expect(main.mimeType).toBe('image/webp');
+    expect(main.body.length).toBeLessThanOrEqual(320 * 1024);
+    expect(main.height).toBeGreaterThanOrEqual(720);
+    expect(main.height).toBeLessThanOrEqual(1600);
+    expect(main.height / main.width).toBeCloseTo(1.5, 2);
+    expect(main.thumb).not.toBeNull();
+    expect(main.thumb!.length).toBeLessThanOrEqual(40 * 1024);
+    const small = await publicPreview(source, true);
+    expect(small.body.length).toBeLessThanOrEqual(smallPreviewBytes);
+    for (const data of [main.body, main.thumb!, small.body]) {
+      const meta = await sharp(data).metadata();
+      expect(meta.format).toBe('webp');
+      expect(meta.height! / meta.width!).toBeCloseTo(1.5, 1);
+      expect(meta.exif).toBeUndefined();
+    }
+  });
+  it('较清晰的长图不裁边、不放大，微型图保留原始字节且不写第二份', async () => {
+    const source = await sharp({
+      create: { width: 800, height: 4000, channels: 3, background: '#aa8855' },
+    })
+      .png()
+      .toBuffer();
+    const main = await encodeWeibo(source, 'image/png');
+    expect([main.width, main.height]).toEqual([320, 1600]);
+    const tiny = await sharp(source).resize({ height: 60 }).png().toBuffer();
+    const result = await encodeWeibo(tiny, 'image/png');
+    expect(result.body.equals(tiny)).toBe(true);
+    expect(result.thumb).toBeNull();
+    expect([result.width, result.height]).toEqual([12, 60]);
+  });
+  it('拒绝伪格式、截断、空文件和过大的输入', async () => {
+    const bytes = await sharp({
+      create: { width: 120, height: 100, channels: 3, background: '#6080dc' },
+    })
+      .jpeg()
+      .toBuffer();
+    for (const [image, mime] of [
+      [bytes, 'image/gif'],
+      [bytes.subarray(0, 32), 'image/jpeg'],
+      [Buffer.alloc(0), 'image/webp'],
+      [Buffer.alloc(10 * 1024 * 1024 + 1), 'image/png'],
+    ] as const)
+      await expect(encodeWeibo(image, mime)).rejects.toMatchObject({ code: 'bad_request' });
+  });
+});

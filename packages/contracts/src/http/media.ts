@@ -44,7 +44,7 @@ export const MediaPurpose = z.enum([
   'pet_art',
   'plaza_avatar',
   /**
-   * 3.42：角色微博公开素材原图（平台所有、owner 为空，所有登录用户可读）。
+   * 3.42：角色微博公开素材图（按容量保留清晰版或缩略图，平台所有、owner 为空，所有登录用户可读）。
    * 只由服务器把「已同步微博公开页面里核对过的该帖图片」转存进来；不接受用户上传，也不放私人图。
    */
   'weibo_material',
@@ -106,7 +106,7 @@ export const MediaObject = z.object({
   url: z.url(),
   urlExpiresAt: Timestamp,
   createdAt: Timestamp,
-  /** 3.0：图片缩略图（短边 360px）访问链接；不是图片或尚未生成时为 null。 */
+  /** 3.0：图片缩略图（通常短边 360px，微博素材按容量分级）访问链接；不是图片或尚未生成时为 null。 */
   thumbnailUrl: z.url().nullable().optional(),
   /** 3.0：语音时长。 */
   durationMs: z.number().int().positive().nullable().optional(),
