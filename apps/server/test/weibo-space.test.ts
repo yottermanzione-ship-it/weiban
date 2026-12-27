@@ -239,11 +239,26 @@ describeDb('公开微博图片空间（真实事务、密文文件和既有签�
     expect(await space().verifyBatch(5)).toMatchObject({ checked: 1, failed: 0 });
   });
 
+  it('缩略图的归属不正确时拒绝替换和删除，即便误指向其他用途的主图', async () => {
+    const foreign = await legacy(randomUUID(), 'chat_image');
+    const original = await legacy();
+    await db.query('UPDATE media.objects SET thumb_storage_key=$2 WHERE id=$1', [
+      original.id,
+      foreign.key,
+    ]);
+    const result = await space().legacyBatch({ before: after(), limit: 1, apply: true });
+    expect(result).toMatchObject({ changed: 0, failed: 1 });
+    expect((await media.readBytes(foreign.id)).bytes).toEqual(source);
+    expect((await media.readBytes(original.id)).bytes).toEqual(source);
+    expect(await space().report()).toMatchObject({ objects: 1, pending: 0, legacy: 1 });
+  });
+
   it('读回内容不符不替换原图，删除故障可由现有生命周期任务重试且不影响新图', async () => {
     const { id, key } = await legacy();
     const get = storage.get.bind(storage);
     const read = vi
       .spyOn(storage, 'get')
+      .mockImplementationOnce(get)
       .mockImplementationOnce(get)
       .mockResolvedValueOnce(Buffer.from('broken'));
     const params = { before: after(), limit: 1, apply: true };

@@ -96,6 +96,11 @@ export async function encodeWeibo(source: Buffer, mime: string): Promise<WeiboIm
         thumb: longest > 640 || source.length > previewBytes ? preview.body : null,
       };
     }
+    // A 1600 px ceiling on a 1:10 screenshot leaves just 160 horizontal pixels.
+    // Preserve the short edge when possible. The encoded byte limit stays the same.
+    const ratio = longest / Math.min(meta.width, meta.pageHeight ?? meta.height);
+    const longSide = (short: number, ceiling: number) =>
+      Math.min(ceiling, Math.round(short * ratio));
     const sizes = moving
       ? ([
           [960, 76],
@@ -104,14 +109,25 @@ export async function encodeWeibo(source: Buffer, mime: string): Promise<WeiboIm
           [320, 55],
           [192, 50],
         ] as const)
-      : ([
-          [1600, 82],
-          [1440, 77],
-          [1280, 72],
-          [1080, 68],
-          [896, 64],
-          [720, 60],
-        ] as const);
+      : ratio > 2.25 && longest > 1600
+        ? ([
+            [longSide(960, 8192), 82],
+            [longSide(800, 6600), 77],
+            [longSide(680, 5500), 72],
+            [longSide(540, 4200), 68],
+            [longSide(440, 3300), 64],
+            [longSide(360, 2500), 60],
+            [1280, 58],
+            [720, 55],
+          ] as const)
+        : ([
+            [1600, 82],
+            [1440, 77],
+            [1280, 72],
+            [1080, 68],
+            [896, 64],
+            [720, 60],
+          ] as const);
     for (const [side, quality] of sizes) {
       const image = await render(source, side, quality, moving);
       if (image.body.length > maxMain) continue;

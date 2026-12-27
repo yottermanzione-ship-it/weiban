@@ -109,7 +109,15 @@ export class WeiboSpace {
           throw new AppError('conflict', '微博图片正在处理或标识被占用');
         }
       }
-      const current = await this.report(tx);
+      // Only one aggregate is needed inside the reservation lock, even when
+      // the historical preview set is large. Unconverted photos reserve their
+      // worst case at admission, but not when replacing themselves.
+      const { rows } = await tx.query<{ used: string }>(
+        `SELECT coalesce(sum(CASE WHEN ${managed} THEN ${chargedSql}
+          WHEN state='ready' THEN $1::bigint ELSE 0 END),0) used FROM media.objects WHERE ${guard}`,
+        [old ? 0 : cost(maxMain, true)],
+      );
+      const current = Number(rows[0]!.used);
       // Replacing an existing managed file only *reduces* the committed charge.
       // An in-progress rewrite may transiently reserve one additional thumbnail.
       const previous =
@@ -117,13 +125,13 @@ export class WeiboSpace {
           ? cost(old.sizeBytes, !!old.thumbStorageKey)
           : 0;
       const added = cost(data.sizeBytes, !!data.thumbStorageKey);
-      const availableForWrite = this.budget.limit - (old ? 0 : current.legacyHeadroomBytes);
+      if (old && previous && current <= this.budget.target) return old;
       // Never let repeated storage failures accumulate unbounded staging files.
       // During a rollover only, a single 48 KiB scratch allowance covers the overlap.
       if (
         previous
-          ? added >= previous || current.reservedBytes + added > this.budget.limit + thumbAllowance
-          : current.reservedBytes + added > availableForWrite
+          ? added >= previous || current + added > this.budget.limit + thumbAllowance
+          : current + added > this.budget.limit
       )
         throw new WeiboStorageFull();
       await tx.db.insert(objects).values({
@@ -272,6 +280,20 @@ export class WeiboSpace {
     return row;
   }
   private async read(row: Row) {
+    // Validate ownership of both old keys before either key can be retired.
+    if (row.thumbStorageKey) {
+      const thumb = await this.crypto.open(
+        PLATFORM_KEY_OWNER,
+        'media-thumb:' + row.id,
+        await this.storage.get(row.thumbStorageKey),
+      );
+      try {
+        if (thumb.toString('ascii', 0, 4) !== 'RIFF' || thumb.toString('ascii', 8, 12) !== 'WEBP')
+          throw new Error('preview not WebP');
+      } finally {
+        thumb.fill(0);
+      }
+    }
     const plain = await this.crypto.open(
       PLATFORM_KEY_OWNER,
       'media:' + row.id,
@@ -302,7 +324,6 @@ export class WeiboSpace {
       failed = 0;
     for (const item of rows) {
       try {
-        if (changed && (await this.report()).reservedBytes <= this.budget.target) break;
         const row = await this.load(item.id);
         if (
           row.storageKey === row.id + '.sealed' ||
@@ -315,7 +336,8 @@ export class WeiboSpace {
           try {
             if (cost(preview.body.length, false) >= cost(row.sizeBytes, !!row.thumbStorageKey))
               continue;
-            await this.commit(row.id, preview, row);
+            const updated = await this.commit(row.id, preview, row);
+            if (updated.storageKey === row.storageKey) break;
             changed++;
           } finally {
             preview.body.fill(0);
@@ -351,18 +373,6 @@ export class WeiboSpace {
       try {
         const plain = await this.read(row);
         plain.fill(0);
-        if (row.thumbStorageKey) {
-          const thumb = await this.crypto.open(
-            PLATFORM_KEY_OWNER,
-            'media-thumb:' + row.id,
-            await this.storage.get(row.thumbStorageKey),
-          );
-          try {
-            if (thumb.toString('ascii', 8, 12) !== 'WEBP') throw new Error('preview not WebP');
-          } finally {
-            thumb.fill(0);
-          }
-        }
         checked++;
       } catch {
         failed++;

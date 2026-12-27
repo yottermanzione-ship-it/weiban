@@ -37,12 +37,28 @@ describe('公开微博图片分级', () => {
       .png()
       .toBuffer();
     const main = await encodeWeibo(source, 'image/png');
-    expect([main.width, main.height]).toEqual([320, 1600]);
+    expect([main.width, main.height]).toEqual([800, 4000]);
     const tiny = await sharp(source).resize({ height: 60 }).png().toBuffer();
     const result = await encodeWeibo(tiny, 'image/png');
     expect(result.body.equals(tiny)).toBe(true);
     expect(result.thumb).toBeNull();
     expect([result.width, result.height]).toEqual([12, 60]);
+  });
+  it('很长的截图和横图优先保留短边清晰度，字节上限仍有效', async () => {
+    for (const [width, height] of [
+      [800, 12000],
+      [12000, 800],
+    ] as const) {
+      const source = await sharp({ create: { width, height, channels: 3, background: '#f6eee4' } })
+        .png()
+        .toBuffer();
+      const photo = await encodeWeibo(source, 'image/png');
+      expect(Math.max(photo.width, photo.height)).toBe(8192);
+      expect(Math.min(photo.width, photo.height)).toBeGreaterThanOrEqual(540);
+      expect(photo.width > photo.height).toBe(width > height);
+      expect(photo.body.length).toBeLessThanOrEqual(320 * 1024);
+      expect(photo.thumb!.length).toBeLessThanOrEqual(40 * 1024);
+    }
   });
   it('拒绝伪格式、截断、空文件和过大的输入', async () => {
     const bytes = await sharp({
