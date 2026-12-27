@@ -1,5 +1,5 @@
 /** 存储键由服务器生成；不使用客户端文件名。文件本体已信封加密。 */
-import { mkdir, readFile, readdir, rm, writeFile, rename } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, rm, writeFile, rename } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import {
   S3Client,
@@ -10,7 +10,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { AppError } from '../../../platform/index.js';
 export interface ObjectStorage {
-  put(key: string, body: Buffer): Promise<void>;
+  put(key: string, body: Buffer, durable?: boolean): Promise<void>;
   get(key: string): Promise<Buffer>;
   delete(key: string): Promise<void>;
   /** 列出存储里的全部对象键（注销核验 scripts/verify-user-purged 用，T-080）。 */
@@ -25,13 +25,23 @@ export class DiskStorage implements ObjectStorage {
   private path(key: string) {
     return resolve(this.root, checkedKey(key));
   }
-  async put(key: string, body: Buffer): Promise<void> {
+  async put(key: string, body: Buffer, durable = false): Promise<void> {
     const path = this.path(key);
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     const temp = `${path}.pending`;
     try {
-      await writeFile(temp, body, { mode: 0o600, flag: 'wx' });
+      await writeFile(temp, body, { mode: 0o600, flag: 'wx', flush: durable });
       await rename(temp, path);
+      // Do not retire an earlier image until the new file and directory entry
+      // have reached the filesystem. Windows does not support directory fsync.
+      if (durable && process.platform !== 'win32') {
+        const dir = await open(dirname(path), 'r');
+        try {
+          await dir.sync();
+        } finally {
+          await dir.close();
+        }
+      }
     } finally {
       await rm(temp, { force: true });
     }

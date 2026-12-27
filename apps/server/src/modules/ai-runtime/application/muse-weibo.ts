@@ -29,7 +29,7 @@ import { WEIBO_PUBLICATION_PORT } from '../../characters/index.js';
 import { CONTACTS_READ_PORT } from '../../contacts/index.js';
 import { IDENTITY_ACCOUNT_STATUS_PORT } from '../../identity/index.js';
 import { MOMENTS_CHARACTER_PORT } from '../../moments/index.js';
-import { LinkPreviewService, MEDIA_SYSTEM_PORT } from '../../media/index.js';
+import { LinkPreviewService, MEDIA_SYSTEM_PORT, WeiboStorageFull } from '../../media/index.js';
 import { publicWeiboTextAllowed, weiboPostIdentity } from '../domain/weibo.js';
 import { weiboImageKey } from '../domain/weibo-media.js';
 
@@ -46,6 +46,7 @@ const RECIPIENTS_PER_PASS = 50;
 const RECEIPTS_PER_PASS = 15;
 const RETRY_DELAY_MS = 5 * 60_000;
 const MAX_IMAGE_ATTEMPTS = 6;
+const QUOTA_LINK_ONLY = 'image_capacity_original_link';
 
 interface InboxRow {
   id: string;
@@ -439,7 +440,11 @@ export class MuseWeiboService implements OnModuleInit {
   }
 
   private async prepareImages(candidate: InboxRow): Promise<boolean> {
-    if (candidate.image_media_ids.length === candidate.image_urls.length) return true;
+    if (
+      candidate.image_media_ids.length === candidate.image_urls.length ||
+      candidate.last_error === QUOTA_LINK_ONLY
+    )
+      return true;
     // Count claims, including interrupted work. A stale sweep cannot skip the retry delay.
     const lease = newId();
     const now = this.clock.now();
@@ -447,7 +452,11 @@ export class MuseWeiboService implements OnModuleInit {
       const eligible = await this.sourceMatches(tx, candidate);
       const current = await this.lock(tx, candidate.id);
       if (!current || !['queued', 'blocked'].includes(current.state)) return null;
-      if (current.image_media_ids.length === current.image_urls.length) return current;
+      if (
+        current.image_media_ids.length === current.image_urls.length ||
+        current.last_error === QUOTA_LINK_ONLY
+      )
+        return current;
       if (
         current.next_attempt_at > now ||
         (current.image_lease_until && current.image_lease_until > now)
@@ -482,7 +491,11 @@ export class MuseWeiboService implements OnModuleInit {
       return claimed.rows[0] ?? null;
     });
     if (!item) return false;
-    if (item.image_media_ids.length === item.image_urls.length) return true;
+    if (
+      item.image_media_ids.length === item.image_urls.length ||
+      item.last_error === QUOTA_LINK_ONLY
+    )
+      return true;
     const stored = [...item.image_media_ids];
     let reason = 'image_fetch_failed';
     try {
@@ -532,7 +545,23 @@ export class MuseWeiboService implements OnModuleInit {
         [item.id, lease],
       );
       return true;
-    } catch {
+    } catch (error) {
+      // Only actual quota exhaustion (even after a tiny preview) falls back to the
+      // original link. Leave real fetch/permission/decoder failures on their retry path.
+      if (error instanceof WeiboStorageFull) {
+        const released = await this.db.query(
+          `UPDATE ai_runtime.muse_weibo_inbox SET image_lease_id=NULL,image_lease_until=NULL,last_error=$3
+             WHERE id=$1 AND image_lease_id=$2 AND state IN ('queued','blocked')`,
+          [item.id, lease, QUOTA_LINK_ONLY],
+        );
+        if (released.rowCount)
+          this.logger.warn({
+            event: 'muse_weibo_capacity',
+            stored: stored.length,
+            total: item.image_urls.length,
+          });
+        return !!released.rowCount;
+      }
       const saved = await this.db.query(
         `UPDATE ai_runtime.muse_weibo_inbox
          SET image_lease_id=NULL,image_lease_until=NULL,last_error=$3,next_attempt_at=$4,

@@ -60,6 +60,8 @@ python3 -I ./apply-release.py "$PWD" 发布清单SHA256
 
 ## 备份与恢复
 
+- [公开微博配图的容量控制和历史图转换](weibo-space.md)说明试算、备份界限、分批写入和验证步骤。
+
 - `weiban-beijing-backup.timer` 在北京时间每天 04:00 左右运行，使用业主的离线 age 公钥加密数据库和媒体。完整目录含 `manifest.txt`、`SHA256SUMS`、`database.dump.age`、`media.tar.age`。用 `systemctl list-timers weiban-beijing-backup.timer` 和 `journalctl -u weiban-beijing-backup.service` 查看安排与执行结果。
 - 新站是单系统盘。磁盘巡检每十分钟检查一次；达到 80%/90% 时在管理后台发出警告/严重提醒。离机保存的备份要另外核对摘要和解密能力，服务器本地的定时器只负责本机备份。
 - 灾备恢复使用新的空项目，先关闭消费任务与收款写入。恢复完整数据库、媒体、对应的 KEK、Web Push、运行配置和官方 APK。校验媒体、加密数据密钥、聊天、余额和订单后再让该项目持有唯一写入权。香港停止后仍可通过北京机器的腾讯云控制台和业主的离线恢复材料执行。

@@ -65,7 +65,7 @@ export interface MediaSystemPort {
     bytes: Uint8Array;
     mimeType: string;
     durationMs?: number;
-    /** Internal verified public Weibo images only. Retain the original bytes with a separate thumbnail. */
+    /** Verified public Weibo source identity. Retries reuse its media ID across size tiers. */
     originalWeiboImageKey?: string;
   }): Promise<MediaObject>;
   /** 复制一份给另一用途（「添加到表情」、广场公开头像 plaza_avatar）。 */
