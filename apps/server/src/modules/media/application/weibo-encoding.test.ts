@@ -60,6 +60,65 @@ describe('公开微博图片分级', () => {
       expect(photo.thumb!.length).toBeLessThanOrEqual(40 * 1024);
     }
   });
+  it('复杂透明 PNG 即使在极端压力下也可得到不超过两个块的缩略图', async () => {
+    const source = await sharp(randomBytes(512 * 512 * 4), {
+      raw: { width: 512, height: 512, channels: 4 },
+    })
+      .png()
+      .toBuffer();
+    const valid = await encodeWeibo(source, 'image/png');
+    const tiny = await publicPreview(source, true);
+    expect(valid.body.length).toBeLessThanOrEqual(320 * 1024);
+    expect(tiny.body.length).toBeLessThanOrEqual(smallPreviewBytes);
+    expect((await sharp(tiny.body).metadata()).hasAlpha).toBe(true);
+  });
+
+  it('小图如果携带 EXIF 或附加内容，转码且不保留元数据或尾部文本', async () => {
+    const editor = sharp({
+      create: { width: 800, height: 500, channels: 3, background: '#f2eee4' },
+    });
+    const jpeg = await editor
+      .clone()
+      .withMetadata({ orientation: 6, exif: { IFD0: { ImageDescription: 'synthetic-canary' } } })
+      .jpeg()
+      .toBuffer();
+    const png = Buffer.concat([
+      await editor.clone().png().toBuffer(),
+      Buffer.from('synthetic-canary'),
+    ]);
+    for (const [source, mime] of [
+      [jpeg, 'image/jpeg'],
+      [png, 'image/png'],
+    ] as const) {
+      const transformed = await encodeWeibo(source, mime);
+      expect(transformed.mimeType).toBe('image/webp');
+      expect(transformed.body.includes(Buffer.from('synthetic-canary'))).toBe(false);
+      expect((await sharp(transformed.body).metadata()).exif).toBeUndefined();
+    }
+  });
+
+  it('总帧像素超限时只解码第一帧做预览', async () => {
+    // Build a small valid GIF with many repeated frames, without allocating the whole stack.
+    const two = await sharp(
+      Buffer.concat([Buffer.alloc(640 * 480 * 3, 10), Buffer.alloc(640 * 480 * 3, 220)]),
+      { raw: { width: 640, height: 960, channels: 3, pageHeight: 480 } },
+    )
+      .gif({ loop: 0, delay: [40, 40] })
+      .toBuffer();
+    const start = two.indexOf(Buffer.from([33, 249, 4]));
+    expect(start).toBeGreaterThan(0);
+    const many = Buffer.concat([
+      two.subarray(0, start),
+      ...Array.from({ length: 70 }, () => two.subarray(start, -1)),
+      Buffer.from([59]),
+    ]);
+    expect((await sharp(many).metadata()).pages).toBe(140);
+    const preview = await encodeWeibo(many, 'image/gif');
+    expect(preview.width).toBe(640);
+    expect(preview.mimeType).toBe('image/webp');
+    expect(preview.body.length).toBeLessThanOrEqual(40 * 1024);
+  });
+
   it('拒绝伪格式、截断、空文件和过大的输入', async () => {
     const bytes = await sharp({
       create: { width: 120, height: 100, channels: 3, background: '#6080dc' },

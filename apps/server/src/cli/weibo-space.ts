@@ -11,10 +11,20 @@ import { AuditLog } from '../platform/audit/audit-log.js';
 import { createImportMediaService } from '../modules/media/index.js';
 
 const output = (summary: unknown) => process.stdout.write(JSON.stringify(summary) + '\n');
+let phase = 'arguments';
+function strictUtc(iso: string) {
+  const parsed = new Date(iso);
+  if (
+    !Number.isFinite(+parsed) ||
+    ![parsed.toISOString(), parsed.toISOString().replace('.000Z', 'Z')].includes(iso)
+  )
+    throw new Error('invalid UTC timestamp');
+  return parsed;
+}
 function backupTime(ref: string) {
   const m = /^weiban-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z-[A-Za-z\d]{6}$/.exec(ref);
   if (!m) throw new Error();
-  return Date.parse(m[1] + '-' + m[2] + '-' + m[3] + 'T' + m[4] + ':' + m[5] + ':' + m[6] + 'Z');
+  return +strictUtc(m[1] + '-' + m[2] + '-' + m[3] + 'T' + m[4] + ':' + m[5] + ':' + m[6] + 'Z');
 }
 
 async function main() {
@@ -23,6 +33,7 @@ async function main() {
       mode: { type: 'string', default: 'report' },
       limit: { type: 'string', default: '50' },
       before: { type: 'string' },
+      after: { type: 'string' },
       'backup-reference': { type: 'string' },
       'pause-ms': { type: 'string', default: '60' },
     },
@@ -33,7 +44,13 @@ async function main() {
   const mode = v.mode;
   if (!mode || !['report', 'preview', 'apply', 'verify'].includes(mode)) throw new Error();
   const write = mode === 'apply',
-    before = new Date(v.before ?? '');
+    before = v.before === undefined ? new Date(NaN) : strictUtc(v.before);
+  if (
+    v.after !== undefined &&
+    (mode === 'report' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v.after))
+  )
+    throw new Error('invalid cursor');
   const max = Number(v.limit),
     pause = Number(v['pause-ms']);
   if (
@@ -52,21 +69,24 @@ async function main() {
     throw new Error();
   if (write) {
     const saved = backupTime(v['backup-reference'] ?? '');
-    if (!Number.isFinite(saved) || +before > saved || saved > clock.nowMs()) throw new Error();
+    if (!Number.isFinite(saved) || +before >= saved || saved > clock.nowMs()) throw new Error();
   }
+  phase = 'configuration';
   const config = loadConfig();
-  const db = new Database({ url: config.database.url, poolMax: 1 });
+  const db = new Database({ url: config.database.url, singleSession: true });
   const audit = new AuditLog(db, clock);
   sharp.cache(false);
   sharp.concurrency(1);
   let ring: ReturnType<typeof loadKekRing> = null;
   try {
+    phase = 'database';
     if (!write) await db.query('SET default_transaction_read_only=on');
     if (mode !== 'report') {
       ring = loadKekRing(config);
       if (!ring) throw new Error();
     }
     if (write) {
+      phase = 'lease';
       const lease = await db.query<{ ok: boolean }>(
         "SELECT pg_try_advisory_lock(hashtextextended('media.weibo-legacy.v1',0)) AS ok",
       );
@@ -81,6 +101,7 @@ async function main() {
       config,
       apply: mode !== 'report',
     });
+    phase = 'report';
     const library = service.weiboSpace;
     output({ mode, initial: await library.report() });
     if (mode === 'report') return;
@@ -93,6 +114,7 @@ async function main() {
       nextBytes: 0,
       thumbnailBytes: 0,
     };
+    let after: string | undefined = v.after;
     const record = async (action: string) =>
       audit.record({
         module: 'media',
@@ -102,12 +124,16 @@ async function main() {
         details: {
           backup: v['backup-reference'],
           before: v.before,
+          startAfter: v.after,
+          after,
           max,
           ...counts,
         },
       });
+    phase = 'audit';
     if (write) await record('started');
-    let after: string | undefined;
+    phase = mode;
+    let failures: { id: string; stage: string }[] = [];
     try {
       while (counts.scanned < max) {
         const limit = Math.min(mode === 'verify' ? 200 : 50, max - counts.scanned);
@@ -115,7 +141,9 @@ async function main() {
           const result = await library.verifyBatch(limit, after);
           counts.scanned += result.checked + result.failed;
           counts.failed += result.failed;
+          if (!result.after) break;
           after = result.after;
+          failures = result.failures;
         } else {
           const result = await library.legacyBatch({
             before,
@@ -134,16 +162,25 @@ async function main() {
             'thumbnailBytes',
           ] as const)
             counts[field] += result[field];
+          if (!result.after) break;
           after = result.after;
+          failures = result.failures;
         }
-        if (!after) break;
-        output({ mode, ...counts });
+        output({ mode, ...counts, after, failures });
         if (counts.failed) break;
       }
       if (counts.failed) throw new Error();
       if (write) await record('finished');
-      output({ ok: true, mode, ...counts, final: await library.report() });
+      output({
+        ok: true,
+        mode,
+        ...counts,
+        after,
+        limitReached: counts.scanned === max,
+        final: await library.report(),
+      });
     } catch (error) {
+      output({ ok: false, mode, ...counts, after, failures });
       if (write) await record('stopped');
       throw error;
     }
@@ -153,6 +190,6 @@ async function main() {
   }
 }
 main().catch(() => {
-  output({ ok: false, error: '微博图片维护未完成，请核对参数、备份、容量和媒体状态。' });
+  output({ ok: false, phase, error: '微博图片维护未完成，请核对参数、备份、容量和媒体状态。' });
   process.exitCode = 1;
 });

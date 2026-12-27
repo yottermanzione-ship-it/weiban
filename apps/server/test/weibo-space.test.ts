@@ -129,15 +129,21 @@ describeDb('公开微博图片空间（真实事务、密文文件和既有签�
     await legacy();
     const { legacyHeadroomBytes } = await space().report();
     expect(legacyHeadroomBytes).toBeGreaterThan(320 * 1024);
-    const budget = space(legacyHeadroomBytes, legacyHeadroomBytes);
-    await expect(budget.put(randomUUID(), tiny, 'image/jpeg')).rejects.toBeInstanceOf(
-      WeiboStorageFull,
-    );
+    const limit = legacyHeadroomBytes;
+    const budget = space(limit * 0.75, limit);
+    expect(await budget.report()).toMatchObject({
+      legacyHeadroomBytes: limit / 4,
+      trimTargetBytes: limit / 2,
+    });
+    // A large unconverted backlog cannot claim all the capacity.
+    for (let i = 0; i < 12; i++) await legacy(null, 'weibo_material', after());
+    expect((await budget.put(randomUUID(), tiny, 'image/jpeg')).state).toBe('ready');
+    expect((await budget.report()).legacyHeadroomBytes).toBe(limit / 4);
     expect(await budget.legacyBatch({ before: after(), limit: 1, apply: true })).toMatchObject({
       changed: 1,
       failed: 0,
     });
-    expect((await budget.report()).legacyHeadroomBytes).toBe(0);
+    expect((await budget.report()).legacy).toBe(12);
     expect((await budget.put(randomUUID(), tiny, 'image/jpeg')).state).toBe('ready');
   });
 
@@ -219,7 +225,7 @@ describeDb('公开微博图片空间（真实事务、密文文件和既有签�
     expect((await space().report()).reservedBytes).toBeLessThan(reservedBytes);
   });
 
-  it('第二个文件写入中断时旧图照常可读，超过 10 分钟只回收未完成的新文件', async () => {
+  it('第二个文件写入中断时旧图照常可读，失败票据只回收未完成的新文件', async () => {
     const { id, key } = await legacy();
     const orig = storage.put.bind(storage);
     const put = vi
@@ -230,10 +236,10 @@ describeDb('公开微博图片空间（真实事务、密文文件和既有签�
     expect(result).toMatchObject({ changed: 0, failed: 1 });
     const pending = put.mock.calls[0]![0];
     put.mockRestore();
-    expect((await space().report()).pending).toBe(1);
+    expect((await space().report()).pending).toBe(0);
     expect((await media.readBytes(id)).bytes).toEqual(source);
     clock.advance(601000);
-    expect(await media.recoverUploads()).toMatchObject({ removed: 1, failed: 0 });
+    expect(await media.recoverUploads()).toMatchObject({ removed: 0, failed: 0 });
     await expect(storage.get(pending)).rejects.toMatchObject({ code: 'ENOENT' });
     expect((await storage.get(key)).length).toBeGreaterThan(0);
     expect(await space().verifyBatch(5)).toMatchObject({ checked: 1, failed: 0 });
@@ -251,6 +257,114 @@ describeDb('公开微博图片空间（真实事务、密文文件和既有签�
     expect((await media.readBytes(foreign.id)).bytes).toEqual(source);
     expect((await media.readBytes(original.id)).bytes).toEqual(source);
     expect(await space().report()).toMatchObject({ objects: 1, pending: 0, legacy: 1 });
+  });
+
+  it('清单里的坏图可定位，断点继续不漏掉后面的旧图，含验证游标', async () => {
+    const ordered = await Promise.all(Array.from({ length: 5 }, () => legacy()));
+    ordered.sort((a, b) => a.id.localeCompare(b.id));
+    for (const row of ordered.slice(0, 3)) await storage.delete(row.key);
+    const opts = { before: after(), limit: 20, apply: true };
+    const once = await space().legacyBatch(opts);
+    expect(once).toMatchObject({ changed: 0, failed: 3, after: ordered[2]!.id });
+    expect(once.failures).toEqual(ordered.slice(0, 3).map(({ id }) => ({ id, stage: 'read' })));
+    expect(await space().legacyBatch({ ...opts, after: once.after })).toMatchObject({
+      changed: 2,
+      failed: 0,
+    });
+    const verify = await space().verifyBatch(3);
+    expect(verify).toMatchObject({ checked: 0, failed: 3, after: ordered[2]!.id });
+    expect(await space().verifyBatch(3, verify.after)).toMatchObject({ checked: 2, failed: 0 });
+  });
+
+  it('超过原回收门槛的存量只占四分之一，新增配图触及动态门槛后可回收', async () => {
+    const budget = space(120 * 1024, 160 * 1024);
+    await legacy();
+    await legacy();
+    const old = await budget.put(randomUUID(), source, 'image/jpeg');
+    clock.advance(10);
+    await budget.put(randomUUID(), source, 'image/jpeg');
+    const report = await budget.report();
+    expect(report.legacyHeadroomBytes).toBe(40 * 1024);
+    expect(report.reservedBytes).toBeLessThanOrEqual(report.target);
+    expect(report.reservedBytes).toBeGreaterThan(report.trimTargetBytes);
+    const next = await budget.put(randomUUID(), source, 'image/jpeg');
+    expect(next.width).toBe(1600);
+    expect((await media.getMedia(randomUUID(), old.id)).width).toBeLessThanOrEqual(640);
+    expect((await budget.report()).reservedBytes).toBeLessThanOrEqual(report.limit);
+  });
+
+  it('存量转换遇到容量上限主动回收再尝试，不误删未转换的图片', async () => {
+    const budget = space(72 * 1024, 98 * 1024);
+    const old = await space().put(randomUUID(), source, 'image/jpeg');
+    const recent = await legacy();
+    expect(await budget.legacyBatch({ before: after(), limit: 1, apply: true })).toMatchObject({
+      changed: 1,
+      failed: 0,
+    });
+    expect((await media.getMedia(randomUUID(), old.id)).width).toBeLessThanOrEqual(640);
+    expect((await media.getMedia(randomUUID(), recent.id)).width).toBe(1600);
+    expect(await budget.verifyBatch(10)).toMatchObject({ checked: 2, failed: 0 });
+  });
+
+  it('并发回收合并，连续坏图不会永远挡住后面的好图', async () => {
+    const spaceUnderPressure = space(0);
+    for (let i = 0; i < 6; i++) {
+      const row = await space().put(randomUUID(), source, 'image/jpeg');
+      await storage.delete(row.storageKey);
+      clock.advance(1000);
+    }
+    const good = await space().put(randomUUID(), source, 'image/jpeg');
+    const [a, b] = await Promise.all([spaceUnderPressure.trim(2), spaceUnderPressure.trim(2)]);
+    expect(a).toEqual({ changed: 0, failed: 4 });
+    expect(b).toEqual(a);
+    expect(await spaceUnderPressure.trim(2)).toMatchObject({ changed: 1, failed: 2 });
+    expect((await media.getMedia(randomUUID(), good.id)).width).toBeLessThanOrEqual(640);
+  });
+
+  it('存储故障释放确定性 ID，第一次重试即可成功，清理异常不阻塞', async () => {
+    const id = randomUUID();
+    const put = vi.spyOn(storage, 'put').mockRejectedValueOnce(new Error('短暂写失败'));
+    const del = vi.spyOn(storage, 'delete').mockRejectedValueOnce(new Error('短暂删除失败'));
+    await expect(space().put(id, tiny, 'image/jpeg')).rejects.toThrow('短暂写失败');
+    put.mockRestore();
+    del.mockRestore();
+    expect((await space().put(id, tiny, 'image/jpeg')).state).toBe('ready');
+    expect(await media.runLifecycle()).toMatchObject({ removed: 1, failed: 0 });
+    expect((await media.readBytes(id)).bytes).toEqual(tiny);
+  });
+
+  it('慢写超过回收期限，孤儿文件可清理，过期的写入不能变成就绪状态', async () => {
+    const id = randomUUID();
+    const orig = storage.put.bind(storage);
+    const put = vi.spyOn(storage, 'put').mockImplementationOnce(async (key, data, durable) => {
+      clock.advance(601000);
+      expect(await media.recoverUploads()).toMatchObject({ removed: 1, failed: 0 });
+      return orig(key, data, durable);
+    });
+    await expect(space().put(id, tiny, 'image/jpeg')).rejects.toThrow('staging claim expired');
+    const key = put.mock.calls[0]![0];
+    put.mockRestore();
+    await expect(storage.get(key)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await space().report()).objects).toBe(0);
+  });
+
+  it('维护连接被淘汰后禁止隐式重连，防止会话锁和只读状态静默丢失', async () => {
+    const dedicated = new Database({ url: requireTestDatabaseUrl(), singleSession: true });
+    try {
+      await dedicated.query('SET default_transaction_read_only=on');
+      expect(
+        (
+          await dedicated.query<{ ro: string }>(
+            "select current_setting('default_transaction_read_only') ro",
+          )
+        ).rows[0]!.ro,
+      ).toBe('on');
+      const client = await dedicated.pool.connect();
+      client.release(true);
+      await expect(dedicated.query('SELECT 1')).rejects.toThrow('Maintenance session disconnected');
+    } finally {
+      await dedicated.close();
+    }
   });
 
   it('读回内容不符不替换原图，删除故障可由现有生命周期任务重试且不影响新图', async () => {

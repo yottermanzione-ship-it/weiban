@@ -925,7 +925,7 @@ describeDb('Muse 公开微博：HTTP、PostgreSQL、朋友圈', () => {
     }
   });
 
-  it('微博主图保留旋转 JPEG、动画 GIF 和 WebP 原字节，重试使用同一对象', async () => {
+  it('微博主图纠正 JPEG 方向并除去元数据，保留小动画 GIF 和 WebP 原字节，重试使用同一对象', async () => {
     const sharp = (await import('sharp')).default;
     const pixels = Buffer.concat([Buffer.alloc(40 * 30 * 3, 20), Buffer.alloc(40 * 30 * 3, 210)]);
     const gif = await sharp(pixels, { raw: { width: 40, height: 60, channels: 3, pageHeight: 30 } })
@@ -963,9 +963,15 @@ describeDb('Muse 公开微博：HTTP、PostgreSQL、朋友圈', () => {
       const content = await request(url)
         .get(original.pathname + original.search)
         .expect(200);
-      expect(Buffer.compare(content.body, bytes)).toBe(0);
-      expect(content.headers['content-type']).toContain(mime);
+      if (mime !== 'image/jpeg') {
+        expect(Buffer.compare(content.body, bytes)).toBe(0);
+        expect(content.headers['content-type']).toContain(mime);
+      }
       if (mime === 'image/jpeg') {
+        expect(content.headers['content-type']).toContain('image/webp');
+        const clean = await sharp(content.body).metadata();
+        expect([clean.width, clean.height]).toEqual([700, 900]);
+        expect(clean.exif).toBeUndefined();
         expect([made.width, made.height]).toEqual([700, 900]);
         const thumb = new URL(image.thumbnailUrl!);
         const downloaded = await request(url)

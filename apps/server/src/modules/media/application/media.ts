@@ -248,7 +248,15 @@ export class MediaService
         .where(eq(objects.id, row.id));
     if (!isBuiltinKey(row.storageKey)) await this.storage.delete(row.storageKey);
     if (row.thumbStorageKey) await this.storage.delete(row.thumbStorageKey);
-    await this.database.db.delete(objects).where(eq(objects.id, row.id));
+    await this.database.db
+      .delete(objects)
+      .where(
+        and(
+          eq(objects.id, row.id),
+          eq(objects.storageKey, row.storageKey),
+          eq(objects.state, 'deleting'),
+        ),
+      );
   }
 
   // ---------- 上传 ----------
@@ -1094,7 +1102,15 @@ export class MediaService
       try {
         if (!isBuiltinKey(row.storageKey)) await this.storage.delete(row.storageKey);
         if (row.thumbStorageKey) await this.storage.delete(row.thumbStorageKey);
-        await this.database.db.delete(objects).where(eq(objects.id, row.id));
+        await this.database.db
+          .delete(objects)
+          .where(
+            and(
+              eq(objects.id, row.id),
+              eq(objects.storageKey, row.storageKey),
+              eq(objects.state, 'deleting'),
+            ),
+          );
       } catch {
         // 留给生命周期任务重试。
       }

@@ -32,7 +32,7 @@ async function render(
   const { data, info } = await sharp(source, { ...inputOptions, animated })
     .rotate()
     .resize({ width: edge, height: edge, fit: 'inside', withoutEnlargement: true })
-    .webp({ quality, effort: 3 })
+    .webp({ quality, effort: 3, alphaQuality: edge <= 256 ? 65 : 90 })
     .toBuffer({ resolveWithObject: true });
   return {
     body: data,
@@ -50,6 +50,8 @@ export async function publicPreview(source: Buffer, small = false): Promise<Weib
         [256, 68],
         [176, 60],
         [112, 50],
+        [64, 48],
+        [32, 45],
       ] as const)
     : ([
         [640, 76],
@@ -68,7 +70,8 @@ export async function publicPreview(source: Buffer, small = false): Promise<Weib
 export async function encodeWeibo(source: Buffer, mime: string): Promise<WeiboImage> {
   try {
     if (!source.length || source.length > MEDIA_LIMITS.imageMaxBytes) throw new Error();
-    const meta = await sharp(source, { ...inputOptions, animated: true }).metadata();
+    // Read just the first page before deciding whether we can safely decode the stack.
+    const meta = await sharp(source, inputOptions).metadata();
     if (
       !meta.width ||
       !meta.height ||
@@ -80,19 +83,32 @@ export async function encodeWeibo(source: Buffer, mime: string): Promise<WeiboIm
     const moving = (meta.pages ?? 1) > 1;
     const preview = await publicPreview(source);
     const longest = Math.max(meta.width, meta.pageHeight ?? meta.height);
-    const keepSmall = longest <= 1600 && source.length <= (moving ? maxMain : 64 * KiB);
+    const totalPixels = meta.width * (meta.pageHeight ?? meta.height) * (meta.pages ?? 1);
+    if (moving && (totalPixels > inputOptions.limitInputPixels || (meta.pages ?? 1) > 500))
+      return preview;
+    const endsCleanly =
+      (mime === 'image/jpeg' && source.subarray(-2).equals(Buffer.from([255, 217]))) ||
+      (mime === 'image/png' &&
+        source.subarray(-12).toString('hex') === '0000000049454e44ae426082') ||
+      (mime === 'image/webp' && source.readUInt32LE(4) + 8 === source.length) ||
+      (mime === 'image/gif' && source.at(-1) === 59);
+    // Only retain bytes of small files without EXIF, GPS or other private metadata.
+    const passthrough =
+      endsCleanly && !meta.exif && !meta.iptc && !meta.xmp && !meta.comments?.length;
+    const keepSmall =
+      passthrough && longest <= 1600 && source.length <= (moving ? maxMain : 64 * KiB);
     // Preserve the orientation-aware dimensions and animation of already small files. Even
     // those must pass the full decoder, not just a header check or first-frame thumbnail.
     if (keepSmall) {
-      const validated = await sharp(source, { ...inputOptions, animated: true })
-        .rotate()
-        .webp({ quality: 75 })
-        .toBuffer({ resolveWithObject: true });
+      await sharp(source, { ...inputOptions, animated: true })
+        .resize({ width: 1, height: 1, fit: 'fill' })
+        .raw()
+        .toBuffer();
       return {
         body: Buffer.from(source),
         mimeType: mime,
-        width: validated.info.width,
-        height: validated.info.pageHeight ?? validated.info.height,
+        width: meta.width,
+        height: meta.pageHeight ?? meta.height,
         thumb: longest > 640 || source.length > previewBytes ? preview.body : null,
       };
     }
@@ -102,13 +118,18 @@ export async function encodeWeibo(source: Buffer, mime: string): Promise<WeiboIm
     const longSide = (short: number, ceiling: number) =>
       Math.min(ceiling, Math.round(short * ratio));
     const sizes = moving
-      ? ([
-          [960, 76],
-          [640, 70],
-          [448, 64],
-          [320, 55],
-          [192, 50],
-        ] as const)
+      ? totalPixels > 8_000_000
+        ? ([
+            [480, 70],
+            [240, 58],
+          ] as const)
+        : ([
+            [960, 76],
+            [640, 70],
+            [448, 64],
+            [320, 55],
+            [192, 50],
+          ] as const)
       : ratio > 2.25 && longest > 1600
         ? ([
             [longSide(960, 8192), 82],
@@ -132,6 +153,7 @@ export async function encodeWeibo(source: Buffer, mime: string): Promise<WeiboIm
       const image = await render(source, side, quality, moving);
       if (image.body.length > maxMain) continue;
       if (
+        passthrough &&
         !moving &&
         image.body.length >= source.length &&
         source.length <= maxMain &&

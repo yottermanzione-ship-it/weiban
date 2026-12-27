@@ -61,12 +61,20 @@ export class WeiboSpace {
     private readonly budget = WEIBO_SPACE,
   ) {}
 
+  // Reserve at most one quarter for unconverted files. This avoids starving
+  // all new arrivals while a large old library is waiting for a backup.
+  private headroom(count: number) {
+    return Math.min(Math.floor(this.budget.limit / 4), count * cost(maxMain, true));
+  }
+  private trimming?: Promise<{ changed: number; failed: number }>;
+  private offset = 0;
   async report(executor: Sql = this.db) {
     const { rows } = await executor.query<{
       n: string;
       legacy: string;
       legacy_bytes: string;
       charged: string;
+      retiring: string;
       images: string;
       previews: string;
       pending: string;
@@ -75,6 +83,7 @@ export class WeiboSpace {
         count(*) FILTER(WHERE NOT (${managed}) AND state='ready') legacy,
         COALESCE(sum(size_bytes) FILTER(WHERE NOT (${managed}) AND state='ready'),0) legacy_bytes,
         COALESCE(sum(${chargedSql}) FILTER(WHERE ${managed}),0) charged,
+        COALESCE(sum(${chargedSql}) FILTER(WHERE ${managed} AND state='deleting'),0) retiring,
         count(*) FILTER(WHERE ${managed} AND state='ready' AND thumb_storage_key IS NOT NULL) images,
         count(*) FILTER(WHERE ${managed} AND state='ready' AND thumb_storage_key IS NULL) previews,
         count(*) FILTER(WHERE state<>'ready') pending
@@ -86,9 +95,9 @@ export class WeiboSpace {
       legacy: Number(r.legacy),
       legacyBytes: Number(r.legacy_bytes),
       reservedBytes: Number(r.charged),
-      // Hold room for every unconverted legacy photo so new arrivals cannot
-      // fill up the quota between the first rollout and a verified backfill.
-      legacyHeadroomBytes: Number(r.legacy) * cost(maxMain, true),
+      legacyHeadroomBytes: this.headroom(Number(r.legacy)),
+      trimTargetBytes: Math.max(0, this.budget.target - this.headroom(Number(r.legacy))),
+      retiringBytes: Number(r.retiring),
       withPreview: Number(r.images),
       singleFile: Number(r.previews),
       pending: Number(r.pending),
@@ -109,15 +118,15 @@ export class WeiboSpace {
           throw new AppError('conflict', '微博图片正在处理或标识被占用');
         }
       }
-      // Only one aggregate is needed inside the reservation lock, even when
-      // the historical preview set is large. Unconverted photos reserve their
-      // worst case at admission, but not when replacing themselves.
-      const { rows } = await tx.query<{ used: string }>(
-        `SELECT coalesce(sum(CASE WHEN ${managed} THEN ${chargedSql}
-          WHEN state='ready' THEN $1::bigint ELSE 0 END),0) used FROM media.objects WHERE ${guard}`,
-        [old ? 0 : cost(maxMain, true)],
+      const { rows } = await tx.query<{ charged: string; legacy: string; retiring: string }>(
+        `SELECT coalesce(sum(${chargedSql}) FILTER(WHERE ${managed}),0) charged,
+          count(*) FILTER(WHERE NOT (${managed}) AND state='ready') legacy,
+          coalesce(sum(${chargedSql}) FILTER(WHERE ${managed} AND state='deleting'),0) retiring
+          FROM media.objects WHERE ${guard}`,
       );
-      const current = Number(rows[0]!.used);
+      const current = Number(rows[0]!.charged);
+      const held = this.headroom(Number(rows[0]!.legacy));
+      const retiring = Number(rows[0]!.retiring);
       // Replacing an existing managed file only *reduces* the committed charge.
       // An in-progress rewrite may transiently reserve one additional thumbnail.
       const previous =
@@ -125,13 +134,16 @@ export class WeiboSpace {
           ? cost(old.sizeBytes, !!old.thumbStorageKey)
           : 0;
       const added = cost(data.sizeBytes, !!data.thumbStorageKey);
-      if (old && previous && current <= this.budget.target) return old;
-      // Never let repeated storage failures accumulate unbounded staging files.
-      // During a rollover only, a single 48 KiB scratch allowance covers the overlap.
+      // Cleanup debt blocks new allocations, not strictly smaller replacements.
+      // If deletion keeps failing, bound this scratch room and wait for recovery.
+      const live = current - retiring;
+      if (old && previous && live <= Math.max(0, this.budget.target - held)) return old;
       if (
         previous
-          ? added >= previous || current + added > this.budget.limit + thumbAllowance
-          : current + added > this.budget.limit
+          ? added >= previous ||
+            live + added > this.budget.limit + thumbAllowance ||
+            retiring > 12 * 1024 ** 2
+          : current + added + (old ? 0 : held) > this.budget.limit
       )
         throw new WeiboStorageFull();
       await tx.db.insert(objects).values({
@@ -155,86 +167,127 @@ export class WeiboSpace {
     const existing = await this.reserve(keys, ticket, old);
     if (existing) return existing;
     const retire = old ? newId() : null;
-    const result = await this.db.transaction(async (tx) => {
-      const pending = await tx.query(
-        `SELECT 1 FROM media.objects WHERE id=$1 AND storage_key=$2 AND ${guard} AND state='pending' FOR UPDATE`,
-        [ticket, keys.storageKey],
-      );
-      if (!pending.rowCount) throw new Error('staging claim expired');
-      const put = async (key: string, aad: string, data: Buffer) => {
-        const cipher = await this.crypto.seal(PLATFORM_KEY_OWNER, aad, data, tx);
-        if (cipher.length > data.length + 256) throw new Error('storage overhead changed');
-        await this.storage.put(key, cipher, true);
-        const check = await this.crypto.open(
-          PLATFORM_KEY_OWNER,
-          aad,
-          await this.storage.get(key),
-          tx,
-        );
-        try {
-          if (!check.equals(data)) throw new Error('image write verification failed');
-        } finally {
-          check.fill(0);
-        }
-      };
+    // File and network I/O never runs inside a transaction. Keys are fresh,
+    // and the pending ticket can never be published after a recovery claim.
+    const put = async (key: string, aad: string, data: Buffer) => {
+      const cipher = await this.crypto.seal(PLATFORM_KEY_OWNER, aad, data);
+      if (cipher.length > data.length + 256) throw new Error('storage overhead changed');
+      await this.storage.put(key, cipher, true);
+      const check = await this.crypto.open(PLATFORM_KEY_OWNER, aad, await this.storage.get(key));
+      try {
+        if (!check.equals(data)) throw new Error('image write verification failed');
+      } finally {
+        check.fill(0);
+      }
+    };
+    let result: Row;
+    try {
       await put(keys.storageKey, 'media:' + mediaId, image.body);
       if (keys.thumbStorageKey && image.thumb)
         await put(keys.thumbStorageKey, 'media-thumb:' + mediaId, image.thumb);
-      if (!old) {
-        const [ready] = await tx.db
-          .update(objects)
-          .set({ state: 'ready' })
-          .where(eq(objects.id, ticket))
-          .returning();
-        return ready!;
-      }
-      await tx.db.delete(objects).where(eq(objects.id, ticket));
-      const [updated] = await tx.db
-        .update(objects)
-        .set(keys)
-        .where(
-          and(
-            eq(objects.id, mediaId),
-            isNull(objects.ownerId),
-            eq(objects.purpose, weibo),
-            eq(objects.state, 'ready'),
-            eq(objects.storageKey, old.storageKey),
-            old.thumbStorageKey
-              ? eq(objects.thumbStorageKey, old.thumbStorageKey)
-              : isNull(objects.thumbStorageKey),
-          ),
-        )
-        .returning();
-      if (!updated) throw new Error('weibo object changed');
-      await tx.db.insert(objects).values({
-        id: retire!,
-        ownerId: null,
-        purpose: weibo,
-        state: 'deleting',
-        createdAt: this.clock.now(),
-        storageKey: old.storageKey,
-        thumbStorageKey: old.thumbStorageKey,
-        mimeType: old.mimeType,
-        width: old.width,
-        height: old.height,
-        sizeBytes: old.sizeBytes,
-      });
-      return updated;
-    });
-    if (old && retire) {
-      // Only reached after COMMIT. A failed removal is retryable by media.lifecycle.
-      try {
-        await this.storage.delete(old.storageKey);
-        if (old.thumbStorageKey) await this.storage.delete(old.thumbStorageKey);
-        await this.db.query(
-          `DELETE FROM media.objects WHERE id=$1 AND ${guard} AND state='deleting' AND storage_key=$2`,
-          [retire, old.storageKey],
+      result = await this.db.transaction(async (tx) => {
+        const pending = await tx.query(
+          `SELECT 1 FROM media.objects WHERE id=$1 AND storage_key=$2 AND ${guard} AND state='pending' FOR UPDATE`,
+          [ticket, keys.storageKey],
         );
-      } catch {
-        /* the durable ticket must remain */
-      }
+        if (!pending.rowCount) throw new Error('staging claim expired');
+        if (!old) {
+          const [ready] = await tx.db
+            .update(objects)
+            .set({ state: 'ready' })
+            .where(eq(objects.id, ticket))
+            .returning();
+          return ready!;
+        }
+        await tx.db.delete(objects).where(eq(objects.id, ticket));
+        const [updated] = await tx.db
+          .update(objects)
+          .set(keys)
+          .where(
+            and(
+              eq(objects.id, mediaId),
+              isNull(objects.ownerId),
+              eq(objects.purpose, weibo),
+              eq(objects.state, 'ready'),
+              eq(objects.storageKey, old.storageKey),
+              old.thumbStorageKey
+                ? eq(objects.thumbStorageKey, old.thumbStorageKey)
+                : isNull(objects.thumbStorageKey),
+            ),
+          )
+          .returning();
+        if (!updated) throw new Error('weibo object changed');
+        await tx.db.insert(objects).values({
+          id: retire!,
+          ownerId: null,
+          purpose: weibo,
+          state: 'deleting',
+          createdAt: this.clock.now(),
+          storageKey: old.storageKey,
+          thumbStorageKey: old.thumbStorageKey,
+          mimeType: old.mimeType,
+          width: old.width,
+          height: old.height,
+          sizeBytes: old.sizeBytes,
+        });
+        return updated;
+      });
+    } catch (error) {
+      // COMMIT can have succeeded despite the error. A conditional claim gives
+      // up the deterministic upload ID only if the ticket is still pending.
+      await this.abort(ticket, keys).catch(() => {
+        /* recovery retains the durable ticket */
+      });
+      throw error;
     }
+    if (old && retire) await this.drop(retire, old);
     return result;
+  }
+
+  private async abort(ticket: string, keys: ReturnType<typeof fields>) {
+    const retire = newId();
+    const claim = await this.db.query(
+      `UPDATE media.objects SET id=$3,state='deleting'
+      WHERE id=$1 AND storage_key=$2 AND state='pending' AND ${guard}`,
+      [ticket, keys.storageKey, retire],
+    );
+    if (claim.rowCount) {
+      await this.drop(retire, keys);
+      return;
+    }
+    // A very slow create can finish after the stale pending ticket was recovered.
+    // Recheck both unique keys against ALL purposes before reaping orphaned files.
+    const active = await this.db.query(
+      `SELECT 1 FROM media.objects WHERE
+      storage_key IN ($1,$2) OR thumb_storage_key IN ($1,$2) LIMIT 1`,
+      [keys.storageKey, keys.thumbStorageKey],
+    );
+    if (!active.rowCount) await this.drop(retire, keys);
+  }
+
+  private async drop(id: string, row: Pick<Row, 'storageKey' | 'thumbStorageKey'>) {
+    try {
+      await this.storage.delete(row.storageKey);
+      if (row.thumbStorageKey) await this.storage.delete(row.thumbStorageKey);
+      await this.db.query(
+        `DELETE FROM media.objects WHERE id=$1 AND ${guard} AND state='deleting' AND storage_key=$2`,
+        [id, row.storageKey],
+      );
+    } catch {
+      /* Existing lifecycle worker retries the durable deletion ticket. */
+    }
+  }
+
+  private async retryRetired() {
+    const rows = await this.db.db
+      .select()
+      .from(objects)
+      .where(
+        and(eq(objects.purpose, weibo), isNull(objects.ownerId), eq(objects.state, 'deleting')),
+      )
+      .orderBy(asc(objects.createdAt))
+      .limit(12);
+    for (const row of rows) await this.drop(row.id, row);
   }
 
   async put(id: string, source: Buffer, mime: string) {
@@ -251,7 +304,10 @@ export class WeiboSpace {
       } catch (error) {
         if (!(error instanceof WeiboStorageFull)) throw error;
       }
-      const small = await publicPreview(source, true);
+      // The full photo was valid. A codec unable to make a tiny copy must
+      // not change a capacity result into an image-fetch failure.
+      const small = await publicPreview(source, true).catch(() => null);
+      if (!small) throw new WeiboStorageFull();
       try {
         return await this.commit(id, small);
       } finally {
@@ -308,8 +364,24 @@ export class WeiboSpace {
   /** Trim oldest managed images first. Newly uploaded objects and other purposes
    * never get unlinked in-place. A thumbnail remains served under the original ID. */
   async trim(batch = 48) {
-    const start = await this.report();
-    if (start.reservedBytes <= this.budget.target) return { changed: 0, failed: 0 };
+    // Collapse simultaneous trim requests in a process. The cross-process
+    // admission lock and old-key comparison still arbitrate each replacement.
+    if (this.trimming) return this.trimming;
+    this.trimming = this.trimWindow(batch);
+    try {
+      return await this.trimming;
+    } finally {
+      this.trimming = undefined;
+    }
+  }
+  private async trimWindow(batch: number) {
+    let start = await this.report();
+    if (start.retiringBytes) {
+      await this.retryRetired();
+      start = await this.report();
+    }
+    if (start.reservedBytes - start.retiringBytes <= start.trimTargetBytes)
+      return { changed: 0, failed: 0 };
     // Keep the newest week sharp while old single-file previews still have room
     // to shrink. Within each age band, reduce main images before small previews.
     const recent = new Date(this.clock.nowMs() - 7 * 86_400_000);
@@ -317,12 +389,13 @@ export class WeiboSpace {
       `
       SELECT id FROM media.objects WHERE ${guard} AND state='ready' AND ${managed}
        AND (thumb_storage_key IS NOT NULL OR size_bytes>$1)
-      ORDER BY (created_at >= $3), (thumb_storage_key IS NULL), created_at,id LIMIT $2`,
-      [smallPreviewBytes, batch, recent],
+      ORDER BY (created_at >= $3), (thumb_storage_key IS NULL), created_at,id LIMIT $2 OFFSET $4`,
+      [smallPreviewBytes, 2 * batch, recent, this.offset],
     );
     let changed = 0,
       failed = 0;
     for (const item of rows) {
+      if (changed >= batch) break;
       try {
         const row = await this.load(item.id);
         if (
@@ -349,6 +422,8 @@ export class WeiboSpace {
         failed++;
       }
     }
+    // Bound work per sweep and rotate past corrupt rows on the next sweep.
+    this.offset = failed && rows.length === 2 * batch ? this.offset + failed : 0;
     return { changed, failed };
   }
 
@@ -367,6 +442,7 @@ export class WeiboSpace {
       )
       .orderBy(asc(objects.id))
       .limit(limit);
+    const failures: { id: string; stage: string }[] = [];
     let checked = 0,
       failed = 0;
     for (const row of rows) {
@@ -376,9 +452,10 @@ export class WeiboSpace {
         checked++;
       } catch {
         failed++;
+        if (failures.length < 10) failures.push({ id: row.id, stage: 'verify' });
       }
     }
-    return { checked, failed, after: rows.at(-1)?.id };
+    return { checked, failed, failures, after: rows.at(-1)?.id };
   }
 
   /** Explicit, checkpointable legacy conversion. Never called by automatic trim. */
@@ -402,18 +479,41 @@ export class WeiboSpace {
       nextBytes = 0,
       thumbnailBytes = 0,
       skipped = 0;
+    let cursor: string | undefined;
+    const failures: { id: string; stage: string }[] = [];
     for (const { id } of rows) {
+      cursor = id;
+      let stage = 'lookup';
       try {
         const row = await this.load(id);
         if (row.storageKey !== row.id + '.sealed' || row.createdAt >= opts.before) {
           skipped++;
           continue;
         }
+        stage = 'read';
         const original = await this.read(row);
         try {
-          const out = await encodeWeibo(original, row.mimeType);
+          stage = 'encode';
+          let out = await encodeWeibo(original, row.mimeType);
           try {
-            if (opts.apply) await this.commit(id, out, row);
+            if (opts.apply) {
+              stage = 'replace';
+              try {
+                await this.commit(id, out, row);
+              } catch (error) {
+                if (!(error instanceof WeiboStorageFull)) throw error;
+                await this.trim(48);
+                try {
+                  await this.commit(id, out, row);
+                } catch (retry) {
+                  if (!(retry instanceof WeiboStorageFull)) throw retry;
+                  out.body.fill(0);
+                  out.thumb?.fill(0);
+                  out = await publicPreview(original, true);
+                  await this.commit(id, out, row);
+                }
+              }
+            }
             priorBytes += row.sizeBytes;
             nextBytes += out.body.length;
             thumbnailBytes += out.thumb?.length ?? 0;
@@ -426,9 +526,9 @@ export class WeiboSpace {
           original.fill(0);
         }
       } catch (error) {
-        if (error instanceof WeiboStorageFull) throw error;
+        failures.push({ id, stage: error instanceof WeiboStorageFull ? 'capacity' : stage });
         failed++;
-        if (failed >= 3) throw new Error('batch halted after three failures', { cause: error });
+        if (failed >= 3 || error instanceof WeiboStorageFull) break;
       }
       if (opts.delayMs) await new Promise<void>((done) => setTimeout(done, opts.delayMs));
     }
@@ -439,7 +539,8 @@ export class WeiboSpace {
       priorBytes,
       nextBytes,
       thumbnailBytes,
-      after: rows.at(-1)?.id,
+      failures,
+      after: cursor,
     };
   }
 }
