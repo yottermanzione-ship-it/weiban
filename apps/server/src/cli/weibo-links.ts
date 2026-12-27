@@ -8,6 +8,8 @@ import {
   createImportMediaService,
   LinkPreviewService,
   trustedWeiboUrl,
+  UnlinkableWeiboImage,
+  WeiboOriginFailure,
 } from '../modules/media/index.js';
 
 const print = (v: unknown) => process.stdout.write(JSON.stringify(v) + '\n');
@@ -20,6 +22,12 @@ function strict(text: string) {
 const canManage = "owner_id IS NULL AND purpose='weibo_material' AND state='ready'";
 const canonical = "storage_key=id::text||'.sealed'";
 let phase = 'arguments';
+const sources = `WITH candidates(id,url) AS (
+ SELECT img.id,img.url FROM ai_runtime.muse_weibo_inbox i,
+ LATERAL unnest(i.image_media_ids,i.image_urls) img(id,url)
+ WHERE i.state='published' AND img.id IS NOT NULL AND img.url IS NOT NULL
+ UNION ALL SELECT media_id,source_url FROM ai_runtime.weibo_item_media
+), links AS (SELECT id,min(url) url FROM candidates GROUP BY id HAVING count(DISTINCT url)=1)`;
 async function run() {
   const { values: opts } = parseArgs({
     options: {
@@ -52,6 +60,7 @@ async function run() {
   )
     throw new Error();
   if (writing) {
+    phase = 'invalid_backup_reference';
     const found = /^weiban-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z-[A-Za-z0-9]{6}$/.exec(
       opts['backup-reference'] ?? '',
     );
@@ -81,12 +90,14 @@ async function run() {
   sharp.cache(false);
   const report = async () =>
     (
-      await db.query(`SELECT count(*)::int photos,
+      await db.query(`${sources} SELECT count(*)::int photos,
    count(*) FILTER(WHERE ${canonical})::int local,
+   count(*) FILTER(WHERE ${canonical} AND links.url IS NOT NULL)::int local_with_one_source,
+   count(*) FILTER(WHERE ${canonical} AND links.url IS NULL)::int local_without_unique_source,
    count(*) FILTER(WHERE storage_key LIKE 'weibo-ref/v1/%')::int linked,
    coalesce(sum(size_bytes) FILTER(WHERE ${canonical}),0) local_body_bytes,
    (SELECT count(*)::int FROM media.objects WHERE purpose='weibo_material' AND owner_id IS NULL AND state='deleting') awaiting_cleanup
-   FROM media.objects WHERE ${canManage}`)
+   FROM media.objects LEFT JOIN links USING(id) WHERE ${canManage}`)
     ).rows[0];
   try {
     phase = 'database';
@@ -102,11 +113,16 @@ async function run() {
           "SELECT pg_try_advisory_lock(hashtextextended('media.weibo.links',0)) locked",
         )
       ).rows[0]?.locked
-    )
+    ) {
+      phase = 'lock_busy';
       throw new Error();
+    }
     phase = 'encryption';
     ring = loadKekRing(config);
-    if (!ring) throw new Error();
+    if (!ring) {
+      phase = 'missing_kek_ring';
+      throw new Error();
+    }
     const crypto = new EnvelopeCrypto(db, clock, ring);
     const media = createImportMediaService({
       config,
@@ -124,12 +140,8 @@ async function run() {
     const check = mode === 'verify';
     const { rows } = await db.query<{ id: string; url: string }>(
       `
-    WITH links AS (
-     SELECT img.id,min(img.url) url FROM ai_runtime.muse_weibo_inbox i,
-       LATERAL unnest(i.image_media_ids,i.image_urls) img(id,url)
-     WHERE i.state='published' AND img.id IS NOT NULL AND img.url IS NOT NULL
-     GROUP BY img.id HAVING count(distinct img.url)=1)
-     SELECT id,links.url FROM media.objects JOIN links USING(id)
+    ${sources}
+     SELECT id,links.url FROM media.objects ${check ? 'LEFT JOIN' : 'JOIN'} links USING(id)
      WHERE ${canManage} AND ${check ? "storage_key LIKE 'weibo-ref/v1/%'" : canonical}
      AND created_at<$1 AND ($2::uuid IS NULL OR id>$2)
      ORDER BY id LIMIT $3`,
@@ -138,7 +150,7 @@ async function run() {
     let after = opts.after,
       verified = 0,
       bytes = 0;
-    const failed: string[] = [];
+    const failed: { id: string; reason: string }[] = [];
     const record = (state: string) =>
       audit.record({
         module: 'media',
@@ -169,9 +181,17 @@ async function run() {
             writing,
           );
         verified++;
-      } catch {
+      } catch (error) {
         await db.query('SELECT 1');
-        failed.push(row.id);
+        const reason =
+          error instanceof UnlinkableWeiboImage
+            ? 'unlinkable_url'
+            : error instanceof WeiboOriginFailure
+              ? error.reason
+              : check
+                ? 'reference_unavailable'
+                : 'local_validation_or_write';
+        failed.push({ id: row.id, reason });
       }
       after = row.id;
       if (failed.length >= 3) break;

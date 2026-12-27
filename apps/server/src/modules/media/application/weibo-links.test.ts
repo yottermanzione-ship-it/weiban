@@ -19,6 +19,40 @@ const row = async (links: WeiboLinks, body: Buffer, url = raw) => {
   };
 };
 describe('微博配图只保存受信来源和摘要', () => {
+  it('并发已满后排队不超过八秒，超时请求不继续回源，完成后可继续读图', async () => {
+    const clock = new TestClock(),
+      links = new WeiboLinks(clock, 0),
+      buf = await sample();
+    const refs = await Promise.all(
+      Array.from({ length: 5 }, (_, i) => row(links, buf, raw.replace('abc', 'asset' + i))),
+    );
+    let done!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    const fetch = vi.fn(async (url: string) => {
+      await paused;
+      return { status: 200, contentType: 'image/jpeg', body: buf, finalUrl: new URL(url) };
+    });
+    links.attach({ safeFetch: fetch });
+    vi.useFakeTimers();
+    try {
+      const active = refs.slice(0, 4).map((r) => links.read(r, false));
+      const timeout = expect(links.read(refs[4]!, true)).rejects.toMatchObject({
+        code: 'service_unavailable',
+      });
+      await vi.advanceTimersByTimeAsync(8001);
+      await timeout;
+      done();
+      await Promise.all(active);
+      expect(fetch).toHaveBeenCalledTimes(4);
+      expect((await links.read(refs[4]!, false)).body.equals(buf)).toBe(true);
+      expect(fetch).toHaveBeenCalledTimes(5);
+    } finally {
+      done();
+      vi.useRealTimers();
+    }
+  });
   it('只收公开图片地址，拒绝查询串、认证、其他主机、路径混淆和不可信内容', () => {
     expect(trustedWeiboUrl(raw)).toBe(raw);
     for (const v of [

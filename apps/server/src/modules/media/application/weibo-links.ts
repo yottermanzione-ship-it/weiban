@@ -17,6 +17,18 @@ type HotPhoto = { photo: WeiboImage; until: number; cost: number };
 type Fetcher = Pick<LinkPreviewService, 'safeFetch'>;
 export const isWeiboReference = (key: string) => key.startsWith(prefix);
 export class UnlinkableWeiboImage extends Error {}
+export class WeiboOriginFailure extends Error {
+  constructor(
+    readonly reason:
+      | 'origin_unavailable'
+      | 'origin_redirect'
+      | 'digest_mismatch'
+      | 'size_limit'
+      | `origin_http_${number}`,
+  ) {
+    super('public photo verification failed');
+  }
+}
 
 /** A server-generated token only, never a client-controlled proxy endpoint.
  * Only the public canonical CDN path may survive into a backup. */
@@ -106,20 +118,29 @@ export class WeiboLinks {
   async probe(url: string, hash: string) {
     trustedWeiboUrl(url);
     const response = await this.source?.safeFetch(url, MEDIA_LIMITS.imageMaxBytes, 'weibo-image');
-    if (
-      !response ||
-      response.status !== 200 ||
-      response.finalUrl.href !== url ||
-      response.body.length > MEDIA_LIMITS.imageMaxBytes ||
-      digest(response.body) !== hash
-    )
-      throw missing();
+    if (!response) throw new WeiboOriginFailure('origin_unavailable');
+    if (response.status !== 200) throw new WeiboOriginFailure(`origin_http_${response.status}`);
+    if (response.finalUrl.href !== url) throw new WeiboOriginFailure('origin_redirect');
+    if (response.body.length > MEDIA_LIMITS.imageMaxBytes)
+      throw new WeiboOriginFailure('size_limit');
+    if (digest(response.body) !== hash) throw new WeiboOriginFailure('digest_mismatch');
     return { body: response.body, mime: response.contentType.split(';')[0]!.trim().toLowerCase() };
   }
   private async fetch(key: string, url: string, hash: string) {
     if (this.active >= maxInFlight) {
       if (this.waiting.length >= maxWaiters) throw busy();
-      await new Promise<void>((resume) => this.waiting.push(resume));
+      await new Promise<void>((resume, reject) => {
+        const giveSlot = () => {
+          clearTimeout(timer);
+          resume();
+        };
+        const timer = setTimeout(() => {
+          const i = this.waiting.indexOf(giveSlot);
+          if (i >= 0) this.waiting.splice(i, 1);
+          reject(busy());
+        }, 8000);
+        this.waiting.push(giveSlot);
+      });
     } else this.active++;
     try {
       const data = await this.probe(url, hash);

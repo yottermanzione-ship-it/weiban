@@ -771,6 +771,58 @@ describeDb('Muse 公开微博：HTTP、PostgreSQL、朋友圈', () => {
       fetching.mockRestore();
     }
   });
+  it('中间一张为临时链接时保留前后图片和原始下标，重复领取不重复发帖', async () => {
+    const sharp = (await import('sharp')).default;
+    const jpg = await sharp({
+      create: { width: 25, height: 25, channels: 3, background: '#467292' },
+    })
+      .jpeg()
+      .toBuffer();
+    const images = ['head', 'short', 'last'].map((name) => ({
+      url: 'https://wx2.sinaimg.cn/mw2000/' + name + '.jpg',
+    }));
+    const packet = {
+      characterId: role,
+      authorNickname: author,
+      sourceUrl: post('ImgClean2'),
+      publishedOn,
+      text: '新的一天',
+      images,
+    };
+    const fetch = vi
+      .spyOn(app.get(LinkPreviewService), 'safeFetch')
+      .mockImplementation(async (raw) => ({
+        finalUrl: new URL(raw + (raw.includes('short') ? '?expires=123' : '')),
+        body: Buffer.from(jpg),
+        contentType: 'image/jpeg',
+        status: 200,
+      }));
+    try {
+      const id = (await submit(key, packet).expect(202)).body.receiptId;
+      await muse.sweep();
+      await muse.sweep();
+      expect(await muse.get(id)).toMatchObject({
+        state: 'published',
+        imageCount: 3,
+        storedImageCount: 2,
+        lastError: 'image_source_link_only',
+        failedImageIndex: 2,
+      });
+      const ids = (
+        await db.query<{ image_media_ids: (string | null)[] }>(
+          'SELECT image_media_ids FROM ai_runtime.muse_weibo_inbox WHERE id=$1',
+          [id],
+        )
+      ).rows[0]!.image_media_ids;
+      expect(ids[1]).toBeNull();
+      const rows = (await feed(friend.token)).filter((p) => p.link?.url === packet.sourceUrl);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.images.map((i) => i.mediaId)).toEqual([ids[0], ids[2]]);
+      expect(fetch).toHaveBeenCalledTimes(3);
+    } finally {
+      fetch.mockRestore();
+    }
+  });
   it('图片按稿件最多六次尝试，暂停不计数，并发及重复投稿不会重开失败稿', async () => {
     const packet = {
       characterId: role,
