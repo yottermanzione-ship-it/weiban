@@ -1,0 +1,115 @@
+import { randomUUID } from 'node:crypto';
+import sharp from 'sharp';
+import { describe, expect, it, vi } from 'vitest';
+import { TestClock } from '../../../platform/index.js';
+import { WeiboLinks, trustedWeiboUrl, UnlinkableWeiboImage } from './weibo-links.js';
+
+const raw = 'https://wx2.sinaimg.cn/mw2000/abc123.jpg';
+const sample = () =>
+  sharp({ create: { width: 1200, height: 900, channels: 3, background: '#367786' } })
+    .jpeg()
+    .toBuffer();
+const row = async (links: WeiboLinks, body: Buffer, url = raw) => {
+  const id = randomUUID();
+  return {
+    id,
+    ownerId: null,
+    purpose: 'weibo_material',
+    ...(await links.prepare(id, url, body, 'image/jpeg')),
+  };
+};
+describe('微博配图只保存受信来源和摘要', () => {
+  it('只收公开图片地址，拒绝查询串、认证、其他主机、路径混淆和不可信内容', () => {
+    expect(trustedWeiboUrl(raw)).toBe(raw);
+    for (const v of [
+      'http://wx2.sinaimg.cn/mw2000/a.jpg',
+      raw + '?sign=1',
+      raw + '#secret',
+      raw + '\n',
+      raw.replace('wx2', 'fake@wx2'),
+      raw.replace('wx2', 'wx5'),
+      raw.replace('abc', '../abc'),
+      raw.replace('abc', '%2fabc'),
+      raw.replace('jpg', 'svg'),
+      raw.replace('.cn/', '.cn.evil.com/'),
+    ])
+      expect(() => trustedWeiboUrl(v)).toThrow(UnlinkableWeiboImage);
+  });
+  it('多个相同素材只缓存一次，过期后九个并发请求只回源一次，返回字节互相隔离', async () => {
+    const clock = new TestClock(),
+      links = new WeiboLinks(clock),
+      buf = await sample();
+    const fetch = vi.fn(async () => ({
+      status: 200,
+      contentType: 'image/jpeg',
+      body: buf,
+      finalUrl: new URL(raw),
+    }));
+    links.attach({ safeFetch: fetch });
+    const a = await row(links, buf),
+      b = await row(links, buf);
+    expect(a.storageKey).not.toContain(a.id + '.sealed');
+    expect(links.usage().images).toBe(1);
+    (await links.read(a, false)).body.fill(0);
+    expect((await links.read(b, false)).body.equals(buf)).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
+    clock.advance(21 * 60_000);
+    expect(links.usage().bytes).toBe(0);
+    const all = await Promise.all(
+      Array.from({ length: 9 }, (_, i) => links.read(i % 2 ? a : b, i !== 0)),
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(all[0]!.body.equals(buf)).toBe(true);
+    expect(all[1]!.mimeType).toBe('image/webp');
+    expect(links.usage().bytes).toBeLessThanOrEqual(links.usage().limit);
+  });
+  it('拒绝远端换图与跳转，失败时短期抑制重复请求，恢复后可展示', async () => {
+    const clock = new TestClock(),
+      links = new WeiboLinks(clock, 0),
+      buf = await sample(),
+      ref = await row(links, buf);
+    let changed = true,
+      redirect = false;
+    const fetch = vi.fn(async () => ({
+      status: 200,
+      contentType: 'image/jpeg',
+      body: changed ? Buffer.from('not the same') : buf,
+      finalUrl: new URL(redirect ? 'https://wx2.sinaimg.cn/large/other.jpg' : raw),
+    }));
+    links.attach({ safeFetch: fetch });
+    for (let i = 0; i < 3; i++)
+      await expect(links.read(ref, false)).rejects.toMatchObject({ code: 'not_found' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    changed = false;
+    redirect = true;
+    clock.advance(31_000);
+    await expect(links.read(ref, true)).rejects.toMatchObject({ code: 'not_found' });
+    redirect = false;
+    clock.advance(31_000);
+    expect((await links.read(ref, false)).body.equals(buf)).toBe(true);
+    expect(links.usage().images).toBe(0);
+  });
+  it('只有平台公开微博图片可以命中，其他图片和错误媒体 ID 不发请求', async () => {
+    const links = new WeiboLinks(new TestClock(), 0);
+    const ref = await row(links, await sample());
+    const fetch = vi.fn(async () => null);
+    links.attach({ safeFetch: fetch });
+    for (const patch of [
+      { id: randomUUID() },
+      { purpose: 'chat_image' },
+      { ownerId: randomUUID() },
+    ])
+      await expect(links.read({ ...ref, ...patch }, false)).rejects.toMatchObject({
+        code: 'not_found',
+      });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it('热点图片受总字节数限制，超过阈值淘汰旧图', async () => {
+    const buf = await sample(),
+      links = new WeiboLinks(new TestClock(), buf.length + 3200);
+    const old = await row(links, buf);
+    await row(links, buf, raw.replace('abc', 'def'));
+    expect(links.usage().images).toBe(1);
+    await expect(links.read(old, false)).rejects.toMatchObject({ code: 'not_found' });
+  });
+});

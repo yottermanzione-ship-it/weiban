@@ -1,4 +1,5 @@
 export { PublicMomentPhotos, type PublicMomentPhoto } from './application/public-moment-photos.js';
+export { UnlinkableWeiboImage, trustedWeiboUrl } from './application/weibo-links.js';
 export { MediaModule } from './media.module.js';
 export {
   StickerAssetImporter,

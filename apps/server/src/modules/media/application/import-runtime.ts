@@ -24,6 +24,8 @@ interface MediaImportOptions {
   crypto: EnvelopeCrypto;
   audit: AuditLog;
   apply: boolean;
+  /** Explicitly allow reads in a verification CLI without granting any file writes. */
+  readOnlyStorage?: boolean;
   /** Private content migration must provide the real identity status/locking port. */
   accountStatus?: MediaAccountStatus;
 }
@@ -37,7 +39,8 @@ export function createImportMediaService(
     throw new RuntimeError('PREVIEW_STORAGE_ACCESS_REJECTED');
   };
   let storage: ObjectStorage = { put: unavailable, get: unavailable, delete: unavailable };
-  if (input.apply) {
+  if (input.apply && input.readOnlyStorage) throw new RuntimeError('CONFLICTING_STORAGE_MODES');
+  if (input.apply || input.readOnlyStorage) {
     if (config.media.driver === 'disk') storage = new DiskStorage(config.media.diskRoot);
     else {
       let credentials: { accessKeyId: string; secretAccessKey: string };
@@ -60,6 +63,8 @@ export function createImportMediaService(
       );
     }
   }
+  if (input.readOnlyStorage)
+    storage = { get: storage.get.bind(storage), put: unavailable, delete: unavailable };
   // 只构造、不启动：不会写 pg-boss，也不会在维护脚本里调度任务。
   const jobs = new JobQueue({
     databaseUrl: config.database.url,
