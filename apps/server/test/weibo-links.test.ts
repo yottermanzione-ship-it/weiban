@@ -139,6 +139,65 @@ describeDb('微博公开链接转换和真实媒体访问', () => {
     await expect(media.getMedia(randomUUID(), copied.id)).rejects.toMatchObject({
       code: 'not_found',
     });
+    await media.deleteObject(copied.id);
+    expect(await readdir(dir)).toEqual([]);
+  });
+  it('定向回收只清理已转换的一对文件，保留旧签名、私图和其他排队文件', async () => {
+    const row = await legacy();
+    const other = await legacy();
+    const privatePhoto = await legacy(user, 'chat_image');
+    const access = await media.getMedia(user, row.id);
+    const before = after();
+    await expect(media.reclaimWeiboSwitch(row.id, before)).rejects.toThrow();
+    await expect(media.reclaimWeiboSwitch(privatePhoto.id, before)).rejects.toThrow();
+    await media.referencePublicWeibo(row.id, url, before, true);
+    await media.referencePublicWeibo(other.id, url, before, true);
+    await expect(media.reclaimWeiboSwitch(row.id, clock.now())).rejects.toThrow();
+    await expect(media.reclaimWeiboSwitch(row.id, new Date(NaN))).rejects.toThrow();
+    expect(await media.reclaimWeiboSwitch(row.id, before)).toBe(photo.length);
+    expect(await media.reclaimWeiboSwitch(row.id, before)).toBe(0);
+    expect((await readdir(dir)).sort()).toEqual(
+      [other.main, other.thumb, privatePhoto.main, privatePhoto.thumb].sort(),
+    );
+    expect((await media.download(row.id, token(access.url))).body.equals(photo)).toBe(true);
+    expect((await media.download(row.id, token(access.thumbnailUrl!))).mimeType).toBe('image/webp');
+    await media.reclaimWeiboSwitch(other.id, before);
+    await media.deleteObject(privatePhoto.id);
+  });
+  it('回收拒绝不配套的摘要、归属、跨列复用的缩略图和无法再加载的引用', async () => {
+    const row = await legacy();
+    const priv = await legacy(user, 'chat_image');
+    const before = after();
+    await media.referencePublicWeibo(row.id, url, before, true);
+    const files = await readdir(dir);
+    for (const sql of [
+      "content_hash='wrong'",
+      "purpose='character_avatar'",
+      'owner_id=$2',
+      'thumb_storage_key=$2',
+    ]) {
+      const v = sql.startsWith('owner') ? user : priv.main;
+      await db.query(
+        'UPDATE media.objects SET ' + sql + ' WHERE storage_key=$1',
+        sql.includes('$2') ? [row.main, v] : [row.main],
+      );
+      await expect(media.reclaimWeiboSwitch(row.id, before)).rejects.toThrow();
+      await db.query(
+        "UPDATE media.objects SET purpose='weibo_material',owner_id=null,content_hash=$2,thumb_storage_key=$3 WHERE storage_key=$1",
+        [row.main, hash(photo), row.thumb],
+      );
+    }
+    clock.advance(21 * 60_000);
+    offline = true;
+    try {
+      await expect(media.reclaimWeiboSwitch(row.id, before)).rejects.toThrow();
+      expect(await readdir(dir)).toEqual(files);
+    } finally {
+      offline = false;
+    }
+    clock.advance(31_000);
+    expect(await media.reclaimWeiboSwitch(row.id, before)).toBe(photo.length);
+    await media.deleteObject(priv.id);
   });
   it('私有媒体、其他用途、未覆盖的时间和回源不一致均保留原件', async () => {
     const privateRow = await legacy(user, 'chat_image'),

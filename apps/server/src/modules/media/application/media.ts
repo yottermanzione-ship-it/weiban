@@ -239,6 +239,9 @@ export class MediaService
           and(
             eq(objects.id, row.id),
             eq(objects.storageKey, row.storageKey),
+            row.thumbStorageKey === null
+              ? isNull(objects.thumbStorageKey)
+              : eq(objects.thumbStorageKey, row.thumbStorageKey),
             eq(objects.state, row.state),
             isNull(objects.ownerId),
             eq(objects.purpose, 'weibo_material'),
@@ -835,6 +838,7 @@ export class MediaService
         createdAt: this.clock.now(),
         storageKey: old.storageKey,
         thumbStorageKey: old.thumbStorageKey,
+        contentHash: old.contentHash,
         mimeType: old.mimeType,
         width: old.width,
         height: old.height,
@@ -842,6 +846,50 @@ export class MediaService
       });
     });
     return old.sizeBytes;
+  }
+
+  /** Reclaim only the specific old pair for a verified, still-live public reference.
+   * Never run a generic lifecycle sweep from an operator's Weibo batch. */
+  async reclaimWeiboSwitch(id: string, before: Date) {
+    const live = await this.get(id);
+    const [ticket] = await this.database.db
+      .select()
+      .from(objects)
+      .where(eq(objects.storageKey, id + '.sealed'))
+      .limit(1);
+    if (!ticket) return 0; // The normal hourly lifecycle may already have finished.
+    if (
+      live.ownerId !== null ||
+      live.purpose !== 'weibo_material' ||
+      live.expiresAt ||
+      live.createdAt >= before ||
+      !Number.isFinite(+before) ||
+      live.thumbStorageKey !== null ||
+      ticket.id === id ||
+      ticket.ownerId !== null ||
+      ticket.purpose !== 'weibo_material' ||
+      ticket.state !== 'deleting' ||
+      ticket.expiresAt ||
+      !ticket.contentHash ||
+      !live.storageKey.startsWith('weibo-ref/v1/' + id + '/' + ticket.contentHash + '/') ||
+      (ticket.thumbStorageKey !== null && !/^[a-f0-9-]{36}\.sealed$/.test(ticket.thumbStorageKey))
+    )
+      throw new AppError('conflict', '旧图与已转换的公开配图不符');
+    const [shared] = await this.database.db
+      .select({ id: objects.id })
+      .from(objects)
+      .where(
+        or(
+          eq(objects.thumbStorageKey, ticket.storageKey),
+          ticket.thumbStorageKey ? eq(objects.storageKey, ticket.thumbStorageKey) : undefined,
+        ),
+      )
+      .limit(1);
+    if (shared) throw new AppError('conflict', '旧图仍被使用');
+    const check = await this.weiboLinks.read(live, false);
+    check.body.fill(0);
+    await this.removeRow(ticket);
+    return ticket.sizeBytes;
   }
 
   private isRowUsableBy(

@@ -42,13 +42,14 @@ async function run() {
     allowPositionals: false,
   });
   const mode = opts.mode ?? 'report',
-    writing = mode === 'switch',
+    reclaim = mode === 'reclaim',
+    writing = mode === 'switch' || reclaim,
     clock = new SystemClock();
   const limit = Number(opts.limit),
     pause = Number(opts['pause-ms']);
   const before = mode === 'report' ? clock.now() : strict(opts.before ?? '');
   if (
-    !['report', 'probe', 'switch', 'verify'].includes(mode) ||
+    !['report', 'probe', 'switch', 'verify', 'reclaim'].includes(mode) ||
     !Number.isSafeInteger(limit) ||
     limit < 1 ||
     limit > 10000 ||
@@ -139,7 +140,15 @@ async function run() {
     // unassociated rows remain local. The service verifies the source digest.
     const check = mode === 'verify';
     const { rows } = await db.query<{ id: string; url: string }>(
-      `
+      reclaim
+        ? `SELECT live.id FROM media.objects live
+        JOIN media.objects old ON old.storage_key=live.id::text||'.sealed'
+        WHERE old.owner_id IS NULL AND old.purpose='weibo_material' AND old.state='deleting'
+        AND live.owner_id IS NULL AND live.purpose='weibo_material' AND live.state='ready'
+        AND live.storage_key LIKE 'weibo-ref/v1/%' AND live.created_at<$1
+        AND ($2::uuid IS NULL OR live.id>$2)
+        ORDER BY live.id LIMIT $3`
+        : `
     ${sources}
      SELECT id,links.url FROM media.objects ${check ? 'LEFT JOIN' : 'JOIN'} links USING(id)
      WHERE ${canManage} AND ${check ? "storage_key LIKE 'weibo-ref/v1/%'" : canonical}
@@ -154,7 +163,7 @@ async function run() {
     const record = (state: string) =>
       audit.record({
         module: 'media',
-        action: 'weibo.references_' + state,
+        action: (reclaim ? 'weibo.reclaim_' : 'weibo.references_') + state,
         actorType: 'system',
         targetType: 'weibo_material',
         details: {
@@ -170,7 +179,8 @@ async function run() {
     phase = mode;
     for (const row of rows) {
       try {
-        if (check) {
+        if (reclaim) bytes += await media.reclaimWeiboSwitch(row.id, before);
+        else if (check) {
           const r = await media.readBytes(row.id);
           r.bytes.fill(0);
         } else

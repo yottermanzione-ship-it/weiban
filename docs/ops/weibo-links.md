@@ -20,8 +20,11 @@ flock -n /run/weiban-beijing-prod.lock docker exec weiban-bj-prod-app-1 nice -n 
 flock -n /run/weiban-beijing-prod.lock docker exec weiban-bj-prod-app-1 nice -n 12 node dist/weibo-links.js --mode probe --limit 20 --before "$BEFORE"
 flock -n /run/weiban-beijing-prod.lock docker exec weiban-bj-prod-app-1 nice -n 12 node dist/weibo-links.js --mode switch --limit 3 --before "$BEFORE" --backup-reference "$BACKUP"
 flock -n /run/weiban-beijing-prod.lock docker exec weiban-bj-prod-app-1 nice -n 12 node dist/weibo-links.js --mode verify --limit 3 --before "$BEFORE"
+flock -n /run/weiban-beijing-prod.lock docker exec weiban-bj-prod-app-1 nice -n 12 node dist/weibo-links.js --mode reclaim --limit 3 --before "$BEFORE" --backup-reference "$BACKUP"
 ```
 
 - 试算和核验使用单连接、只读事务默认值和只读存储。切换前逐张核对本地密文与来源。原图及独立缩略图的登记与链接切换在同一个事务内完成，已有媒体编号和链接不变。旧文件由原生命周期任务按批回收，删除失败仍有待删记录。不要用文件名手工批删。每小时限制 200 项的回收可能需要多轮，按实际 `df`、待删数、私人图抽查和备份预检判断是否完成，不能把变更计数当已释放空间。
 - 少量试用后检查 `ok`、`verified`、`failed` 和待删数。遇到失败先排查源站，限制并发，三次失败停止，退出码非零。同一模式通过 `--after` 配合输出的 `after` 分页，保留错误 ID 单独复核。中断后从头重跑不会再次切换已转换的图片。反查原帖、跨账号签名和删除行为后再扩大批量。
 - 仅媒体备份不再包含这些新图的字节，数据库仍会包含公开链接与摘要。保留旧备份以便必要时离线还原，不要用旧库覆盖现有用户数据。
+
+在已获准清理、备份覆盖核对通过且完成首批读取核验后，可按相同时间边界运行 `reclaim`。每批仅复查仍指向就绪公开引用的旧文件登记。只在原图摘要、归属、用途、键和回源校验全部通过后，才调用已有的单条生命周期逻辑。失败保留待处理记录，常规生命周期仍会独立运行。此命令不会触发私有图片及其他业务的通用清理。执行后另查待删数与实际磁盘空间。
