@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Weiban host and payment delivery every minute
+
+[Timer]
+OnActiveSec=5s
+OnUnitActiveSec=60s
+AccuracySec=2s
+Unit=weiban-monitor.service
+
+[Install]
+WantedBy=timers.target
