@@ -180,6 +180,9 @@ export class LinkPreviewService implements LinkPreviewPort {
     @Inject(MediaService) private readonly media: MediaService,
     @Inject(CLOCK) private readonly clock: Clock,
   ) {}
+  onModuleInit() {
+    this.media.weiboLinks.attach(this);
+  }
 
   /** 解析并检查一个地址；不合规返回 null。 */
   private async resolvePublic(url: URL): Promise<string | null> {

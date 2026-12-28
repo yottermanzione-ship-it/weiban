@@ -105,11 +105,36 @@ function MomentImage({
   mediaId,
   single,
   onOpen,
+  original,
 }: {
   mediaId: string;
   single: boolean;
   onOpen?(): void;
+  original?: string;
 }) {
+  if (original && onOpen)
+    return (
+      <span className={single ? 'moment-image single remote-photo' : 'moment-image remote-photo'}>
+        <CachedPicture
+          mediaId={mediaId}
+          thumbnail={!single}
+          eager={false}
+          fallback={
+            <a
+              className="moment-see-source"
+              href={original}
+              target="_blank"
+              rel="noreferrer noopener"
+              aria-label="配图暂不可用，查看微博原帖"
+            >
+              <OldIcon name="wechat/link" size={18} />
+              <span>查看原帖</span>
+            </a>
+          }
+        />
+        <button type="button" aria-label="查看图片" onClick={onOpen} />
+      </span>
+    );
   const image = <CachedPicture mediaId={mediaId} thumbnail={!single} eager={false} />;
   if (!onOpen)
     return <span className={single ? 'moment-image single' : 'moment-image'}>{image}</span>;
@@ -441,6 +466,12 @@ export function MomentCard({
                 key={image.mediaId}
                 mediaId={image.mediaId}
                 single={post.images.length === 1}
+                original={
+                  post.link?.source === '微博' &&
+                  /^https:\/\/(?:weibo\.com|m\.weibo\.cn)\//.test(post.link.url)
+                    ? post.link.url
+                    : undefined
+                }
                 onOpen={() => setImageIndex(index)}
               />
             ))}
