@@ -73,8 +73,11 @@ export class FreeChatService {
     await this.pool.configure(adminId, value);
     return this.overview();
   }
-  async ready() {
+  async ready(userId: string) {
     const { settings, resetAt, used } = await this.pool.read();
+    if (settings.enabled && !(await this.pool.hasPaid(userId))) {
+      return { state: 'payment_required' as const, keys: [], remaining: 0, resetAt };
+    }
     const remaining = Math.max(0, settings.dailyLimit - used);
     const valid = settings.enabled && remaining ? await this.eligible(settings.modelKeys) : [];
     const keys = settings.modelKeys.filter((k) => valid.some((v) => v.modelKey === k));
@@ -89,14 +92,18 @@ export class FreeChatService {
   }
   async status(userId: string): Promise<FreeChatStatus> {
     const [{ state, remaining, resetAt }, selected] = await Promise.all([
-      this.ready(),
+      this.ready(userId),
       this.pool.selected(userId),
     ]);
     return { selected, state, remaining, resetAt };
   }
   async select(userId: string, selected: boolean) {
-    if (selected && (await this.ready()).state !== 'ready')
-      throw new AppError('conflict', '免费池暂不可用，请稍后再试');
+    if (selected) {
+      const { state } = await this.ready(userId);
+      if (state === 'payment_required')
+        throw new AppError('forbidden', '充值过积分或购买过会员后，才可使用免费畅聊');
+      if (state !== 'ready') throw new AppError('conflict', '免费池暂不可用，请稍后再试');
+    }
     await this.pool.choose(userId, selected);
     return this.status(userId);
   }

@@ -13,12 +13,12 @@ import {
 } from '@weiban/contracts';
 import { newId } from '../src/platform/index.js';
 import { CatalogService } from '../src/modules/model-access/testing.js';
-import { PriceService } from '../src/modules/billing/testing.js';
+import { BillingAdminService, PriceService } from '../src/modules/billing/testing.js';
 import { describeDb, resetTestDatabase } from './support/db.js';
 import { FLOW_DEVICE, FLOW_MODEL, startFlowApp } from './support/server-flow-fixture.js';
 
 describeDb('免费畅聊真实消息链路', () => {
-  it('新用户不选付费模型，发图直接交给免费模型，最后一次成功后停在免费模式', async () => {
+  it('未付费账号不可启用，充过积分后零余额也可发图，最后一次成功后停在免费模式', async () => {
     await resetTestDatabase();
     const { app, adminToken, adminId, character, upstream } = await startFlowApp();
     try {
@@ -123,6 +123,31 @@ describeDb('免费畅聊真实消息链路', () => {
           (await http.get('/api/v1/billing/wallet').set('Authorization', auth).expect(200)).body,
         ).balanceMicros;
       await vi.waitFor(async () => expect(await balance()).toBe(0), { timeout: 5000 });
+      const status = async () =>
+        FreeChatStatus.parse(
+          (await http.get('/api/v1/model/free-chat').set('Authorization', auth).expect(200)).body,
+        );
+      expect(await status()).toMatchObject({
+        state: 'payment_required',
+        selected: false,
+        remaining: 0,
+      });
+      await http
+        .put('/api/v1/model/free-chat')
+        .set('Authorization', auth)
+        .send({ selected: true })
+        .expect(403);
+      expect((await status()).selected).toBe(false);
+      for (const direction of ['grant', 'deduct'] as const) {
+        await app.get(BillingAdminService).adjust(adminId, registered.user.userId, {
+          direction,
+          amountMicros: 10000,
+          reason: '付费历史与零余额验证',
+          idempotencyKey: newId(),
+        });
+      }
+      expect(await balance()).toBe(0);
+      expect(await status()).toMatchObject({ state: 'ready', remaining: 1 });
       await http
         .put('/api/v1/model/free-chat')
         .set('Authorization', auth)

@@ -1113,7 +1113,7 @@ function FreeChatDrawer({ onClose }: { onClose: () => void }) {
       open
       onClose={onClose}
       title="免费畅聊池"
-      subtitle="普通图文单聊共享，个人不限次数"
+      subtitle="充值过积分或购买过会员的用户共享，余额用完或会员到期仍可用"
       width={560}
       loading={remote.loading}
       footer={<DrawerActions onCancel={onClose} onSubmit={() => void submit()} saving={saving} />}

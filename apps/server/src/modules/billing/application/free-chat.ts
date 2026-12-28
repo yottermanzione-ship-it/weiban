@@ -15,6 +15,23 @@ import {
 type Reader = Pick<DbTx, 'query'>;
 type Limits = { enabled: boolean; daily_limit: number; model_keys: string[]; attempts: number };
 
+// $1 is always the authenticated user. Allow only positive, non-bonus recharge entries
+// (including historical administrator top-ups) or a paid membership order.
+// The broader growth entitlement also accepts other admin grants such as refunds.
+const paidHistory = `(
+  EXISTS (
+    SELECT 1 FROM billing.accounts a
+    JOIN billing.ledger_entries e ON e.account_id=a.id
+    WHERE a.user_id=$1::uuid AND a.kind='user'
+      AND e.type='admin_grant' AND e.amount_micros>0 AND e.bonus_delta_micros=0
+      AND (e.purpose IN ('scan_recharge','opc_recharge')
+        OR (e.purpose IS NULL AND e.operator_user_id IS NOT NULL))
+  ) OR EXISTS (
+    SELECT 1 FROM billing.membership_orders o
+    WHERE o.user_id=$1::uuid AND o.price_fen>0
+  )
+)`;
+
 const DAY = 86400000;
 const OFFSET = 8 * 3600000;
 function period(ms: number) {
@@ -88,6 +105,20 @@ export class FreeChatPool {
     });
   }
 
+  async hasPaid(userId: string, reader: Reader = this.db) {
+    const { rows } = await reader.query<{ paid: boolean }>(`SELECT ${paidHistory} AS paid`, [
+      userId,
+    ]);
+    return rows[0]?.paid === true;
+  }
+
+  async requirePaid(userId: string, reader: Reader = this.db) {
+    if (!(await this.hasPaid(userId, reader)))
+      throw new AppError('forbidden', '充值过积分或购买过会员后，才可使用免费畅聊');
+  }
+
+  // A saved free-only choice or historical message must never fall back to a billed route,
+  // even when its owner no longer has a qualifying entry.
   async selected(userId: string, source?: ChatSourceRange, reader: Reader = this.db) {
     const {
       rows: [r],
@@ -102,6 +133,7 @@ export class FreeChatPool {
 
   async choose(userId: string, selected: boolean) {
     await this.db.transaction(async (tx) => {
+      if (selected) await this.requirePaid(userId, tx);
       if (selected && !(await this.read(tx)).settings.enabled)
         throw new AppError('conflict', '免费池暂未开放');
       await tx.query(
@@ -131,6 +163,7 @@ export class FreeChatPool {
       return;
     }
     if (!allowed) throw new AppError('bad_request', '免费畅聊只支持普通单聊的文字和图片');
+    await this.requirePaid(userId, tx);
     const { settings, used } = await this.read(tx);
     if (!settings.enabled || used >= settings.dailyLimit)
       throw new AppError('conflict', settings.enabled ? '今日免费额度已用完' : '免费池暂停中');
@@ -146,7 +179,8 @@ export class FreeChatPool {
     const id = newId();
     const { rowCount } = await this.db.query(
       `UPDATE billing.free_chat_users SET lease_id=$2,expires_at=$3
-       WHERE user_id=$1 AND active AND (lease_id IS NULL OR expires_at<=$4)`,
+       WHERE user_id=$1 AND active AND (lease_id IS NULL OR expires_at<=$4)
+       AND ${paidHistory}`,
       [userId, id, new Date(this.clock.nowMs() + 180000), this.clock.now()],
     );
     return rowCount ? id : null;
@@ -164,7 +198,9 @@ export class FreeChatPool {
       rows: [r],
     } = await tx.query<{ member: boolean; reserved: boolean; valid: boolean }>(
       `SELECT coalesce(u.active,false) AS member, $2=ANY(c.model_keys) AS reserved,
-          c.enabled AND u.active AND u.lease_id=$3 AND u.expires_at>$4 AS valid
+          CASE WHEN $3::uuid IS NOT NULL THEN
+            c.enabled AND u.active AND u.lease_id=$3 AND u.expires_at>$4 AND ${paidHistory}
+          ELSE false END AS valid
        FROM billing.free_chat_config c LEFT JOIN billing.free_chat_users u ON u.user_id=$1 WHERE c.singleton`,
       [userId, modelKey, lease ?? null, this.clock.now()],
     );
@@ -186,6 +222,7 @@ export class FreeChatPool {
       `SELECT c.daily_limit FROM billing.free_chat_config c JOIN billing.free_chat_users u ON u.user_id=$1
        JOIN billing.price_versions v ON v.id=$5 AND v.status='active'
        WHERE c.enabled AND $2=ANY(c.model_keys) AND u.active AND u.lease_id=$3 AND u.expires_at>$4
+       AND ${paidHistory}
        FOR SHARE OF c,u,v`,
       [userId, modelKey, lease, this.clock.now(), priceVersionId],
     );

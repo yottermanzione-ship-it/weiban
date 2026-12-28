@@ -285,7 +285,7 @@ export class ModelGateway implements ModelGatewayPort {
       const claim = await this.cache.claim(input);
       if (claim.row.requestHash !== requestHash(input)) return { ok: false, error: 'bad_request' };
       if (!claim.created) return this.authorizeCachedResult(input, await this.replay(claim.row));
-      const { keys, state } = await free.ready();
+      const { keys, state } = await free.ready(input.userId);
       const end = Math.min(
         this.clock.nowMs() + 120000,
         input.deadlineAt ? Date.parse(input.deadlineAt) : Infinity,
@@ -571,7 +571,7 @@ export class ModelGateway implements ModelGatewayPort {
       (!input.scenario || input.scenario === 'chat') &&
       (await this.isFreeChat(input.userId))
     ) {
-      const key = (await this.free.ready()).keys[0];
+      const key = (await this.free.ready(input.userId)).keys[0];
       return key ? { facts: await this.catalog.fact(key) } : null;
     }
     return this.resolver.pick(input.userId, input.modelRole, input.characterId ?? null, {

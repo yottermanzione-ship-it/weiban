@@ -438,7 +438,7 @@ export const FreeChatSettings = z
 export type FreeChatSettings = z.infer<typeof FreeChatSettings>;
 export const FreeChatStatus = z.object({
   selected: z.boolean(),
-  state: z.enum(['closed', 'ready', 'exhausted', 'unavailable']),
+  state: z.enum(['closed', 'ready', 'exhausted', 'unavailable', 'payment_required']),
   remaining: z.number().int().nonnegative(),
   resetAt: Timestamp,
 });

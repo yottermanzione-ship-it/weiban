@@ -63,6 +63,24 @@ test('共享免费池从后台开启，用户切换后只能发图文，暂停�
   await admin.screenshot({ path: info.outputPath('pool-admin.png') });
   await save();
   try {
+    const unpaid = await browser.newPage({
+      baseURL: 'http://127.0.0.1:5173',
+      viewport: { width: 320, height: 680 },
+      storageState: await page.context().storageState(),
+    });
+    try {
+      await openChat(unpaid, 'browser_chat_free_unpaid');
+      await unpaid.goto('/models');
+      const locked = unpaid.getByRole('switch', { name: '只用免费畅聊' });
+      await expect(locked).toBeDisabled();
+      await expect(locked).not.toBeChecked();
+      await expect(unpaid.getByText(/充值过积分或购买过会员后可用/)).toBeVisible();
+      await expect(unpaid.getByText(/全站今日还可请求/)).toHaveCount(0);
+      await expect(unpaid.locator('#boot-splash')).toHaveCount(0);
+      await unpaid.screenshot({ path: info.outputPath('pool-unpaid.png') });
+    } finally {
+      await unpaid.close();
+    }
     await openChat(page, 'browser_chat_free');
     const chatUrl = page.url();
     await page.goto('/models');

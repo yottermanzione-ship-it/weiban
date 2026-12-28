@@ -7,6 +7,8 @@ import { showToast } from './toast.js';
 
 export function freeChatLabel(data: FreeChatStatus) {
   switch (data.state) {
+    case 'payment_required':
+      return '充值过积分或购买过会员后可用';
     case 'closed':
       return '免费池已暂停';
     case 'exhausted':
@@ -65,13 +67,20 @@ export function FreeChatChoice({ remote }: { remote: ReturnType<typeof useFreeCh
           disabled={pending || (!data.selected && data.state !== 'ready')}
           onChange={(v) => void toggle(v)}
           subtitle={
-            data.selected
-              ? '普通单聊可以发文字和图片，不扣积分。'
-              : freeChatLabel(data) + '。支持单聊和发图，可能切换免费服务商。'
+            data.state === 'payment_required'
+              ? '充值过积分或购买过会员后可用。余额用完、会员到期仍可用。'
+              : data.selected
+                ? '普通单聊可以发文字和图片，不扣积分。'
+                : freeChatLabel(data) + '。支持单聊和发图，可能切换免费服务商。'
           }
         />
       </MenuGroup>
-      {data.selected && (
+      {data.selected && data.state === 'payment_required' && (
+        <p className="notice-bar" role="status">
+          免费畅聊已暂停。关闭后才会恢复原来的计费方式。
+        </p>
+      )}
+      {data.selected && data.state !== 'payment_required' && (
         <>
           <GroupHeader right="北京时间零点重置">共享额度</GroupHeader>
           <MenuGroup className="free-chat-details">

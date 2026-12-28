@@ -32,6 +32,7 @@ import {
 import { IdentityCommands } from '../src/modules/identity/index.js';
 import {
   BillingAdminService,
+  Ledger,
   PostpaidSettingsService,
   PriceService,
   ReservationService,
@@ -445,6 +446,51 @@ function gatewaySuite(groupOnly: boolean, freeOnly = false) {
   });
 
   if (freeOnly) {
+    it('只认充值和实收会员订单，注册赠送、补偿、退款和未知用途不授予免费池资格', async () => {
+      const pool = app.get(FreeChatService).pool;
+      const commands = app.get(IdentityCommands);
+      const who = await commands.createAdmin('pool_credit_classification', 'correct horse battery');
+      await commands.setRole('pool_credit_classification', 'user');
+      await app.get(BillingAdminService).adjust(admin, who, {
+        direction: 'grant',
+        amountMicros: 10000,
+        reason: '合成的代充资格测试',
+        idempotencyKey: newId(),
+      });
+      expect(await pool.hasPaid(who)).toBe(true);
+      const ledger = app.get(Ledger);
+      let sequence = 0;
+      for (const [purpose, bonus, allowed] of [
+        ['signup_bonus', 10000, false],
+        ['membership_bonus', 10000, false],
+        ['migration_welcome_bonus', 10000, false],
+        ['migration_member_compensation', 10000, false],
+        ['private_refund_50', 0, false],
+        ['annual_points_restore', 10000, false],
+        ['future_reward', 0, false],
+        ['scan_recharge', 0, true],
+        ['opc_recharge', 0, true],
+        [null, 10000, false],
+      ] as const) {
+        const name = `pool_credit_${sequence++}`;
+        const accountUser = await commands.createAdmin(name, 'correct horse battery');
+        await commands.setRole(name, 'user');
+        await db.transaction(async (tx) => {
+          const account = await ledger.lockUserAccount(tx, accountUser);
+          await ledger.postEntry(tx, account, {
+            type: 'admin_grant',
+            purpose,
+            bonusCredit: bonus !== 0,
+            operatorUserId: admin,
+            amountMicros: 10000,
+            idempotencyKey: newId(),
+          });
+        });
+        expect(await pool.hasPaid(accountUser), String(purpose)).toBe(allowed);
+      }
+      expect(await pool.hasPaid(newId())).toBe(false);
+      expect((await pool.read()).used).toBe(0);
+    });
     it('免费池只走专用多模态线路，零余额可用，重放不重复扣额度，失败只切免费模型', async () => {
       const service = app.get(FreeChatService);
       const pool = service.pool;
@@ -569,6 +615,26 @@ function gatewaySuite(groupOnly: boolean, freeOnly = false) {
         dailyLimit: before + 1,
         modelKeys: ['gateway/first-free'],
       });
+      // A legacy free-only selection without a purchase must neither reach the provider nor
+      // silently turn into a charged request. It must remain possible to deselect.
+      await expect(pool.choose(a, true)).rejects.toMatchObject({ code: 'forbidden' });
+      await db.query('INSERT INTO billing.free_chat_users(user_id,active) VALUES ($1,true)', [a]);
+      expect(await pool.selected(a)).toBe(true);
+      expect(await pool.acquire(a)).toBeNull();
+      await expect(
+        db.transaction((tx) => pool.bindMessages(tx, a, msg, true, true)),
+      ).rejects.toMatchObject({ code: 'forbidden' });
+      await pool.choose(a, false);
+      expect(await pool.selected(a)).toBe(false);
+      for (const uid of [a, b]) {
+        await db.query(
+          `INSERT INTO billing.membership_orders
+        (id,user_id,client_order_id,plan_id,price_fen,list_price_fen,first_purchase,bonus_points,starts_at,ends_at,created_at)
+        VALUES($1,$2,$3,'month',500,500,false,0,'2024-01-01','2024-02-01','2024-01-01')`,
+          [newId(), uid, newId()],
+        );
+        expect(await pool.hasPaid(uid)).toBe(true);
+      }
       await pool.choose(a, true);
       await pool.choose(b, true);
       await db.transaction((tx) => pool.bindMessages(tx, a, msg, true));
@@ -606,6 +672,29 @@ function gatewaySuite(groupOnly: boolean, freeOnly = false) {
       ).rejects.toThrow();
       clock.advance(Date.parse((await pool.read()).resetAt) - clock.nowMs());
       expect((await pool.read()).used).toBe(0);
+      // The historical proof disappeared after a lease was granted. The transaction must
+      // recheck the proof and leave the daily pool untouched, even with a lease and active flag.
+      await pool.release(b, y!);
+      const lease = await pool.acquire(b);
+      expect(lease).toBeTruthy();
+      await db.query('DELETE FROM billing.membership_orders WHERE user_id=$1', [b]);
+      expect(await db.transaction((tx) => pool.permits(tx, b, 'gateway/first-free', lease!))).toBe(
+        false,
+      );
+      expect(
+        await db.transaction((tx) =>
+          pool.authorizeSend(tx, b, 'gateway/first-free', version, lease!),
+        ),
+      ).toBe(false);
+      expect(await pool.hasPaid(b)).toBe(false);
+      expect((await pool.read()).used).toBe(0);
+      expect(await app.get(FreeChatService).status(b)).toMatchObject({
+        state: 'payment_required',
+        selected: true,
+        remaining: 0,
+      });
+      await pool.choose(b, false);
+      await pool.release(b, lease!);
     });
     return;
   }

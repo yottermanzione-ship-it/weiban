@@ -223,7 +223,7 @@ export class ModelController {
     query: Out<typeof E.getModelStatus.query>,
   ): Promise<ModelStatus> {
     if (await this.freeChat.pool.selected(me.userId)) {
-      const ready = (await this.freeChat.ready()).state === 'ready';
+      const ready = (await this.freeChat.ready(me.userId)).state === 'ready';
       return {
         characterId: query.characterId ?? null,
         available: ready,
