@@ -21,7 +21,8 @@ type Verified = {
   mimeType?: string;
 };
 const cacheKey = (key: string, photoHash?: string | null) => key + '|' + (photoHash ?? '');
-type HotPhoto = { photo: WeiboImage; until: number; cost: number };
+type CachedImage = WeiboImage & { previewOnly?: true };
+type HotPhoto = { photo: CachedImage; until: number; cost: number };
 type Fetcher = Pick<LinkPreviewService, 'safeFetch'>;
 export const isWeiboReference = (key: string) => key.startsWith(prefix);
 export class UnlinkableWeiboImage extends Error {}
@@ -71,7 +72,8 @@ export class WeiboLinks {
   private source?: Fetcher;
   private cache = new Map<string, HotPhoto>();
   private bytes = 0;
-  private inflight = new Map<string, Promise<WeiboImage>>();
+  private inflight = new Map<string, Promise<CachedImage>>();
+  private fullRequested = new Set<string>();
   private negative = new Map<string, number>();
   private active = 0;
   private waiting: Array<() => void> = [];
@@ -103,7 +105,7 @@ export class WeiboLinks {
       this.cache.delete(key);
     }
   }
-  private remember(key: string, photo: WeiboImage) {
+  private remember(key: string, photo: CachedImage) {
     const cost = photo.body.length + (photo.thumb?.length ?? 0);
     this.evict(key);
     this.negative.delete(key);
@@ -149,9 +151,22 @@ export class WeiboLinks {
     // Conversion and deletion require an exact match of the source, even on cache hits.
     await this.probe(url, hash);
   }
-  private async renderVerified(row: Verified, url: string, hash: string) {
+  private async renderVerified(
+    row: Verified,
+    url: string,
+    hash: string,
+    key: string,
+  ): Promise<CachedImage> {
     const data = await this.originBytes(url);
-    if (digest(data.body) === hash) return encodeWeibo(data.body, data.mime);
+    if (digest(data.body) === hash) {
+      // Cold feed reads only need a preview. Never queue the expensive main-image
+      // encoding unless the viewer asks for it. A concurrent open shares this download.
+      if (!this.fullRequested.has(key)) {
+        const preview = await encodeWeibo(data.body, data.mime, true);
+        if (!this.fullRequested.has(key)) return { ...preview, previewOnly: true };
+      }
+      return encodeWeibo(data.body, data.mime);
+    }
     // Some CDN copies have different EXIF metadata. Never return those bytes.
     // A previously published WebP may be reproduced only byte-for-byte, verified
     // against its independent database digest. Derive previews from that exact file.
@@ -186,7 +201,7 @@ export class WeiboLinks {
       });
     } else this.active++;
     try {
-      const photo = await this.renderVerified(row, url, hash);
+      const photo = await this.renderVerified(row, url, hash, key);
       this.remember(key, photo);
       return photo;
     } catch {
@@ -200,24 +215,30 @@ export class WeiboLinks {
       else this.active--;
     }
   }
-  async read(row: Verified, thumbnail: boolean) {
+  async read(row: Verified, thumbnail: boolean): Promise<{ body: Buffer; mimeType: string }> {
     const { key: rawKey, url, hash } = reference(row);
     const key = cacheKey(rawKey, row.contentHash);
     const hit = this.cache.get(key);
-    let photo: WeiboImage;
-    if (hit && hit.until > this.clock.nowMs()) {
+    let photo: CachedImage;
+    if (hit && hit.until > this.clock.nowMs() && (thumbnail || !hit.photo.previewOnly)) {
       this.cache.delete(key);
       this.cache.set(key, hit);
       photo = hit.photo;
     } else {
-      this.evict(key);
+      if (hit && hit.until <= this.clock.nowMs()) this.evict(key);
       if ((this.negative.get(key) ?? 0) > this.clock.nowMs()) throw missing();
+      if (!thumbnail) this.fullRequested.add(key);
       let pending = this.inflight.get(key);
       if (!pending) {
-        pending = this.fetch(key, url, hash, row).finally(() => this.inflight.delete(key));
+        pending = this.fetch(key, url, hash, row).finally(() => {
+          this.inflight.delete(key);
+          this.fullRequested.delete(key);
+        });
         this.inflight.set(key, pending);
       }
       photo = await pending;
+      // A main request can join between the preview's last check and its resolution.
+      if (!thumbnail && photo.previewOnly) return this.read(row, false);
     }
     const thumb = thumbnail ? photo.thumb : null;
     return {

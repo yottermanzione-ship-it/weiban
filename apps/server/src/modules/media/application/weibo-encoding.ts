@@ -67,7 +67,11 @@ export async function publicPreview(source: Buffer, small = false): Promise<Weib
   throw new AppError('bad_request', '无法生成微博缩略图');
 }
 
-export async function encodeWeibo(source: Buffer, mime: string): Promise<WeiboImage> {
+export async function encodeWeibo(
+  source: Buffer,
+  mime: string,
+  thumbnailOnly = false,
+): Promise<WeiboImage> {
   try {
     if (!source.length || source.length > MEDIA_LIMITS.imageMaxBytes) throw new Error();
     // Read just the first page before deciding whether we can safely decode the stack.
@@ -82,6 +86,7 @@ export async function encodeWeibo(source: Buffer, mime: string): Promise<WeiboIm
       throw new Error();
     const moving = (meta.pages ?? 1) > 1;
     const preview = await publicPreview(source);
+    if (thumbnailOnly) return preview;
     const longest = Math.max(meta.width, meta.pageHeight ?? meta.height);
     const totalPixels = meta.width * (meta.pageHeight ?? meta.height) * (meta.pages ?? 1);
     if (moving && (totalPixels > inputOptions.limitInputPixels || (meta.pages ?? 1) > 500))

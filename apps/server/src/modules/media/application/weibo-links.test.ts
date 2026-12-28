@@ -97,6 +97,33 @@ describe('微博配图只保存受信来源和摘要', () => {
     expect(all[1]!.mimeType).toBe('image/webp');
     expect(links.usage().bytes).toBeLessThanOrEqual(links.usage().limit);
   });
+  it('冷列表只缓存缩略图，点开后原图不能复用低清图，小图先发的大图并发请求仍合并', async () => {
+    const clock = new TestClock();
+    const links = new WeiboLinks(clock);
+    const source = await sample(),
+      ref = await row(links, source);
+    const fetch = vi.fn(async () => ({
+      status: 200,
+      finalUrl: new URL(raw),
+      contentType: 'image/jpeg',
+      body: source,
+    }));
+    links.attach({ safeFetch: fetch });
+    clock.advance(21 * 60000);
+    const a = await links.read(ref, true);
+    expect((await sharp(a.body).metadata()).width).toBeLessThanOrEqual(640);
+    expect(links.usage().bytes).toBe(a.body.length);
+    expect((await links.read(ref, true)).body.equals(a.body)).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const b = await links.read(ref, false);
+    expect(b.body.equals(source)).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    clock.advance(21 * 60000);
+    const [small, full] = await Promise.all([links.read(ref, true), links.read(ref, false)]);
+    expect(full.body.equals(source)).toBe(true);
+    expect(small.body.equals(a.body)).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
   it('拒绝远端换图与跳转，失败时短期抑制重复请求，恢复后可展示', async () => {
     const clock = new TestClock(),
       links = new WeiboLinks(clock, 0),
