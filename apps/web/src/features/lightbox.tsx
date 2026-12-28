@@ -275,6 +275,7 @@ export function Lightbox({
             thumbnail={false}
             className="viewer-image"
             cache={false}
+            openedByViewer
           />
         </div>
       </div>

@@ -91,6 +91,18 @@ export class MediaController {
     @Req() request: Request,
     @Res() res: Response,
   ) {
+    // Express dispatches HEAD to the GET handler. Require the same expiring grant.
+    // Never redirect the signed URL or expose a path for private media.
+    if (request.method === 'HEAD' && request.headers['x-weiban-public-photo'] === '1') {
+      const photo = await this.media.publicWeiboSource(p.mediaId, q.token);
+      res.setHeader('Vary', 'X-Weiban-Public-Photo');
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Weiban-Photo-Source', photo.url);
+      res.setHeader('X-Weiban-Photo-SHA256', photo.hash);
+      res.setHeader('X-Weiban-Photo-Variant', photo.variant);
+      res.status(200).end();
+      return;
+    }
     const authorized = await this.media.download(p.mediaId, q.token, accept);
     const media = await compatibleBrowserAudio(authorized, userAgent, {
       cacheKey: authorized.cacheKey,

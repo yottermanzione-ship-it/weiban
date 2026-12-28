@@ -97,6 +97,56 @@ describe('微博配图只保存受信来源和摘要', () => {
     expect(all[1]!.mimeType).toBe('image/webp');
     expect(links.usage().bytes).toBeLessThanOrEqual(links.usage().limit);
   });
+  it('冷列表只缓存缩略图，点开后原图不能复用低清图，小图先发的大图并发请求仍合并', async () => {
+    const clock = new TestClock();
+    const links = new WeiboLinks(clock);
+    const source = await sample(),
+      ref = await row(links, source);
+    const fetch = vi.fn(async () => ({
+      status: 200,
+      finalUrl: new URL(raw),
+      contentType: 'image/jpeg',
+      body: source,
+    }));
+    links.attach({ safeFetch: fetch });
+    clock.advance(21 * 60000);
+    const a = await links.read(ref, true);
+    expect((await sharp(a.body).metadata()).width).toBeLessThanOrEqual(640);
+    expect(links.usage().bytes).toBe(a.body.length);
+    expect((await links.read(ref, true)).body.equals(a.body)).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const b = await links.read(ref, false);
+    expect(b.body.equals(source)).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    clock.advance(21 * 60000);
+    const [small, full] = await Promise.all([links.read(ref, true), links.read(ref, false)]);
+    expect(full.body.equals(source)).toBe(true);
+    expect(small.body.equals(a.body)).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+  it('首次不匹配后重试成功，仍只缓存所请求的缩略图，直到用户点开大图', async () => {
+    const clock = new TestClock();
+    const links = new WeiboLinks(clock);
+    const source = await sample();
+    const ref = await row(links, source);
+    const other = await sharp(source).negate().jpeg().toBuffer();
+    let n = 0;
+    const fetch = vi.fn(async () => ({
+      status: 200,
+      finalUrl: new URL(raw),
+      contentType: 'image/jpeg',
+      body: n++ === 0 ? other : source,
+    }));
+    links.attach({ safeFetch: fetch });
+    clock.advance(21 * 60000);
+    const preview = await links.read(ref, true);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect((await sharp(preview.body).metadata()).width).toBeLessThanOrEqual(640);
+    expect(links.usage().bytes).toBe(preview.body.length);
+    expect((await links.read(ref, true)).body.equals(preview.body)).toBe(true);
+    expect((await links.read(ref, false)).body.equals(source)).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
   it('拒绝远端换图与跳转，失败时短期抑制重复请求，恢复后可展示', async () => {
     const clock = new TestClock(),
       links = new WeiboLinks(clock, 0),
@@ -113,7 +163,7 @@ describe('微博配图只保存受信来源和摘要', () => {
     links.attach({ safeFetch: fetch });
     for (let i = 0; i < 3; i++)
       await expect(links.read(ref, false)).rejects.toMatchObject({ code: 'not_found' });
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
     changed = false;
     redirect = true;
     clock.advance(31_000);
@@ -122,6 +172,67 @@ describe('微博配图只保存受信来源和摘要', () => {
     clock.advance(31_000);
     expect((await links.read(ref, false)).body.equals(buf)).toBe(true);
     expect(links.usage().images).toBe(0);
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+  it('同路径短暂返回不同内容，只收下一次匹配原摘要的响应，读图不接收替换件', async () => {
+    const links = new WeiboLinks(new TestClock(), 0),
+      image = await sample();
+    const original = await row(links, image);
+    expect(links.publicSource(original).url).toBe(raw);
+    expect(() => links.publicSource({ ...original, ownerId: randomUUID() })).toThrow();
+    expect(() => links.publicSource({ ...original, purpose: 'character_avatar' })).toThrow();
+    let requests = 0;
+    links.attach({
+      safeFetch: async () => ({
+        status: 200,
+        finalUrl: new URL(raw),
+        contentType: 'image/jpeg',
+        body: ++requests === 1 ? Buffer.from('other') : image,
+      }),
+    });
+    expect((await links.read(original, false)).body.equals(image)).toBe(true);
+    expect(requests).toBe(2);
+  });
+  it('同一 JPEG 元数据变动只能返回原先已核准的 WebP 字节，原件清理仍需源字节一致', async () => {
+    const clock = new TestClock();
+    const links = new WeiboLinks(clock);
+    const base = await sharp(await sample())
+      .withExif({ IFD0: { Artist: 'sample-A' } })
+      .jpeg()
+      .toBuffer();
+    const variant = await sharp(await sample())
+      .withExif({ IFD0: { Artist: 'sample-B' } })
+      .jpeg()
+      .toBuffer();
+    expect(variant.equals(base)).toBe(false);
+    const ref = await row(links, base);
+    const before = await links.read(ref, false);
+    expect(before.mimeType).toBe('image/webp');
+    let body = variant;
+    links.attach({
+      safeFetch: async () => ({
+        status: 200,
+        finalUrl: new URL(raw),
+        contentType: 'image/jpeg',
+        body,
+      }),
+    });
+    await expect(links.verifyBeforeRemoval(ref)).rejects.toMatchObject({
+      reason: 'digest_mismatch',
+    });
+    clock.advance(21 * 60000);
+    expect((await links.read(ref, false)).body.equals(before.body)).toBe(true);
+    const miniature = await links.read(ref, true);
+    expect((await sharp(miniature.body).metadata()).exif).toBeUndefined();
+    await expect(links.read({ ...ref, contentHash: '0'.repeat(64) }, false)).rejects.toMatchObject({
+      code: 'not_found',
+    });
+    await expect(links.verifyBeforeRemoval(ref)).rejects.toMatchObject({
+      reason: 'digest_mismatch',
+    });
+    body = await sharp(base).negate().jpeg().toBuffer();
+    clock.advance(21 * 60000);
+    await expect(links.read(ref, true)).rejects.toMatchObject({ code: 'not_found' });
   });
   it('只有平台公开微博图片可以命中，其他图片和错误媒体 ID 不发请求', async () => {
     const links = new WeiboLinks(new TestClock(), 0);

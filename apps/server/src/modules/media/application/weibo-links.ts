@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { MEDIA_LIMITS } from '@weiban/contracts';
 import { AppError, type Clock } from '../../../platform/index.js';
-import { encodeWeibo, type WeiboImage } from './weibo-encoding.js';
+import { encodeWeibo, publicPreview, type WeiboImage } from './weibo-encoding.js';
 import type { LinkPreviewService } from './link-preview.js';
 
 const prefix = 'weibo-ref/v1/';
@@ -12,8 +12,17 @@ const maxWaiters = 32;
 const digest = (input: Buffer) => createHash('sha256').update(input).digest('hex');
 const missing = () => new AppError('not_found', '微博配图暂时无法显示，请查看原帖');
 const busy = () => new AppError('service_unavailable', '配图加载繁忙，请稍后再试');
-type Verified = { id: string; ownerId: string | null; purpose: string; storageKey: string };
-type HotPhoto = { photo: WeiboImage; until: number; cost: number };
+type Verified = {
+  id: string;
+  ownerId: string | null;
+  purpose: string;
+  storageKey: string;
+  contentHash?: string | null;
+  mimeType?: string;
+};
+const cacheKey = (key: string, photoHash?: string | null) => key + '|' + (photoHash ?? '');
+type CachedImage = WeiboImage & { previewOnly?: true };
+type HotPhoto = { photo: CachedImage; until: number; cost: number };
 type Fetcher = Pick<LinkPreviewService, 'safeFetch'>;
 export const isWeiboReference = (key: string) => key.startsWith(prefix);
 export class UnlinkableWeiboImage extends Error {}
@@ -57,13 +66,14 @@ function reference(row: Verified) {
   return { key: tail, url, hash };
 }
 
-/** Process-local, shared only by platform public posts. No browser is sent to
- * a third party. No permanent file, CDN query parameters or session data. */
+/** Process-local, shared only by platform public posts. Plain browser clients
+ * stay on the signed route. No permanent file, CDN query parameters or session data. */
 export class WeiboLinks {
   private source?: Fetcher;
   private cache = new Map<string, HotPhoto>();
   private bytes = 0;
-  private inflight = new Map<string, Promise<WeiboImage>>();
+  private inflight = new Map<string, Promise<CachedImage>>();
+  private fullRequested = new Set<string>();
   private negative = new Map<string, number>();
   private active = 0;
   private waiting: Array<() => void> = [];
@@ -73,6 +83,11 @@ export class WeiboLinks {
   ) {}
   attach(source: Fetcher) {
     this.source = source;
+  }
+  /** Called only after checking a short-lived grant. Never take the origin from a client. */
+  publicSource(row: Verified) {
+    const { url, hash } = reference(row);
+    return { url, hash };
   }
   sweep() {
     for (const [key, item] of this.cache) if (item.until <= this.clock.nowMs()) this.evict(key);
@@ -90,7 +105,7 @@ export class WeiboLinks {
       this.cache.delete(key);
     }
   }
-  private remember(key: string, photo: WeiboImage) {
+  private remember(key: string, photo: CachedImage) {
     const cost = photo.body.length + (photo.thumb?.length ?? 0);
     this.evict(key);
     this.negative.delete(key);
@@ -104,7 +119,8 @@ export class WeiboLinks {
     const url = trustedWeiboUrl(source);
     const key = digest(body) + '/' + url.slice('https://'.length);
     const photo = await encodeWeibo(body, mime);
-    this.remember(key, photo);
+    const contentHash = digest(photo.body);
+    this.remember(cacheKey(key, contentHash), photo);
     return {
       storageKey: prefix + id + '/' + key,
       thumbStorageKey: null,
@@ -112,10 +128,10 @@ export class WeiboLinks {
       width: photo.width,
       height: photo.height,
       sizeBytes: photo.body.length,
-      contentHash: digest(photo.body),
+      contentHash,
     };
   }
-  async probe(url: string, hash: string) {
+  private async originBytes(url: string) {
     trustedWeiboUrl(url);
     const response = await this.source?.safeFetch(url, MEDIA_LIMITS.imageMaxBytes, 'weibo-image');
     if (!response) throw new WeiboOriginFailure('origin_unavailable');
@@ -123,10 +139,54 @@ export class WeiboLinks {
     if (response.finalUrl.href !== url) throw new WeiboOriginFailure('origin_redirect');
     if (response.body.length > MEDIA_LIMITS.imageMaxBytes)
       throw new WeiboOriginFailure('size_limit');
-    if (digest(response.body) !== hash) throw new WeiboOriginFailure('digest_mismatch');
     return { body: response.body, mime: response.contentType.split(';')[0]!.trim().toLowerCase() };
   }
-  private async fetch(key: string, url: string, hash: string) {
+  async probe(url: string, hash: string) {
+    const data = await this.originBytes(url);
+    if (digest(data.body) !== hash) throw new WeiboOriginFailure('digest_mismatch');
+    return data;
+  }
+  async verifyBeforeRemoval(row: Verified) {
+    const { url, hash } = reference(row);
+    // Conversion and deletion require an exact match of the source, even on cache hits.
+    await this.probe(url, hash);
+  }
+  private async encodeRequested(
+    data: { body: Buffer; mime: string },
+    key: string,
+  ): Promise<CachedImage> {
+    // A concurrent open can ask for the main image while the preview is encoding.
+    if (!this.fullRequested.has(key)) {
+      const preview = await encodeWeibo(data.body, data.mime, true);
+      if (!this.fullRequested.has(key)) return { ...preview, previewOnly: true };
+    }
+    return encodeWeibo(data.body, data.mime);
+  }
+  private async renderVerified(
+    row: Verified,
+    url: string,
+    hash: string,
+    key: string,
+  ): Promise<CachedImage> {
+    const data = await this.originBytes(url);
+    if (digest(data.body) === hash) return this.encodeRequested(data, key);
+    // Some CDN copies have different EXIF metadata. Never return those bytes.
+    // A previously published WebP may be reproduced only byte-for-byte, verified
+    // against its independent database digest. Derive previews from that exact file.
+    if (
+      data.mime === 'image/jpeg' &&
+      row.mimeType === 'image/webp' &&
+      row.contentHash &&
+      /^[0-9a-f]{64}$/.test(row.contentHash)
+    ) {
+      const exact = await encodeWeibo(data.body, data.mime).catch(() => null);
+      if (exact?.mimeType === 'image/webp' && digest(exact.body) === row.contentHash) {
+        return { ...exact, thumb: exact.thumb ? (await publicPreview(exact.body)).body : null };
+      }
+    }
+    return this.encodeRequested(await this.probe(url, hash), key);
+  }
+  private async fetch(key: string, url: string, hash: string, row: Verified) {
     if (this.active >= maxInFlight) {
       if (this.waiting.length >= maxWaiters) throw busy();
       await new Promise<void>((resume, reject) => {
@@ -143,8 +203,7 @@ export class WeiboLinks {
       });
     } else this.active++;
     try {
-      const data = await this.probe(url, hash);
-      const photo = await encodeWeibo(data.body, data.mime);
+      const photo = await this.renderVerified(row, url, hash, key);
       this.remember(key, photo);
       return photo;
     } catch {
@@ -158,23 +217,30 @@ export class WeiboLinks {
       else this.active--;
     }
   }
-  async read(row: Verified, thumbnail: boolean) {
-    const { key, url, hash } = reference(row);
+  async read(row: Verified, thumbnail: boolean): Promise<{ body: Buffer; mimeType: string }> {
+    const { key: rawKey, url, hash } = reference(row);
+    const key = cacheKey(rawKey, row.contentHash);
     const hit = this.cache.get(key);
-    let photo: WeiboImage;
-    if (hit && hit.until > this.clock.nowMs()) {
+    let photo: CachedImage;
+    if (hit && hit.until > this.clock.nowMs() && (thumbnail || !hit.photo.previewOnly)) {
       this.cache.delete(key);
       this.cache.set(key, hit);
       photo = hit.photo;
     } else {
-      this.evict(key);
+      if (hit && hit.until <= this.clock.nowMs()) this.evict(key);
       if ((this.negative.get(key) ?? 0) > this.clock.nowMs()) throw missing();
+      if (!thumbnail) this.fullRequested.add(key);
       let pending = this.inflight.get(key);
       if (!pending) {
-        pending = this.fetch(key, url, hash).finally(() => this.inflight.delete(key));
+        pending = this.fetch(key, url, hash, row).finally(() => {
+          this.inflight.delete(key);
+          this.fullRequested.delete(key);
+        });
         this.inflight.set(key, pending);
       }
       photo = await pending;
+      // A main request can join between the preview's last check and its resolution.
+      if (!thumbnail && photo.previewOnly) return this.read(row, false);
     }
     const thumb = thumbnail ? photo.thumb : null;
     return {

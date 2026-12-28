@@ -1273,6 +1273,24 @@ export class MomentsService implements MomentsReadPort, MomentsCharacterPort, On
         .where(inArray(comments.postId, ids))
         .orderBy(asc(comments.createdAt), asc(comments.id)),
     ]);
+    // Older public posts carry only the image ID. Resolve the authorized dimensions for
+    // the whole visible page in one query, without signing or downloading any content.
+    const weiboPosts = new Set(
+      rows
+        .filter((r) => r.authorKind === 'character' && r.link?.source === '微博')
+        .map((r) => r.id),
+    );
+    const missingSizes = [
+      ...new Set(
+        mediaRows
+          .filter((m) => weiboPosts.has(m.postId) && (!m.width || !m.height))
+          .map((m) => m.mediaId),
+      ),
+    ];
+    const sizes =
+      missingSizes.length && this.media.getMediaMetadataMany
+        ? await this.media.getMediaMetadataMany(userId, missingSizes, tx)
+        : {};
     const visibleActor = (kind: string, ref: string) =>
       kind === 'user' ? ref === userId : active.has(ref);
     const result: MomentsPost[] = [];
@@ -1317,7 +1335,18 @@ export class MomentsService implements MomentsReadPort, MomentsCharacterPort, On
           text: await this.open(row.ownerUserId, `moments:post:${row.id}`, row.textCiphertext, tx),
           images: mediaRows
             .filter((m) => m.postId === row.id)
-            .map((m) => ({ mediaId: m.mediaId, width: m.width, height: m.height })),
+            .map((m) => {
+              const found = weiboPosts.has(m.postId) ? sizes[m.mediaId] : undefined;
+              if (
+                found?.purpose === 'weibo_material' &&
+                found.width &&
+                found.height &&
+                (!m.width || !m.height)
+              ) {
+                return { mediaId: m.mediaId, width: found.width, height: found.height };
+              }
+              return { mediaId: m.mediaId, width: m.width, height: m.height };
+            }),
           link: isPublicPhotoCredit ? null : row.link,
           visibility:
             row.authorKind === 'user'

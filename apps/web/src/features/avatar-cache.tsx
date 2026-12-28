@@ -48,6 +48,7 @@ const TOO_BIG_LIMIT = 200;
 
 export type MediaLink = {
   url: string;
+  publicWeibo?: boolean;
   thumbnailUrl?: string | null;
   mimeType?: string;
   width?: number | null;
@@ -131,8 +132,11 @@ function trim<K, V>(map: Map<K, V>, limit: number): void {
 
 // ---------- 链接 ----------
 
+function canonicalGrant(url: string) {
+  return url.replace(/&wb=1(?=#expires=\d+$|$)/, '');
+}
 function isRejected(url: string): boolean {
-  return rejectedUrls.has(url.split('#', 1)[0]!);
+  return rejectedUrls.has(canonicalGrant(url).split('#', 1)[0]!);
 }
 
 function rejectedLink(hit: MediaLink): boolean {
@@ -161,6 +165,7 @@ function usableDeadline(expiresAt: number): boolean {
 }
 
 function rejectUrl(url: string) {
+  url = canonicalGrant(url);
   rejectedUrls.set(url.split('#', 1)[0]!, true);
   trim(rejectedUrls, LINK_LIMIT);
   const mediaId = signedMediaId(url, false);
@@ -217,6 +222,7 @@ async function fetchLink(mediaId: string, needMetadata = false): Promise<MediaLi
   return storeLink(mediaId, {
     url: hit?.url ?? media.url,
     thumbnailUrl: hit?.thumbnailUrl ?? media.thumbnailUrl ?? null,
+    publicWeibo: media.purpose === 'weibo_material',
     mimeType: media.mimeType,
     width: media.width,
     height: media.height,
@@ -430,7 +436,11 @@ function loadBytes(key: string, url: string): Promise<ByteResult> {
   if (isRejected(url)) return Promise.resolve({ failedUrl: url, status: 403 });
   // Check again on dequeue: a PWA may have been suspended while the transfer was waiting.
   const link = links.get(key.slice(key.indexOf(':') + 1));
-  if (link && (link.url === url || link.thumbnailUrl === url) && link.expiresAt <= Date.now())
+  if (
+    link &&
+    (link.url === canonicalGrant(url) || link.thumbnailUrl === canonicalGrant(url)) &&
+    link.expiresAt <= Date.now()
+  )
     return Promise.resolve({ failedUrl: url, status: 'expired' });
   if (tooBig.has(url) || typeof fetch !== 'function') return Promise.resolve(undefined);
   const existing = inFlight.get(key) ?? pendingBytes.get(key)?.promise;
