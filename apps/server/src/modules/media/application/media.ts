@@ -734,7 +734,7 @@ export class MediaService
       row.purpose !== 'weibo_material' ||
       row.expiresAt ||
       !isWeiboReference(row.storageKey) ||
-      (grant.v !== 't' && grant.v !== 'o')
+      grant.v !== 'o'
     )
       throw new AppError('not_found', '找不到公开配图');
     return { ...this.weiboLinks.publicSource(row), variant: grant.v };

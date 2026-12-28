@@ -64,15 +64,22 @@ function Photos() {
   );
 }
 if (window.location.search.includes('photos')) {
+  const native = window.location.search.includes('native');
+  if (native) {
+    Object.assign(api, { ownerKey: () => 'trial:session' });
+    localStorage.setItem('weiban:photo-direct:v1:trial', 'on');
+  }
   Object.assign(api, {
     call: async (endpoint: unknown, input: { params: { mediaId: string } }) => {
       if (endpoint !== MediaEndpoints.getMedia) throw Error('unexpected API');
       const mediaId = input.params.mediaId;
       const path = window.location.origin + '/test-photo/' + mediaId;
+      const signed = 'https://app.weiban.online/api/v1/media/' + mediaId + '/content?token=fixture';
       return {
         mediaId,
-        url: path + '/large',
-        thumbnailUrl: path + '/thumb',
+        purpose: 'weibo_material',
+        url: native ? signed + 'Main' : path + '/large',
+        thumbnailUrl: native ? signed + 'Mini' : path + '/thumb',
         urlExpiresAt: new Date(Date.now() + 300000).toISOString(),
         mimeType: 'image/png',
       };

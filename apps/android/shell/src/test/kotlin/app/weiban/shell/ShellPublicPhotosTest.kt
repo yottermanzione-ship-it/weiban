@@ -45,6 +45,7 @@ class ShellPublicPhotosTest {
         url: String = asset,
         expected: String = sha,
         status: Int = 200,
+        variant: String = "o",
         read: () -> ByteArray = { photo },
     ): ShellPublicPhotos {
         val client =
@@ -64,7 +65,7 @@ class ShellPublicPhotosTest {
                             .code(200)
                             .header("X-Weiban-Photo-Source", url)
                             .header("X-Weiban-Photo-SHA256", expected)
-                            .header("X-Weiban-Photo-Variant", "t")
+                            .header("X-Weiban-Photo-Variant", variant)
                             .body(byteArrayOf().toResponseBody())
                             .build()
                     } else {
@@ -84,6 +85,13 @@ class ShellPublicPhotosTest {
         for (input in listOf(signed, "$signed&wb=10", "$signed&wb=1&path=other", signed.replace("app.", "admin.") + "&wb=1")) {
             assertFalse(ShellPublicPhotos.eligible(input))
         }
+    }
+
+    @Test
+    fun previewNeverDownloadsTheOriginalEvenWhenMarkedForDirectLoading() {
+        assertNull(service(variant = "t").read("$signed&wb=1"))
+        assertEquals(listOf(signed), requests.map { it.url.toString() })
+        assertEquals("HEAD", requests.single().method)
     }
 
     @Test

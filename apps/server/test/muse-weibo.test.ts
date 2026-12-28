@@ -727,24 +727,25 @@ describeDb('Muse 公开微博：HTTP、PostgreSQL、朋友圈', () => {
           expect(object.height).toBe(i === 0 ? 1080 : 540);
           expect(object.thumbnailUrl).toBeTruthy();
           const thumb = new URL(object.thumbnailUrl!);
-          for (const [grant, variant] of [
-            [signed, 'o'],
-            [thumb, 't'],
-          ] as const) {
-            const hint = await request(url)
-              .head(grant.pathname + grant.search)
-              .set('X-Weiban-Public-Photo', '1')
-              .expect(200);
-            expect(hint.headers['x-weiban-photo-source']).toBe(images[i]!.url);
-            expect(hint.headers['x-weiban-photo-sha256']).toBe(
-              createHash('sha256')
-                .update(i === 0 ? firstBytes : secondBytes)
-                .digest('hex'),
-            );
-            expect(hint.headers['x-weiban-photo-variant']).toBe(variant);
-            expect(hint.headers['cache-control']).toContain('no-store');
-            expect(hint.headers.location).toBeUndefined();
-          }
+          const deniedPreview = await request(url)
+            .head(thumb.pathname + thumb.search)
+            .set('X-Weiban-Public-Photo', '1')
+            .expect(404);
+          expect(deniedPreview.headers['x-weiban-photo-source']).toBeUndefined();
+          expect(deniedPreview.headers['x-weiban-photo-sha256']).toBeUndefined();
+          const hint = await request(url)
+            .head(signed.pathname + signed.search)
+            .set('X-Weiban-Public-Photo', '1')
+            .expect(200);
+          expect(hint.headers['x-weiban-photo-source']).toBe(images[i]!.url);
+          expect(hint.headers['x-weiban-photo-sha256']).toBe(
+            createHash('sha256')
+              .update(i === 0 ? firstBytes : secondBytes)
+              .digest('hex'),
+          );
+          expect(hint.headers['x-weiban-photo-variant']).toBe('o');
+          expect(hint.headers['cache-control']).toContain('no-store');
+          expect(hint.headers.location).toBeUndefined();
           expect(main.headers['x-weiban-photo-source']).toBeUndefined();
           await request(url)
             .head(thumb.pathname + '?token=wrong')

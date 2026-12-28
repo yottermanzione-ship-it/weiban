@@ -181,9 +181,9 @@ export function PrivacySettingsPage() {
         <MicrophoneSettingsRow />
         {hasNativePhotoSupport() && (
           <SwitchRow
-            label="直接加载微博配图"
+            label="直接加载微博大图"
             checked={direct}
-            subtitle="开启后，本机将直接向新浪图床读取公开配图。图床可见你的 IP 地址，流量可能增加。失败时由微伴代取。"
+            subtitle="点开大图时尝试直连新浪图床，图床可见你的 IP 地址，流量可能增加。列表缩略图和直连失败时仍由微伴提供。"
             onChange={(value) => {
               if (setDirectPhotos(api.ownerKey(), value)) setDirect(value);
               else showToast('未能保存到本机，请重试');

@@ -50,12 +50,15 @@ function boxSize(width: number | null, height: number | null, max = 150, min = 8
 export const MediaImg = memo(function MediaImg({
   mediaId,
   thumbnail = true,
+  openedByViewer = false,
   alt = '',
   className,
   cache = true,
 }: {
   mediaId: string;
   thumbnail?: boolean;
+  /** Only the explicit full-screen view can request direct public delivery. */
+  openedByViewer?: boolean;
   alt?: string;
   className?: string;
   /** 大图查看器传 false：不把原图字节留在内存里。 */
@@ -72,11 +75,9 @@ export const MediaImg = memo(function MediaImg({
   const variant = thumbnail ? 't' : 'o';
   const mediaKey = `${variant}:${mediaId}`;
   const currentLoadKey = `${mediaKey}:${attempt}`;
-  const url = photoUrl(
-    thumbnail ? (link?.thumbnailUrl ?? link?.url) : link?.url,
-    link?.publicWeibo,
-    api.ownerKey(),
-  );
+  const url = thumbnail
+    ? (link?.thumbnailUrl ?? link?.url)
+    : photoUrl(link?.url, openedByViewer && link?.publicWeibo, api.ownerKey());
   // 缩略图一定是图；只有原图才需要先确认类型（hint / 旧缓存可能没有 mimeType）。
   const kindUnknown = !thumbnail && Boolean(url) && !link?.mimeType;
   const legacyVideo = !thumbnail && link?.mimeType === 'video/mp4';

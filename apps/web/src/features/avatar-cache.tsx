@@ -25,7 +25,6 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { MEDIA_LINK_TTL_MS, MediaEndpoints, type MediaObject } from '@weiban/contracts';
 import { ApiFailure } from '@weiban/client-core';
 import { api } from '../data/client.js';
-import { photoUrl } from '../data/weibo-delivery.js';
 import { runtimeLogs } from '../data/runtime-logs.js';
 
 /** 媒体链接是服务器签的 5 分钟；快过期时留 30 秒余量，避免把马上失效的链接交给页面。 */
@@ -737,11 +736,7 @@ export function CachedPicture({
   return (
     <CachedImage
       mediaKey={mediaKey}
-      url={photoUrl(
-        thumbnail ? (link?.thumbnailUrl ?? link?.url) : link?.url,
-        link?.publicWeibo,
-        api.ownerKey(),
-      )}
+      url={thumbnail ? (link?.thumbnailUrl ?? link?.url) : link?.url}
       className={className}
       alt={alt}
       width={width}

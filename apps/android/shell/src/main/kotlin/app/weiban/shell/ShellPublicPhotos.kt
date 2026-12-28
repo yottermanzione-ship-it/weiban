@@ -36,7 +36,6 @@ internal class ShellPublicPhotos(
     private data class Source(
         val url: String,
         val sha: String,
-        val thumbnail: Boolean,
     )
 
     fun read(address: String): WebResourceResponse? {
@@ -44,7 +43,7 @@ internal class ShellPublicPhotos(
         return try {
             val source = lookup(address.substringBefore("&wb=1"))
             val bytes = liveBytes(source)
-            render(bytes, source.thumbnail)
+            render(bytes)
         } catch (_: IOException) {
             null
         } catch (_: IllegalArgumentException) {
@@ -69,8 +68,8 @@ internal class ShellPublicPhotos(
             val publicUrl = requireNotNull(res.header("X-Weiban-Photo-Source"))
             val sha = requireNotNull(res.header("X-Weiban-Photo-SHA256"))
             val variant = requireNotNull(res.header("X-Weiban-Photo-Variant"))
-            require(asset.matches(publicUrl) && digest.matches(sha) && variant in setOf("o", "t"))
-            Source(publicUrl, sha, variant == "t")
+            require(asset.matches(publicUrl) && digest.matches(sha) && variant == "o")
+            Source(publicUrl, sha)
         }
     }
 
@@ -107,10 +106,7 @@ internal class ShellPublicPhotos(
 
     private fun decodeHex(hash: String) = ByteArray(32) { i -> hash.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
 
-    private fun render(
-        bytes: ByteArray,
-        preview: Boolean,
-    ): WebResourceResponse? {
+    private fun render(bytes: ByteArray): WebResourceResponse? {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
         val w = options.outWidth
@@ -121,15 +117,14 @@ internal class ShellPublicPhotos(
         require(exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) in 0..1)
         options.inJustDecodeBounds = false
         options.inSampleSize = 1
-        val limit = if (preview) 1024 else 4096
-        while (maxOf(w, h) / options.inSampleSize > limit || w.toLong() * h / options.inSampleSize / options.inSampleSize > MAX_RENDER) {
+        while (maxOf(w, h) / options.inSampleSize > MAX_EDGE || w.toLong() * h / options.inSampleSize / options.inSampleSize > MAX_RENDER) {
             options.inSampleSize *= 2
         }
         val photo = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
         val stream = ByteArrayOutputStream()
         try {
             // Only decoded pixels go to WebView. Discard source metadata, including location.
-            check(photo.compress(Bitmap.CompressFormat.JPEG, if (preview) 82 else 91, stream))
+            check(photo.compress(Bitmap.CompressFormat.JPEG, 91, stream))
         } finally {
             photo.recycle()
         }
@@ -146,6 +141,7 @@ internal class ShellPublicPhotos(
     companion object {
         private const val MAX_BYTES = 5 * 1024 * 1024
         private const val MAX_PIXELS = 40_000_000L
+        private const val MAX_EDGE = 4096
         private const val MAX_RENDER = 3_000_000L
         private val slots = Semaphore(2)
         private val grant =

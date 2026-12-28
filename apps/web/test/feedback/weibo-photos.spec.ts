@@ -1,6 +1,39 @@
 import { expect, test } from '@playwright/test';
 import sharp from 'sharp';
 
+test('直连开启时原图标记只随主动点开的大图发出，列表只请求一张微伴缩图', async ({ page }) => {
+  await page.addInitScript(() =>
+    Object.defineProperty(navigator, 'userAgent', { value: 'WeibanShell/3 WeibanPublicPhotos/1' }),
+  );
+  const calls: string[] = [];
+  const body = await sharp({
+    create: { width: 90, height: 180, channels: 3, background: '#7ebea1' },
+  })
+    .png()
+    .toBuffer();
+  await page.route('**/api/v1/client-logs', (route) => route.fulfill({ status: 204 }));
+  await page.route('https://**/*', (route) => {
+    const u = new URL(route.request().url());
+    calls.push(u.hostname + u.search);
+    return route.fulfill({
+      body,
+      contentType: 'image/png',
+      headers: { 'Access-Control-Allow-Origin': '*' },
+    });
+  });
+  await page.goto('/test/browser-fixtures/moments-prices.html?photos&tall&native');
+  const tile = page.locator('.remote-photo');
+  await expect
+    .poll(() => tile.locator('img').evaluate((img: HTMLImageElement) => img.naturalWidth))
+    .toBe(90);
+  expect(calls).toEqual(['app.weiban.online?token=fixtureMini']);
+  await tile.getByRole('button', { name: '查看图片' }).click();
+  await expect
+    .poll(() => calls.filter((c) => c.includes('wb=1')))
+    .toEqual(['app.weiban.online?token=fixtureMain&wb=1']);
+  expect(calls.filter((c) => !c.startsWith('app.weiban.online?'))).toHaveLength(0);
+});
+
 for (const width of [320, 390]) {
   test(`微博单张横竖原比例、九张混排，仅看大图时取大图，失效可看原帖 ${width}`, async ({
     page,
