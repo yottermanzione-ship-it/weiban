@@ -2,8 +2,7 @@
 Description=Check Weiban host and payment delivery every minute
 
 [Timer]
-OnActiveSec=5s
-OnUnitActiveSec=60s
+OnCalendar=minutely
 AccuracySec=2s
 Unit=weiban-monitor.service
 

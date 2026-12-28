@@ -1,6 +1,8 @@
 [Unit]
 Description=Weiban host and payment reconciliation alerts
 After=network-online.target docker.service
+StartLimitIntervalSec=50s
+StartLimitBurst=2
 Wants=network-online.target
 
 [Service]
@@ -33,6 +35,6 @@ RestrictNamespaces=yes
 RestrictSUIDSGID=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 CapabilityBoundingSet=
-MemoryMax=96M
-TasksMax=48
+MemoryMax=192M
+TasksMax=64
 Nice=10

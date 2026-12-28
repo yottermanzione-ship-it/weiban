@@ -23,6 +23,7 @@ STATE = Path("/var/lib/weiban-monitor")
 PAYMENT = Path("/run/weiban-payment")
 SAMPLE = Path("/run/weiban-monitor-sample/host.json")
 WECOM = {"type": "wecom"}
+COOLDOWN = Path("/run/weiban-monitor/cooldown")
 BEIJING = timezone(timedelta(hours=8))
 SERVICES = ("app", "caddy", "postgres")
 LEVELS = ("恢复", "警告", "严重")
@@ -308,8 +309,17 @@ def validate_scan(data):
     require(all(type(data[k]) is bool for k in ("deviceDown", "deviceQueue")))
 
 
+def read_sample():
+    fd = os.open(SAMPLE.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        check_owner(os.fstat(fd), 0, 0o750, directory=True)
+        return read_private(SAMPLE.name, 0, 0o640, 2048, fd)
+    finally:
+        os.close(fd)
+
+
 def load_sample(now):
-    entry = read_private(SAMPLE, 0, 0o640, 2048)
+    entry = read_sample()
     require(set(entry) == {"at", "containers", "scan"})
     require(integer(entry["at"], now-30, now+5))
     return entry
@@ -523,15 +533,28 @@ def save(state: State):
         tmp.unlink(missing_ok=True)
 
 
+def check_mount(meta, file_meta, uid, gid, readonly):
+    # systemd 255 uses root:root POSIX ACLs, reported as 0550/0440 on the
+    # read-only private credentials mount. Never accept an ordinary shared file.
+    require(readonly and stat.S_ISDIR(meta.st_mode) and meta.st_uid in (0, uid))
+    require(meta.st_gid in (0, gid) and stat.S_IMODE(meta.st_mode) in (0o500, 0o550))
+    require(stat.S_ISREG(file_meta.st_mode) and file_meta.st_uid in (0, uid))
+    require(file_meta.st_gid in (0, gid) and file_meta.st_nlink == 1)
+    require(stat.S_IMODE(file_meta.st_mode) in (0o400, 0o440) and file_meta.st_size <= 64)
+
+
 def credential():
-    # systemd reads a root-only file and makes it visible to just this service.
-    path = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "wecom"
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as f:
-        meta = os.fstat(fd)
-        require(stat.S_ISREG(meta.st_mode) and meta.st_uid in (0, os.geteuid()))
-        require(not meta.st_mode & 0o077 and meta.st_size <= 64)
-        key = f.read(65).rstrip(b"\r\n")
+    path = Path(os.environ["CREDENTIALS_DIRECTORY"])
+    require(path.parent == Path("/run/credentials") and path.name not in ("", ".", ".."))
+    root = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fd = os.open("wecom", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
+        with os.fdopen(fd, "rb") as f:
+            check_mount(os.fstat(root), os.fstat(fd), os.geteuid(), os.getegid(),
+                        bool(os.fstatvfs(root).f_flag & os.ST_RDONLY))
+            key = f.read(65).rstrip(b"\r\n")
+    finally:
+        os.close(root)
     require(re.fullmatch(rb"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", key))
     return key.decode("ascii")
 
@@ -570,6 +593,10 @@ def wecom_send(events):
         client.close()
 
 
+class AcceptedButNotSaved(Exception):
+    pass
+
+
 def deliver_wecom(state):
     # Each chunk is persisted separately, so a broken second chunk cannot replay the first.
     for _ in range(3):
@@ -578,7 +605,10 @@ def deliver_wecom(state):
         count = wecom_send(state["queue"])
         require(integer(count, 1, len(state["queue"])))
         del state["queue"][:count]
-        save(state)
+        try:
+            save(state)
+        except Exception:
+            raise AcceptedButNotSaved() from None
         print(f"企业微信已接受 {count} 条巡检变化", file=sys.stderr)
     return not state["queue"]
 
@@ -599,7 +629,7 @@ def emergency(route, now):
              "value": None, "at": now // 900 * 900}
     if route == WECOM:
         # Keep the emergency cooldown separate from the possibly broken state disk.
-        marker = Path("/run/weiban-monitor/cooldown")
+        marker = COOLDOWN
         try:
             if 0 <= now - marker.lstat().st_mtime < 900:
                 return
@@ -609,7 +639,7 @@ def emergency(route, now):
         try:
             marker.touch(mode=0o600)
         except OSError:
-            pass
+            print("紧急告警冷却记录不可写，后续可能重复通知", file=sys.stderr)
     else:
         post(route, "alerts", [event], now)
 
@@ -663,10 +693,16 @@ def locked_check(config, now):
     # Write-ahead queue. Empty batches check credentials even on quiet days.
     try:
         if route == WECOM:
+            if not state["queue"]:
+                credential()  # Validate local mount and key syntax without sending an empty post.
             if not deliver_wecom(state):
                 return 1
         else:
             post(route, "alerts", state["queue"], now)
+    except AcceptedButNotSaved:
+        print("企业微信已接收，保存确认失败，旧提醒可能重发", file=sys.stderr)
+        emergency(route, now)
+        return 1
     except Exception:
         print("【微伴北京】告警通道未确认，保留队列，下轮重试，暂停心跳", file=sys.stderr)
         return 1

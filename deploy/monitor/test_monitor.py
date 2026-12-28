@@ -36,6 +36,73 @@ class Monitor(unittest.TestCase):
         self.stack.enter_context(patch("socket.socket.connect", side_effect=AssertionError))
         self.shell = self.stack.enter_context(patch.object(m.subprocess, "check_output"))
         self.net = self.stack.enter_context(patch.object(m, "request", return_value={"ok": True}))
+        self.mounted = self.stack.enter_context(patch.object(m, "credential", return_value="synthetic"))
+
+    def test_linux_credential_mount_modes_and_ownership(self):
+        root = SimpleNamespace(st_mode=stat.S_IFDIR|0o550,st_uid=0,st_gid=0)
+        entry = SimpleNamespace(st_mode=stat.S_IFREG|0o440,st_uid=0,st_gid=0,
+                                st_nlink=1,st_size=36)
+        m.check_mount(root,entry,1000,1000,True)
+        for field,value in (("st_mode",stat.S_IFREG|0o444),("st_mode",stat.S_IFREG|0o640),
+                            ("st_mode",stat.S_IFLNK|0o400),("st_gid",1001),("st_size",65),
+                            ("st_uid",1001),("st_nlink",2)):
+            with patch.object(entry,field,value),self.assertRaises(ValueError):
+                m.check_mount(root,entry,1000,1000,True)
+        with self.assertRaises(ValueError):
+            m.check_mount(root,entry,1000,1000,False)
+        with patch.object(root,"st_mode",stat.S_IFDIR|0o570),self.assertRaises(ValueError):
+            m.check_mount(root,entry,1000,1000,True)
+
+    def test_quiet_day_still_checks_mount(self):
+        self.simulate()
+        self.mounted.side_effect=OSError("sensitive")
+        with patch.object(m, "collect", return_value={}),patch.object(m,"load_sample",return_value={}), \
+             patch.object(m,"wecom_send") as send:
+            self.assertEqual(m.locked_check(WX,NOW),1)
+            send.assert_not_called()
+            self.mounted.assert_called_once()
+            self.assertNotIn("sensitive",self.log.getvalue())
+
+    def test_accepted_but_not_saved_raises_emergency_and_preserves_old_queue(self):
+        path=self.simulate()
+        state=m.initial()
+        state["queue"]=[{"key":"scan_gap","level":2,"value":1,"at":NOW,"id":"a"*32}]
+        m.save(state)
+        original=m.save
+        calls=0
+        def unreliable(data):
+            nonlocal calls
+            calls+=1
+            if calls>1:raise OSError("full")
+            original(data)
+        with patch.object(m,"collect",return_value={}),patch.object(m,"load_sample",return_value={}), \
+             patch.object(m,"wecom_send",return_value=1),patch.object(m,"emergency") as emergency, \
+             patch.object(m,"save",side_effect=unreliable):
+            self.assertEqual(m.locked_check(WX,NOW),1)
+            emergency.assert_called_once()
+            self.assertIn("保存确认失败",self.log.getvalue())
+            self.assertEqual(m.decode(path.read_bytes())["queue"],state["queue"])
+
+    def test_emergency_cooldown(self):
+        import time
+        marker=Path(self.stack.enter_context(tempfile.TemporaryDirectory()))/"cooldown"
+        with patch.object(m,"COOLDOWN",marker),patch.object(m,"wecom_send",return_value=1) as send:
+            now=int(time.time())
+            m.emergency(m.WECOM,now)
+            m.emergency(m.WECOM,now+61)
+            self.assertEqual(send.call_count,1)
+            m.emergency(m.WECOM,now+901)
+            self.assertEqual(send.call_count,2)
+            self.assertEqual(send.call_args.args[0][0]["key"],"monitor")
+
+    def test_timer_independent_of_successful_oneshot(self):
+        root=Path(__file__).parent
+        clock=(root/"weiban-monitor.timer").read_text(encoding="utf-8")
+        self.assertIn("OnCalendar=minutely",clock)
+        self.assertNotIn("OnUnitActiveSec=",clock)
+        service=(root/"weiban-monitor.service").read_text(encoding="utf-8")
+        self.assertIn("NoNewPrivileges=yes",service)
+        self.assertIn("LoadCredential=wecom:",service)
 
     def test_wecom_config_is_explicit_and_does_not_mix_two_billing_sources(self):
         m.validate_config(WX)
@@ -137,7 +204,7 @@ class Monitor(unittest.TestCase):
         self.assertEqual(len(state["queue"]),2)
         m.observe(state,{"scan_review":(0,0)},NOW+660)
         self.assertEqual(state["queue"][-1]["level"],0)
-        with patch.object(m,"read_private",return_value=self.sample()):
+        with patch.object(m,"read_sample",return_value=self.sample()):
             self.assertEqual(m.load_sample(NOW)["at"],NOW)
             for time in [NOW+31,NOW-6]:
                 with self.assertRaises(ValueError):

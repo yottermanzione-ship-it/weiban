@@ -18,6 +18,8 @@
 
 ## 安装与权限
 
+由系统时钟按整分钟触发，上一轮返回失败也会重新触发。北京宿主 systemd 255 以只读凭据挂载和访问控制列表授权。运行时已验证目录 0550、文件 0440，均属 root。只读目录也允许 0500、文件 0400，禁止普通可写目录代替该挂载。无消息时本地检查凭据格式，不向群发空消息。检查时需用固定巡检用户，加载相同的 LoadCredential 和只读采样目录。当前宿主的动态用户读不到备份的系统服务状态。
+
 - 先执行仓库的发布来源核验脚本，核对 CI、运维增量和独立审查记录。只部署同一提交下的 monitor.py、sample.py、weiban-monitor.service、weiban-monitor.timer。配置模板不含凭据。
 - 要求 Linux、Python 3.10+、systemd 和现有北京 Compose。建立同名独立系统用户组与无登录用户 weiban-monitor，不加入 docker 组、不授予 sudo。脚本目录 /opt/weiban-monitor 为 root 所有 0755，脚本为 0644。单元放在 /etc/systemd/system。配置 /etc/weiban-monitor.json 由 root 持有、组为 weiban-monitor、0640，参考 [模板](../../deploy/monitor/monitor.example.json)。将机器人 key 由运维保密通道写入 /etc/weiban-monitor.wecom，root 所有 0600，使用 systemd LoadCredential 传入进程。群机器人只接受固定腾讯域名的 HTTPS 地址。
 - 仅 sample.py 作为受信任的短时准备步骤读取容器列表并执行限时只读事务，只写 /run/weiban-monitor-sample/host.json 汇总，不获取原文、不导出账号和订单。巡检用户只读聚合数据。快照距今超过 30 秒不可信。hostSample 为 true 时 paymentUid 必须为 null，不能同时读取其他支付统计。
