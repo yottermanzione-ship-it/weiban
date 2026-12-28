@@ -1248,6 +1248,13 @@
       "when": 1797462000000,
       "tag": "0190_usage_requires_delivery_receipt",
       "breakpoints": true
+    },
+    {
+      "idx": 191,
+      "version": "7",
+      "when": 1798458300000,
+      "tag": "0191_free_chat_pool",
+      "breakpoints": true
     }
   ]
 }

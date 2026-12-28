@@ -37,6 +37,7 @@ export class BillingBoundsService {
     modelKey: string,
     upstreamId: string,
     upstreamModelId: string,
+    freeChatOnly = false,
   ): Promise<RouteBillingBounds | null> {
     const [route] = await this.db.db
       .select()
@@ -47,6 +48,17 @@ export class BillingBoundsService {
       .from(modelCatalog)
       .where(eq(modelCatalog.modelKey, modelKey));
     if (!catalog?.enabled || (route && !route.enabled)) return null;
+    // 选路后管理员仍可能改价、换线路或移除识图，派发之前再次核对。
+    if (
+      freeChatOnly &&
+      (!route ||
+        catalog.deletedAt ||
+        !catalog.scenarios.includes('chat') ||
+        !catalog.capabilities.includes('vision') ||
+        catalog.capabilities.includes('adult_content') ||
+        Object.values(route.costRates ?? {}).some((v) => v !== 0))
+    )
+      return null;
     let raw: unknown = route?.upstreamModelId === upstreamModelId ? route.billingBounds : null;
     if (!route) {
       if (catalog.upstreamId === upstreamId && catalog.upstreamModelId === upstreamModelId)

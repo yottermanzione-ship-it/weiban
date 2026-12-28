@@ -48,6 +48,7 @@ import { MEDIA_SYSTEM_PORT } from '../../media/index.js';
 import { isFakeModel } from '../infra/media-adapter.js';
 import { applySystemMessageMode } from '../domain/system-messages.js';
 import { simulatePrefixCache } from '../domain/prefix-cache.js';
+import { FreeChatService } from './free-chat.js';
 import { BILLING_RESERVATION_PORT } from '../../billing/index.js';
 import { IDENTITY_ACCOUNT_STATUS_PORT, IDENTITY_DIRECTORY_PORT } from '../../identity/index.js';
 import {
@@ -114,6 +115,7 @@ type TextRouting = {
   failedDomains: Set<string>;
 };
 type GatewayInternal = {
+  freeChatLease?: string;
   routing?: TextRouting;
   fallbackModelKey?: string;
   /** 2026-10-30 用户定：日常聊天失败后静默换模型用的备用模型，仅 chat_reply + modelRole=chat。 */
@@ -208,6 +210,7 @@ export class ModelGateway implements ModelGatewayPort {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(PrivateBlockLimiter) private readonly blockLimit: PrivateBlockLimiter,
     @Optional() @Inject(BillingBoundsService) private readonly bounds?: BillingBoundsService,
+    @Optional() @Inject(FreeChatService) private readonly free?: FreeChatService,
   ) {}
   getModelStatus(userId: string, characterId: string | null) {
     return this.status.getModelStatus(userId, characterId);
@@ -250,12 +253,97 @@ export class ModelGateway implements ModelGatewayPort {
       { trustedPlatform: true },
     );
   }
-  /** 日常聊天与普通后台整理失败后，最多尝试三个更便宜的上架模型；安全拒绝、私密与额度限制不切换。 */
+  async isFreeChat(
+    userId: string,
+    source?: Parameters<NonNullable<ModelGatewayPort['isFreeChat']>>[1],
+  ) {
+    return this.free?.pool.selected(userId, source) ?? false;
+  }
+
+  /** 免费池的候选仅来自后台专用白名单。直接调用 generateOnce，不进入普通备用链。 */
+  private async generateFree(input: GenerateTextInput): Promise<CachedResult> {
+    const free = this.free;
+    if (
+      !free ||
+      input.purpose !== 'chat_reply' ||
+      input.modelRole !== 'chat' ||
+      input.billingOwner !== 'user' ||
+      !input.characterId ||
+      !input.conversationId ||
+      input.meta?.conversationKind !== 'direct' ||
+      input.meta.scenarioMode === 'adult' ||
+      (input.scenario && input.scenario !== 'chat') ||
+      input.modelKeyOverride ||
+      input.ecologyTask ||
+      input.countAsBackground ||
+      !this.valid(input)
+    )
+      return { ok: false, error: 'policy_denied' };
+    const lease = await free.pool.acquire(input.userId);
+    if (!lease) return { ok: false, error: 'provider_unavailable', message: 'concurrency_limited' };
+    try {
+      const claim = await this.cache.claim(input);
+      if (claim.row.requestHash !== requestHash(input)) return { ok: false, error: 'bad_request' };
+      if (!claim.created) return this.authorizeCachedResult(input, await this.replay(claim.row));
+      const { keys, state } = await free.ready();
+      const end = Math.min(
+        this.clock.nowMs() + 120000,
+        input.deadlineAt ? Date.parse(input.deadlineAt) : Infinity,
+      );
+      let result: CachedResult =
+        state === 'exhausted'
+          ? { ok: false, error: 'budget_exceeded' }
+          : { ok: false, error: 'provider_unavailable' };
+      for (const [i, key] of keys.entries()) {
+        if (this.clock.nowMs() >= end) break;
+        const deadlineAt = new Date(
+          Math.min(
+            end,
+            this.clock.nowMs() + Math.ceil((end - this.clock.nowMs()) / (keys.length - i)),
+          ),
+        ).toISOString();
+        result = await this.generateOnce(
+          { ...input, deadlineAt, idempotencyKey: 'free:' + claim.row.id + ':' + i + ':reply' },
+          { chatFallbackModelKey: key, freeChatLease: lease },
+        );
+        if (
+          result.ok ||
+          !['model_unavailable', 'provider_unavailable', 'capability_missing'].includes(
+            result.error,
+          ) ||
+          [
+            'interrupted',
+            'concurrency_limited',
+            'non_retryable_response',
+            'auth_check_unavailable',
+            'permission_unconfirmed',
+            'response_too_large',
+          ].includes(result.message ?? '')
+        )
+          break;
+        const { settings, used } = await free.pool.read();
+        if (used >= settings.dailyLimit) {
+          result = { ok: false, error: 'budget_exceeded' };
+          break;
+        }
+        if (!settings.enabled) break;
+      }
+      await this.cache.save(claim.row, result, 'complete');
+      return result;
+    } finally {
+      await free.pool.release(input.userId, lease);
+    }
+  }
+
   async generateText(input: GenerateTextInput, internal?: GatewayInternal): Promise<CachedResult> {
     input = {
       ...input,
       taskKey: input.taskKey ?? modelTaskKey(input.userId, input.idempotencyKey),
     };
+    if (input.freeChat) return this.generateFree(input);
+    if (!Id.safeParse(input.userId).success) return { ok: false, error: 'bad_request' };
+    if (input.billingOwner === 'user' && (await this.isFreeChat(input.userId)))
+      return { ok: false, error: 'policy_denied' };
     // 主模型自身最多60秒；未指定整体时限时再留一分钟给备用，否则超时失败永远走不到备用。
     const deadlineAt = input.deadlineAt ?? new Date(this.clock.nowMs() + 120_000).toISOString();
     const chat = input.purpose === 'chat_reply' && input.modelRole === 'chat';
@@ -371,8 +459,10 @@ export class ModelGateway implements ModelGatewayPort {
     input: GenerateTextInput,
     primaryKey: string,
   ): Promise<Alternate[]> {
-    let keys = await this.catalog.cheaperTextFallbacks(primaryKey).catch(() => []);
-    if (!keys.length) keys = await this.catalog.alternateTextFallbacks(primaryKey).catch(() => []);
+    const reserved = (await this.free?.pool.read())?.settings.modelKeys ?? [];
+    let keys = await this.catalog.cheaperTextFallbacks(primaryKey, reserved).catch(() => []);
+    if (!keys.length)
+      keys = await this.catalog.alternateTextFallbacks(primaryKey, reserved).catch(() => []);
     const images = input.messages.reduce((n, m) => n + (m.images?.length ?? 0), 0);
     const inputTokens = contextTokens(input.messages);
     const options = await Promise.allSettled(
@@ -471,9 +561,19 @@ export class ModelGateway implements ModelGatewayPort {
   }
 
   /** 容量只读查询：使用核准线路的下界，不拿财务 ceiling 的上界作输入许可。 */
-  private selectedTextModel(
+  private async selectedTextModel(
     input: Parameters<NonNullable<ModelGatewayPort['getSelectedModelKey']>>[0],
   ) {
+    if (
+      this.free &&
+      input.purpose === 'chat_reply' &&
+      input.modelRole === 'chat' &&
+      (!input.scenario || input.scenario === 'chat') &&
+      (await this.isFreeChat(input.userId))
+    ) {
+      const key = (await this.free.ready()).keys[0];
+      return key ? { facts: await this.catalog.fact(key) } : null;
+    }
     return this.resolver.pick(input.userId, input.modelRole, input.characterId ?? null, {
       purpose: input.purpose,
       ...(input.scenario ? { scenario: input.scenario } : {}),
@@ -543,6 +643,7 @@ export class ModelGateway implements ModelGatewayPort {
     if (!budget) return null;
     if (contextTokens(input.messages) <= budget.inputTokens) return input;
     if (input.purpose !== 'chat_reply' || !['chat', 'adult'].includes(input.modelRole)) return null;
+    if (input.freeChat) return null; // 不用收费摘要模型压缩免费上下文
     const span = compactablePrefix(input.messages, Math.floor(budget.inputTokens * 0.4));
     if (!span) return null;
     const selected = input.messages.slice(span.start, span.end);
@@ -712,12 +813,24 @@ export class ModelGateway implements ModelGatewayPort {
       input.billingOwner === 'user' && input.characterId
         ? `brain:${input.userId}:${input.characterId}`
         : (input.conversationId ?? null);
-    const candidates = await this.availableRoutes(model, affinity);
+    if (
+      internal?.freeChatLease &&
+      (!model.capabilities.includes('vision') || model.capabilities.includes('adult_content'))
+    ) {
+      const result: CachedResult = { ok: false, error: 'model_unavailable' };
+      await this.cache.save(row, result, 'complete');
+      return result;
+    }
+    const candidates = internal?.freeChatLease
+      ? (await this.scheduler.plan(model.modelKey, affinity)).filter((r) =>
+          Object.values(r.costRates ?? {}).every((v) => v === 0),
+        )
+      : await this.availableRoutes(model, affinity);
     const requested = input.maxOutputTokens ?? DEFAULT_TOKENS[input.purpose] ?? 8000;
     const verified = await this.bounds?.text(
       model.modelKey,
       candidates,
-      imageCount,
+      internal?.freeChatLease ? Math.max(1, imageCount) : imageCount,
       usesModelOutputLimit(input) ? null : requested,
       thinkingBudgetForModel(input.purpose, requested, model.modelKey),
     );
@@ -800,6 +913,14 @@ export class ModelGateway implements ModelGatewayPort {
       );
     const fittedInputTokens = contextTokens(input.messages);
     const baseWire = await this.wireMessages(input);
+    if (
+      input.freeChat &&
+      baseWire.some((m, i) => (m.images?.length ?? 0) !== (input.messages[i]?.images?.length ?? 0))
+    ) {
+      const failure: CachedResult = { ok: false, error: 'capability_missing' };
+      await this.cache.save(row, failure, 'complete');
+      return failure;
+    }
     let continuation:
       { prefix: string; routeId: string; extra: AdapterMessage[]; cost: number } | undefined;
     const promptCacheKey = privateChatPromptCacheKey(input, model.modelKey);
@@ -892,6 +1013,7 @@ export class ModelGateway implements ModelGatewayPort {
       try {
         if (!usage.created) return completeFailure('provider_unavailable');
         const reserve = await this.billing.estimateAndReserve({
+          ...(internal?.freeChatLease ? { freeChatLease: internal.freeChatLease } : {}),
           account:
             input.billingOwner === 'user'
               ? { kind: 'user', userId: input.userId }
@@ -956,6 +1078,7 @@ export class ModelGateway implements ModelGatewayPort {
           model.modelKey,
           route.upstreamId,
           route.upstreamModelId,
+          !!internal?.freeChatLease,
         );
         const sent =
           !!currentProof &&

@@ -256,6 +256,7 @@ type ContextRequest = Omit<
   'kind'
 > & {
   kind: ReplyPlan['kind'] | 'call';
+  freeChat?: boolean;
   manualRequested?: boolean;
   failure?: string | null;
   batchFirstSeq?: number | null;
@@ -334,7 +335,7 @@ export class ReplyContext {
     if (!conversation || conversation.type !== 'direct' || !role || !policy || !profile)
       return null;
     // 通话没有私密线路；切换范围后不得把成人上下文交给普通实时供应商。
-    if (voiceCall && conversation.contentScope !== 'normal') return null;
+    if ((voiceCall || row.freeChat) && conversation.contentScope !== 'normal') return null;
     // 旧卡角色：世界书 / 示例对话来自旧库附属表；新卡角色保持现有逻辑。
     const legacyContext = role.legacyCard
       ? await this.characters.getLegacyContext?.(row.characterId).catch(() => null)
@@ -906,6 +907,7 @@ export class ReplyContext {
     // T-20261103d：表情包由写回复的模型自己决定——这轮能配时告诉它可选的情绪和标记写法
     // （与发送阶段同一套硬规则；日常范围的普通回复才有，私密、关怀、树洞、涉及健康时不给）。
     const mediaHints =
+      !row.freeChat &&
       row.kind === 'message' &&
       !inCare &&
       conversation.contentScope === 'normal' &&
@@ -928,7 +930,7 @@ export class ReplyContext {
           .catch(() => null)
       : null;
     const voiceHint =
-      row.kind === 'message'
+      !row.freeChat && row.kind === 'message'
         ? await this.mediaAi.voiceReplyPrompt({
             ctx: mediaCtx,
             userText,
@@ -1011,7 +1013,7 @@ export class ReplyContext {
       {
         title: '',
         text:
-          row.kind === 'message'
+          !row.freeChat && row.kind === 'message'
             ? ((await this.ecology?.replyHint(row.userId, userText).catch(() => '')) ?? '')
             : '',
       },
@@ -1103,7 +1105,7 @@ export class ReplyContext {
       !row.manualRequested && source?.conversationId === row.conversationId && isCurrent(source)
         ? source
         : undefined;
-    if (!short && this.memory.chatSummaries) {
+    if (!row.freeChat && !short && this.memory.chatSummaries) {
       for (let pass = 0; pass < 2; pass++) {
         const historyGap =
           unreadThrough !== null && unreadThrough > remembered.rawFromSeq ? unreadThrough : null;

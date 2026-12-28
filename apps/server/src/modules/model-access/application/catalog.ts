@@ -1607,7 +1607,10 @@ export class CatalogService {
   }
 
   /** 失败兜底仅选上架的普通文本模型，输入/输出单价都不高于原模型且至少一项更低。 */
-  async cheaperTextFallbacks(currentModelKey: string): Promise<string[]> {
+  async cheaperTextFallbacks(
+    currentModelKey: string,
+    reserved: readonly string[] = [],
+  ): Promise<string[]> {
     const rows = await this.database.db
       .select({ entry: modelCatalog })
       .from(modelCatalog)
@@ -1617,6 +1620,7 @@ export class CatalogService {
       .filter(
         (entry) =>
           entry.modelKey !== currentModelKey &&
+          !reserved.includes(entry.modelKey) &&
           entry.scenarios.includes('chat') &&
           !entry.capabilities.includes('adult_content') &&
           !isRealtimeCallEntry(entry),
@@ -1653,7 +1657,10 @@ export class CatalogService {
    * 兜底换模型：不只找更便宜的。聊天/记忆连续空输出或网络失败时，
    * 允许切到另一个已上架、有价格的普通文本模型（优先低价），避免“没有更便宜模型就等死”。
    */
-  async alternateTextFallbacks(currentModelKey: string): Promise<string[]> {
+  async alternateTextFallbacks(
+    currentModelKey: string,
+    reserved: readonly string[] = [],
+  ): Promise<string[]> {
     const rows = await this.database.db
       .select({ entry: modelCatalog })
       .from(modelCatalog)
@@ -1663,6 +1670,7 @@ export class CatalogService {
       .filter(
         (entry) =>
           entry.modelKey !== currentModelKey &&
+          !reserved.includes(entry.modelKey) &&
           entry.scenarios.includes('chat') &&
           !entry.capabilities.includes('adult_content') &&
           !isRealtimeCallEntry(entry),

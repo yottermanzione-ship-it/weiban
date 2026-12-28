@@ -113,6 +113,8 @@ export interface ChatMessageForModel {
 export const ROLE_WAKE_DECISION_TIMEOUT_MS = 120_000;
 
 export interface GenerateTextInput {
+  /** 只由普通单聊回复引擎设置，网关仍会验证用户选择。 */
+  freeChat?: boolean;
   /** 业务追踪键，仅在服务端使用，不传给供应商。 */
   taskKey?: string;
   /** 服务端用量标记：这条请求只有在业务确认采用后才计入热门榜。 */
@@ -231,7 +233,14 @@ export interface ModelContextBudget {
   inputTokens: number;
   triggerTokens: number;
 }
+export interface ChatSourceRange {
+  conversationId: string;
+  firstSeq: number;
+  lastSeq: number;
+}
 export interface ModelGatewayPort {
+  /** 服务端核对账号模式和原始消息，避免排队后切回计费。 */
+  isFreeChat?(userId: string, source?: ChatSourceRange): Promise<boolean>;
   generateText(input: GenerateTextInput): Promise<PortResult<GenerateTextOutput, GenerateError>>;
   /** 只读比较实际选中的文本模型，不依赖当前线路健康、容量或余额。 */
   getSelectedModelKey?(

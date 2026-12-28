@@ -114,6 +114,7 @@ let layoutUser = '';
 let stickerQuoteUser = '';
 const isolatedChatAccounts = new Set([
   'browser_chat_album',
+  'browser_chat_free',
   'browser_chat_camera',
   'browser_chat_batch',
   'browser_guide_empty_chat',

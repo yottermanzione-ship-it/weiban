@@ -38,6 +38,8 @@ export interface UsageQuantities {
 }
 
 export interface ReserveInput {
+  /** 网关内部签发的免费池单用户在途凭据。 */
+  freeChatLease?: string;
   account: BillingAccountRef;
   purpose: ModelPurpose;
   modelKey: string;
@@ -188,6 +190,7 @@ export interface SpendStatus {
  * 而不是按变量名猜（Q-009）。
  */
 export interface CallRiskSnapshot {
+  freeChatLease?: string;
   phase: 'reserved' | 'sent' | 'unknown' | 'resolved';
   costUpperMicros: number;
   uncertainMicros: number;

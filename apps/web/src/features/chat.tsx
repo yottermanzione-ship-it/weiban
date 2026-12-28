@@ -81,6 +81,7 @@ import { ForwardPicker, ForwardedRecordBubble } from './chat-forward.js';
 import { OldIcon } from './old-icons.js';
 import { petWithPath } from './miniapps.js';
 import { getReadReceiptVisible } from '../data/display-prefs.js';
+import { useFreeChat, freeChatLabel } from './free-chat.js';
 import { useModelSetupGate } from './model-setup-gate.js';
 import { useAutoGuide } from './onboarding-auto.js';
 import { REPLY_UNAVAILABLE_TEXT } from './model-unavailable.js';
@@ -114,6 +115,7 @@ import { dividerTime, needsDivider } from './time-format.js';
 interface Upload {
   localId: string;
   kind: 'image' | 'voice';
+  freeChatOnly?: boolean;
   blob: Blob;
   url?: string;
   width: number | null;
@@ -614,6 +616,8 @@ function ConversationView({
   });
   // 3.22：文本聊天模型还没配置时弹出首次引导，配置好之前不能发消息。
   const modelGate = useModelSetupGate(() => status.refresh());
+  const free = useFreeChat();
+  const freeOnly = free.data?.selected === true;
   // 10-25（会员 v6）：群聊只对 PRO+ 开放。免费用户可以打开旧群、看历史消息，但不能在群里发新消息；
   // 服务端在发送入口按同一条规则返回 403 membership_required，这里只提前引导，不作为唯一防线。
   const membership = useRemote(MembershipEndpoints.get);
@@ -696,6 +700,8 @@ function ConversationView({
   const preset = useCurrentPreset(presetTarget);
   // 3.28（H2）：私密模式只开放文字和图片——不能语音通话、不能按住说话（语音输入）。
   const privateMode = !group && preset.mode === 'adult';
+  const freeBlocked = freeOnly && (group || privateMode || free.data?.state !== 'ready');
+  const blockSend = () => freeBlocked || modelGate.block();
   const platformPrivate = useRemote(
     ModelAccessEndpoints.privateModel,
     { networkOnly: true },
@@ -843,7 +849,7 @@ function ConversationView({
               durationMs: Math.round(upload.durationMs ?? 1000),
               transcript: null,
             };
-      await chat.sendContent(id, body);
+      await chat.sendContent(id, body, upload.freeChatOnly || freeOnly);
       dropUpload(upload);
     } catch (e) {
       if (
@@ -861,7 +867,7 @@ function ConversationView({
     const files = Array.from(event.target.files ?? []).slice(0, 9);
     event.target.value = '';
     setPanel('none');
-    if (modelGate.block()) return;
+    if (blockSend()) return;
     const prepared: Upload[] = [];
     for (const file of files) {
       try {
@@ -872,6 +878,7 @@ function ConversationView({
         prepared.push({
           localId: crypto.randomUUID(),
           kind: 'image',
+          freeChatOnly: freeOnly,
           blob: image.blob,
           url,
           width: image.width,
@@ -892,7 +899,7 @@ function ConversationView({
     }
   }
   function sendVoice(result: RecordResult) {
-    if (modelGate.block()) return;
+    if (blockSend()) return;
     if (result.blob.size > MEDIA_LIMITS.voiceMaxBytes) {
       showToast('语音太长，无法发送');
       return;
@@ -1027,6 +1034,13 @@ function ConversationView({
     ],
   );
   const lastVisibleSeq = messages.at(-1)?.seq ?? 0;
+  const latestIsReply = messages.at(-1)?.senderKind === 'character';
+  const refreshFreeChat = free.refresh;
+  useEffect(() => {
+    if (!freeOnly || !latestIsReply) return;
+    const timer = window.setTimeout(refreshFreeChat, 600);
+    return () => window.clearTimeout(timer);
+  }, [lastVisibleSeq, freeOnly, latestIsReply, refreshFreeChat]);
   // 上翻停止跟随时记下最后一条的序号；之后别人发来的条数显示在右下角「↓ N 条新消息」上。
   if (atBottom && unreadFrom !== null) setUnreadFrom(null);
   else if (!atBottom && unreadFrom === null && lastVisibleSeq > 0) setUnreadFrom(lastVisibleSeq);
@@ -1297,7 +1311,7 @@ function ConversationView({
     .find((m) => m.senderKind === 'user' && m.status === 'normal');
   // 3.27（H1）：拍一拍。双击对方头像（或长按菜单）拍 TA，双击自己的头像拍自己；服务器盖上被拍者的后缀。
   function nudge(target: Participant | undefined) {
-    if (!target) return;
+    if (!target || freeOnly) return;
     void chat
       .sendContent(id, { type: 'nudge', targetParticipantId: target.participantId })
       .catch((e) => setError(friendlyError(e)));
@@ -1731,13 +1745,13 @@ function ConversationView({
   const composerActionsRef = useRef({
     edit: () => chat.edit(id),
     send: (value: string, quoteMessageId?: string, mentioned?: string[]) =>
-      chat.send(id, value, quoteMessageId, mentioned),
+      chat.send(id, value, quoteMessageId, mentioned, freeOnly),
     sendSticker: (sticker: StickerPick) =>
       void chat
         .sendContent(id, { type: 'sticker', ...sticker })
         .catch((e) => setError(friendlyError(e))),
     sendVoice,
-    modelGateBlock: () => modelGate.block(),
+    modelGateBlock: blockSend,
     userType: () => {
       if (cardOpen && whileAway.data) setAwayOpen(false);
     },
@@ -1745,13 +1759,13 @@ function ConversationView({
   composerActionsRef.current = {
     edit: () => chat.edit(id),
     send: (value: string, quoteMessageId?: string, mentioned?: string[]) =>
-      chat.send(id, value, quoteMessageId, mentioned),
+      chat.send(id, value, quoteMessageId, mentioned, freeOnly),
     sendSticker: (sticker: StickerPick) =>
       void chat
         .sendContent(id, { type: 'sticker', ...sticker })
         .catch((e) => setError(friendlyError(e))),
     sendVoice,
-    modelGateBlock: () => modelGate.block(),
+    modelGateBlock: blockSend,
     userType: () => {
       if (cardOpen && whileAway.data) setAwayOpen(false);
     },
@@ -1823,8 +1837,18 @@ function ConversationView({
           )
         }
       />
-      {modelGate.element}
-      {modelGate.needsSetup && (
+      {free.data?.selected && (
+        <p className="notice-bar" role="status">
+          {group
+            ? '免费畅聊不支持群聊'
+            : privateMode
+              ? '请先切回普通单聊'
+              : '免费畅聊 · ' + freeChatLabel(free.data)}
+          <Link to="/models">模型设置 ›</Link>
+        </p>
+      )}
+      {!freeOnly && modelGate.element}
+      {!freeOnly && modelGate.needsSetup && (
         <p className="notice-bar">
           还没选文本聊天模型，选好后才能发消息
           <Link to="/models">去配置 ›</Link>
@@ -1840,16 +1864,21 @@ function ConversationView({
           私密模型暂时不可用，当前消息仍保留在私密范围。请在「+ › 情景预设」里手动切换到其他模式。
         </p>
       )}
-      {status.data && !status.data.available && !modelGate.needsSetup && (
+      {!freeOnly && status.data && !status.data.available && !modelGate.needsSetup && (
         <p className="notice-bar">
           {status.data.reason === 'insufficient_balance'
-            ? '积分已用完，角色暂时无法回复（充值后积分大于 0 即恢复）'
+            ? free.data?.state === 'ready'
+              ? '积分已用完'
+              : '积分已用完，角色暂时无法回复（充值后积分大于 0 即恢复）'
             : status.data.reason === 'not_configured'
               ? '还没给 TA 选可用的模型，角色暂时无法回复'
               : status.data.reason === 'model_removed'
                 ? 'TA 用的模型已下架，换一个才能继续聊'
                 : // 3.25：具体原因只给后台看，用户端统一中性文案
                   REPLY_UNAVAILABLE_TEXT}
+          {free.data?.state === 'ready' && status.data.reason === 'insufficient_balance' && (
+            <Link to="/models">免费畅聊 ›</Link>
+          )}
           <Link to={status.data.reason === 'insufficient_balance' ? '/wallet/recharge' : '/models'}>
             {status.data.reason === 'insufficient_balance'
               ? '去充值 ›'
@@ -1984,6 +2013,8 @@ function ConversationView({
         conversationId={id}
         ownerKey={ownerKey}
         group={group}
+        freeOnly={freeOnly}
+        freeBlocked={freeBlocked}
         groupLocked={groupLocked}
         selecting={selecting}
         privateMode={privateMode}
@@ -2004,9 +2035,19 @@ function ConversationView({
         onError={setError}
         onUserType={onComposerUserType}
       />
-      {panel === 'plus' && !selecting && !groupLocked && (
+      {panel === 'plus' && !selecting && !groupLocked && (!freeBlocked || privateMode) && (
         <>
-          <PlusPanel page={plusPage} onPage={setPlusPage} cells={plusCells} />
+          <PlusPanel
+            page={freeOnly ? 0 : plusPage}
+            onPage={setPlusPage}
+            cells={
+              freeOnly
+                ? plusCells.filter((c) =>
+                    privateMode ? c.label === '情景预设' : ['拍摄', '相册'].includes(c.label),
+                  )
+                : plusCells
+            }
+          />
           {(installedAndroidBuild()?.code ?? Infinity) < 128 && (
             <p className="hint">
               选完照片没有反应时，请到<Link to="/settings">设置</Link>里的「版本更新」下载安卓新版。
@@ -2020,7 +2061,9 @@ function ConversationView({
           onClose={() => setAvatarMenu(null)}
           items={[
             // 拍一拍也是一条群消息：免费用户在群里不能发，先不给入口。
-            ...(groupLocked ? [] : [{ label: '拍一拍', onClick: () => nudge(avatarMenu) }]),
+            ...(groupLocked || freeOnly
+              ? []
+              : [{ label: '拍一拍', onClick: () => nudge(avatarMenu) }]),
             ...(group
               ? [
                   {

@@ -44,6 +44,7 @@ import { SHARED_WEB_SEARCH_PORT } from '../src/modules/model-access/index.js';
 import { BILLING_SHARED_SEARCH_PORT } from '../src/modules/billing/index.js';
 import { WEIBO_PUBLICATION_PORT } from '../src/modules/characters/index.js';
 import {
+  FreeChatService,
   UpstreamService,
   UpstreamScheduler,
   CatalogService,
@@ -99,7 +100,7 @@ it('S 搜索服务完整依赖图可装配（不启动数据库与任务）', as
   }
 });
 
-function gatewaySuite(groupOnly: boolean) {
+function gatewaySuite(groupOnly: boolean, freeOnly = false) {
   let app: INestApplication;
   let fake: Server;
   let db: Database;
@@ -130,6 +131,10 @@ function gatewaySuite(groupOnly: boolean) {
       for await (const part of req) body += part.toString();
       requests.push(JSON.parse(body));
       expect(req.headers.authorization).toBe(`Bearer ${key}`);
+      if (mode === 'free-down' && requests.at(-1)?.model === 'first-free') {
+        res.writeHead(503).end('{}');
+        return;
+      }
       if (mode === 'no-model-progress') {
         if (requests.at(-1)?.model === 'fake') {
           primaryStreaming = true;
@@ -438,6 +443,172 @@ function gatewaySuite(groupOnly: boolean) {
     idempotencyKey: newId(),
     ...extra,
   });
+
+  if (freeOnly) {
+    it('免费池只走专用多模态线路，零余额可用，重放不重复扣额度，失败只切免费模型', async () => {
+      const service = app.get(FreeChatService);
+      const pool = service.pool;
+      expect((await service.status(user)).state).toBe('closed');
+      const keys = ['gateway/first-free', 'gateway/second-free'];
+      const draft = await app.get(PriceService).createDraft(admin, {
+        versionLabel: 'free-test',
+        note: null,
+        items: [...keys, modelKey].flatMap((k) =>
+          (
+            [
+              'input_tokens_per_million',
+              'cached_input_tokens_per_million',
+              'output_tokens_per_million',
+            ] as const
+          ).map((unit) => ({
+            modelKey: k,
+            unit,
+            priceMicros: k === modelKey ? 2000000 : 0,
+            costMicros: k === modelKey ? 1000000 : 0,
+            band: null,
+          })),
+        ),
+      });
+      await app.get(PriceService).activate(admin, draft.priceVersionId, null);
+      for (const k of keys)
+        await app.get(CatalogService).upsert(admin, k, {
+          modelKey: k,
+          displayName: k,
+          vendorName: 'Fake',
+          upstreamId,
+          upstreamModelId: k.split('/')[1]!,
+          capabilities: ['vision'],
+          tags: [],
+          leaderboardRank: null,
+          sortOrder: 0,
+          defaultFor: [],
+          scenarios: ['chat'],
+          billingBounds: TEXT_BOUNDS,
+          enabled: true,
+        });
+      await expect(
+        service.configure(admin, { enabled: true, dailyLimit: 10, modelKeys: [modelKey] }),
+      ).rejects.toThrow();
+      await expect(
+        service.configure(admin, { enabled: false, dailyLimit: 0, modelKeys: [modelKey] }),
+      ).rejects.toThrow();
+      await service.configure(admin, { enabled: true, dailyLimit: 10, modelKeys: keys });
+      await expect(
+        app.get(ScenarioService).updateConfig(user, { chat: { modelKey: keys[0]! } }),
+      ).rejects.toThrow();
+      expect(await app.get(CatalogService).cheaperTextFallbacks(modelKey, keys)).toEqual([]);
+      await db.query('UPDATE billing.accounts SET balance_micros=0 WHERE user_id=$1', [user]);
+      await service.select(user, true);
+      const request = input({
+        freeChat: true,
+        characterId: newId(),
+        conversationId: newId(),
+        meta: { conversationKind: 'direct' },
+      });
+      const blocked = await gateway.generateText({
+        ...request,
+        meta: { conversationKind: 'group' },
+      });
+      expect(blocked.ok).toBe(false);
+      expect((await gateway.generateText({ ...request, scenario: 'voice_call' })).ok).toBe(false);
+      expect(
+        (
+          await gateway.generateText({
+            ...request,
+            meta: { conversationKind: 'direct', scenarioMode: 'adult' },
+          })
+        ).ok,
+      ).toBe(false);
+      expect((await gateway.generateText(input())).ok).toBe(false);
+      expect(calls).toBe(0);
+      const first = await gateway.generateText(request);
+      expect(first).toMatchObject({ ok: true, value: { modelKey: keys[0], chargedMicros: 0 } });
+      expect(await gateway.generateText(request)).toEqual(first);
+      expect(calls).toBe(1);
+      expect((await pool.read()).used).toBe(1);
+      // 只有上游采购成本变化，即使用户售价仍是 0 也必须暂停。
+      await db.query('UPDATE model_access.model_routes SET cost_rates=$1 WHERE model_key=ANY($2)', [
+        { input_tokens_per_million: 1 },
+        keys,
+      ]);
+      expect((await service.status(user)).state).toBe('unavailable');
+      expect((await gateway.generateText({ ...request, idempotencyKey: newId() })).ok).toBe(false);
+      expect(calls).toBe(1);
+      await db.query(
+        'UPDATE model_access.model_routes SET cost_rates=NULL WHERE model_key=ANY($1)',
+        [keys],
+      );
+      mode = 'free-down';
+      const backup = await gateway.generateText({ ...request, idempotencyKey: newId() });
+      expect(backup).toMatchObject({ ok: true, value: { modelKey: keys[1], chargedMicros: 0 } });
+      expect(requests.every((r) => ['first-free', 'second-free'].includes(String(r.model)))).toBe(
+        true,
+      );
+      const used = (await pool.read()).used;
+      expect(used).toBe(calls);
+      await service.configure(admin, { enabled: true, dailyLimit: used, modelKeys: [keys[1]!] });
+      expect((await service.status(user)).state).toBe('exhausted');
+      expect((await gateway.generateText({ ...request, idempotencyKey: newId() })).ok).toBe(false);
+      expect(calls).toBe(used);
+      expect(
+        (await db.query('SELECT 1 FROM billing.ledger_entries WHERE amount_micros<0')).rowCount,
+      ).toBe(0);
+      await service.configure(admin, { enabled: false, dailyLimit: used, modelKeys: [keys[1]!] });
+      expect((await service.status(user)).selected).toBe(true);
+      expect((await gateway.generateText({ ...request, idempotencyKey: newId() })).ok).toBe(false);
+      await service.select(user, false);
+    });
+    it('全站最后一次名额并发互斥，租约隔离账号，北京午夜恢复，排队消息只免费', async () => {
+      const pool = app.get(FreeChatService).pool;
+      const a = newId(),
+        b = newId(),
+        msg = { conversationId: newId(), firstSeq: 2, lastSeq: 4 };
+      const before = (await pool.read()).used;
+      await pool.configure(admin, {
+        enabled: true,
+        dailyLimit: before + 1,
+        modelKeys: ['gateway/first-free'],
+      });
+      await pool.choose(a, true);
+      await pool.choose(b, true);
+      await db.transaction((tx) => pool.bindMessages(tx, a, msg, true));
+      await expect(db.transaction((tx) => pool.bindMessages(tx, a, msg, false))).rejects.toThrow();
+      const [x, y] = await Promise.all([pool.acquire(a), pool.acquire(b)]);
+      expect(x && y).toBeTruthy();
+      expect(await pool.acquire(a)).toBeNull();
+      const version = (
+        await db.query<{ id: string }>(
+          "SELECT id FROM billing.price_versions WHERE status='active'",
+        )
+      ).rows[0]!.id;
+      expect(
+        await db.transaction((tx) => pool.authorizeSend(tx, a, 'gateway/first-free', newId(), x!)),
+      ).toBe(false);
+      const wins = await Promise.all(
+        [
+          [a, x],
+          [b, y],
+        ].map(([uid, id]) =>
+          db.transaction((tx) => pool.authorizeSend(tx, uid!, 'gateway/first-free', version, id!)),
+        ),
+      );
+      expect(wins.filter(Boolean)).toHaveLength(1);
+      expect((await pool.read()).used).toBe(before + 1);
+      await pool.release(a, x!);
+      await pool.choose(a, false);
+      expect(await pool.selected(a, msg)).toBe(true);
+      expect(await pool.selected(a, { ...msg, firstSeq: 4, lastSeq: 7 })).toBe(true);
+      expect(await pool.selected(a, { ...msg, firstSeq: 5, lastSeq: 7 })).toBe(false);
+      expect(await pool.selected(a, { ...msg, conversationId: newId() })).toBe(false);
+      expect(await pool.selected(a)).toBe(false);
+      await expect(
+        db.transaction((tx) => pool.bindMessages(tx, a, msg, true, true)),
+      ).rejects.toThrow();
+      clock.advance(Date.parse((await pool.read()).resetAt) - clock.nowMs());
+      expect((await pool.read()).used).toBe(0);
+    });
+    return;
+  }
 
   if (groupOnly) {
     // 为群聊重建独立的数据库夹具、应用和上游，普通网关组仍从空用量和账本开始。
@@ -1622,6 +1793,8 @@ function gatewaySuite(groupOnly: boolean) {
 describeDb('T-029 网关真实装配：假 HTTP 上游、真实目录与计费', () => {
   gatewaySuite(false);
 });
+
+describeDb('免费畅聊共享池', () => gatewaySuite(false, true));
 
 describeDb('群聊采用回执（独立装配与数据库夹具）', () => {
   gatewaySuite(true);

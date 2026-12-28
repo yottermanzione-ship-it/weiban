@@ -13,6 +13,7 @@ import {
   ModelAccessEndpoints,
   QuietStateEndpoints,
 } from '@weiban/contracts';
+import { useFreeChat } from './free-chat.js';
 import { useChat } from '../app/chat.js';
 import { api } from '../data/client.js';
 import { useRemote, friendlyError } from '../data/use-remote.js';
@@ -75,6 +76,7 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
   const { state, clearHistory, synchronize, assertOwner } = useChat();
   const conversation = state.conversations.find((item) => item.conversationId === id)!;
   const contact = state.contacts.find((item) => item.characterId === characterId);
+  const free = useFreeChat();
   const models = useRemote(ModelAccessEndpoints.listModels);
   const scenarios = useRemote(ModelAccessEndpoints.getCharacterScenarios, {
     params: { characterId },
@@ -141,13 +143,15 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
   // 3.22：显示该角色「文本聊天」实际用的模型（单独指定或跟随场景设置）。
   const ownChat = scenarios.data?.scenarios.find((s) => s.scenario === 'chat');
   const chatKey = ownChat?.selection?.modelKey ?? ownChat?.effective?.modelKey;
-  const modelName = chatKey
-    ? `${models.data?.items.find((m) => m.modelKey === chatKey)?.displayName ?? chatKey.split('/').pop()}${ownChat?.selection ? '' : '（跟随）'}`
-    : scenarios.data
-      ? '未配置'
-      : scenarios.error
-        ? '读取失败'
-        : '—';
+  const modelName = free.data?.selected
+    ? '免费畅聊'
+    : chatKey
+      ? `${models.data?.items.find((m) => m.modelKey === chatKey)?.displayName ?? chatKey.split('/').pop()}${ownChat?.selection ? '' : '（跟随）'}`
+      : scenarios.data
+        ? '未配置'
+        : scenarios.error
+          ? '读取失败'
+          : '—';
   return (
     <main className="chat-info-page direct-settings">
       <NavBar title="聊天信息" fallback={`/chat/${id}`} />
@@ -218,7 +222,7 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
           <GroupHeader>模型</GroupHeader>
           <MenuGroup>
             <MenuRow
-              to={`/characters/${characterId}/model`}
+              to={free.data?.selected ? '/models' : `/characters/${characterId}/model`}
               label="聊天模型"
               value={<span title={modelName}>{modelName}</span>}
             />

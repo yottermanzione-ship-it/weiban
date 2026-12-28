@@ -22,6 +22,7 @@ import {
   type Database,
   type Outbox,
 } from '../../../platform/index.js';
+import { FreeChatPool } from '../../billing/index.js';
 import { hasAdultContent } from '../domain/rules.js';
 import { characterScenarioOverrides, scenarioSelections } from '../infra/db/schema.js';
 import { MODEL_ACCESS_POLICY, type ModelPolicy } from '../tokens.js';
@@ -50,6 +51,7 @@ export class ScenarioService {
     @Inject(OUTBOX) private readonly outbox: Outbox,
     @Inject(CatalogService) private readonly catalog: CatalogService,
     @Inject(MODEL_ACCESS_POLICY) private readonly policy: ModelPolicy,
+    @Inject(FreeChatPool) private readonly pool: FreeChatPool,
   ) {}
 
   // ---------- 读取 ----------
@@ -278,7 +280,12 @@ export class ScenarioService {
   /** 校验某模型能否用于某场景（不含角色 policy 检查）。返回目录事实。 */
   private async checkUsable(scenario: ModelScenario, modelKey: string, global: boolean) {
     const f = await this.catalog.fact(modelKey);
-    if (!f.entry || !f.entry.enabled || !f.entry.scenarios.includes(scenario))
+    if (
+      !f.entry ||
+      !f.entry.enabled ||
+      !f.entry.scenarios.includes(scenario) ||
+      (await this.pool.read()).settings.modelKeys.includes(modelKey)
+    )
       throw new AppError('model_unavailable', '这个模型不存在、已下架或不能用于这个场景', {
         status: 422,
         details: { field: scenario },

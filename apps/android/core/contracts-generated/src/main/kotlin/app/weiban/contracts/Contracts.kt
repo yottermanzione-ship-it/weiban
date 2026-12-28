@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.9. Regenerate: pnpm android:generate
+// Contract 9.10. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.9"
+const val CONTRACT_VERSION: String = "9.10"
 
 @Serializable
 data class AccountAlias(
@@ -6616,6 +6616,29 @@ data class ForwardedRecordContent(
 )
 
 @Serializable
+data class FreeChatOverview(
+    @SerialName("settings") val `settings`: FreeChatSettings,
+    @SerialName("used") val `used`: Long,
+    @SerialName("resetAt") val `resetAt`: Timestamp,
+    @SerialName("eligible") val `eligible`: List<FreeChatOverviewEligibleItem>,
+)
+
+@Serializable
+data class FreeChatSettings(
+    @SerialName("enabled") val `enabled`: Boolean,
+    @SerialName("dailyLimit") val `dailyLimit`: Long,
+    @SerialName("modelKeys") val `modelKeys`: List<CanonicalModelKey>,
+)
+
+@Serializable
+data class FreeChatStatus(
+    @SerialName("selected") val `selected`: Boolean,
+    @SerialName("state") val `state`: String,
+    @SerialName("remaining") val `remaining`: Long,
+    @SerialName("resetAt") val `resetAt`: Timestamp,
+)
+
+@Serializable
 data class FulfillRoleRequest(
     @SerialName("character") val `character`: FulfillRoleRequestCharacter? = null,
     @SerialName("expectedRevision") val `expectedRevision`: Long? = null,
@@ -8125,6 +8148,11 @@ data class ModelAccessEndpointsSetCharacterOverrideBody(
 @Serializable
 data class ModelAccessEndpointsSetCharacterOverrideParams(
     @SerialName("characterId") val `characterId`: Id,
+)
+
+@Serializable
+data class ModelAccessEndpointsSetFreeChatBody(
+    @SerialName("selected") val `selected`: Boolean,
 )
 
 @Serializable
@@ -11175,6 +11203,7 @@ typealias SearchKeyword = String
 
 @Serializable
 data class SendMessageRequest(
+    @SerialName("freeChatOnly") val `freeChatOnly`: Boolean? = null,
     @SerialName("clientMsgId") val `clientMsgId`: ClientMsgId,
     @SerialName("content") val `content`: UserSendableContent,
     @SerialName("quoteMessageId") val `quoteMessageId`: Id? = null,
@@ -11183,6 +11212,7 @@ data class SendMessageRequest(
 
 @Serializable
 data class SendMessageRequestInput(
+    @SerialName("freeChatOnly") val `freeChatOnly`: Boolean? = null,
     @SerialName("clientMsgId") val `clientMsgId`: ClientMsgId,
     @SerialName("content") val `content`: UserSendableContentInput,
     @SerialName("quoteMessageId") val `quoteMessageId`: Id? = null,
@@ -14238,6 +14268,7 @@ data class ClientFrameAuthData(
 
 @Serializable
 data class ClientFrameMessageSendData(
+    @SerialName("freeChatOnly") val `freeChatOnly`: Boolean? = null,
     @SerialName("clientMsgId") val `clientMsgId`: ClientMsgId,
     @SerialName("content") val `content`: UserSendableContent,
     @SerialName("quoteMessageId") val `quoteMessageId`: Id? = null,
@@ -14304,6 +14335,7 @@ data class ClientRuntimeEventCall(
 
 @Serializable
 data class ClientSendMessageFrameData(
+    @SerialName("freeChatOnly") val `freeChatOnly`: Boolean? = null,
     @SerialName("clientMsgId") val `clientMsgId`: ClientMsgId,
     @SerialName("content") val `content`: UserSendableContent,
     @SerialName("quoteMessageId") val `quoteMessageId`: Id? = null,
@@ -15506,6 +15538,12 @@ data class ForwardedRecordContentItemsItem(
     @SerialName("senderKind") val `senderKind`: ParticipantKind,
     @SerialName("createdAt") val `createdAt`: Timestamp,
     @SerialName("content") val `content`: ForwardSnapshotContent,
+)
+
+@Serializable
+data class FreeChatOverviewEligibleItem(
+    @SerialName("modelKey") val `modelKey`: CanonicalModelKey,
+    @SerialName("displayName") val `displayName`: String,
 )
 
 @Serializable

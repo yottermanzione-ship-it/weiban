@@ -56,6 +56,26 @@
   line-height: 1.48;
   margin-top: 4px;
 }
+.model-directory .free-chat-details {
+  display: grid;
+  gap: 8px;
+  padding: 16px;
+}
+.free-chat-details strong {
+  font-size: var(--wb-font-size-body);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.free-chat-details p,
+.model-directory .free-chat-note {
+  font-size: var(--wb-font-size-footnote);
+  line-height: 1.55;
+  color: var(--wb-color-text-secondary);
+  margin: 0;
+}
+.model-directory .free-chat-note {
+  padding: 12px 16px;
+}
 .menu-text {
   grid-template-columns: minmax(0, 1fr);
 }

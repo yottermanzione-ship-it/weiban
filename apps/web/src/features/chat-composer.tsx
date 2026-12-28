@@ -37,6 +37,8 @@ export interface ChatComposerProps {
   ownerKey: string;
   group: boolean;
   groupLocked: boolean;
+  freeOnly?: boolean;
+  freeBlocked?: boolean;
   selecting: boolean;
   privateMode: boolean;
   prefill?: string;
@@ -68,6 +70,8 @@ export const ChatComposer = memo(function ChatComposer({
   ownerKey,
   group,
   groupLocked,
+  freeOnly = false,
+  freeBlocked = false,
   selecting,
   privateMode,
   prefill,
@@ -171,8 +175,8 @@ export const ChatComposer = memo(function ChatComposer({
   }, [prefill]);
 
   useEffect(() => {
-    if (privateMode) setMode('text');
-  }, [privateMode]);
+    if (privateMode || freeOnly) setMode('text');
+  }, [privateMode, freeOnly]);
 
   async function enterVoiceMode() {
     if (micPending) return;
@@ -214,6 +218,7 @@ export const ChatComposer = memo(function ChatComposer({
     event?.preventDefault();
     const currentText = textRef.current;
     if (!currentText.trim() || sending) return;
+    if (freeBlocked) return;
     if (groupLocked) {
       showToast('群聊是 PRO+ 会员权益，开通后才能发消息', 3000, 'info');
       return;
@@ -295,7 +300,12 @@ export const ChatComposer = memo(function ChatComposer({
         </Sheet>
       )}
       {!selecting &&
-        (groupLocked ? (
+        (freeBlocked && !privateMode ? (
+          <div className="wx-input-bar wx-group-locked" role="status">
+            <span>免费畅聊已暂停，未切换到收费模型。</span>
+            <Link to="/models">查看设置</Link>
+          </div>
+        ) : groupLocked ? (
           <div className="wx-input-bar wx-group-locked" role="status">
             <span>群聊是 PRO+ 会员权益，开通后可以在群里发消息；历史消息仍可查看。</span>
             <Link to="/membership">去开通 ›</Link>
@@ -305,9 +315,10 @@ export const ChatComposer = memo(function ChatComposer({
             <button
               type="button"
               className={privateMode ? 'wx-input-icon is-muted' : 'wx-input-icon'}
+              hidden={freeOnly}
               aria-label={mode === 'text' ? '切换到按住说话' : '切换到键盘'}
               aria-disabled={privateMode || undefined}
-              disabled={micPending}
+              disabled={micPending || freeOnly}
               aria-busy={micPending}
               onClick={() => {
                 if (privateMode) {
@@ -327,7 +338,7 @@ export const ChatComposer = memo(function ChatComposer({
                 <OldIcon name="wechat/keyboard" size={28} />
               )}
             </button>
-            {mode === 'voice' ? (
+            {mode === 'voice' && !freeOnly ? (
               <HoldToTalk
                 onRecorded={onSendVoice}
                 onError={(error) => setMicProblem(microphoneProblem(error))}
@@ -337,6 +348,7 @@ export const ChatComposer = memo(function ChatComposer({
                 ref={input}
                 className="wx-input"
                 aria-label="消息"
+                disabled={freeBlocked}
                 rows={1}
                 value={text}
                 maxLength={4000}
@@ -364,6 +376,8 @@ export const ChatComposer = memo(function ChatComposer({
             <button
               type="button"
               className="wx-input-icon"
+              hidden={freeOnly}
+              disabled={freeOnly}
               aria-label={panel === 'sticker' ? '切换到键盘' : '表情'}
               aria-pressed={panel === 'sticker'}
               onClick={() => {
@@ -378,7 +392,7 @@ export const ChatComposer = memo(function ChatComposer({
             >
               <OldIcon name={panel === 'sticker' ? 'wechat/keyboard' : 'wechat/smile'} size={28} />
             </button>
-            {mode === 'text' && text.trim() ? (
+            {!freeBlocked && mode === 'text' && text.trim() ? (
               <button className="wx-send" type="submit" disabled={sending}>
                 发送
               </button>
@@ -419,7 +433,7 @@ export const ChatComposer = memo(function ChatComposer({
           </button>
         </div>
       )}
-      {panel === 'sticker' && !selecting && !groupLocked && (
+      {!freeOnly && panel === 'sticker' && !selecting && !groupLocked && (
         <StickerPanel
           onEmoji={changeEmoji}
           onErase={() => changeEmoji()}
