@@ -148,7 +148,7 @@ class ShellActivity : ComponentActivity() {
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(true)
             mediaPlaybackRequiresUserGesture = true
-            userAgentString += " WeibanShell/${BuildConfig.VERSION_NAME} WeibanBuild/${BuildConfig.VERSION_CODE}"
+            userAgentString += " WeibanShell/${BuildConfig.VERSION_NAME} WeibanBuild/${BuildConfig.VERSION_CODE} WeibanPublicPhotos/1"
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
         downloads.attach(webView)
@@ -164,6 +164,17 @@ class ShellActivity : ComponentActivity() {
 
     private fun navigationClient(): WebViewClient =
         object : WebViewClient() {
+            private val photos by lazy { ShellPublicPhotos() }
+
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest,
+            ): WebResourceResponse? {
+                val address = request.url.toString()
+                if (request.isForMainFrame || request.method != "GET" || !ShellPublicPhotos.eligible(address)) return null
+                return photos.read(address)
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView,
                 request: WebResourceRequest,

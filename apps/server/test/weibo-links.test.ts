@@ -107,7 +107,18 @@ describeDb('微博公开链接转换和真实媒体访问', () => {
     expect(await readdir(dir)).toEqual([]);
     expect((await media.download(a.mediaId, token(a.url))).body.equals(photo)).toBe(true);
     expect((await media.download(a.mediaId, token(a.thumbnailUrl!))).mimeType).toBe('image/webp');
+    await expect(media.publicWeiboSource(a.mediaId, token(a.url))).resolves.toMatchObject({
+      url,
+      hash: hash(photo),
+      variant: 'o',
+    });
+    await expect(media.publicWeiboSource(randomUUID(), token(a.url))).rejects.toMatchObject({
+      code: 'forbidden',
+    });
     clock.advance(21 * 60_000);
+    await expect(media.publicWeiboSource(a.mediaId, token(a.url))).rejects.toMatchObject({
+      code: 'forbidden',
+    });
     await expect(media.download(a.mediaId, token(a.url))).rejects.toMatchObject({
       code: 'forbidden',
     });
@@ -204,6 +215,12 @@ describeDb('微博公开链接转换和真实媒体访问', () => {
       avatar = await legacy(null, 'character_avatar'),
       current = await legacy();
     const fileList = await readdir(dir);
+    for (const row of [privateRow, avatar]) {
+      const grant = await media.getMedia(user, row.id);
+      await expect(media.publicWeiboSource(row.id, token(grant.url))).rejects.toMatchObject({
+        code: 'not_found',
+      });
+    }
     for (const row of [privateRow, avatar])
       await expect(media.referencePublicWeibo(row.id, url, after(), true)).rejects.toThrow();
     await expect(media.referencePublicWeibo(current.id, url, clock.now(), true)).rejects.toThrow();

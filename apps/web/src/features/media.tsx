@@ -18,6 +18,7 @@ import {
 } from '@weiban/contracts';
 import { ApiFailure } from '@weiban/client-core';
 import { api } from '../data/client.js';
+import { photoUrl } from '../data/weibo-delivery.js';
 import { friendlyError } from '../data/use-remote.js';
 import { CachedImage, forgetPicture, pictureSource, useMediaLink } from './avatar-cache.js';
 import { useUpdates } from '../data/updates.js';
@@ -71,7 +72,11 @@ export const MediaImg = memo(function MediaImg({
   const variant = thumbnail ? 't' : 'o';
   const mediaKey = `${variant}:${mediaId}`;
   const currentLoadKey = `${mediaKey}:${attempt}`;
-  const url = thumbnail ? (link?.thumbnailUrl ?? link?.url) : link?.url;
+  const url = photoUrl(
+    thumbnail ? (link?.thumbnailUrl ?? link?.url) : link?.url,
+    link?.publicWeibo,
+    api.ownerKey(),
+  );
   // 缩略图一定是图；只有原图才需要先确认类型（hint / 旧缓存可能没有 mimeType）。
   const kindUnknown = !thumbnail && Boolean(url) && !link?.mimeType;
   const legacyVideo = !thumbnail && link?.mimeType === 'video/mp4';

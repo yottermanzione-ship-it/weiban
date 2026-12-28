@@ -33,6 +33,7 @@ import { UserAvatar } from './user-avatar.js';
 import { AvatarEditor } from './avatar-editor.js';
 import { MediaImg } from './media.js';
 import { CachedPicture } from './avatar-cache.js';
+import { photoRows } from './moment-photo-layout.js';
 import { Lightbox } from './lightbox.js';
 import { AlertDialog, showToast, Dialog } from './toast.js';
 import { OldIcon } from './old-icons.js';
@@ -101,23 +102,76 @@ function actorsOf(post: MomentsPost): string[] {
     .map((a) => a.refId);
 }
 
+export function MomentPhotos({
+  images,
+  original,
+  onOpen,
+}: {
+  images: MomentsPost['images'];
+  original?: string | undefined;
+  onOpen(index: number): void;
+}) {
+  const single = images.length === 1;
+  const fromWeibo = original && /^https:\/\/(?:weibo\.com|m\.weibo\.cn)\//.test(original);
+  if (!fromWeibo)
+    return (
+      <div className={`moment-images ${single ? 'single' : 'grid'}`}>
+        {images.map(({ mediaId }, index) => (
+          <MomentImage
+            key={mediaId}
+            mediaId={mediaId}
+            single={single}
+            onOpen={() => onOpen(index)}
+          />
+        ))}
+      </div>
+    );
+  return (
+    <div className="moment-images weibo-photos">
+      {photoRows(images).map((row) => (
+        <div className="weibo-photo-row" key={row[0]!.index}>
+          {row.map(({ mediaId, index, ratio }) => (
+            <MomentImage
+              key={mediaId}
+              mediaId={mediaId}
+              single={single}
+              ratio={ratio}
+              original={original}
+              onOpen={() => onOpen(index)}
+            />
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function MomentImage({
   mediaId,
   single,
   onOpen,
   original,
+  ratio = 1,
 }: {
   mediaId: string;
   single: boolean;
   onOpen?(): void;
   original?: string;
+  ratio?: number;
 }) {
   if (original && onOpen)
     return (
-      <span className={single ? 'moment-image single remote-photo' : 'moment-image remote-photo'}>
+      <span
+        className={single ? 'moment-image single remote-photo' : 'moment-image remote-photo'}
+        style={{
+          flexGrow: Math.round(1000 * ratio),
+          aspectRatio: String(ratio),
+          maxWidth: single ? Math.round(Math.min(280, 380 * ratio)) : undefined,
+        }}
+      >
         <CachedPicture
           mediaId={mediaId}
-          thumbnail={!single}
+          thumbnail
           eager={false}
           fallback={
             <a
@@ -460,22 +514,11 @@ export function MomentCard({
         </strong>
         {post.text && <p className={`moment-text ${full ? '' : 'clamp-6'}`}>{post.text}</p>}
         {post.images.length > 0 && (
-          <div className={`moment-images ${post.images.length === 1 ? 'single' : 'grid'}`}>
-            {post.images.map((image, index) => (
-              <MomentImage
-                key={image.mediaId}
-                mediaId={image.mediaId}
-                single={post.images.length === 1}
-                original={
-                  post.link?.source === '微博' &&
-                  /^https:\/\/(?:weibo\.com|m\.weibo\.cn)\//.test(post.link.url)
-                    ? post.link.url
-                    : undefined
-                }
-                onOpen={() => setImageIndex(index)}
-              />
-            ))}
-          </div>
+          <MomentPhotos
+            images={post.images}
+            original={post.link?.source === '微博' ? post.link.url : undefined}
+            onOpen={setImageIndex}
+          />
         )}
         {imageIndex !== null && (
           <Lightbox items={post.images} index={imageIndex} onClose={() => setImageIndex(null)} />

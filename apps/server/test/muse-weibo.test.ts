@@ -621,12 +621,12 @@ describeDb('Muse 公开微博：HTTP、PostgreSQL、朋友圈', () => {
     ];
     const sharp = (await import('sharp')).default;
     const firstBytes = await sharp({
-      create: { width: 900, height: 700, channels: 3, background: '#235177' },
+      create: { width: 540, height: 1080, channels: 3, background: '#235177' },
     })
       .jpeg()
       .toBuffer();
     const secondBytes = await sharp({
-      create: { width: 800, height: 650, channels: 3, background: '#628845' },
+      create: { width: 1080, height: 540, channels: 3, background: '#628845' },
     })
       .png()
       .toBuffer();
@@ -702,6 +702,10 @@ describeDb('Muse 公开微博：HTTP、PostgreSQL、朋友圈', () => {
       expect(a.text).toBe(packet.text);
       expect(a.images).toHaveLength(2);
       expect(a.images).toEqual(b.images);
+      expect(a.images).toMatchObject([
+        { width: 540, height: 1080 },
+        { width: 1080, height: 540 },
+      ]);
       const linked = await db.query(
         `SELECT id FROM media.objects WHERE id=ANY($1::uuid[])
         AND storage_key LIKE 'weibo-ref/v1/%' AND thumb_storage_key IS NULL AND owner_id IS NULL AND purpose='weibo_material'`,
@@ -719,10 +723,33 @@ describeDb('Muse 公开微博：HTTP、PostgreSQL、朋友圈', () => {
             .get(signed.pathname + signed.search)
             .expect(200);
           expect(Buffer.compare(main.body, i === 0 ? firstBytes : secondBytes)).toBe(0);
-          expect(object.width).toBe(i === 0 ? 900 : 800);
-          expect(object.height).toBe(i === 0 ? 700 : 650);
+          expect(object.width).toBe(i === 0 ? 540 : 1080);
+          expect(object.height).toBe(i === 0 ? 1080 : 540);
           expect(object.thumbnailUrl).toBeTruthy();
           const thumb = new URL(object.thumbnailUrl!);
+          for (const [grant, variant] of [
+            [signed, 'o'],
+            [thumb, 't'],
+          ] as const) {
+            const hint = await request(url)
+              .head(grant.pathname + grant.search)
+              .set('X-Weiban-Public-Photo', '1')
+              .expect(200);
+            expect(hint.headers['x-weiban-photo-source']).toBe(images[i]!.url);
+            expect(hint.headers['x-weiban-photo-sha256']).toBe(
+              createHash('sha256')
+                .update(i === 0 ? firstBytes : secondBytes)
+                .digest('hex'),
+            );
+            expect(hint.headers['x-weiban-photo-variant']).toBe(variant);
+            expect(hint.headers['cache-control']).toContain('no-store');
+            expect(hint.headers.location).toBeUndefined();
+          }
+          expect(main.headers['x-weiban-photo-source']).toBeUndefined();
+          await request(url)
+            .head(thumb.pathname + '?token=wrong')
+            .set('X-Weiban-Public-Photo', '1')
+            .expect(403);
           await request(url)
             .get(thumb.pathname + thumb.search)
             .expect(200);

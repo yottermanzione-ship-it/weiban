@@ -700,15 +700,7 @@ export class MediaService
     return this.linkFor(row, userId, 'o', new Date(this.clock.nowMs() + MEDIA_LINK_TTL_MS));
   }
 
-  /**
-   * @param accept 请求的 Accept 头。内置素材平时给 SVG；客户端只要位图时
-   * （Accept 有 image/webp 或 image/png 但没有 image/svg+xml，例如安卓）现场转 WebP / PNG。
-   */
-  async download(
-    mediaId: string,
-    token: string,
-    accept?: string,
-  ): Promise<{ body: Buffer; mimeType: string; cacheKey?: string }> {
+  private async authorizeDownload(mediaId: string, token: string) {
     if (!token || token.length > 1000 || !/^[A-Za-z0-9_-]+$/.test(token))
       throw new AppError('forbidden', '访问链接无效');
     let grant: { userId: string; expiresAt: number; v?: 'o' | 't' };
@@ -731,6 +723,33 @@ export class MediaService
     const row = await this.get(mediaId);
     if (row.ownerId !== null && row.ownerId !== grant.userId)
       throw new AppError('not_found', '找不到媒体');
+    return { row, grant };
+  }
+
+  /** Opted-in shell clients must prove access to the same ready public media first. */
+  async publicWeiboSource(mediaId: string, token: string) {
+    const { row, grant } = await this.authorizeDownload(mediaId, token);
+    if (
+      row.ownerId !== null ||
+      row.purpose !== 'weibo_material' ||
+      row.expiresAt ||
+      !isWeiboReference(row.storageKey) ||
+      (grant.v !== 't' && grant.v !== 'o')
+    )
+      throw new AppError('not_found', '找不到公开配图');
+    return { ...this.weiboLinks.publicSource(row), variant: grant.v };
+  }
+
+  /**
+   * @param accept 请求的 Accept 头。内置素材平时给 SVG；客户端只要位图时
+   * （Accept 有 image/webp 或 image/png 但没有 image/svg+xml，例如安卓）现场转 WebP / PNG。
+   */
+  async download(
+    mediaId: string,
+    token: string,
+    accept?: string,
+  ): Promise<{ body: Buffer; mimeType: string; cacheKey?: string }> {
+    const { row, grant } = await this.authorizeDownload(mediaId, token);
     if (isBuiltinKey(row.storageKey)) {
       const body = renderBuiltinSvg(row.storageKey);
       if (!body) throw new AppError('not_found', '找不到媒体');
@@ -886,8 +905,7 @@ export class MediaService
       )
       .limit(1);
     if (shared) throw new AppError('conflict', '旧图仍被使用');
-    const check = await this.weiboLinks.read(live, false);
-    check.body.fill(0);
+    await this.weiboLinks.verifyBeforeRemoval(live);
     await this.removeRow(ticket);
     return ticket.sizeBytes;
   }

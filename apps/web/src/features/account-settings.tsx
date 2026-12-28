@@ -1,6 +1,11 @@
 import { AliasRow } from './profile-edit.js';
 import { HistoryRecoveryRow } from './history-recovery.js';
 import { MicrophoneSettingsRow } from './microphone-settings.js';
+import {
+  directPhotosEnabled,
+  hasNativePhotoSupport,
+  setDirectPhotos,
+} from '../data/weibo-delivery.js';
 /*
  * 设置子页（docs/refactor/06-old-ui-spec.md 4.10）：账号与安全、隐私、通用、主动消息与免打扰。
  * 字体大小、深色模式保存在本机。账号权限仍由各功能自己的设置页管理。
@@ -139,6 +144,7 @@ const sharingHints = {
 } as const;
 
 export function PrivacySettingsPage() {
+  const [direct, setDirect] = useState(() => directPhotosEnabled(api.ownerKey()));
   const remote = useRemote(IdentityEndpoints.getNotificationSettings);
   const sharing = useRemote(MemorySharingEndpoints.get);
   const [pending, setPending] = useState(false);
@@ -173,6 +179,17 @@ export function PrivacySettingsPage() {
       <NavBar title="隐私" fallback="/settings" />
       <MenuGroup>
         <MicrophoneSettingsRow />
+        {hasNativePhotoSupport() && (
+          <SwitchRow
+            label="直接加载微博配图"
+            checked={direct}
+            subtitle="开启后，本机将直接向新浪图床读取公开配图。图床可见你的 IP 地址，流量可能增加。失败时由微伴代取。"
+            onChange={(value) => {
+              if (setDirectPhotos(api.ownerKey(), value)) setDirect(value);
+              else showToast('未能保存到本机，请重试');
+            }}
+          />
+        )}
         <MenuRow to="/services/period/settings" label="经期日记相关" />
       </MenuGroup>
       <MenuGroup>
