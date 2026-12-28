@@ -5,12 +5,14 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import tempfile
 import time
 
 ROOT = Path('/run/weiban-monitor-sample')
+ACK = Path('/etc/weiban-monitor.reviewed')
 SCAN = """BEGIN READ ONLY;
 SET LOCAL statement_timeout=3500;
 SET LOCAL lock_timeout=350;
@@ -39,7 +41,10 @@ WITH anomalies AS (
  WHERE r.status='matched' AND (o.id IS NULL OR o.status<>'paid'
     OR o.amount_fen<>r.amount_fen OR o.channel<>r.channel)
 ), open_notices AS (
- SELECT received_at FROM billing.scan_receipts WHERE status='review' AND reason<>'notice_summary'
+ SELECT received_at FROM billing.scan_receipts
+ WHERE status='review' AND reason<>'notice_summary'
+   AND NOT (order_id IS NULL AND reason IN ('no_order','notice_uncertain') AND
+      encode(sha256(convert_to(id::text||':'||reason,'UTF8')),'hex') = ANY('{}'::text[]))
 ), active AS (
  SELECT EXISTS (SELECT 1 FROM billing.settings WHERE key='scan_payment' AND
     value->>'enabled'='true' AND value->>'cutoverConfirmed'='true') AS enabled
@@ -57,12 +62,30 @@ ROLLBACK;
 """
 
 
-def scan_counts():
+def review_keys(monitor):
+    try:
+        return monitor.read_private(ACK, 0, 0o600, 32768)
+    except FileNotFoundError:
+        return []
+
+
+def scan_sql(keys):
+    # Only suppress the exact unlinked receipt and reason approved by the owner.
+    # All order, ledger and device checks remain independent, even for manual matches.
+    if (type(keys) is not list or len(keys) > 400
+            or any(type(k) is not str or not re.fullmatch('[a-f0-9]{64}', k) for k in keys)
+            or len(keys) != len(set(keys))):
+        raise ValueError()
+    return SCAN.replace("'{}'::text[]", "'{" + ",".join(keys) + "}'::text[]")
+
+
+def scan_counts(monitor):
     # No shell interpolation, psql startup files, arbitrary arguments or DB login for the agent.
     data = subprocess.check_output([
         '/usr/bin/docker', 'exec', '-i', 'weiban-bj-prod-postgres-1',
         'psql', '-XqAtw', '-v', 'ON_ERROR_STOP=1', '-U', 'weiban', '-d', 'weiban',
-    ], input=SCAN.encode('ascii'), cwd='/', env={'PATH': '/usr/bin:/bin', 'HOME': '/root'},
+    ], input=scan_sql(review_keys(monitor)).encode('ascii'), cwd='/',
+        env={'PATH': '/usr/bin:/bin', 'HOME': '/root'},
         stderr=subprocess.DEVNULL, timeout=6)
     if len(data) > 1024:
         raise ValueError()
@@ -76,7 +99,7 @@ def sample(monitor, now):
     except Exception:
         pass
     try:
-        data = scan_counts()
+        data = scan_counts(monitor)
         monitor.validate_scan(data)
         result['scan'] = data
     except Exception:

@@ -25,6 +25,21 @@ WX = {"alerts":{"type":"wecom"}, "heartbeat":None, "paymentUid":None, "hostSampl
 
 
 class Monitor(unittest.TestCase):
+    def test_exact_receipt_silence_keys(self):
+        spec = importlib.util.spec_from_file_location("sample", Path(__file__).with_name("sample.py"))
+        sampler = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sampler)
+        key = "3" * 64
+        with patch.object(m, "read_private", side_effect=FileNotFoundError):
+            self.assertEqual(sampler.scan_sql(sampler.review_keys(m)), sampler.SCAN)
+        with patch.object(m, "read_private", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                sampler.review_keys(m)
+        for invalid in [None, {}, key, [True], [key, key], [key + "\n"], ["'"], ["1"] * 401]:
+            with self.assertRaises(ValueError):
+                sampler.scan_sql(invalid)
+        self.assertEqual(sampler.scan_sql([key]).count(key), 1)
+
     def setUp(self):
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
@@ -211,6 +226,7 @@ class Monitor(unittest.TestCase):
                     m.load_sample(time)
 
     def test_root_sampler_is_bounded_read_only_and_drops_unknown_fields(self):
+        self.stack.enter_context(patch.object(m, "read_private", side_effect=FileNotFoundError))
         spec=importlib.util.spec_from_file_location("sample",Path(__file__).with_name("sample.py"))
         sampler=importlib.util.module_from_spec(spec)
         spec.loader.exec_module(sampler)

@@ -1,5 +1,6 @@
 """Run the exact reconciliation SELECT on ephemeral PostgreSQL tables, never application tables."""
 from pathlib import Path
+import hashlib
 import importlib.util
 import json
 import os
@@ -55,19 +56,35 @@ if __name__ == "__main__":
     db = os.environ.get("PGDATABASE", "")
     if os.getenv("PGHOST") != "127.0.0.1" or not db.endswith("_test") or len(sys.argv) != 2:
         raise SystemExit("Only a dedicated local *_test database is allowed")
-    query = sampler.SCAN.split("WITH anomalies", 1)[1].split("ROLLBACK;", 1)[0]
-    query = "WITH anomalies" + query.replace("billing.", "pg_temp.")
+    def sql(keys):
+        query = sampler.scan_sql(keys).split("WITH anomalies", 1)[1].split("ROLLBACK;", 1)[0]
+        return "WITH anomalies" + query.replace("billing.", "pg_temp.")
+    key = hashlib.sha256(b"d:no_order").hexdigest()
+    second = hashlib.sha256(b"u:notice_uncertain").hexdigest()
+    revived = "UPDATE scan_receipts SET status='review' WHERE id='d';"
+    uncertain = "INSERT INTO scan_receipts VALUES ('u',NULL,1,'wechat','review','notice_uncertain',now());"
+    scoped = [
+        (revived + uncertain, (0, 0, False, False)),
+        (revived + "UPDATE scan_receipts SET reason='ambiguous' WHERE id='d';", (0, 1, False, False)),
+        (revived + "UPDATE scan_receipts SET order_id='3' WHERE id='d';", (0, 1, False, False)),
+        (revived + "INSERT INTO scan_receipts VALUES ('e',NULL,1,'wechat','review','no_order',now());",
+         (0, 1, False, False)),
+        (revived + uncertain + "DELETE FROM ledger_entries;", (1, 0, False, False)),
+        ("UPDATE scan_receipts SET status='matched',order_id='3' WHERE id='d';", (1, 0, False, False)),
+        (revived + "UPDATE scan_devices SET queued=1,listener_connected=false;", (0, 0, True, True)),
+    ]
     rows = [fixture]
-    for statement, _ in changes:
-        rows.extend(["SAVEPOINT stage;", statement, query, "ROLLBACK TO SAVEPOINT stage;"])
+    for cases, keys in [(changes, []), (scoped, [key, second])]:
+        for statement, _ in cases:
+            rows.extend(["SAVEPOINT stage;", statement, sql(keys), "ROLLBACK TO SAVEPOINT stage;"])
     rows.append("ROLLBACK;")
     data = subprocess.check_output([sys.argv[1], "-XqAtw", "-h", "127.0.0.1",
                                     "-d", db, "-v", "ON_ERROR_STOP=1"],
                                    timeout=20, input="\n".join(rows).encode("ascii"))
     measured = [json.loads(row) for row in data.splitlines()]
-    if len(measured) != len(changes):
+    if len(measured) != len(changes + scoped):
         raise RuntimeError("missing samples")
-    for index, (row, (_, expected)) in enumerate(zip(measured, changes)):
+    for index, (row, (_, expected)) in enumerate(zip(measured, changes + scoped)):
         if tuple(row[k] for k in ("missing","review","deviceDown","deviceQueue")) != expected:
             raise RuntimeError(f"case {index} did not match")
-    print(f"{len(changes)} isolated PostgreSQL scenarios passed")
+    print(f"{len(measured)} isolated PostgreSQL scenarios passed")
