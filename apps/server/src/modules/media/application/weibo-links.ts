@@ -151,6 +151,17 @@ export class WeiboLinks {
     // Conversion and deletion require an exact match of the source, even on cache hits.
     await this.probe(url, hash);
   }
+  private async encodeRequested(
+    data: { body: Buffer; mime: string },
+    key: string,
+  ): Promise<CachedImage> {
+    // A concurrent open can ask for the main image while the preview is encoding.
+    if (!this.fullRequested.has(key)) {
+      const preview = await encodeWeibo(data.body, data.mime, true);
+      if (!this.fullRequested.has(key)) return { ...preview, previewOnly: true };
+    }
+    return encodeWeibo(data.body, data.mime);
+  }
   private async renderVerified(
     row: Verified,
     url: string,
@@ -158,15 +169,7 @@ export class WeiboLinks {
     key: string,
   ): Promise<CachedImage> {
     const data = await this.originBytes(url);
-    if (digest(data.body) === hash) {
-      // Cold feed reads only need a preview. Never queue the expensive main-image
-      // encoding unless the viewer asks for it. A concurrent open shares this download.
-      if (!this.fullRequested.has(key)) {
-        const preview = await encodeWeibo(data.body, data.mime, true);
-        if (!this.fullRequested.has(key)) return { ...preview, previewOnly: true };
-      }
-      return encodeWeibo(data.body, data.mime);
-    }
+    if (digest(data.body) === hash) return this.encodeRequested(data, key);
     // Some CDN copies have different EXIF metadata. Never return those bytes.
     // A previously published WebP may be reproduced only byte-for-byte, verified
     // against its independent database digest. Derive previews from that exact file.
@@ -181,8 +184,7 @@ export class WeiboLinks {
         return { ...exact, thumb: exact.thumb ? (await publicPreview(exact.body)).body : null };
       }
     }
-    const retry = await this.probe(url, hash);
-    return encodeWeibo(retry.body, retry.mime);
+    return this.encodeRequested(await this.probe(url, hash), key);
   }
   private async fetch(key: string, url: string, hash: string, row: Verified) {
     if (this.active >= maxInFlight) {

@@ -124,6 +124,29 @@ describe('微博配图只保存受信来源和摘要', () => {
     expect(small.body.equals(a.body)).toBe(true);
     expect(fetch).toHaveBeenCalledTimes(3);
   });
+  it('首次不匹配后重试成功，仍只缓存所请求的缩略图，直到用户点开大图', async () => {
+    const clock = new TestClock();
+    const links = new WeiboLinks(clock);
+    const source = await sample();
+    const ref = await row(links, source);
+    const other = await sharp(source).negate().jpeg().toBuffer();
+    let n = 0;
+    const fetch = vi.fn(async () => ({
+      status: 200,
+      finalUrl: new URL(raw),
+      contentType: 'image/jpeg',
+      body: n++ === 0 ? other : source,
+    }));
+    links.attach({ safeFetch: fetch });
+    clock.advance(21 * 60000);
+    const preview = await links.read(ref, true);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect((await sharp(preview.body).metadata()).width).toBeLessThanOrEqual(640);
+    expect(links.usage().bytes).toBe(preview.body.length);
+    expect((await links.read(ref, true)).body.equals(preview.body)).toBe(true);
+    expect((await links.read(ref, false)).body.equals(source)).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
   it('拒绝远端换图与跳转，失败时短期抑制重复请求，恢复后可展示', async () => {
     const clock = new TestClock(),
       links = new WeiboLinks(clock, 0),
