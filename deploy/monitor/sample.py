@@ -64,9 +64,12 @@ ROLLBACK;
 
 def review_keys(monitor):
     try:
-        return monitor.read_private(ACK, 0, 0o600, 32768)
+        record = monitor.read_private(ACK, 0, 0o600, 32768)
     except FileNotFoundError:
         return []
+    if type(record) is not dict or set(record) != {"keys"}:
+        raise ValueError()
+    return record["keys"]
 
 
 def scan_sql(keys):

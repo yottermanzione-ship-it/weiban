@@ -35,10 +35,43 @@ class Monitor(unittest.TestCase):
         with patch.object(m, "read_private", side_effect=PermissionError):
             with self.assertRaises(PermissionError):
                 sampler.review_keys(m)
+        # Use the same object-only decoder as production, including the exact on-disk envelope.
+        with patch.object(m, "read_private", return_value=m.decode(json.dumps({"keys":[key]}).encode())):
+            self.assertEqual(sampler.review_keys(m), [key])
+            self.assertEqual(sampler.scan_sql(sampler.review_keys(m)).count(key), 1)
+        for invalid in ({}, {"keys":[], "extra":True}, [key]):
+            with patch.object(m, "read_private", return_value=invalid):
+                with self.assertRaises(ValueError):
+                    sampler.review_keys(m)
         for invalid in [None, {}, key, [True], [key, key], [key + "\n"], ["'"], ["1"] * 401]:
             with self.assertRaises(ValueError):
                 sampler.scan_sql(invalid)
         self.assertEqual(sampler.scan_sql([key]).count(key), 1)
+
+    @unittest.skipUnless(hasattr(m.os, "O_NOFOLLOW") and hasattr(m.os, "geteuid"), "Linux file ownership")
+    def test_review_file_read_from_disk(self):
+        spec = importlib.util.spec_from_file_location("sample", Path(__file__).with_name("sample.py"))
+        sampler = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sampler)
+        with tempfile.TemporaryDirectory() as directory:
+            sampler.ACK = Path(directory) / "reviewed"
+            keys = [f"{i:064x}" for i in range(14)]
+            def unprivileged_read(path, uid, mode, limit):
+                self.assertEqual((uid,mode,limit), (0,0o600,32768))
+                return m.read_private(path, m.os.geteuid(), mode, limit)
+            monitor = SimpleNamespace(read_private=unprivileged_read)
+            self.assertEqual(sampler.review_keys(monitor), [])
+            sampler.ACK.write_text(json.dumps({"keys":keys}))
+            sampler.ACK.chmod(0o600)
+            self.assertEqual(sampler.review_keys(monitor),keys)
+            sampler.ACK.chmod(0o644)
+            with self.assertRaises(ValueError):
+                sampler.review_keys(monitor)
+            sampler.ACK.chmod(0o600)
+            for malformed in (json.dumps(keys), '{"keys":[],"keys":[]}', '{"keys":null}'):
+                sampler.ACK.write_text(malformed)
+                with self.assertRaises(ValueError):
+                    sampler.scan_sql(sampler.review_keys(monitor))
 
     def setUp(self):
         self.stack = contextlib.ExitStack()
