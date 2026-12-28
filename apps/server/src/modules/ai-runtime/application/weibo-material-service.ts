@@ -351,6 +351,7 @@ export class WeiboMaterialService implements WeiboMomentMaterialPort {
         const object = await media.putObject({
           ownerUserId: null,
           purpose: 'weibo_material',
+          weiboSourceUrl: response.finalUrl.href,
           bytes: response.body,
           mimeType: mime,
         });

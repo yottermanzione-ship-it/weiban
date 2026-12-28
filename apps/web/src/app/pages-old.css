@@ -1255,6 +1255,43 @@ html[data-apple-standalone]
   height: 90px;
   border-radius: 0;
 }
+.moment-images .remote-photo {
+  background: var(--wb-color-bg-page);
+}
+.remote-photo > button,
+.moment-see-source {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.moment-see-source {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: var(--wb-font-size-caption1);
+  color: var(--wb-color-text-link);
+}
+.moment-see-source + button {
+  display: none;
+}
+@media (max-width: 390px) {
+  .moment-images.grid:has(> .remote-photo) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    max-width: 278px;
+    width: 100%;
+  }
+  .moment-images.grid .remote-photo {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 1;
+  }
+}
 .moment-link {
   display: flex;
   align-items: center;

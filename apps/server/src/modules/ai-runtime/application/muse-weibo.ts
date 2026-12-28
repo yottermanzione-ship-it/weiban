@@ -29,7 +29,7 @@ import { WEIBO_PUBLICATION_PORT } from '../../characters/index.js';
 import { CONTACTS_READ_PORT } from '../../contacts/index.js';
 import { IDENTITY_ACCOUNT_STATUS_PORT } from '../../identity/index.js';
 import { MOMENTS_CHARACTER_PORT } from '../../moments/index.js';
-import { LinkPreviewService, MEDIA_SYSTEM_PORT } from '../../media/index.js';
+import { LinkPreviewService, MEDIA_SYSTEM_PORT, UnlinkableWeiboImage } from '../../media/index.js';
 import { publicWeiboTextAllowed, weiboPostIdentity } from '../domain/weibo.js';
 import { weiboImageKey } from '../domain/weibo-media.js';
 
@@ -46,6 +46,7 @@ const RECIPIENTS_PER_PASS = 50;
 const RECEIPTS_PER_PASS = 15;
 const RETRY_DELAY_MS = 5 * 60_000;
 const MAX_IMAGE_ATTEMPTS = 6;
+const ORIGINAL_ONLY = 'image_source_link_only';
 
 interface InboxRow {
   id: string;
@@ -54,7 +55,9 @@ interface InboxRow {
   author_weibo_id: string;
   source_url: string;
   image_urls: string[];
-  image_media_ids: string[];
+  // Preserve URL indexes even when an unsupported signed link between two
+  // good pictures must be skipped. Only real IDs are forwarded to Moments.
+  image_media_ids: (string | null)[];
   last_error: string | null;
   image_attempts: number;
   image_lease_until: Date | null;
@@ -74,14 +77,16 @@ function receipt(row: InboxRow): MuseWeiboReceipt {
     state: row.state,
     acceptedAt: row.accepted_at.toISOString(),
     imageCount: row.image_urls.length,
-    storedImageCount: row.image_media_ids.length,
+    storedImageCount: row.image_media_ids.filter(Boolean).length,
     lastError: row.last_error,
     imageAttempts: row.image_attempts,
     maxImageAttempts: MAX_IMAGE_ATTEMPTS,
     failedImageIndex:
-      row.last_error && row.image_media_ids.length < row.image_urls.length
-        ? row.image_media_ids.length + 1
-        : null,
+      row.last_error === ORIGINAL_ONLY && row.image_media_ids.indexOf(null) >= 0
+        ? row.image_media_ids.indexOf(null) + 1
+        : row.last_error && row.image_media_ids.length < row.image_urls.length
+          ? row.image_media_ids.length + 1
+          : null,
   };
 }
 
@@ -284,7 +289,7 @@ export class MuseWeiboService implements OnModuleInit {
       state: row.state,
       acceptedAt: row.accepted_at.toISOString(),
       imageCount: row.image_urls.length,
-      storedImageCount: row.image_media_ids.length,
+      storedImageCount: row.image_media_ids.filter(Boolean).length,
       lastError: row.last_error,
       imageAttempts: row.image_attempts,
       images,
@@ -421,8 +426,8 @@ export class MuseWeiboService implements OnModuleInit {
     const posted = await this.moments.createPost(tx, {
       ownerUserId: userId,
       characterId: item.character_id,
-      text: item.text || (item.image_media_ids.length ? '' : '点击查看原帖图片或视频。'),
-      imageMediaIds: item.image_media_ids,
+      text: item.text || (item.image_media_ids.some(Boolean) ? '' : '点击查看原帖图片或视频。'),
+      imageMediaIds: item.image_media_ids.filter((id): id is string => id !== null),
       link: {
         url: item.source_url,
         title: `微博原帖 · ${item.published_on}`,
@@ -439,7 +444,11 @@ export class MuseWeiboService implements OnModuleInit {
   }
 
   private async prepareImages(candidate: InboxRow): Promise<boolean> {
-    if (candidate.image_media_ids.length === candidate.image_urls.length) return true;
+    if (
+      candidate.image_media_ids.length === candidate.image_urls.length ||
+      candidate.last_error === ORIGINAL_ONLY
+    )
+      return true;
     // Count claims, including interrupted work. A stale sweep cannot skip the retry delay.
     const lease = newId();
     const now = this.clock.now();
@@ -447,7 +456,11 @@ export class MuseWeiboService implements OnModuleInit {
       const eligible = await this.sourceMatches(tx, candidate);
       const current = await this.lock(tx, candidate.id);
       if (!current || !['queued', 'blocked'].includes(current.state)) return null;
-      if (current.image_media_ids.length === current.image_urls.length) return current;
+      if (
+        current.image_media_ids.length === current.image_urls.length ||
+        current.last_error === ORIGINAL_ONLY
+      )
+        return current;
       if (
         current.next_attempt_at > now ||
         (current.image_lease_until && current.image_lease_until > now)
@@ -482,7 +495,8 @@ export class MuseWeiboService implements OnModuleInit {
       return claimed.rows[0] ?? null;
     });
     if (!item) return false;
-    if (item.image_media_ids.length === item.image_urls.length) return true;
+    if (item.image_media_ids.length === item.image_urls.length || item.last_error === ORIGINAL_ONLY)
+      return true;
     const stored = [...item.image_media_ids];
     let reason = 'image_fetch_failed';
     try {
@@ -510,14 +524,20 @@ export class MuseWeiboService implements OnModuleInit {
         const originalWeiboImageKey = createHash('sha256')
           .update(item.id + ':' + position)
           .digest('hex');
-        const object = await this.media.putObject({
-          ownerUserId: null,
-          purpose: 'weibo_material',
-          bytes: response.body,
-          mimeType: mime,
-          originalWeiboImageKey,
-        });
-        stored.push(object.mediaId);
+        try {
+          const object = await this.media.putObject({
+            ownerUserId: null,
+            purpose: 'weibo_material',
+            bytes: response.body,
+            mimeType: mime,
+            originalWeiboImageKey,
+            weiboSourceUrl: response.finalUrl.href,
+          });
+          stored.push(object.mediaId);
+        } catch (error) {
+          if (!(error instanceof UnlinkableWeiboImage)) throw error;
+          stored.push(null);
+        }
         const saved = await this.db.query(
           `UPDATE ai_runtime.muse_weibo_inbox SET image_media_ids=$3,image_lease_until=$4
            WHERE id=$1 AND image_lease_id=$2 AND state IN ('queued','blocked')`,
@@ -526,12 +546,12 @@ export class MuseWeiboService implements OnModuleInit {
         if (!saved.rowCount) return false;
         reason = 'image_fetch_failed';
       }
-      await this.db.query(
-        `UPDATE ai_runtime.muse_weibo_inbox SET image_lease_id=NULL,image_lease_until=NULL,last_error=NULL
+      const done = await this.db.query(
+        `UPDATE ai_runtime.muse_weibo_inbox SET image_lease_id=NULL,image_lease_until=NULL,last_error=$3
          WHERE id=$1 AND image_lease_id=$2`,
-        [item.id, lease],
+        [item.id, lease, stored.includes(null) ? ORIGINAL_ONLY : null],
       );
-      return true;
+      return !!done.rowCount;
     } catch {
       const saved = await this.db.query(
         `UPDATE ai_runtime.muse_weibo_inbox

@@ -53,6 +53,7 @@ import {
 } from '../tokens.js';
 import type { ObjectStorage } from '../infra/storage.js';
 import { isBuiltinKey, renderBuiltinSvg } from './builtin-art.js';
+import { WeiboLinks, isWeiboReference } from './weibo-links.js';
 import { stickerImportId } from './sticker-import-id.js';
 type Row = typeof objects.$inferSelect;
 
@@ -117,6 +118,7 @@ export class MediaService
   implements UserDataOwner, OnModuleInit, MediaAvatarReadPort, MediaSystemPort, MediaTranscriptPort
 {
   readonly module = 'media';
+  readonly weiboLinks: WeiboLinks;
   private readonly log: Logger | null;
   constructor(
     @Inject(DATABASE) private readonly database: Database,
@@ -132,6 +134,7 @@ export class MediaService
     @Optional() @Inject(MEDIA_SYNC) private readonly sync: MediaSync | null = null,
     @Optional() @Inject(LOGGER) logger: Logger | null = null,
   ) {
+    this.weiboLinks = new WeiboLinks(clock);
     this.log = logger?.child({ module: 'media' }) ?? null;
   }
   async onModuleInit(): Promise<void> {
@@ -141,6 +144,7 @@ export class MediaService
       purge: (tx, characterId) => this.purgeCharacter(tx, characterId),
     });
     await this.jobs.work('media.recover_uploads', async () => {
+      this.weiboLinks.sweep();
       await this.recoverUploads();
     });
     await this.jobs.schedule('media.recover_uploads', '*/10 * * * *');
@@ -227,8 +231,31 @@ export class MediaService
   }
 
   private async removeRow(row: Row): Promise<void> {
-    await this.database.db.update(objects).set({ state: 'deleting' }).where(eq(objects.id, row.id));
-    if (!isBuiltinKey(row.storageKey)) await this.storage.delete(row.storageKey);
+    if (row.ownerId === null && row.purpose === 'weibo_material') {
+      const claimed = await this.database.db
+        .update(objects)
+        .set({ state: 'deleting' })
+        .where(
+          and(
+            eq(objects.id, row.id),
+            eq(objects.storageKey, row.storageKey),
+            row.thumbStorageKey === null
+              ? isNull(objects.thumbStorageKey)
+              : eq(objects.thumbStorageKey, row.thumbStorageKey),
+            eq(objects.state, row.state),
+            isNull(objects.ownerId),
+            eq(objects.purpose, 'weibo_material'),
+          ),
+        )
+        .returning({ id: objects.id });
+      if (!claimed.length) return;
+    } else
+      await this.database.db
+        .update(objects)
+        .set({ state: 'deleting' })
+        .where(eq(objects.id, row.id));
+    if (!isBuiltinKey(row.storageKey) && !isWeiboReference(row.storageKey))
+      await this.storage.delete(row.storageKey);
     if (row.thumbStorageKey) await this.storage.delete(row.thumbStorageKey);
     await this.database.db.delete(objects).where(eq(objects.id, row.id));
   }
@@ -417,6 +444,8 @@ export class MediaService
     transcriptStatus: string | null;
     expiresAt?: Date | null;
   }): Promise<Row> {
+    if (input.purpose === 'weibo_material')
+      throw new AppError('bad_request', '微博素材只允许使用公开图片链接');
     const { processed } = input;
     const id = input.id ?? newId();
     const storageKey = `${id}.sealed`;
@@ -645,7 +674,7 @@ export class MediaService
       (row.mimeType === 'video/mp4' && Boolean(row.thumbStorageKey));
     const thumbnailUrl = !hasPreview
       ? null
-      : row.thumbStorageKey
+      : row.thumbStorageKey || isWeiboReference(row.storageKey)
         ? await this.linkFor(row, userId, 't', expires, tx)
         : url;
     const purpose = MediaPurposeSchema.safeParse(row.purpose);
@@ -712,6 +741,7 @@ export class MediaService
         return { body: await sharp(body).png().toBuffer(), mimeType: 'image/png' };
       return { body, mimeType: row.mimeType };
     }
+    if (isWeiboReference(row.storageKey)) return this.weiboLinks.read(row, grant.v === 't');
     const thumb = grant.v === 't' && row.thumbStorageKey;
     try {
       const cipher = await this.storage.get(thumb ? row.thumbStorageKey! : row.storageKey);
@@ -727,11 +757,140 @@ export class MediaService
           : {}),
       };
     } catch {
+      // A signed grant may have crossed a verified old-file -> reference switch.
+      if (row.ownerId === null && row.purpose === 'weibo_material') {
+        const again = await this.get(mediaId);
+        if (isWeiboReference(again.storageKey)) return this.weiboLinks.read(again, grant.v === 't');
+      }
       throw new AppError('not_found', '找不到媒体');
     }
   }
 
   // ---------- MediaSystemPort ----------
+
+  /** Only for the offline operator. Never passed an address by a viewer.
+   * Verify both local ciphertexts, the exact remote bytes and the receipt's
+   * position. File I/O stays outside the transaction. The replacement and
+   * the cleanup ticket commit together, leaving all post references intact. */
+  async referencePublicWeibo(id: string, url: string, before: Date, apply: boolean) {
+    const old = await this.get(id);
+    if (
+      old.ownerId !== null ||
+      old.purpose !== 'weibo_material' ||
+      old.storageKey !== old.id + '.sealed' ||
+      old.createdAt >= before ||
+      !old.contentHash ||
+      old.expiresAt ||
+      !old.mimeType.startsWith('image/')
+    )
+      throw new AppError('conflict', '不属于本次公开配图清单');
+    const bytes = await this.crypto.open(
+      PLATFORM_KEY_OWNER,
+      'media:' + id,
+      await this.storage.get(old.storageKey),
+    );
+    try {
+      if (
+        bytes.length !== old.sizeBytes ||
+        createHash('sha256').update(bytes).digest('hex') !== old.contentHash
+      )
+        throw new AppError('conflict', '旧图校验失败');
+    } finally {
+      bytes.fill(0);
+    }
+    if (old.thumbStorageKey) {
+      const thumb = await this.crypto.open(
+        PLATFORM_KEY_OWNER,
+        'media-thumb:' + id,
+        await this.storage.get(old.thumbStorageKey),
+      );
+      thumb.fill(0);
+    }
+    const remote = await this.weiboLinks.probe(url, old.contentHash);
+    const info = await this.weiboLinks.prepare(id, url, remote.body, remote.mime);
+    if (!apply) return old.sizeBytes;
+    await this.database.transaction(async (tx) => {
+      const [row] = await tx.db
+        .update(objects)
+        .set(info)
+        .where(
+          and(
+            eq(objects.id, id),
+            eq(objects.storageKey, old.storageKey),
+            isNull(objects.ownerId),
+            eq(objects.purpose, 'weibo_material'),
+            eq(objects.state, 'ready'),
+            eq(objects.contentHash, old.contentHash!),
+            eq(objects.createdAt, old.createdAt),
+            isNull(objects.expiresAt),
+            old.thumbStorageKey
+              ? eq(objects.thumbStorageKey, old.thumbStorageKey)
+              : isNull(objects.thumbStorageKey),
+          ),
+        )
+        .returning({ id: objects.id });
+      if (!row) throw new AppError('conflict', '图片在校验中已变化');
+      await tx.db.insert(objects).values({
+        id: newId(),
+        ownerId: null,
+        purpose: 'weibo_material',
+        state: 'deleting',
+        createdAt: this.clock.now(),
+        storageKey: old.storageKey,
+        thumbStorageKey: old.thumbStorageKey,
+        contentHash: old.contentHash,
+        mimeType: old.mimeType,
+        width: old.width,
+        height: old.height,
+        sizeBytes: old.sizeBytes,
+      });
+    });
+    return old.sizeBytes;
+  }
+
+  /** Reclaim only the specific old pair for a verified, still-live public reference.
+   * Never run a generic lifecycle sweep from an operator's Weibo batch. */
+  async reclaimWeiboSwitch(id: string, before: Date) {
+    const live = await this.get(id);
+    const [ticket] = await this.database.db
+      .select()
+      .from(objects)
+      .where(eq(objects.storageKey, id + '.sealed'))
+      .limit(1);
+    if (!ticket) return 0; // The normal hourly lifecycle may already have finished.
+    if (
+      live.ownerId !== null ||
+      live.purpose !== 'weibo_material' ||
+      live.expiresAt ||
+      live.createdAt >= before ||
+      !Number.isFinite(+before) ||
+      live.thumbStorageKey !== null ||
+      ticket.id === id ||
+      ticket.ownerId !== null ||
+      ticket.purpose !== 'weibo_material' ||
+      ticket.state !== 'deleting' ||
+      ticket.expiresAt ||
+      !ticket.contentHash ||
+      !live.storageKey.startsWith('weibo-ref/v1/' + id + '/' + ticket.contentHash + '/') ||
+      (ticket.thumbStorageKey !== null && !/^[a-f0-9-]{36}\.sealed$/.test(ticket.thumbStorageKey))
+    )
+      throw new AppError('conflict', '旧图与已转换的公开配图不符');
+    const [shared] = await this.database.db
+      .select({ id: objects.id })
+      .from(objects)
+      .where(
+        or(
+          eq(objects.thumbStorageKey, ticket.storageKey),
+          ticket.thumbStorageKey ? eq(objects.storageKey, ticket.thumbStorageKey) : undefined,
+        ),
+      )
+      .limit(1);
+    if (shared) throw new AppError('conflict', '旧图仍被使用');
+    const check = await this.weiboLinks.read(live, false);
+    check.body.fill(0);
+    await this.removeRow(ticket);
+    return ticket.sizeBytes;
+  }
 
   private isRowUsableBy(
     row: Row,
@@ -798,6 +957,10 @@ export class MediaService
 
   async readBytes(mediaId: string): Promise<{ bytes: Uint8Array; mimeType: string }> {
     const row = await this.get(mediaId);
+    if (isWeiboReference(row.storageKey)) {
+      const result = await this.weiboLinks.read(row, false);
+      return { bytes: result.body, mimeType: result.mimeType };
+    }
     if (isBuiltinKey(row.storageKey))
       return { bytes: await this.builtinPng(row.storageKey), mimeType: 'image/png' };
     const cipher = await this.storage.get(row.storageKey);
@@ -816,6 +979,7 @@ export class MediaService
     mimeType: string;
     durationMs?: number;
     originalWeiboImageKey?: string;
+    weiboSourceUrl?: string;
   }): Promise<MediaObject> {
     let id: string | undefined;
     if (input.originalWeiboImageKey !== undefined) {
@@ -833,6 +997,33 @@ export class MediaService
         return this.toMedia(existing, PLATFORM_KEY_OWNER);
       }
     }
+    if (input.purpose === 'weibo_material' || input.weiboSourceUrl !== undefined) {
+      if (input.purpose !== 'weibo_material' || input.ownerUserId !== null || !input.weiboSourceUrl)
+        throw new AppError('bad_request', '微博素材必须有核实的公开图片链接');
+      const mediaId = id ?? newId();
+      const info = await this.weiboLinks.prepare(
+        mediaId,
+        input.weiboSourceUrl,
+        Buffer.from(input.bytes),
+        input.mimeType,
+      );
+      const [created] = await this.database.db
+        .insert(objects)
+        .values({
+          id: mediaId,
+          ...info,
+          ownerId: null,
+          purpose: 'weibo_material',
+          state: 'ready',
+          createdAt: this.clock.now(),
+        })
+        .onConflictDoNothing({ target: objects.id })
+        .returning();
+      const stored = created ?? (await this.findReady(mediaId));
+      if (!stored || stored.ownerId !== null || stored.purpose !== 'weibo_material')
+        throw new AppError('conflict', '微博图片正在更新');
+      return this.toMedia(stored, PLATFORM_KEY_OWNER);
+    }
     const buffer = Buffer.from(input.bytes);
     const processed = isAudioPurpose(input.purpose)
       ? this.processAudio(
@@ -844,13 +1035,7 @@ export class MediaService
           input.durationMs ?? null,
         )
       : await this.processImage(buffer, input.mimeType);
-    if (id) {
-      processed.body.fill(0);
-      processed.body = buffer;
-      processed.mimeType = input.mimeType;
-    }
     const row = await this.store({
-      id,
       ownerId: input.ownerUserId,
       purpose: input.purpose,
       processed,
@@ -982,6 +1167,21 @@ export class MediaService
   /** 复制对象（重新加密到新所有者），保留宽高、时长、缩略图与内容摘要。 */
   async copyRow(mediaId: string, ownerId: string | null, purpose: string): Promise<Row> {
     const source = await this.get(mediaId);
+    if (purpose === 'weibo_material')
+      throw new AppError('bad_request', '微博素材必须来自公开图片链接');
+    if (isWeiboReference(source.storageKey)) {
+      const { body, mimeType } = await this.weiboLinks.read(source, false);
+      try {
+        return await this.store({
+          ownerId,
+          purpose,
+          processed: await this.processImage(body, mimeType),
+          transcriptStatus: null,
+        });
+      } finally {
+        body.fill(0);
+      }
+    }
     if (isBuiltinKey(source.storageKey))
       return this.store({
         ownerId,
@@ -1034,7 +1234,8 @@ export class MediaService
     if (!row) return;
     const remove = async () => {
       try {
-        if (!isBuiltinKey(row.storageKey)) await this.storage.delete(row.storageKey);
+        if (!isBuiltinKey(row.storageKey) && !isWeiboReference(row.storageKey))
+          await this.storage.delete(row.storageKey);
         if (row.thumbStorageKey) await this.storage.delete(row.thumbStorageKey);
         await this.database.db.delete(objects).where(eq(objects.id, row.id));
       } catch {

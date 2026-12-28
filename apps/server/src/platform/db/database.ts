@@ -71,6 +71,8 @@ export const DB_LOCK_TIMEOUT_MS = 10_000;
 export interface DatabaseOptions {
   url: string;
   poolMax?: number;
+  /** Maintenance CLIs only. Never silently replace a session holding a lock or SET state. */
+  singleSession?: boolean;
   /** 连接失败或出错时的回调（写日志用）。 */
   onError?: (error: Error) => void;
   /** 默认 DB_IDLE_IN_TRANSACTION_TIMEOUT_MS；传 0 = 不设置，沿用数据库 / 角色的默认值（测试用）。 */
@@ -86,9 +88,19 @@ export class Database {
 
   constructor(options: DatabaseOptions) {
     this.onError = options.onError;
+    let opened = false;
     this.pool = new pg.Pool({
       connectionString: options.url,
-      max: options.poolMax ?? 10,
+      max: options.singleSession ? 1 : (options.poolMax ?? 10),
+      ...(options.singleSession
+        ? {
+            idleTimeoutMillis: 0,
+            onConnect: () => {
+              if (opened) throw new Error('Maintenance session disconnected');
+              opened = true;
+            },
+          }
+        : {}),
       connectionTimeoutMillis: 5_000,
       application_name: 'weiban-server',
       // 连接建立时作为启动参数发给数据库，每条新连接都生效（单位毫秒；pg 不发送 0）
