@@ -3079,3 +3079,97 @@ label.check.check-card {
 .menu-pad {
   padding: var(--wb-space-3) var(--wb-space-4);
 }
+
+/* 安卓壳锁屏提醒与按机型引导 */
+.android-notice-box {
+  display: grid;
+  gap: var(--wb-space-3);
+  padding: var(--wb-space-4);
+}
+.android-notice-box .hint {
+  margin: 0;
+  font-size: var(--wb-font-size-footnote);
+  line-height: 1.5;
+}
+.android-notice-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--wb-space-2);
+}
+.android-notice-btn {
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 0.5px solid var(--wb-color-border-hairline);
+  border-radius: var(--wb-radius-sm);
+  background: var(--wb-color-bg-page);
+  color: var(--wb-color-text-primary);
+  font-size: var(--wb-font-size-subhead);
+  font-weight: var(--wb-font-weight-medium);
+  cursor: pointer;
+}
+.android-notice-btn.primary {
+  border-color: transparent;
+  background: var(--wb-color-brand-primary);
+  color: var(--ui-text-on-color);
+}
+.android-notice-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.android-notice-status {
+  margin: 0;
+  padding: var(--wb-space-2) var(--wb-space-3);
+  border-radius: var(--wb-radius-sm);
+  background: var(--wb-color-bg-page);
+  color: var(--wb-color-text-primary);
+  font-size: var(--wb-font-size-footnote);
+  line-height: 1.5;
+}
+.android-notice-footnote {
+  color: var(--wb-color-text-secondary);
+}
+.android-brand-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.android-brand-pill {
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 0.5px solid var(--wb-color-border-hairline);
+  border-radius: 999px;
+  background: var(--wb-color-bg-page);
+  color: var(--wb-color-text-secondary);
+  font-size: var(--wb-font-size-caption1);
+  cursor: pointer;
+}
+.android-brand-pill.active {
+  border-color: var(--wb-color-brand-primary);
+  background: var(--wb-color-brand-primary);
+  color: var(--ui-text-on-color);
+}
+.android-guide-list {
+  display: grid;
+  gap: var(--wb-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.android-guide-item {
+  display: grid;
+  gap: 3px;
+  padding-top: var(--wb-space-2);
+  border-top: 0.5px solid var(--wb-color-border-hairline);
+  font-size: var(--wb-font-size-footnote);
+  line-height: 1.5;
+  color: var(--wb-color-text-secondary);
+}
+.android-guide-item:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.android-guide-item strong {
+  color: var(--wb-color-text-primary);
+  font-size: var(--wb-font-size-subhead);
+  font-weight: var(--wb-font-weight-medium);
+}

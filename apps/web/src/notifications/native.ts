@@ -1,7 +1,46 @@
 import { AuthResponse } from '@weiban/contracts';
 import { api, localStore } from '../data/client.js';
+import type {
+  AndroidBrandKey,
+  NotificationGuideStep,
+} from '../features/android-notification-guide.js';
 
-type NativeReply = { id: string; ok: boolean; enabled: boolean; reason?: string; route?: string };
+export interface NativeNotificationDiagnostics {
+  brandKey: AndroidBrandKey;
+  brandLabel: string;
+  model: string;
+  sdkInt: number;
+  notificationsPermitted: boolean;
+  channelBlocked: boolean;
+  channelSoundEnabled: boolean;
+  channelLockscreenHidden: boolean;
+  batteryOptimizationIgnored: boolean | null;
+  guide: NotificationGuideStep[];
+}
+
+type NativeNoticeRequestType =
+  | 'enable'
+  | 'resume'
+  | 'status'
+  | 'disable'
+  | 'check'
+  | 'settings'
+  | 'settings-channel'
+  | 'settings-battery'
+  | 'settings-autostart'
+  | 'diagnostics'
+  | 'test-local';
+
+type NativeReply = {
+  id: string;
+  ok: boolean;
+  enabled: boolean;
+  reason?: string;
+  route?: string;
+  scheduledSeconds?: number;
+  diagnostics?: NativeNotificationDiagnostics;
+};
+
 declare global {
   interface Window {
     weibanNotifications?: {
@@ -35,9 +74,10 @@ function pendingReplies(bridge: NativeBridge) {
   return pending;
 }
 export async function nativeNoticeRequest(
-  type: 'enable' | 'resume' | 'status' | 'disable' | 'check' | 'settings',
+  type: NativeNoticeRequestType,
   owner?: { userId: string; sessionId: string },
   auth?: AuthResponse,
+  extra?: Record<string, unknown>,
 ): Promise<NativeReply> {
   const bridge = window.weibanNotifications;
   if (!bridge)
@@ -53,7 +93,9 @@ export async function nativeNoticeRequest(
           new Error(
             reply?.reason === 'permission'
               ? '系统通知尚未允许，请点“系统通知设置”开启后再试'
-              : '通知暂未开启，请检查网络后重试',
+              : reply?.reason === 'unsupported'
+                ? '当前安装的微伴安卓包暂不支持此项，请更新安装包后再试'
+                : '通知暂未开启，请检查网络后重试',
           ),
         );
       else resolve(reply);
@@ -67,6 +109,7 @@ export async function nativeNoticeRequest(
           type,
           ...(owner ? { owner: `${owner.userId}:${owner.sessionId}` } : {}),
           ...(auth ? { auth } : {}),
+          ...(extra ?? {}),
         }),
       );
     } catch {
@@ -84,6 +127,44 @@ export async function nativeNotificationStatus(): Promise<boolean> {
       sessionId: auth.session.sessionId,
     })
   ).enabled;
+}
+export async function fetchNativeNotificationDiagnostics(): Promise<NativeNotificationDiagnostics | null> {
+  if (!window.weibanNotifications) return null;
+  try {
+    const reply = await nativeNoticeRequest('diagnostics');
+    return reply.diagnostics ?? null;
+  } catch {
+    return null;
+  }
+}
+export async function openNativeNotificationSettings(
+  target: 'app' | 'channel' | 'battery' | 'autostart' = 'app',
+): Promise<void> {
+  const map: Record<typeof target, NativeNoticeRequestType> = {
+    app: 'settings',
+    channel: 'settings-channel',
+    battery: 'settings-battery',
+    autostart: 'settings-autostart',
+  };
+  try {
+    await nativeNoticeRequest(map[target]);
+  } catch (error) {
+    if (target !== 'app') {
+      await nativeNoticeRequest('settings');
+      return;
+    }
+    throw error;
+  }
+}
+export async function sendNativeLocalTestNotification(
+  options: { delaySeconds?: number; sound?: boolean } = {},
+): Promise<number> {
+  const delaySeconds = Math.max(0, Math.min(15, Math.round(options.delaySeconds ?? 0)));
+  const reply = await nativeNoticeRequest('test-local', undefined, undefined, {
+    delaySeconds,
+    sound: options.sound ?? true,
+  });
+  return reply.scheduledSeconds ?? delaySeconds;
 }
 export async function activateNativeNotifications(
   auth: AuthResponse,

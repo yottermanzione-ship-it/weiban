@@ -28,8 +28,15 @@ class NativePushRuntime(
 
     fun permitted() = notices.permitted()
 
+    fun scheduleLocalTest(
+        delaySeconds: Int = 0,
+        withSound: Boolean = true,
+        onPosted: ((Boolean) -> Unit)? = null,
+    ): Int? = notices.scheduleLocalTest(delaySeconds, withSound, onPosted)
+
     suspend fun enable(owner: OwnerRecord) {
         check(available && permitted())
+        notices.ensureChannels()
         if (repository.notifications.setEnabled(owner, true)) registration.bind(owner)
     }
 
@@ -47,6 +54,7 @@ class NativePushRuntime(
     }
 
     fun detach(owner: OwnerRecord) {
+        notices.cancelLocalTest()
         notices.cancel(owner)
         NotificationWork.cancel(context, owner)
         navigation.detach(owner)
