@@ -68,6 +68,7 @@ import { AuthProvider } from '../../src/app/auth.js';
 import { ChatProvider } from '../../src/app/chat.js';
 import { api, localStore } from '../../src/data/client.js';
 import { FamiliarityLine } from '../../src/features/growth.js';
+import { NavBar } from '../../src/features/shell-kit.js';
 import { ChatSettingsPage } from '../../src/features/chat-settings.js';
 import { MemoriesPage } from '../../src/features/memories.js';
 import { FamiliarityOverviewPage, CardAlbumPage } from '../../src/features/cards.js';
@@ -313,7 +314,7 @@ const allMessages = [...groupMessages, ...directMessages];
 const syncState = LocalSyncState.parse({
   ...freshSyncState(),
   initialized: true,
-  lastSeq: 10,
+  lastUpdateSeq: 10,
   contacts,
   conversations: conversationList,
   messages: allMessages,
@@ -813,17 +814,9 @@ Object.assign(api, {
       if (options.body) prefs = { ...prefs, ...options.body };
       return { ...prefs, voiceId: chosenVoice };
     }
-    if (endpoint === SyncEndpoints.bootstrap) {
-      return {
-        currentUpdateSeq: 10,
-        contacts,
-        conversations: conversationList,
-        messages: allMessages,
-      };
-    }
-    if (endpoint === SyncEndpoints.updates) {
-      return { updates: [], currentUpdateSeq: 10, hasMore: false };
-    }
+    if (endpoint === SyncEndpoints.getState) return { latestUpdateSeq: 10 };
+    if (endpoint === SyncEndpoints.getUpdates)
+      return { items: [], latestUpdateSeq: 10, hasMore: false };
     if (endpoint === IdentityEndpoints.getProfile) {
       return {
         userId: USER_ID,
@@ -876,23 +869,29 @@ Object.assign(api, {
     if (endpoint === ContactsEndpoints.list) {
       return { items: contacts };
     }
-    if (endpoint === ChatEndpoints.sendMessage) {
-      return {
-        message: {
+    if (endpoint === ChatEndpoints.listMessages) return { items: [], hasMore: false };
+    if (endpoint === ChatEndpoints.sendMessage || endpoint === ChatEndpoints.sendBatch) {
+      const id = options.params?.conversationId ?? CONV_GROUP;
+      const messages = Array.isArray(options.body?.items) ? options.body.items : [options.body];
+      const items = messages.map((body) => {
+        const msg = {
           messageId: crypto.randomUUID(),
-          conversationId: options.params?.conversationId ?? CONV_GROUP,
-          seq: 5,
+          conversationId: id,
+          seq: allMessages.filter((m) => m.conversationId === id).length + 1,
           senderParticipantId: PART_ME,
-          senderKind: 'user',
-          content: options.body?.content ?? { type: 'text', text: '' },
+          senderKind: 'user' as const,
+          content: body?.content ?? { type: 'text', text: '' },
           quote: null,
-          status: 'normal',
-          scope: 'normal',
-          clientMsgId: null,
-          createdAt: NOW,
+          status: 'normal' as const,
+          scope: 'normal' as const,
+          clientMsgId: body?.clientMsgId ?? null,
+          createdAt: new Date().toISOString(),
           recalledAt: null,
-        },
-      };
+        };
+        allMessages.push(msg);
+        return { clientMsgId: msg.clientMsgId, message: msg };
+      });
+      return endpoint === ChatEndpoints.sendBatch ? { items } : items[0];
     }
     if (endpoint === ChatEndpoints.markRead) return {};
     if (endpoint === GroupCompanionEndpoints.getSettings) {
@@ -1056,11 +1055,58 @@ function VoiceModelStub() {
   );
 }
 function CharacterStub() {
-  const { characterId } = useParams();
+  const { characterId = roleId } = useParams();
+  const nav = useNavigate();
   return (
-    <main data-testid="character-profile-stub">
-      <h1>角色资料：{namesById[characterId ?? ''] ?? characterId}</h1>
-      <FamiliarityLine characterId={characterId ?? roleId} />
+    <main className="voice-options" data-testid="character-profile-stub">
+      <NavBar title={namesById[characterId] ?? '角色资料'} onBack={() => nav(-1)} />
+      <FamiliarityLine characterId={characterId} />
+      {characterId === roleId && (
+        <>
+          <button
+            className="voice-row"
+            onClick={() => nav('/characters/' + characterId + '/memories')}
+          >
+            我们的记忆
+          </button>
+          <button
+            className="voice-row"
+            onClick={() => nav('/characters/' + characterId + '/cards?view=moments')}
+          >
+            我们的瞬间
+          </button>
+          <button
+            className="voice-row"
+            onClick={() => nav('/characters/' + characterId + '/voice')}
+          >
+            TA 的声音
+          </button>
+          <button
+            className="voice-row"
+            onClick={() => nav('/characters/' + characterId + '/timeline')}
+          >
+            作品与公开活动
+          </button>
+        </>
+      )}
+      <button className="voice-row" onClick={() => nav(-1)}>
+        返回上一步
+      </button>
+    </main>
+  );
+}
+function OutsidePreview() {
+  const nav = useNavigate();
+  return (
+    <main className="voice-options">
+      <NavBar title="本地体验" onBack={() => nav(-1)} />
+      <p className="hint">这里只开放了本轮改动，其他页面可在微伴中查看。</p>
+      <button className="voice-row" onClick={() => nav(-1)}>
+        返回上一步
+      </button>
+      <button className="voice-row" onClick={() => nav(route, { replace: true })}>
+        回到本项开头
+      </button>
     </main>
   );
 }
@@ -1097,6 +1143,7 @@ createRoot(document.getElementById('root')!).render(
               <Route path="/contacts/new-friends" element={<NewFriendsPage />} />
               <Route path="/services/pets" element={<PetsPage />} />
               <Route path="/pets/adopt" element={<AdoptPage />} />
+              <Route path="*" element={<OutsidePreview />} />
             </Routes>
           </div>
         </CallProvider>
