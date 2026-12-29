@@ -43,8 +43,8 @@ function demo() {
   if (!backend.sample) return;
   text.value = JSON.stringify(
     {
-      characterId: '0199f0a0-0000-7000-8000-000000009011',
-      characterName: '青川',
+      characterId: '0199f0a0-0000-7000-8000-000000009012',
+      characterName: '林溪',
       items: [
         {
           kind: 'event',

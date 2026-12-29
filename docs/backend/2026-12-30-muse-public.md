@@ -19,8 +19,8 @@ Muse 按每周一次的节奏整理近一周官宣的作品、获奖与公开活
 
 ```json
 {
-  "characterId": "0199f0a0-0000-7000-8000-000000009011",
-  "characterName": "青川",
+  "characterId": "0199f0a0-0000-7000-8000-000000009012",
+  "characterName": "林溪",
   "items": [
     {
       "kind": "event",

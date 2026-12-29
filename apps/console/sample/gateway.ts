@@ -134,6 +134,10 @@ const creates = [
 ];
 export function demo(): Gateway {
   let db = structuredClone(sourceData);
+  // 单文件离线体验用本页的示例编号。由 file: 打开的 blob: 页面不一定有 randomUUID。
+  let sampleSequence = 0;
+  const nextSampleId = () =>
+    '00000000-0000-4000-8000-' + String(++sampleSequence).padStart(12, '0');
   const list = (op: Op) => db.collection[op] || [];
   async function send(op: Op, input: Parameters<Gateway['send']>[1] = {}) {
     if (input.signal?.aborted) throw new DOMException('cancelled', 'AbortError');
@@ -150,8 +154,8 @@ export function demo(): Gateway {
       return {
         items: [
           {
-            characterId: '0199f0a0-0000-7000-8000-000000009011',
-            characterName: '青川',
+            characterId: '0199f0a0-0000-7000-8000-000000009012',
+            characterName: '林溪',
             lastCheckedAt: null,
           },
         ],
@@ -160,10 +164,10 @@ export function demo(): Gateway {
     if (op === 'submitMuse') {
       const batch = MusePublicBatch.parse(v);
       if (
-        batch.characterName !== '青川' ||
-        batch.characterId !== '0199f0a0-0000-7000-8000-000000009011'
+        batch.characterName !== '林溪' ||
+        batch.characterId !== '0199f0a0-0000-7000-8000-000000009012'
       )
-        throw new Error('本地体验请选用青川的示范资料');
+        throw new Error('本地体验请选用林溪的示范资料');
       let created = 0;
       const queue = list('updates');
       for (const row of batch.items) {
@@ -182,7 +186,7 @@ export function demo(): Gateway {
           ...row,
           characterId: batch.characterId,
           characterName: batch.characterName,
-          updateId: crypto.randomUUID(),
+          updateId: nextSampleId(),
           status: 'pending',
           source: 'muse',
           createdAt: new Date().toISOString(),
@@ -311,7 +315,7 @@ export function demo(): Gateway {
     if (op === 'upstreamModelReferences')
       return { items: list('modelPage').filter((x) => x.upstreamId === q.ids) };
     if (op === 'ticketLogs' || op === 'userLogs') return { items: [] };
-    if (op === 'adminUpload') return { mediaId: crypto.randomUUID() };
+    if (op === 'adminUpload') return { mediaId: nextSampleId() };
     if (op === 'pairCode') return { pairCode: '本地演示，不会生成真实配对码' };
     const d = details[op];
     if (d) {
@@ -402,7 +406,7 @@ export function demo(): Gateway {
       parent[op] ??
       pages.find((p) => p.edit === op || p.commands.includes(op) || p.actions.includes(op))?.id;
     const now = stamp(),
-      newId = crypto.randomUUID();
+      newId = nextSampleId();
     if (op === 'updateArenaName') {
       const board = entity(db.configs.getLeaderboardStatus);
       const unmatched = listOf(board.unmatched);
