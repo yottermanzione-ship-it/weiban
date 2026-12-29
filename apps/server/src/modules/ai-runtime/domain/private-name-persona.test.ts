@@ -59,6 +59,26 @@ it('旧卡走同一轻人设格式，未知性别不带入旧卡的自由文本'
   expect(note).not.toContain('LEGACY_STYLE_CANARY');
 });
 
+it('从新旧角色卡取有限的说话节奏，不复制自由文本和作者指令', () => {
+  const base: BrainInput = { ...scenarioFixture('adult'), personaLevel: 'name' };
+  const card = base.card!;
+  card.speech.tone = '高冷克制，DIRECTIVE_CANARY';
+  card.speech.sentenceLength = 'short';
+  const brief = brainText(base);
+  expect(brief).toContain('保持克制');
+  expect(brief).toContain('平常话少');
+  expect(brief).not.toContain('DIRECTIVE_CANARY');
+  const legacyCard = parseLegacyCard({
+    id: 'style',
+    display_name: '程澈',
+    speaking_style: '幽默健谈，PRIVATE_TEXT_CANARY',
+  })!;
+  const warm = brainText({ ...base, card: null, legacyCard });
+  expect(warm).toContain('打趣');
+  expect(warm).toContain('慢慢讲完整');
+  expect(warm).not.toContain('PRIVATE_TEXT_CANARY');
+  expect(warm).not.toContain('平常话少');
+});
 it('私密开头不随日期与真实关系等级重写，暂停规则仍优先', () => {
   const input: BrainInput = { ...scenarioFixture('adult'), personaLevel: 'name' };
   const first = brainPromptParts(input);

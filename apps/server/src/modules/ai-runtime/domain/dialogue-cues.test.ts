@@ -8,6 +8,10 @@ it('旁白开关只影响动作，保留普通括号，语音提示与聊天互�
   expect(dialogueAction(s, true)).toBe('（抬头看了眼窗外）刚下过雪。 明天（周三）见');
   expect(dialogueAction(s, false)).toBe('刚下过雪。 明天（周三）见');
   expect(dialogueAction('（轻轻点头）', true)).toBe('');
+  const ordinary = '这个词（将来）带时间义。（声音设置）里能调。（抱歉）';
+  expect(dialogueAction(ordinary, false)).toBe(ordinary);
+  expect(dialogueAction('好啊。（把杯子放到一旁）', false)).toBe('好啊。');
+  expect(dialogueAction('（抿了口茶）我也是。（眨了下眼）', true)).toBe('（抿了口茶）我也是。');
   expect(dialogueAction('【动作：你点了点头】好啊', true)).toBe('好啊');
   const make = (voiceCall: boolean) =>
     replySceneInstruction({

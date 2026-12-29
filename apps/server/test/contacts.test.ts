@@ -422,6 +422,16 @@ describeDb('contacts 真实PG：持久申请、本人数据与恢复生命周期
       content: { type: 'text', text: '新消息' },
     });
     expect(latest.message.seq).toBe(sent.message.seq + 1);
+    // 忙碌时模型在清空之前读过旧消息。现在返回，也不能混入新一轮聊天。
+    const role = (await chat.getParticipants(cid)).find((p) => p.kind === 'character')!;
+    const late = await app.get<ChatParticipantPort>(CHAT_PARTICIPANT_PORT).postMessage({
+      conversationId: cid,
+      senderParticipantId: role.participantId,
+      content: { type: 'text', text: '迟到的旧回复' },
+      idempotencyKey: 'reply:' + sent.message.messageId + ':0',
+      replyToUserSeq: sent.message.seq,
+    });
+    expect(late).toMatchObject({ ok: false, error: 'invalid_content' });
     await call().expect(409);
     expect(
       (await db.query('SELECT id FROM chat.messages WHERE conversation_id=$1', [cid])).rows,

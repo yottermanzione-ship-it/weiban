@@ -46,6 +46,7 @@ export interface ChatReplyTriggerReadPort {
     contentTypes?: readonly string[],
   ): Promise<{
     quietUntil: Date | null;
+    clearedThroughSeq?: number;
     partial: boolean;
     latest: { messageId: string; seq: number; contentType: string; firstSeq: number } | null;
   } | null>;
@@ -121,7 +122,7 @@ export interface PostMessageInput {
   quoteMessageId?: string;
   /** AI缓存发送时核对当前内容范围，防止模式切换后错盖章。 */
   expectedScope?: ContentScope;
-  /** 群聊回复的来源位置，在会话写锁内复核是否已有新的用户发言。 */
+  /** 回答的来源序号。在会话写锁内阻止越过清空边界，群聊还要检查是否已有更新发言。 */
   replyToUserSeq?: number;
   /** 服务器内部回调，与新消息同一事务；幂等重放时不调用。 */
   onInserted?: (tx: Tx) => Promise<void>;

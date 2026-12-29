@@ -250,6 +250,14 @@ export class ChatWriteService {
       }
       return { ok: true, value };
     }
+    // 清空和发送由同一把会话行锁排序。重置不换好友关系版本，旧消息的回复不能跨过清空位置。
+    if (
+      row.type === 'direct' &&
+      sender?.kind === 'character' &&
+      input.replyToUserSeq != null &&
+      input.replyToUserSeq <= view.state.clearedThroughSeq
+    )
+      return { ok: false, error: 'invalid_content', message: '本次回复对应的聊天已清空' };
     if (row.type === 'group' && sender?.kind === 'character' && input.replyToUserSeq != null) {
       const { rows: newer } = await tx.query(
         `SELECT 1 FROM chat.messages m WHERE m.conversation_id=$1 AND m.seq>greatest($2::bigint,$3::bigint)

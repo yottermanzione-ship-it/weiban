@@ -400,6 +400,10 @@ export class ReplyPlanStore {
         .where(eq(replyPlans.id, row.id));
       if (current?.status !== 'generating' || current.lease !== row.leaseId) return false;
       const window = await this.replyWindow(row.userId, row.conversationId, tx);
+      if (row.triggerSeq > 0 && (window?.clearedThroughSeq ?? 0) >= row.triggerSeq) {
+        await this.cancel(row.id, 'source_unavailable', tx);
+        return false;
+      }
       const superseded =
         !row.manualRequested && window?.latest && window.latest.seq > row.triggerSeq;
       if (superseded) {

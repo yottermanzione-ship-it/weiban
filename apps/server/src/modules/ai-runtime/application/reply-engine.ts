@@ -934,6 +934,9 @@ export class ReplyEngine {
       (await this.context.currentEpoch(row, result.snapshot)) !== result.snapshot.epoch ||
       !conversation ||
       !policy ||
+      (row.kind === 'message' &&
+        row.triggerSeq > 0 &&
+        row.triggerSeq <= conversation.state.clearedThroughSeq) ||
       conversation.contentScope !== result.snapshot.scope ||
       !result.bubbles.every((b) => outputAllowed(b, policy, result.snapshot.scope === 'adult'))
     ) {
@@ -1047,6 +1050,9 @@ export class ReplyEngine {
             },
             idempotencyKey: `reply:${row.triggerId}:${row.nextBubble}`,
             expectedScope: result.snapshot.scope,
+            ...(row.kind === 'message' && row.triggerSeq > 0
+              ? { replyToUserSeq: row.triggerSeq }
+              : {}),
             ...(result.charge &&
             row.nextBubble === (result.snapshot.quirk.kind === 'recall' && !result.care ? 1 : 0)
               ? { charge: result.charge }

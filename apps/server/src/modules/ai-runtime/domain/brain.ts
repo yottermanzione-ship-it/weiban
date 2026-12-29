@@ -24,6 +24,7 @@ import {
   legacyUnknownPolicy,
 } from './legacy-prompt.js';
 import { personaPrompt } from './persona.js';
+import { privateRhythm } from './private-rhythm.js';
 import {
   relationshipStageText,
   toneStage,
@@ -109,7 +110,11 @@ export function brainPrefix(input: BrainInput): PromptSection[] {
     },
     {
       title: '说话方式',
-      text: light ? '' : card ? speechText(card) : legacySpeechText(legacyCard!),
+      text: light
+        ? privateRhythm(card, legacyCard)
+        : card
+          ? speechText(card)
+          : legacySpeechText(legacyCard!),
     },
     {
       title: '说话示例',
