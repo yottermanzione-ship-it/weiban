@@ -927,13 +927,30 @@ function ConversationView({
           ? (userProfile.data?.nickname ?? '我')
           : displayName(senderOf(original)?.refId ?? role?.refId ?? '')
         : '引用消息';
+      const quote = message.quote;
+      if (!quote?.preview) return <span className="wx-quote-inline">原消息已不可见</span>;
       return (
-        <span className="wx-quote-inline">
-          {who}：{message.quote?.preview ?? '原消息已不可见'}
-        </span>
+        <button
+          type="button"
+          className="wx-quote-inline"
+          aria-label={`定位引用消息，${who}：${quote.preview}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            setParams(
+              (prev) => {
+                const next = new URLSearchParams(prev);
+                next.set('seq', String(quote.seq));
+                return next;
+              },
+              { replace: true },
+            );
+          }}
+        >
+          {who}：{quote.preview}
+        </button>
       );
     },
-    [messages, userProfile.data?.nickname, displayName, senderOf, role?.refId],
+    [messages, userProfile.data?.nickname, displayName, senderOf, role?.refId, setParams],
   );
   const bubble = useCallback(
     (message: Message) => {
@@ -1568,21 +1585,7 @@ function ConversationView({
                 </BubblePress>
               </div>
               {message.quote && (message.content?.type ?? 'text') !== 'text' && (
-                <div className="wx-quote">
-                  <span>
-                    {(() => {
-                      const original = messages.find(
-                        (item) => item.messageId === message.quote?.messageId,
-                      );
-                      return original
-                        ? original.senderKind === 'user'
-                          ? (userProfile.data?.nickname ?? '我')
-                          : displayName(senderOf(original)?.refId ?? role?.refId ?? '')
-                        : '引用消息';
-                    })()}
-                    ：{message.quote.preview ?? '原消息已不可见'}
-                  </span>
-                </div>
+                <div className="wx-quote">{quoteLine(message)}</div>
               )}
               {readReceipt && !group && mine && message.messageId === lastMine?.messageId && (
                 <small className="wx-read">
@@ -1620,9 +1623,9 @@ function ConversationView({
       delivery.items,
       delivery.busy,
       group,
-      messages,
       readReceipt,
       lastMine?.messageId,
+      quoteLine,
       bubble,
     ],
   );

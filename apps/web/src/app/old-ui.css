@@ -497,6 +497,20 @@ label.check:has(input[type='radio']) {
   text-align: left;
   line-break: strict;
 }
+.restart-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-size: var(--wb-font-size-body);
+  color: var(--wb-color-text-primary);
+}
+.restart-choice input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  accent-color: var(--wb-color-brand-primary);
+}
 .dialog-warning {
   flex: none;
   color: var(--wb-color-text-danger);

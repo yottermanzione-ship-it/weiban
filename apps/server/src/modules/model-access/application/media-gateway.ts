@@ -817,7 +817,7 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
   async streamSpeech(
     input: Omit<SynthesizeSpeechInput, 'format'> & { format: 'pcm16_24k' },
   ): Promise<PortResult<StreamingTtsResult, GenerateError>> {
-    const text = input.text.trim().slice(0, 2000);
+    const text = speechText(input.text.trim().slice(0, 2000));
     if (!text || !(await this.precheck(input))) return { ok: false, error: 'bad_request' };
     const voice = await this.assets.getVoice(input.voiceId);
     if (!voice || !voice.enabled) return { ok: false, error: 'bad_request' };

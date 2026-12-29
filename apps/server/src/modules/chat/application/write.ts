@@ -333,23 +333,36 @@ export class ChatWriteService {
       if (check.error) return { ok: false, error: 'invalid_content', message: check.error };
       if (check.sizeBytes !== undefined) resolvedImageSizeBytes = check.sizeBytes;
     }
+    let quoteMessageId = input.quoteMessageId;
     if (input.quoteMessageId) {
       parseContract(Id, input.quoteMessageId);
       const [source] = await tx.db
         .select()
         .from(messages)
         .where(and(eq(messages.id, input.quoteMessageId), eq(messages.conversationId, row.id)));
+      const byRole = sender?.kind === 'character' && row.type === 'direct';
       if (
         !source ||
         source.status === 'recalled' ||
         source.seq <= view.state.clearedThroughSeq ||
-        view.hidden.has(source.id)
-      )
-        return { ok: false, error: 'invalid_content', message: '不能引用此消息' };
-      repliesToRoleSticker =
-        source.senderKind === 'character' &&
-        source.contentType === 'sticker' &&
-        source.scope === 'normal';
+        view.hidden.has(source.id) ||
+        (byRole &&
+          (source.status !== 'normal' ||
+            source.senderKind !== 'user' ||
+            source.scope !== 'normal' ||
+            row.contentScope !== 'normal' ||
+            source.contentType !== 'text' ||
+            !!source.labels?.length))
+      ) {
+        // The source may have disappeared between generation and delivery.
+        if (!byRole) return { ok: false, error: 'invalid_content', message: '不能引用此消息' };
+        quoteMessageId = undefined;
+      } else {
+        repliesToRoleSticker =
+          source.senderKind === 'character' &&
+          source.contentType === 'sticker' &&
+          source.scope === 'normal';
+      }
     }
     if (row.contentScope === 'adult') {
       const members = batch
@@ -429,7 +442,7 @@ export class ChatWriteService {
         senderKind: system ? 'system' : sender!.kind,
         clientMsgId: idempotencyKey,
         contentCiphertext: encrypted,
-        quoteMessageId: input.quoteMessageId ?? null,
+        quoteMessageId: quoteMessageId ?? null,
         status: 'normal',
         scope: current.contentScope,
         labels: labels.length ? labels : null,
@@ -490,7 +503,7 @@ export class ChatWriteService {
       senderRefId: sender?.refId ?? null,
       contentType: content.type,
       scope: current.contentScope as 'normal' | 'adult',
-      quoteMessageId: input.quoteMessageId ?? null,
+      quoteMessageId: quoteMessageId ?? null,
       mentionedParticipantIds,
       userRecipientIds: [row.ownerUserId],
     });

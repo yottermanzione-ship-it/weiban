@@ -207,7 +207,15 @@ export interface ChatAdminPort {
    * 置顶/免打扰/背景重置为默认值，archivedAt 清空）；lastSeq 不回退。只发 state_updated /
    * updated，不发 conversation.removed / contact.removed。
    */
-  clearDirectConversation(tx: Tx, input: { userId: string; characterId: string }): Promise<void>;
+  clearDirectConversation(
+    tx: Tx,
+    input: {
+      userId: string;
+      characterId: string;
+      /** 仅清私聊与好感度时，校验当前会话和用户确认时的序号，保留会话偏好。 */
+      keepPreferences?: { conversationId: string; throughSeq: number };
+    },
+  ): Promise<void>;
   /** 写一条系统提示（如「XX 通过了你的好友申请」）。幂等键规则同 postMessage。 */
   postSystemMessage(
     tx: Tx | null,

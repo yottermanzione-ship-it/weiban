@@ -895,7 +895,7 @@ describeDb('滚动摘要失败恢复和记忆资金等待', () => {
     response.answer = (input) =>
       isGroupMemory(input)
         ? JSON.stringify({ characters: [], episode: '' })
-        : input.meta?.promptTemplateVersion === 'memory-facts-v2'
+        : input.meta?.promptTemplateVersion === 'memory-facts-v3'
           ? JSON.stringify({ operations: [] })
           : fenced(input);
     clock.advance(11 * 60_000);

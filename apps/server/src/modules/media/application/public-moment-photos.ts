@@ -30,6 +30,7 @@ export interface PublicMomentPhoto {
 @Injectable()
 export class PublicMomentPhotos {
   private manifest?: Promise<Asset[]>;
+  private chats?: Promise<Asset[]>;
   private readonly pending = new Map<string, Promise<PublicMomentPhoto | null>>();
 
   constructor(@Inject(MediaService) private readonly media: MediaService) {}
@@ -38,10 +39,10 @@ export class PublicMomentPhotos {
     return join(dirname(findPackageJSON('./', import.meta.url)!), 'assets', 'public-moments');
   }
 
-  private async loadManifest(): Promise<Asset[]> {
+  private async loadManifest(file = 'manifest.json'): Promise<Asset[]> {
     const entries = z
       .array(z.unknown())
-      .parse(JSON.parse(await readFile(join(this.directory(), 'manifest.json'), 'utf8')));
+      .parse(JSON.parse(await readFile(join(this.directory(), file), 'utf8')));
     return entries.flatMap((entry) => {
       const result = asset.safeParse(entry);
       return result.success ? [result.data] : [];
@@ -54,6 +55,35 @@ export class PublicMomentPhotos {
     const entries = await this.manifest;
     if (!entries.length) return null;
     const picked = entries[index % entries.length]!;
+    return this.obtain(picked);
+  }
+
+  // Chat-only items must never enter the random public Moments pool. A topic
+  // is resolved against the approved manifests, never interpreted as a URL.
+  async chatCandidates(slugs: readonly string[]) {
+    this.manifest ??= this.loadManifest().catch(() => []);
+    this.chats ??= this.loadManifest('chat-photos.json').catch(() => []);
+    const entries = [...(await this.manifest), ...(await this.chats)];
+    return slugs.flatMap((slug) => {
+      const entry = entries.find((e) => e.slug === slug);
+      if (!entry) return [];
+      return [
+        {
+          slug,
+          title: entry.title,
+          mediaId: uuidV5(`weiban:public-moment-photo:${entry.sha256}`, uuidV5.URL),
+        },
+      ];
+    });
+  }
+  async confirmChatPhoto(slug: string, id: string) {
+    const [item] = await this.chatCandidates([slug]);
+    if (!item || item.mediaId !== id) return null;
+    const entry = [...(await this.manifest!), ...(await this.chats!)].find((e) => e.slug === slug);
+    return entry ? this.obtain(entry) : null;
+  }
+
+  private async obtain(picked: Asset) {
     let task = this.pending.get(picked.sha256);
     if (!task) {
       task = this.register(picked)

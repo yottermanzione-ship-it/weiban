@@ -129,17 +129,12 @@ export const P24_SHARE_IMAGE_MAX_MESSAGES = 30;
 
 /**
  * 来源：PRD 第 5 节 P-25。好感度：升级累计点数与每日上限、各行为得分。GRW-03
- * 3.25（10-21 G1-6）：改回旧版六阶段（粉丝 / 朋友 / 亲密好友 / 暧昧 / 恋人 / 伴侣）。点数规则不变，
- * 只把原来的满级 700 映射到六阶段；defaultStageThresholds[i] = 到第 i+1 阶段需要的累计点数。
- * 实际阈值后台可调（growth.settings familiarity_stages），这里只是默认值。
+ * 早期认识的速度不变，后期每级需要更多相处。已保存等级不降，后台自定阈值优先。
  */
 export const P25_FAMILIARITY = {
-  defaultStageThresholds: [0, 100, 400, 500, 600, 700] as readonly number[],
-  /**
-   * 每个角色每天上限（16 号 §11，总经理 10-20）：免费 350，PRO+ ×2 = 700。
-   * 目标：每天约 30 条有效消息 7 天内满级；一直聊最快免费 2 天、PRO+ 1 天满级。
-   */
-  maxPointsPerCharacterPerDay: 350,
+  defaultStageThresholds: [0, 100, 400, 900, 1650, 2800] as readonly number[],
+  /** 仅按有效互动累计，每日按角色限额，PRO+ 上限和每次得分仍翻倍。 */
+  maxPointsPerCharacterPerDay: 180,
   /** 16 号 §11（取代 §3 批 A-9 的 ×1.2）：PRO+ 每次加分与每日上限都 ×2（向上取整）。 */
   proPlusBonusRate: 2,
   points: {

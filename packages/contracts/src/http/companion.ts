@@ -63,6 +63,8 @@ export const CompanionSettings = z.object({
   updatedAt: Timestamp,
   /** 可选响应字段维持2.2客户端兼容，服务端始终返回实际值。 */
   personaFit: z.number().int().min(1).max(5).optional(),
+  /** 仅私聊文字可使用一处简短动作，默认关。 */
+  actionNarration: z.boolean().optional(),
   scenarioMode: ScenarioMode.optional(),
   proactiveMessages: z.boolean().optional(),
   proactiveFrequency: ProactiveFrequency.optional(),

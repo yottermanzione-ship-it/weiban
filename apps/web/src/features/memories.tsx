@@ -1,12 +1,14 @@
 import { useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
+  IdentityEndpoints,
   MemoryEndpoints,
   MemoryTierEndpoints,
   type MemoryEntry,
   type MemoryTierStatus,
 } from '@weiban/contracts';
 import { useChat } from '../app/chat.js';
+import { memoryView } from './shared-memory-copy.js';
 import { api } from '../data/client.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import { CharacterAvatar } from './character-avatar.js';
@@ -37,6 +39,7 @@ export function MemoriesPage() {
   return <MemoryList key={api.ownerKey() + '|' + characterId} characterId={characterId} />;
 }
 function MemoryList({ characterId }: { characterId: string }) {
+  const profile = useRemote(IdentityEndpoints.getProfile);
   const { state, assertOwner } = useChat();
   const contact = state.contacts.find(
     (c) => c.characterId === characterId && c.status === 'active',
@@ -153,7 +156,10 @@ function MemoryList({ characterId }: { characterId: string }) {
             />
           )}
           {Object.entries(categories).map(([category, label]) => {
-            const entries = records.data?.items.filter((e) => e.category === category) ?? [];
+            const entries =
+              records.data?.items
+                .filter((e) => e.category === category)
+                .map((e) => memoryView(e, profile.data?.nickname)) ?? [];
             return entries.length ? (
               <section key={category}>
                 <GroupHeader>{label}</GroupHeader>

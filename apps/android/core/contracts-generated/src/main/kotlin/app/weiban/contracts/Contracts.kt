@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.9. Regenerate: pnpm android:generate
+// Contract 9.12. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.9"
+const val CONTRACT_VERSION: String = "9.12"
 
 @Serializable
 data class AccountAlias(
@@ -3643,6 +3643,7 @@ data class CompanionEndpointsGetForCharacterResponse(
     @SerialName("updatedAt") val `updatedAt`: Timestamp,
     @SerialName("inheritsDefaults") val `inheritsDefaults`: Boolean,
     @SerialName("personaFit") val `personaFit`: Long? = null,
+    @SerialName("actionNarration") val `actionNarration`: Boolean? = null,
     @SerialName("scenarioMode") val `scenarioMode`: ScenarioMode? = null,
     @SerialName("proactiveMessages") val `proactiveMessages`: Boolean? = null,
     @SerialName("proactiveFrequency") val `proactiveFrequency`: ProactiveFrequency? = null,
@@ -3678,6 +3679,7 @@ data class CompanionSettings(
     @SerialName("splitBubbles") val `splitBubbles`: Boolean,
     @SerialName("updatedAt") val `updatedAt`: Timestamp,
     @SerialName("personaFit") val `personaFit`: Long? = null,
+    @SerialName("actionNarration") val `actionNarration`: Boolean? = null,
     @SerialName("scenarioMode") val `scenarioMode`: ScenarioMode? = null,
     @SerialName("proactiveMessages") val `proactiveMessages`: Boolean? = null,
     @SerialName("proactiveFrequency") val `proactiveFrequency`: ProactiveFrequency? = null,
@@ -6398,6 +6400,7 @@ typealias FamiliarityEventType = String
 @Serializable
 data class FamiliarityInfo(
     @SerialName("characterId") val `characterId`: Id,
+    @SerialName("progressRules") val `progressRules`: FamiliarityInfoProgressRules? = null,
     @SerialName("level") val `level`: FamiliarityLevel,
     @SerialName("pointsInLevel") val `pointsInLevel`: Long,
     @SerialName("pointsToNextLevel") val `pointsToNextLevel`: Long?,
@@ -6765,6 +6768,21 @@ data class GrowthEndpointsRemoveAnniversaryParams(
 )
 
 typealias GrowthEndpointsRemoveAnniversaryResponse = JsonElement?
+
+@Serializable
+data class GrowthEndpointsRestartChatBody(
+    @SerialName("conversationId") val `conversationId`: Id,
+    @SerialName("throughSeq") val `throughSeq`: Long,
+    @EncodeDefault
+    @SerialName("confirm") val `confirm`: String = "chat_and_familiarity",
+)
+
+@Serializable
+data class GrowthEndpointsRestartChatParams(
+    @SerialName("characterId") val `characterId`: Id,
+)
+
+typealias GrowthEndpointsRestartChatResponse = JsonElement?
 
 @Serializable
 data class GrowthEndpointsUpdateAnniversaryParams(
@@ -12128,6 +12146,7 @@ data class UpdateCompanionSettingsRequest(
     @SerialName("instantReply") val `instantReply`: Boolean? = null,
     @SerialName("splitBubbles") val `splitBubbles`: Boolean? = null,
     @SerialName("personaFit") val `personaFit`: Long? = null,
+    @SerialName("actionNarration") val `actionNarration`: Boolean? = null,
     @SerialName("scenarioMode") val `scenarioMode`: ScenarioMode? = null,
     @SerialName("proactiveMessages") val `proactiveMessages`: Boolean? = null,
     @SerialName("proactiveFrequency") val `proactiveFrequency`: ProactiveFrequency? = null,
@@ -12145,6 +12164,7 @@ data class UpdateCompanionSettingsRequestInput(
     @SerialName("instantReply") val `instantReply`: Boolean? = null,
     @SerialName("splitBubbles") val `splitBubbles`: Boolean? = null,
     @SerialName("personaFit") val `personaFit`: Long? = null,
+    @SerialName("actionNarration") val `actionNarration`: Boolean? = null,
     @SerialName("scenarioMode") val `scenarioMode`: ScenarioMode? = null,
     @SerialName("proactiveMessages") val `proactiveMessages`: Boolean? = null,
     @SerialName("proactiveFrequency") val `proactiveFrequency`: ProactiveFrequency? = null,
@@ -15496,6 +15516,15 @@ data class EventsWishlistItemCompletedPayload(
     @SerialName("characterId") val `characterId`: Id,
     @SerialName("itemId") val `itemId`: Id,
     @SerialName("firstCompletion") val `firstCompletion`: Boolean,
+)
+
+@Serializable
+data class FamiliarityInfoProgressRules(
+    @SerialName("thresholds") val `thresholds`: FamiliarityStageThresholds,
+    @SerialName("messagePoints") val `messagePoints`: Long,
+    @SerialName("dailyCap") val `dailyCap`: Long,
+    @SerialName("minChars") val `minChars`: Long,
+    @SerialName("intervalSeconds") val `intervalSeconds`: Long,
 )
 
 typealias ForwardMessagesResponseResultsItem = JsonElement

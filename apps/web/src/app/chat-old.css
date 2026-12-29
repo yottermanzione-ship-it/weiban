@@ -1385,6 +1385,10 @@ html[data-apple-mobile] .wx-chat-head {
 /* 气泡内引用：浅色引文条，跟在正文上方 */
 .wx-quote-inline {
   display: block;
+  border: 0;
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
   margin-bottom: 4px;
   padding: 4px 8px;
   border-radius: var(--wb-radius-xs);

@@ -8,7 +8,7 @@
  *   再由 media-ai planExtras 复核硬规则后发出那张图；
  * - 用户看到的正文里绝不残留标记：「[图片]」「【照片】」「[分享照片]」「[photo]」，以及模型照着
  *   聊天记录学写的「[你发了一张图片：…]」一律剥掉。
- * 只发已入库、已审核的微博素材图，不生图、不找网图、不用风景图（选图见 application/chat-photo.ts）。
+ * 允许已审核的微博图和按明确话题选中的授权共享配图。私聊不会把搜索词发往外部。
  */
 import { z } from 'zod';
 import type { ImageCaption } from './image-caption.js';
@@ -17,6 +17,10 @@ import { outputAllowed } from './reply-rules.js';
 
 /** 这轮提示里给模型的那张图（存进回复快照，发送时按它发；不是契约字段）。 */
 export const PhotoOffer = z.object({
+  scene: z
+    .string()
+    .regex(/^[a-z0-9-]{1,45}$/u)
+    .optional(),
   mediaId: z.string().min(1).max(100),
   /** 出自哪条公开动态（public_updates.id）。 */
   updateId: z.string().min(1).max(100),
@@ -98,6 +102,14 @@ export function photoMaterialAllowed(
  * withSticker：这轮也能配表情包时，提醒两样只选一样（同一轮最多一种媒体附加）。
  */
 export function photoPromptText(opts: { offer: PhotoOffer; withSticker: boolean }): string {
+  if (opts.offer.scene)
+    return [
+      `眼下有张和话题相符的配图：${opts.offer.excerpt}。只在确实聊到它时，像顺手分享喜欢的图片一样接着说。`,
+      '想分享就先写一句贴合对话的文字，正文最后另起一行写 [照片]。不写图片说明或来源，不编造到访、拍摄、吃过的经历。若对方问起，坦白是分享的图片。',
+      opts.withSticker ? '照片和表情包只能选一个。' : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
   const day = dateLabel(opts.offer.publishedOn);
   return [
     '这轮可以分享一张你最近的照片，像真人聊天那样偶尔分享，不用每轮都发。',
@@ -117,7 +129,9 @@ export function photoCaption(offer: PhotoOffer): ImageCaption {
   const day = dateLabel(offer.publishedOn);
   return {
     kind: 'other',
-    description: `微博配图（${day ? `${day}的` : ''}微博：「${offer.excerpt}」）`.slice(0, 300),
+    description: offer.scene
+      ? `聊到这件事时分享过的图片：${offer.excerpt}`
+      : `微博配图（${day ? `${day}的` : ''}微博：「${offer.excerpt}」）`.slice(0, 300),
     textInImage: '',
     people: [],
   };

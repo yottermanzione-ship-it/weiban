@@ -82,6 +82,7 @@ export const companionSettings = aiRuntimeSchema.table(
     instantReply: boolean('instant_reply').notNull(),
     splitBubbles: boolean('split_bubbles').notNull(),
     personaFit: integer('persona_fit').notNull().default(3),
+    actionNarration: boolean('action_narration').notNull().default(false),
     scenarioMode: text('scenario_mode').notNull().default('auto'),
     scenarioPresetId: text('scenario_preset_id'),
     proactiveMessages: boolean('proactive_messages').notNull().default(true),

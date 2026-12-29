@@ -360,6 +360,73 @@ describeDb('contacts 真实PG：持久申请、本人数据与恢复生命周期
     await commands.add(ownerId, { characterId: roleId });
     cid = (await accept(roleId))!.conversationId!;
   });
+  it('只清私聊和好感度保留偏好，序号变化或会话不符拒绝，旧请求不会清掉新消息', async () => {
+    await commands.update(ownerId, roleId, { remark: '小林' });
+    const before = await read.getActiveContact(ownerId, roleId);
+    const sent = await users.sendMessage(ownerId, cid, {
+      clientMsgId: newId(),
+      content: { type: 'text', text: '这条将清除' },
+    });
+    await db.query(
+      'UPDATE chat.user_conversation_states SET pinned=true, muted=true WHERE conversation_id=$1 AND user_id=$2',
+      [cid, ownerId],
+    );
+    await db.query(
+      `INSERT INTO growth.familiarity(id,user_id,character_id,total_points,level,daily_points,daily_points_date,updated_at,romance_paused)
+      VALUES ($1,$2,$3,126,2,18,'2026-12-29',$4,true)
+      ON CONFLICT (user_id,character_id) DO UPDATE SET total_points=126,level=2,daily_points=18,romance_paused=true`,
+      [newId(), ownerId, roleId, clock.now()],
+    );
+    const call = (extra: Record<string, unknown> = {}) =>
+      http()
+        .post(`/api/v1/growth/${roleId}/restart-chat`)
+        .set('Authorization', auth())
+        .send({
+          conversationId: cid,
+          throughSeq: sent.message.seq,
+          confirm: 'chat_and_familiarity',
+          ...extra,
+        });
+    await call({ confirm: 'anything' }).expect(400);
+    await call({ conversationId: newId() }).expect(404);
+    await call({ throughSeq: sent.message.seq - 1 }).expect(409);
+    const check = async () =>
+      (
+        await db.query(
+          'SELECT level,total_points,daily_points,romance_paused FROM growth.familiarity WHERE user_id=$1 AND character_id=$2',
+          [ownerId, roleId],
+        )
+      ).rows[0];
+    expect(await check()).toMatchObject({ total_points: 126, level: 2 });
+    await call().expect(204);
+    expect(await read.getActiveContact(ownerId, roleId)).toEqual(before);
+    expect(await check()).toMatchObject({
+      total_points: 0,
+      level: 1,
+      daily_points: 18,
+      romance_paused: true,
+    });
+    expect(
+      (
+        await db.query(
+          'SELECT pinned,muted FROM chat.user_conversation_states WHERE conversation_id=$1',
+          [cid],
+        )
+      ).rows[0],
+    ).toEqual({ pinned: true, muted: true });
+    expect(
+      (await db.query('SELECT id FROM chat.messages WHERE conversation_id=$1', [cid])).rows,
+    ).toEqual([]);
+    const latest = await users.sendMessage(ownerId, cid, {
+      clientMsgId: newId(),
+      content: { type: 'text', text: '新消息' },
+    });
+    expect(latest.message.seq).toBe(sent.message.seq + 1);
+    await call().expect(409);
+    expect(
+      (await db.query('SELECT id FROM chat.messages WHERE conversation_id=$1', [cid])).rows,
+    ).toHaveLength(1);
+  });
   it('重置保留好友与会话、字段重定、消息清空、新消息续号；30天任务不误删', async () => {
     await commands.update(ownerId, roleId, { remark: '重置前备注', addressAs: '同学' });
     const sent = await users.sendMessage(ownerId, cid, {

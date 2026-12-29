@@ -23,6 +23,16 @@ import { GrowthService } from '../application/growth.service.js';
 export class GrowthController {
   constructor(@Inject(GrowthService) private readonly service: GrowthService) {}
 
+  @Post(':characterId/restart-chat')
+  @HttpCode(204)
+  async restartChat(
+    @CurrentPrincipal() p: AuthPrincipal,
+    @Param(new ContractPipe(E.restartChat.params!)) params: { characterId: string },
+    @Body(new ContractPipe(E.restartChat.body!)) body: unknown,
+  ) {
+    await this.service.restartChat(p.userId, params.characterId, body);
+  }
+
   @Get(':characterId/familiarity')
   getFamiliarity(
     @CurrentPrincipal() p: AuthPrincipal,

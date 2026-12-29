@@ -9,6 +9,7 @@ import {
   type ChatMemoryMode,
   CompanionEndpoints,
   ContactsEndpoints,
+  GrowthEndpoints,
   IdentityEndpoints,
   ModelAccessEndpoints,
   QuietStateEndpoints,
@@ -115,6 +116,8 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
   const [confirmation, setConfirmation] = useState<
     'clear' | 'remove' | 'reset' | 'resetConfirmed' | null
   >(null);
+  const [keepPersona, setKeepPersona] = useState(false);
+  const [resetSeq, setResetSeq] = useState(0);
   async function change(operation: () => Promise<unknown>, after?: () => void, success?: string) {
     setPending(true);
     setError('');
@@ -245,6 +248,22 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
               onClick={() => setSheet('fit')}
             />
             <SwitchRow
+              label="动作旁白"
+              subtitle="私聊时偶尔写一个小动作，语音不读旁白"
+              checked={switchValues.actionNarration ?? data.actionNarration ?? false}
+              disabled={!!switchBusy.actionNarration}
+              onChange={(actionNarration) =>
+                void toggle('actionNarration', actionNarration, async () => {
+                  const saved = await api.call(CompanionEndpoints.updateForCharacter, {
+                    params: { characterId },
+                    body: { actionNarration },
+                  });
+                  if (saved.actionNarration !== actionNarration)
+                    throw new Error('暂时无法修改动作旁白');
+                })
+              }
+            />
+            <SwitchRow
               label="消息拆分"
               subtitle="一句一条"
               inline
@@ -313,7 +332,11 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
           chevron={false}
           center
           disabled={pending}
-          onClick={() => setConfirmation('reset')}
+          onClick={() => {
+            setKeepPersona(false);
+            setResetSeq(conversation.lastSeq);
+            setConfirmation('reset');
+          }}
         />
       </MenuGroup>
       {error && (
@@ -458,15 +481,36 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
             ) : confirmation === 'reset' ? (
               <div className="reset-scope">
                 <p>好友关系会保留，不用重新申请。</p>
-                <p>
-                  将清除聊天记录、记忆、好感度、卡片、宠物及养成数据，包括你上传的宠物相册图片。
-                </p>
-                <p>私人朋友圈的动态和互动会被删除。微博同步的公开动态会保留，评论和点赞会清空。</p>
-                <p>
-                  未送达的慢信会作废，生态开关需要重新打开。TA
-                  会退出你们共同的群聊，之后需要重新邀请。
-                </p>
+                <label className="restart-choice">
+                  <input
+                    type="checkbox"
+                    checked={keepPersona}
+                    onChange={(e) => setKeepPersona(e.currentTarget.checked)}
+                  />
+                  保留自定义人设，只清聊天和好感度
+                </label>
+                {keepPersona ? (
+                  <p>
+                    保留补充设定、聊天偏好、记忆、卡片、宠物和朋友圈。TA
+                    仍会记得已保存的事，也不会退出群聊。
+                  </p>
+                ) : (
+                  <>
+                    <p>
+                      将清除聊天记录、记忆、好感度、卡片、宠物及养成数据，包括你上传的宠物相册图片。
+                    </p>
+                    <p>
+                      私人朋友圈的动态和互动会被删除。微博同步的公开动态会保留，评论和点赞会清空。
+                    </p>
+                    <p>
+                      未送达的慢信会作废，生态开关需要重新打开。TA
+                      会退出你们共同的群聊，之后需要重新邀请。
+                    </p>
+                  </>
+                )}
               </div>
+            ) : keepPersona ? (
+              '只删除与 TA 的私聊记录，好感度归零。保留自定义人设和已保存的记忆。'
             ) : (
               '好友关系会保留，可以直接继续聊天。'
             )
@@ -476,7 +520,9 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
               ? undefined
               : confirmation === 'reset'
                 ? '清除的内容无法恢复'
-                : '重置后全部互动内容无法恢复'
+                : keepPersona
+                  ? '清除的聊天和好感度无法恢复'
+                  : '重置后全部互动内容无法恢复'
           }
           confirmLabel={
             confirmation === 'remove' ? '删除好友' : confirmation === 'reset' ? '继续' : '重置角色'
@@ -486,6 +532,27 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
           onConfirm={() => {
             if (confirmation === 'reset') {
               setConfirmation('resetConfirmed');
+              return;
+            }
+            if (confirmation === 'resetConfirmed' && keepPersona) {
+              void change(
+                async () => {
+                  try {
+                    await api.call(GrowthEndpoints.restartChat, {
+                      params: { characterId },
+                      body: {
+                        conversationId: id,
+                        throughSeq: resetSeq,
+                        confirm: 'chat_and_familiarity',
+                      },
+                      networkOnly: true,
+                    });
+                  } finally {
+                    setConfirmation(null);
+                  }
+                },
+                () => navigate(`/chat/${id}`),
+              );
               return;
             }
             void change(

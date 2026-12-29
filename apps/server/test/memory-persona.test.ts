@@ -453,6 +453,48 @@ describeDb('L2记忆与人设：真实PG/HTTP/聊天/加密；模型网关假返
     expect(next.items).toHaveLength(1);
     expect(next.items[0]?.memoryId).not.toBe(page.items[0]?.memoryId);
   });
+  it('文字动作只对当前好友生效，开关可保存，旧话只给编号，模型只选一条', async () => {
+    const path = `/api/v1/characters/${characterId}/companion-settings`;
+    const get = async () => (await http().get(path).set('Authorization', auth()).expect(200)).body;
+    const toggle = async (actionNarration: boolean) =>
+      http().patch(path).set('Authorization', auth()).send({ actionNarration }).expect(200);
+    const original = response;
+    const old = await get();
+    expect(old.actionNarration).toBe(false);
+    try {
+      await toggle(true);
+      expect((await get()).actionNarration).toBe(true);
+      const first = await user('我最喜欢冬天的第一场雪');
+      response = '说好了，等第一场雪。';
+      await finish(first.id);
+      clock.advance(10000);
+      const second = await user('记得那天跟你说的吗');
+      const snapshot = (await app.get(ReplyContext).build(second))!;
+      expect(snapshot.actionNarration).toBe(true);
+      expect(snapshot.quoteChoices?.[0]?.messageId).toBe(first.triggerId);
+      expect(JSON.stringify(snapshot.messages)).toContain('接着旧话聊');
+      response = '【正文】\n[引用:1]\n(抬头看了眼窗外)还记得，第一场雪。';
+      await finish(second.id);
+      const messages = await app
+        .get(CHAT_READ_PORT)
+        .readMessages({ conversationId: cid, scopes: ['normal'], limit: 1 });
+      expect(messages.at(-1)).toMatchObject({
+        senderKind: 'character',
+        quote: { messageId: first.triggerId },
+        content: { type: 'text', text: '（抬头看了眼窗外）还记得，第一场雪。' },
+      });
+      await toggle(false);
+      expect((await get()).actionNarration).toBe(false);
+    } finally {
+      response = original;
+      if (old.inheritsDefaults)
+        await db.query(
+          'DELETE FROM ai_runtime.companion_settings WHERE user_id=$1 AND character_id=$2',
+          [userId, characterId],
+        );
+      else await toggle(false);
+    }
+  });
   it('平台说明稳定前置，本轮真实语音状态在用户消息后进入请求', async () => {
     const row = await user('请用语音说声晚安');
     const snapshot = (await app.get(ReplyContext).build(row))!;
