@@ -199,10 +199,21 @@ describe('voice binding cannot override selected scenario/character model', () =
       async (u: string, c: string, id: string) =>
         u === userId && c === characterId && id === voiceId,
     );
-    const readForSpeech = vi.fn().mockResolvedValue(Buffer.from([1, 2, 3]));
+    const readForSpeech = vi.fn().mockImplementation(() => Promise.resolve(Buffer.from([1, 2, 3])));
+    const locked = vi.fn().mockResolvedValue(true);
+    const startPersonalVoice = vi.fn(
+      async (
+        _u: string,
+        _c: string,
+        _k: string,
+        check: (tx: object) => Promise<boolean>,
+        start: () => Promise<unknown>,
+      ) => ((await check({})) ? start() : null),
+    );
     Object.assign(gateway, {
       assets: { getVoice: async () => null },
-      samples: { selected, readForSpeech },
+      samples: { selected, readForSpeech, lockForSpeech: locked },
+      scenarios: { pick, startPersonalVoice },
     });
     const call = () => gateway.synthesizeSpeech({ ...base, format: 'ogg_opus' });
     expect(await gateway.personalVoiceAvailable(userId, characterId)).toBe('choose_model');
@@ -247,6 +258,15 @@ describe('voice binding cannot override selected scenario/character model', () =
     await invoke({ baseUrl, model }, { synthesize });
     expect(synthesize).toHaveBeenCalledTimes(1);
     pick.mockResolvedValue({ facts });
+    locked.mockResolvedValue(false);
+    const release = vi.fn();
+    await invoke(
+      { baseUrl, model },
+      { synthesize, reservePersonalEncoder: async () => ({ ok: true, lease: { release } }) },
+    );
+    expect(release).toHaveBeenCalledOnce();
+    expect(synthesize).toHaveBeenCalledTimes(1);
+    locked.mockResolvedValue(true);
     readForSpeech.mockResolvedValue(null);
     await invoke({ baseUrl, model }, { synthesize });
     expect(synthesize).toHaveBeenCalledTimes(1);

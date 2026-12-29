@@ -14,6 +14,7 @@ import {
   personalVoicePcm,
 } from '../src/modules/media/testing.js';
 import { IdentityCommands } from '../src/modules/identity/index.js';
+import { ScenarioService } from '../src/modules/model-access/testing.js';
 import { MODEL_GATEWAY_MEDIA_PORT } from '../src/modules/model-access/index.js';
 import { DATABASE, TestClock, type Database } from '../src/platform/index.js';
 import { NestPinoLogger } from '../src/platform/logging/nest-logger.js';
@@ -178,6 +179,63 @@ describeDb('专属音色：真实 PG、授权、并发、加密、删除，流�
       available = true;
     }
     expect(await store.info(a.id, characterId)).toBeNull();
+  });
+  it('仅在最后锁住模型和样本后交付，已删除或切换不能再发，发出后不占连接等供应商', async () => {
+    const scenarios = app.get(ScenarioService),
+      key = 'xiaomi/mimo-v2.5-tts-voiceclone';
+    const first = PersonalVoice.parse((await send(b, otherId, wave(5100)).expect(201)).body);
+    await patch(b, otherId, first.voiceId).expect(200);
+    await db.query(
+      `INSERT INTO model_access.scenario_selections(user_id,scenario,model_key,updated_at)
+        VALUES($1,'voice_message',$2,now())`,
+      [b.id, key],
+    );
+    const start = vi.fn().mockResolvedValue('sent');
+    const attempt = () =>
+      scenarios.startPersonalVoice(
+        b.id,
+        otherId,
+        key,
+        (tx) => store.lockForSpeech(tx, b.id, otherId, first.voiceId),
+        start,
+      );
+    expect(await attempt()).toBe('sent');
+    await db.query(
+      `INSERT INTO model_access.character_scenario_overrides(user_id,character_id,scenario,model_key,updated_at)
+      VALUES($1,$2,'voice_message','other',now())`,
+      [b.id, otherId],
+    );
+    expect(await attempt()).toBeNull();
+    await db.query(
+      `DELETE FROM model_access.character_scenario_overrides WHERE user_id=$1 AND character_id=$2`,
+      [b.id, otherId],
+    );
+    await db.query(
+      `UPDATE model_access.scenario_selections SET model_key='other' WHERE user_id=$1 AND scenario='voice_message'`,
+      [b.id],
+    );
+    expect(await attempt()).toBeNull();
+    expect(start).toHaveBeenCalledOnce();
+    await db.query(
+      `UPDATE model_access.scenario_selections SET model_key=$2 WHERE user_id=$1 AND scenario='voice_message'`,
+      [b.id, key],
+    );
+    let resolve!: () => void;
+    const provider = new Promise<void>((r) => {
+      resolve = r;
+    });
+    start.mockReturnValueOnce(provider);
+    const alreadyLaunched = attempt();
+    try {
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+      await erase(b, otherId, first.voiceId).timeout(4000).expect(204);
+      expect(await attempt()).toBeNull();
+      expect(start).toHaveBeenCalledTimes(2);
+    } finally {
+      resolve();
+      await alreadyLaunched;
+    }
+    await db.query(`DELETE FROM model_access.scenario_selections WHERE user_id=$1`, [b.id]);
   });
   it('同一用户同角色并发只留一个，样本不公开，切换或撤回后拒绝使用，旧 DELETE 不能误删下一条', async () => {
     const results = await Promise.all([send(a), send(a)]);

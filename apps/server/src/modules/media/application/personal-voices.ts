@@ -93,6 +93,15 @@ export class PersonalVoiceStore {
       .where(and(scope(userId, characterId), eq(table.id, voiceId), eq(table.selected, true)));
     return !!v;
   }
+  /** 与切换、删除、彻底重置、注销争用同一条记录，锁一直持有到请求已经发起。 */
+  async lockForSpeech(tx: DbTx, userId: string, characterId: string, voiceId: string) {
+    const [row] = await tx.db
+      .select({ id: table.id })
+      .from(table)
+      .where(and(scope(userId, characterId), eq(table.id, voiceId), eq(table.selected, true)))
+      .for('share');
+    return !!row;
+  }
   async readForSpeech(userId: string, characterId: string, voiceId: string) {
     const [v] = await this.db.db
       .select({ cipher: table.sampleCiphertext, size: table.sizeBytes })

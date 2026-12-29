@@ -335,7 +335,8 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
         model.value,
         { ttsChars: this.ttsEstimate(model.value, text, chars) },
         async (target, adapter) => {
-          let value = providerVoice;
+          const format = input.format === 'pcm16_24k' ? 'wav' : 'ogg_opus';
+          let result: Awaited<ReturnType<MediaAdapter['synthesize']>>;
           if (voice.personal) {
             if (
               !input.characterId ||
@@ -349,20 +350,46 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
               input.characterId,
               input.voiceId,
             );
-            // 预检、冻结和音频解密都可能让出执行权。只在最后一次选择核对后同步交给适配器。
+            // 解密和目录可能让出执行权。下方短事务才是发送的最终授权。
             if (
               !sample ||
               !(await this.samples?.selected(input.userId, input.characterId, input.voiceId)) ||
               (await this.personalVoiceAvailable(input.userId, input.characterId)) !== 'ready'
             )
               return { ok: false, category: 'bad_request', zeroCost: true };
-            value = 'data:audio/mpeg;base64,' + Buffer.from(sample).toString('base64');
+            const { characterId, userId, voiceId } = input;
+            const acquired =
+              format === 'ogg_opus' ? await adapter.reservePersonalEncoder?.() : undefined;
+            if (acquired && !acquired.ok)
+              return acquired.reason === 'busy'
+                ? { ok: false, category: 'rate_limited', zeroCost: true, localRateLimit: true }
+                : { ok: false, category: 'bad_request', zeroCost: true };
+            try {
+              const started = await this.scenarios?.startPersonalVoice(
+                userId,
+                characterId,
+                PERSONAL_MODEL,
+                (tx) => this.samples!.lockForSpeech(tx, userId, characterId, voiceId),
+                () => {
+                  const payload = {
+                    text,
+                    voice: 'data:audio/mpeg;base64,' + Buffer.from(sample).toString('base64'),
+                    format,
+                  } as const;
+                  return acquired
+                    ? adapter.synthesize(target, payload, acquired.lease)
+                    : adapter.synthesize(target, payload);
+                },
+              );
+              if (!started) return { ok: false, category: 'bad_request', zeroCost: true };
+              result = started;
+            } finally {
+              acquired?.lease.release();
+              sample.fill(0);
+            }
+          } else {
+            result = await adapter.synthesize(target, { text, voice: providerVoice, format });
           }
-          const result = await adapter.synthesize(target, {
-            text,
-            voice: value,
-            format: input.format === 'pcm16_24k' ? 'wav' : input.format,
-          });
           if (!result.ok) return result;
           let bytes = result.value.bytes;
           let mimeType = result.value.mimeType;
