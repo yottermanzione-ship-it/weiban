@@ -15,7 +15,7 @@ import { useRemote } from '../data/use-remote.js';
 import { OldImage } from './old-icons.js';
 import { ComingSoonRow, Chevron, GroupHeader, MenuGroup, MenuRow, NavBar } from './shell-kit.js';
 import { useAnnouncementUnread } from './release.js';
-import { pointsText } from './points.js';
+import { PointsValue } from './points-display.js';
 import { MyStatusChip } from './user-status.js';
 import { usePageBackdrop } from '../data/display-prefs.js';
 import { useAutoGuide } from './onboarding-auto.js';
@@ -49,7 +49,7 @@ export function MePage() {
               {wallet.data && (
                 <span className="points-chip">
                   <OldImage name="wechat/membership.webp" size={14} />
-                  {pointsText(wallet.data.balancePoints)}
+                  <PointsValue value={wallet.data.balancePoints} unit />
                 </span>
               )}
             </span>
@@ -118,7 +118,7 @@ export function ServicesPage() {
           iconSize={23}
           label="积分"
           dot={lowBalance}
-          value={wallet.data ? pointsText(wallet.data.balancePoints) : '—'}
+          value={wallet.data ? <PointsValue value={wallet.data.balancePoints} unit /> : '—'}
         />
         <MenuRow
           to="/membership"

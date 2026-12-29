@@ -27,7 +27,7 @@ import {
   SwitchRow,
   SyncPendingState,
 } from './shell-kit.js';
-import { AlertDialog, showSnackbar, showToast } from './toast.js';
+import { AlertDialog, Dialog, showSnackbar, showToast } from './toast.js';
 import { FieldPage } from './edit-page.js';
 import { AvatarEditor } from './avatar-editor.js';
 import { GroupAvatar } from './group-avatar.js';
@@ -302,6 +302,7 @@ export function GroupSettingsPage() {
 
   const [title, setTitle] = useState('');
   const [confirm, setConfirm] = useState<'clear' | 'dissolve' | null>(null);
+  const [confirmSelfChat, setConfirmSelfChat] = useState(false);
   const [pending, setPending] = useState(false);
   const [switchBusy, setSwitchBusy] = useState<Record<string, boolean>>({});
   const [switchValues, setSwitchValues] = useState<Record<string, boolean>>({});
@@ -513,17 +514,21 @@ export function GroupSettingsPage() {
           />
           <SwitchRow
             label="角色自主聊天"
-            subtitle="开启后，你不在时群里的角色也会偶尔聊几句"
+            subtitle="开启后，你不在时群里的角色也会偶尔聊几句，按用量消耗积分"
             checked={switchValues.selfChatEnabled ?? companion.data.selfChatEnabled}
             disabled={!!switchBusy.selfChatEnabled}
-            onChange={(selfChatEnabled) =>
-              void toggle('selfChatEnabled', selfChatEnabled, () =>
+            onChange={(selfChatEnabled) => {
+              if (selfChatEnabled) {
+                setConfirmSelfChat(true);
+                return;
+              }
+              void toggle('selfChatEnabled', false, () =>
                 api.call(GroupCompanionEndpoints.updateSettings, {
                   params: { conversationId },
-                  body: { selfChatEnabled },
+                  body: { selfChatEnabled: false },
                 }),
-              )
-            }
+              );
+            }}
           />
         </MenuGroup>
       )}
@@ -589,6 +594,33 @@ export function GroupSettingsPage() {
           onSaved={updateAvatar}
           onRestore={conversation.group?.avatarMediaId ? () => void restoreAvatar() : undefined}
         />
+      )}
+      {confirmSelfChat && (
+        <Dialog
+          title="开启角色自主聊天"
+          manageFocus
+          onDismiss={() => setConfirmSelfChat(false)}
+          actions={[
+            { label: '取消', onClick: () => setConfirmSelfChat(false) },
+            {
+              label: '确认开启',
+              tone: 'primary',
+              onClick: () => {
+                setConfirmSelfChat(false);
+                void toggle('selfChatEnabled', true, () =>
+                  api.call(GroupCompanionEndpoints.updateSettings, {
+                    params: { conversationId },
+                    body: { selfChatEnabled: true },
+                  }),
+                );
+              },
+            },
+          ]}
+        >
+          <p>开启后，你不在群里时，群里的角色也会自己发起几句闲聊。</p>
+          <p>角色自主发言及后台判断都会按实际用量消耗你的积分，余额不足时会自动暂停。</p>
+          <p>你可以随时回到群聊信息页关闭此开关。</p>
+        </Dialog>
       )}
       {confirm === 'clear' && (
         <AlertDialog

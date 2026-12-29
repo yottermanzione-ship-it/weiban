@@ -79,6 +79,51 @@
 .rows .friend-row > button {
   flex: none;
 }
+/* 新的朋友复用会话行左滑删除：外层 swipe-host 不套 .rows 的内边距，背景由前景行完整遮盖按钮层。 */
+.panel.rows.new-friends-rows > .swipe-host {
+  display: block;
+  min-height: 0;
+  padding: 0;
+  gap: 0;
+}
+.new-friends-rows .friend-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--wb-space-3);
+  width: 100%;
+  min-height: var(--wb-size-setting-row);
+  padding: var(--wb-space-3) var(--wb-space-5);
+  background: var(--wb-color-bg-surface);
+  color: var(--wb-color-text-primary);
+  text-align: left;
+}
+.friend-row-a11y-delete {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.friend-row-a11y-delete:focus-visible {
+  position: static;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 6px 10px;
+  overflow: visible;
+  clip: auto;
+  border-radius: var(--wb-radius-xs);
+  background: var(--wb-color-status-danger-soft);
+  color: var(--wb-color-text-danger);
+  font-size: var(--wb-font-size-footnote);
+  outline: 2px solid var(--wb-color-text-danger);
+  outline-offset: 1px;
+}
 @media (max-width: 360px) {
   .rows .friend-row {
     gap: 9px;
@@ -154,16 +199,20 @@
 [role='tab'][aria-selected='true'] .tab-label {
   transform: scaleY(calc(var(--tab-ink-height, 1) - 0.015));
 }
-/* 「微伴角色」和「更多表情」的笔画重心偏上，切换选中状态后仍需校正。 */
-#role-plaza-tab-official .tab-label,
+/* 「更多表情」等页签的笔画重心校正；不作用于角色广场双页签。 */
 .sticker-store-tabs [data-tab='more'],
 .personal-album .plaza-tabs [data-tab='cards'] {
   --tab-ink-height: 0.987;
 }
-#role-plaza-tab-custom .tab-label,
 .sticker-store-tabs [data-tab='featured'],
 .personal-album .plaza-tabs [data-tab='moments'] {
   --tab-ink-height: 1.01;
+}
+/* 角色广场「微伴角色 / 自定义角色」共含「角色」二字：取消缩小选中项与非对称纵向缩放，
+ * 让两种选中状态、浅深字重及窄屏大字下实际 MiSans 光学字号与上下对齐完全一致。 */
+.role-plaza-hub .role-plaza-tabs > button[role='tab'] .tab-label,
+.role-plaza-hub .role-plaza-tabs > button[role='tab'][aria-selected='true'] .tab-label {
+  transform: none;
 }
 .model-directory .text-tabs [data-tab='scenario'],
 .model-ranking .text-tabs [data-tab='popular'],

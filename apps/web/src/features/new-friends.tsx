@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { NewFriendsEndpoints, RoleRequestEndpoints, type NewFriendItem } from '@weiban/contracts';
 import { useChat } from '../app/chat.js';
@@ -10,7 +10,9 @@ import { CharacterAvatar } from './character-avatar.js';
 import { OldIcon } from './old-icons.js';
 import { StatusTag } from './role-plaza.js';
 import { markNewFriendsSeen, useNewFriendsDot } from './tab-badges.js';
-import { NavBar, MenuGroup, MenuRow, GroupHeader } from './shell-kit.js';
+import { NavBar, MenuGroup, MenuRow, GroupHeader, LongPressMenu } from './shell-kit.js';
+import { SwipeRow } from './swipe-row.js';
+import { showToast } from './toast.js';
 
 export { useNewFriendsDot };
 
@@ -18,6 +20,7 @@ export { useNewFriendsDot };
  * 新的朋友（CHR-04、CHR-05；social-l4.md 第 4 节）。
  * 数据来自 GET /contacts/new-friends（L4 后端收尾补上），「不感兴趣」「已看过」「删除记录」都在服务器，多设备同步；
  * 收到 data.changed(new_friends) 重新拉取。
+ * 删除只调用 NewFriendsEndpoints.remove（仅隐藏记录），绝不删除通讯录好友关系。
  */
 
 function isNewFriendsChange(update: { type: string; data?: unknown }) {
@@ -100,7 +103,13 @@ export function NewFriendsPage() {
   const { state } = useChat();
   const remote = useNewFriends();
   const [removed, setRemoved] = useState<string[]>([]);
+  const [swiped, setSwiped] = useState<string | null>(null);
+  const [menuTarget, setMenuTarget] = useState<{
+    item: NewFriendItem;
+    at: { x: number; y: number };
+  } | null>(null);
   const [error, setError] = useState('');
+  const removing = useRef(new Set<string>());
   useEffect(() => {
     void markNewFriendsSeen().catch(() => {});
   }, []);
@@ -120,18 +129,39 @@ export function NewFriendsPage() {
     ['更早', items.filter((r) => new Date(r.createdAt).getTime() < recent)],
   ];
   function remove(item: NewFriendItem) {
-    setRemoved((list) => [...list, item.itemId]);
-    void api.call(NewFriendsEndpoints.remove, { params: { itemId: item.itemId } }).catch((e) => {
-      setRemoved((list) => list.filter((id) => id !== item.itemId));
-      setError(friendlyError(e));
-    });
+    if (removing.current.has(item.itemId)) return;
+    removing.current.add(item.itemId);
+    setError('');
+    setSwiped((current) => (current === item.itemId ? null : current));
+    setMenuTarget((current) => (current?.item.itemId === item.itemId ? null : current));
+    setRemoved((list) => (list.includes(item.itemId) ? list : [...list, item.itemId]));
+    // 仅调用 NewFriendsEndpoints.remove 删除列表记录，绝不调用通讯录删除接口，不影响好友关系。
+    void api
+      .call(NewFriendsEndpoints.remove, { params: { itemId: item.itemId } })
+      .then(() => {
+        remote.refresh();
+      })
+      .catch((e) => {
+        setRemoved((list) => list.filter((id) => id !== item.itemId));
+        setSwiped(null);
+        const message = friendlyError(e);
+        setError(message);
+        showToast(message, 2500, 'error');
+      })
+      .finally(() => {
+        removing.current.delete(item.itemId);
+      });
   }
   return (
     <main>
       <NavBar title="新的朋友" fallback="/contacts" />
       <RoleRequestsSection />
       <GroupHeader>新的朋友</GroupHeader>
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p role="alert" className="notice-bar">
+          {error}
+        </p>
+      )}
       {remote.loading && !remote.data && (
         <p role="status" className="empty">
           正在读取…
@@ -154,44 +184,96 @@ export function NewFriendsPage() {
           list.length > 0 && (
             <section key={label}>
               <h2 className="group-label">{label}</h2>
-              <div className="panel rows">
+              <div className="panel rows new-friends-rows">
                 {list.map((item) => {
                   const status = statusText[item.status] ?? null;
                   const ref = item.recommenderCharacterId;
                   const to = `/characters/${item.characterId}${ref ? `?ref=${ref}` : ''}`;
+                  const who = nameOf(item.characterId);
                   return (
-                    <div key={item.itemId} className="friend-row">
-                      <Link to={to} className="role-row grow-link">
-                        <CharacterAvatar id={item.characterId} size={48} />
-                        <span className="conversation-copy">
-                          <span>{nameOf(item.characterId)}</span>
-                          <small>
-                            {item.kind === 'card_recommendation' && ref
-                              ? `${nameOf(ref)} 推荐`
-                              : '来自 角色广场'}
-                          </small>
-                        </span>
-                      </Link>
-                      {status ? (
-                        <small>{status}</small>
-                      ) : (
-                        <button className="primary" onClick={() => navigate(to)}>
-                          添加
-                        </button>
-                      )}
-                      <button
-                        className="text-button"
-                        aria-label="删除这条记录"
-                        onClick={() => remove(item)}
+                    <SwipeRow
+                      key={item.itemId}
+                      open={swiped === item.itemId}
+                      othersOpen={swiped !== null && swiped !== item.itemId}
+                      onOpenChange={(open) => setSwiped(open ? item.itemId : null)}
+                      onCloseOthers={() => setSwiped(null)}
+                      onLongPress={(at) => {
+                        setSwiped(null);
+                        setMenuTarget({ item, at });
+                      }}
+                      actions={[
+                        {
+                          label: '删除',
+                          ariaLabel: `删除 ${who} 的新朋友记录`,
+                          kind: 'delete',
+                          onClick: () => remove(item),
+                        },
+                      ]}
+                    >
+                      <div
+                        className="friend-row"
+                        onKeyDown={(event) => {
+                          if (
+                            event.key === 'ContextMenu' ||
+                            (event.shiftKey && event.key === 'F10')
+                          ) {
+                            event.preventDefault();
+                            const rect = event.currentTarget.getBoundingClientRect();
+                            setSwiped(null);
+                            setMenuTarget({
+                              item,
+                              at: { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 },
+                            });
+                          }
+                        }}
                       >
-                        删除
-                      </button>
-                    </div>
+                        <Link to={to} className="role-row grow-link" draggable={false}>
+                          <CharacterAvatar id={item.characterId} size={48} />
+                          <span className="conversation-copy">
+                            <span>{who}</span>
+                            <small>
+                              {item.kind === 'card_recommendation' && ref
+                                ? `${nameOf(ref)} 推荐`
+                                : '来自 角色广场'}
+                            </small>
+                          </span>
+                        </Link>
+                        {status ? (
+                          <small>{status}</small>
+                        ) : (
+                          <button type="button" className="primary" onClick={() => navigate(to)}>
+                            添加
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="friend-row-a11y-delete"
+                          aria-label={`删除 ${who} 的新朋友记录`}
+                          onFocus={() => setSwiped(null)}
+                          onClick={() => remove(item)}
+                        >
+                          删除记录
+                        </button>
+                      </div>
+                    </SwipeRow>
                   );
                 })}
               </div>
             </section>
           ),
+      )}
+      {menuTarget && (
+        <LongPressMenu
+          at={menuTarget.at}
+          onClose={() => setMenuTarget(null)}
+          items={[
+            {
+              label: '删除记录',
+              danger: true,
+              onClick: () => remove(menuTarget.item),
+            },
+          ]}
+        />
       )}
     </main>
   );

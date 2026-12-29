@@ -40,7 +40,7 @@ import { CharacterAvatar } from './character-avatar.js';
 import { MediaImg } from './media.js';
 import { CachedPicture } from './avatar-cache.js';
 import { AlertDialog, showToast } from './toast.js';
-import { NavBar, useEscape } from './shell-kit.js';
+import { NavBar, Sheet, useEscape } from './shell-kit.js';
 import guideCat from './pet-companion-media/cat-calico-idle.webp';
 import guideDog from './pet-companion-media/dog-shiba-idle.webp';
 import guideRabbit from './pet-companion-media/rabbit-gray-idle.webp';
@@ -145,11 +145,152 @@ export function PetRow({ characterId }: { characterId: string }) {
   );
 }
 
+function SendAwayConfirmDialog({
+  pet,
+  who,
+  pending,
+  onCancel,
+  onConfirm,
+}: {
+  pet: Pick<Pet, 'name'>;
+  who: string;
+  pending: boolean;
+  onCancel(): void;
+  onConfirm(): void;
+}) {
+  return (
+    <AlertDialog
+      title={`送养 ${pet.name}？`}
+      message={
+        <p className="hint">
+          送养后会腾出 1 个在养名额，{pet.name}
+          会移到「回忆」里，成长记录和相册都会保留，但不能再接回来。之后可以和 {who}{' '}
+          或其他好友领养新宠物。
+        </p>
+      }
+      confirmLabel="确认送养"
+      pending={pending}
+      onCancel={onCancel}
+      onConfirm={onConfirm}
+    />
+  );
+}
+
+/** 满额时直接挑选一只在养宠物送养：先选宠物，再进不可逆二次确认，只调送养接口，绝不删除历史数据。 */
+function SendAwayPickerFlow({
+  open,
+  activePets,
+  nameOf,
+  activeContacts,
+  onClose,
+  onSentAway,
+}: {
+  open: boolean;
+  activePets: Pet[];
+  nameOf(characterId: string): string;
+  activeContacts: Set<string>;
+  onClose(): void;
+  onSentAway(pet: Pet): void;
+}) {
+  const [selected, setSelected] = useState<Pet | null>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!open) {
+      setSelected(null);
+      setError('');
+    }
+  }, [open]);
+  if (!open) return null;
+  if (selected) {
+    const pet = selected;
+    return (
+      <SendAwayConfirmDialog
+        pet={pet}
+        who={nameOf(pet.characterId)}
+        pending={pending}
+        onCancel={() => {
+          if (!pending) setSelected(null);
+        }}
+        onConfirm={() => {
+          if (pending) return;
+          setPending(true);
+          setError('');
+          void api
+            .call(PetEndpoints.sendAway, { params: { petId: pet.petId } })
+            .then(() => {
+              setSelected(null);
+              onSentAway(pet);
+              onClose();
+            })
+            .catch((e) => {
+              const message = friendlyError(e);
+              setError(message);
+              setSelected(null);
+              showToast(message, 2500, 'error');
+            })
+            .finally(() => setPending(false));
+        }}
+      />
+    );
+  }
+  return (
+    <Sheet title="选择要送养的宠物" closeLabel="取消" closeDisabled={pending} onClose={onClose}>
+      <div className="pet-send-away-sheet">
+        <p className="pet-send-away-note">
+          同时最多在养 {PET_LIMITS.activeTotal}{' '}
+          只宠物。送养其中一只会立即腾出名额，成长记录和相册都会保留在「回忆」里，但送养后无法接回。
+        </p>
+        {error && (
+          <p role="alert" className="notice-bar">
+            {error}
+          </p>
+        )}
+        <div className="panel rows pet-send-away-list">
+          {activePets.map((pet) => {
+            const deleted = !activeContacts.has(pet.characterId);
+            return (
+              <button
+                key={pet.petId}
+                type="button"
+                className="pet-send-away-row"
+                onClick={() => {
+                  setError('');
+                  setSelected(pet);
+                }}
+              >
+                <PetArt image={pet.image} alt={pet.name} size={48} />
+                <span className="pet-list-info">
+                  <span className="pet-list-name">
+                    <strong>{pet.name}</strong>
+                    <span className="tag">{stageNames[pet.stage] ?? ''}</span>
+                  </span>
+                  <small className="hint">
+                    <span className="pet-list-owner">
+                      <span>
+                        和 {nameOf(pet.characterId)}
+                        {deleted ? '（已删除）' : ''}
+                      </span>
+                      <span>第 {pet.daysAdopted} 天</span>
+                    </span>
+                  </small>
+                </span>
+                <span className="pet-send-away-action">送养</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </Sheet>
+  );
+}
+
 // ---------- 宠物总览（服务 › 宠物） ----------
 
 export function PetsPage() {
   const pets = useRemote(PetEndpoints.listPets, { query: {} });
   usePetsChanged(pets.refresh);
+  const [sendAwayOpen, setSendAwayOpen] = useState(false);
   const items = pets.data?.items ?? [];
   const active = items.filter((p) => p.status === 'active');
   const memories = items.filter((p) => p.status === 'sent_away');
@@ -228,7 +369,17 @@ export function PetsPage() {
               在养 {active.length} 只（最多 {PET_LIMITS.activeTotal} 只）
             </p>
             <div className="panel rows">{active.map((p) => row(p, false))}</div>
-            {!full && (
+            {full ? (
+              <section className="pet-full-card" aria-label="在养名额已满">
+                <p className="pet-full-title">已养满 {PET_LIMITS.activeTotal} 只宠物</p>
+                <p className="hint">
+                  想腾出位置领养新宠物，可以先送养其中一只。送养后会移入「回忆」，成长记录和相册都会保留，但无法接回。
+                </p>
+                <button type="button" className="tonal full" onClick={() => setSendAwayOpen(true)}>
+                  选择一只送养腾位置
+                </button>
+              </section>
+            ) : (
               <Link className="plain full" to="/pets/adopt">
                 ＋ 和 TA 一起领养
               </Link>
@@ -242,6 +393,17 @@ export function PetsPage() {
           </>
         )
       )}
+      <SendAwayPickerFlow
+        open={sendAwayOpen}
+        activePets={active}
+        nameOf={name}
+        activeContacts={contacts}
+        onClose={() => setSendAwayOpen(false)}
+        onSentAway={(pet) => {
+          pets.refresh();
+          showToast(`已送养「${pet.name}」，已腾出 1 个在养名额`, 2500, 'success');
+        }}
+      />
     </main>
   );
 }
@@ -371,6 +533,8 @@ function AdoptForm() {
   const { state } = useChat();
   const pets = useRemote(PetEndpoints.listPets, { query: {} });
   const species = useRemote(PetEndpoints.listSpecies);
+  const activeContacts = useActiveContactIds();
+  const [sendAwayOpen, setSendAwayOpen] = useState(false);
   const activePets = (pets.data?.items ?? []).filter((p) => p.status === 'active');
   const taken = new Set(activePets.map((p) => p.characterId));
   const candidates = state.contacts.filter(
@@ -399,7 +563,10 @@ function AdoptForm() {
 
   // 起名请求：轮询直到候选名回来（也随 data.changed(pets) 刷新）。
   const [namingRevision, setNamingRevision] = useState(0);
-  usePetsChanged(() => setNamingRevision((v) => v + 1));
+  usePetsChanged(() => {
+    pets.refresh();
+    setNamingRevision((v) => v + 1);
+  });
   useEffect(() => {
     if (!naming || naming.status !== 'pending') return;
     let active = true;
@@ -441,15 +608,17 @@ function AdoptForm() {
     }
   }
   const nameLength = Array.from(petName.trim()).length;
-  const missing = !characterId
-    ? '先选和谁一起养'
-    : !pick
-      ? '先选一只'
-      : nameLength === 0
-        ? '先起个名字'
-        : nameLength > PET_LIMITS.nameMaxChars
-          ? `名字最多 ${PET_LIMITS.nameMaxChars} 个字`
-          : null;
+  const missing = full
+    ? `已养满 ${PET_LIMITS.activeTotal} 只，先送养一只腾出名额`
+    : !characterId
+      ? '先选和谁一起养'
+      : !pick
+        ? '先选一只'
+        : nameLength === 0
+          ? '先起个名字'
+          : nameLength > PET_LIMITS.nameMaxChars
+            ? `名字最多 ${PET_LIMITS.nameMaxChars} 个字`
+            : null;
   async function adopt() {
     if (missing || !characterId || !pick) return;
     setPending(true);
@@ -500,7 +669,24 @@ function AdoptForm() {
       <h2 className="adopt-step">① 和谁一起养</h2>
       {pets.loading && !pets.data ? (
         <div className="skeleton-row" role="status" />
-      ) : full || candidates.length === 0 ? (
+      ) : full ? (
+        <div className="pet-full-card" role="status">
+          <p className="pet-full-title">
+            已养满 {PET_LIMITS.activeTotal} 只在养宠物，暂时无法继续领养
+          </p>
+          <p className="hint">
+            送养其中一只即可腾出名额，成长记录和相册会保留在「回忆」里，但送养后无法接回。
+          </p>
+          <div className="pet-full-actions">
+            <button type="button" className="tonal" onClick={() => setSendAwayOpen(true)}>
+              去选一只送养
+            </button>
+            <Link className="text-button" to="/services/pets">
+              查看我的宠物
+            </Link>
+          </div>
+        </div>
+      ) : candidates.length === 0 ? (
         <p className="hint">
           {state.contacts.some((c) => c.status === 'active')
             ? `每个 TA 只能一起养 1 只，最多同时养 ${PET_LIMITS.activeTotal} 只 · `
@@ -615,6 +801,17 @@ function AdoptForm() {
           {missing ?? `和 ${name(characterId!)} 一起领养「${petName.trim()}」`}
         </button>
       </div>
+      <SendAwayPickerFlow
+        open={sendAwayOpen}
+        activePets={activePets}
+        nameOf={name}
+        activeContacts={activeContacts}
+        onClose={() => setSendAwayOpen(false)}
+        onSentAway={(pet) => {
+          pets.refresh();
+          showToast(`已送养「${pet.name}」，现在可以继续领养`, 2500, 'success');
+        }}
+      />
     </main>
   );
 }
@@ -696,6 +893,7 @@ function PetDetailPage({ petId }: { petId: string }) {
   const [view, setView] = useState<View>('home');
   const [error, setError] = useState('');
   const [confirmSendAway, setConfirmSendAway] = useState(false);
+  const [sendingAway, setSendingAway] = useState(false);
   const [newName, setNewName] = useState('');
   const [pop, setPop] = useState(params.get('new') === '1');
   const contacts = useActiveContactIds();
@@ -871,22 +1069,28 @@ function PetDetailPage({ petId }: { petId: string }) {
         </button>
         {error && <p role="alert">{error}</p>}
         {confirmSendAway && (
-          <AlertDialog
-            title={`送养 ${pet.name}？`}
-            message={
-              <p className="hint">
-                {pet.name}会移到「回忆」里，成长记录和相册都会保留，但不能再接回来。之后可以和 {who}{' '}
-                再领养一只
-              </p>
-            }
-            confirmLabel="送养"
-            onCancel={() => setConfirmSendAway(false)}
+          <SendAwayConfirmDialog
+            pet={pet}
+            who={who}
+            pending={sendingAway}
+            onCancel={() => {
+              if (!sendingAway) setConfirmSendAway(false);
+            }}
             onConfirm={() => {
-              setConfirmSendAway(false);
+              if (sendingAway) return;
+              setSendingAway(true);
+              setError('');
               void api
                 .call(PetEndpoints.sendAway, { params: { petId } })
-                .then(() => navigate('/services/pets', { replace: true }))
-                .catch((e) => setError(friendlyError(e)));
+                .then(() => {
+                  setConfirmSendAway(false);
+                  navigate('/services/pets', { replace: true });
+                })
+                .catch((e) => {
+                  setConfirmSendAway(false);
+                  setError(friendlyError(e));
+                })
+                .finally(() => setSendingAway(false));
             }}
           />
         )}

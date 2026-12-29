@@ -1920,6 +1920,34 @@ html[data-apple-standalone]
   font-weight: var(--wb-font-weight-semibold);
   line-height: 1.1;
 }
+/* 提高积分余额小数点辨识度：小数点前后留白并加厚，小数位轻降一档，纯文本含义不变。 */
+.points-amount {
+  display: inline;
+  font-variant-numeric: tabular-nums;
+}
+.points-dot {
+  display: inline-block;
+  padding-inline: 0.08em;
+  font-weight: var(--wb-font-weight-bold);
+  transform: scale(1.12);
+  transform-origin: center 78%;
+}
+.points-frac {
+  font-size: 0.84em;
+  font-weight: var(--wb-font-weight-regular);
+  opacity: 0.82;
+}
+.wallet-number .points-dot {
+  padding-inline: 0.07em;
+  transform: scale(1.15);
+  transform-origin: center 80%;
+}
+.wallet-number .points-frac {
+  font-size: 0.68em;
+  font-weight: var(--wb-font-weight-medium);
+  color: var(--wb-color-text-secondary);
+  opacity: 1;
+}
 /* 未拿到余额时不显示破折号（粗体会渲染成一根黑条），用浅灰省略号占位。 */
 .wallet-number.pending {
   color: var(--wb-color-text-placeholder);

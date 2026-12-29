@@ -668,6 +668,23 @@ function ConversationView({
   const albumInput = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
   const [selecting, setSelecting] = useState(false);
+  const activeMemberIds = useMemo(
+    () => new Set(members.map((member) => member.participantId)),
+    [members],
+  );
+  const canMention = useCallback(
+    (participant: Participant | undefined): participant is Participant =>
+      Boolean(
+        group &&
+        !groupLocked &&
+        !selecting &&
+        participant &&
+        participant.kind === 'character' &&
+        participant.participantId !== me?.participantId &&
+        activeMemberIds.has(participant.participantId),
+      ),
+    [group, groupLocked, selecting, me?.participantId, activeMemberIds],
+  );
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [forwarding, setForwarding] = useState(false);
   const [params, setParams] = useSearchParams();
@@ -1559,24 +1576,51 @@ function ConversationView({
                 <UserAvatar profile={userProfile.data} size={40} radius={4} />
               </SelfNudgeAvatar>
             ) : (
-              <ChatAvatarLink
-                to={`/characters/${senderId}${group && conversation.title ? `?group=${encodeURIComponent(conversation.title)}` : ''}`}
-                onNudge={() => rowActionsRef.current.nudge(sender)}
-                onMenu={() => sender && setAvatarMenu(sender)}
-              >
-                <CharacterAvatar id={senderId} size={40} radius={4} />
-              </ChatAvatarLink>
+              <span className="wx-avatar-slot">
+                <ChatAvatarLink
+                  to={`/characters/${senderId}${group && conversation.title ? `?group=${encodeURIComponent(conversation.title)}` : ''}`}
+                  ariaLabel={
+                    canMention(sender)
+                      ? `查看${displayName(senderId)}资料（双击拍一拍，长按 @TA）`
+                      : `查看${displayName(senderId)}资料（双击拍一拍）`
+                  }
+                  onNudge={() => rowActionsRef.current.nudge(sender)}
+                  onLongPress={
+                    canMention(sender)
+                      ? () => composerRef.current?.insertMention(sender)
+                      : undefined
+                  }
+                  onMenu={sender ? () => setAvatarMenu(sender) : undefined}
+                >
+                  <CharacterAvatar id={senderId} size={40} radius={4} />
+                </ChatAvatarLink>
+                {!selecting && sender && (
+                  <button
+                    type="button"
+                    className="wx-avatar-menu-trigger"
+                    aria-haspopup="menu"
+                    aria-label={`${displayName(senderId)}的头像菜单`}
+                    onClick={() => setAvatarMenu(sender)}
+                  >
+                    更多操作
+                  </button>
+                )}
+              </span>
             )}
             <div className="wx-msg-main">
-              {group && !mine && (
-                <button
-                  type="button"
-                  className="wx-sender"
-                  onClick={() => sender && composerRef.current?.insertMention(sender)}
-                >
-                  {displayName(senderId)}
-                </button>
-              )}
+              {group &&
+                !mine &&
+                (canMention(sender) ? (
+                  <button
+                    type="button"
+                    className="wx-sender"
+                    onClick={() => composerRef.current?.insertMention(sender)}
+                  >
+                    {displayName(senderId)}
+                  </button>
+                ) : (
+                  <span className="wx-sender">{displayName(senderId)}</span>
+                ))}
               <div className="wx-msg-line">
                 <BubblePress
                   onPress={(target, x) => rowActionsRef.current.openMenu(message, target, x)}
@@ -1613,6 +1657,7 @@ function ConversationView({
       conversation.title,
       conversation.peerReadSeq,
       displayName,
+      canMention,
       userProfile.data,
       me,
       senderOf,
@@ -2024,7 +2069,7 @@ function ConversationView({
           items={[
             // 拍一拍也是一条群消息：免费用户在群里不能发，先不给入口。
             ...(groupLocked ? [] : [{ label: '拍一拍', onClick: () => nudge(avatarMenu) }]),
-            ...(group
+            ...(canMention(avatarMenu)
               ? [
                   {
                     label: `@${displayName(avatarMenu.refId)}`,
