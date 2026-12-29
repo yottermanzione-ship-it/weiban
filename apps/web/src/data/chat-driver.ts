@@ -1,5 +1,6 @@
 import {
   ChatEndpoints,
+  GrowthEndpoints,
   ClientFrame,
   ServerFrame,
   SyncEndpoints,
@@ -331,6 +332,23 @@ export class ChatDriver {
       return false;
     }
     throw new Error('较早记录仍在读取，请点击重试继续');
+  }
+  /** 只在服务端已确认清除到这一序号后清理相同范围，本地不能再发第二个清空请求。 */
+  async restartChat(id: string, characterId: string, throughSeq: number): Promise<void> {
+    const runner = this.runner;
+    if (!runner || this.stopped || !runner.active || !this.api.owns(this.owner))
+      throw new Error('聊天尚未准备好');
+    await this.api.call(GrowthEndpoints.restartChat, {
+      params: { characterId },
+      body: { conversationId: id, throughSeq, confirm: 'chat_and_familiarity' },
+      networkOnly: true,
+      signal: this.lifetime.signal,
+    });
+    if (this.stopped || this.runner !== runner || !this.api.owns(this.owner))
+      throw new Error('聊天会话已改变');
+    await runner.clearHistory(id, throughSeq);
+    this.historyPositions.delete(id);
+    if (!runner.active) throw new Error('服务器已重置，本机未同步，请重新打开微伴');
   }
   async clearHistory(id: string): Promise<void> {
     const runner = this.runner;

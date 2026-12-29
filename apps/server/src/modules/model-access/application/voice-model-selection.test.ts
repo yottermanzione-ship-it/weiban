@@ -231,11 +231,22 @@ describe('voice binding cannot override selected scenario/character model', () =
     await invoke({ baseUrl, model: 'mimo-v2.5-tts' }, { synthesize });
     expect(readForSpeech).not.toHaveBeenCalled();
     expect(synthesize).not.toHaveBeenCalled();
+    pick.mockResolvedValue({ facts: { modelKey: 'other' } });
+    await invoke({ baseUrl, model }, { synthesize });
+    expect(readForSpeech).not.toHaveBeenCalled();
+    pick.mockResolvedValue({ facts });
     await invoke({ baseUrl, model }, { synthesize });
     expect(synthesize).toHaveBeenCalledWith(
       { baseUrl, model },
       expect.objectContaining({ voice: 'data:audio/mpeg;base64,AQID' }),
     );
+    readForSpeech.mockImplementationOnce(async () => {
+      pick.mockResolvedValue({ facts: { modelKey: 'other' } });
+      return Buffer.from([1, 2, 3]);
+    });
+    await invoke({ baseUrl, model }, { synthesize });
+    expect(synthesize).toHaveBeenCalledTimes(1);
+    pick.mockResolvedValue({ facts });
     readForSpeech.mockResolvedValue(null);
     await invoke({ baseUrl, model }, { synthesize });
     expect(synthesize).toHaveBeenCalledTimes(1);

@@ -340,7 +340,8 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
             if (
               !input.characterId ||
               input.purpose !== 'voice' ||
-              !trustedPersonalVoiceTarget(target.baseUrl, target.model)
+              !trustedPersonalVoiceTarget(target.baseUrl, target.model) ||
+              (await this.personalVoiceAvailable(input.userId, input.characterId)) !== 'ready'
             )
               return { ok: false, category: 'bad_request', zeroCost: true };
             const sample = await this.samples?.readForSpeech(
@@ -348,7 +349,13 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
               input.characterId,
               input.voiceId,
             );
-            if (!sample) return { ok: false, category: 'bad_request', zeroCost: true };
+            // 预检、冻结和音频解密都可能让出执行权。只在最后一次选择核对后同步交给适配器。
+            if (
+              !sample ||
+              !(await this.samples?.selected(input.userId, input.characterId, input.voiceId)) ||
+              (await this.personalVoiceAvailable(input.userId, input.characterId)) !== 'ready'
+            )
+              return { ok: false, category: 'bad_request', zeroCost: true };
             value = 'data:audio/mpeg;base64,' + Buffer.from(sample).toString('base64');
           }
           const result = await adapter.synthesize(target, {

@@ -247,6 +247,30 @@ export class PublicUpdateService implements PublicUpdateReadPort, OnModuleInit {
     });
   }
 
+  async publishable(characterId: string, updateId: string, transaction?: Tx) {
+    if (!Id.safeParse(updateId).success) return false;
+    const day = beijingDay(this.clock.now());
+    const query = (transaction ? asDbTx(transaction).db : this.database.db)
+      .select({ id: publicUpdates.id })
+      .from(publicUpdates)
+      .innerJoin(characters, eq(publicUpdates.characterId, characters.id))
+      .where(
+        and(
+          eq(publicUpdates.id, updateId),
+          eq(publicUpdates.characterId, characterId),
+          eq(publicUpdates.status, 'effective'),
+          lte(publicUpdates.effectiveDate, day),
+          gte(sql<string>`coalesce(${publicUpdates.endDate},${publicUpdates.startDate})`, day),
+          eq(characters.kind, 'preset'),
+          eq(characters.status, 'published'),
+          sql`coalesce(${characters.eligibilityOverride}->>'realPersonKind',${characters.realPersonKind}) is distinct from 'private_person'`,
+          or(sql`${publicUpdates.source}<>'muse'`, publishedCelebrity()),
+        ),
+      );
+    const [row] = transaction ? await query.for('share') : await query;
+    return !!row;
+  }
+
   /** 不允许从昨日快照或已撤回的资料发出新消息。写气泡时与撤回串行。 */
   async highlightsCurrent(characterId: string, asOfDate: string, ids: string[], transaction?: Tx) {
     if (!ids.length || ids.length > 10 || asOfDate !== beijingDay(this.clock.now())) return false;

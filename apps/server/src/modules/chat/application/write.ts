@@ -255,6 +255,7 @@ export class ChatWriteService {
       row.type === 'direct' &&
       sender?.kind === 'character' &&
       input.replyToUserSeq != null &&
+      view.state.clearedThroughSeq > 0 &&
       input.replyToUserSeq <= view.state.clearedThroughSeq
     )
       return { ok: false, error: 'invalid_content', message: '本次回复对应的聊天已清空' };

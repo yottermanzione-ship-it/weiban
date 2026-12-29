@@ -9,10 +9,11 @@ import {
   type PublicUpdateReadPort,
 } from '@weiban/contracts';
 import request from 'supertest';
-import { afterAll, beforeAll, it, expect } from 'vitest';
+import { afterAll, beforeAll, it, expect, vi } from 'vitest';
 import { AppModule } from '../src/app.module.js';
 import { configureHttpApp } from '../src/main.js';
 import { IdentityCommands, AdminApiKeyService } from '../src/modules/identity/index.js';
+import { MomentsAiService } from '../src/modules/ai-runtime/testing.js';
 import { PUBLIC_UPDATE_READ_PORT } from '../src/modules/characters/index.js';
 import {
   DATABASE,
@@ -221,6 +222,52 @@ describeDb('公开动态 · Muse 只交候选，管理员通过后角色才读�
     clock.advance(120000);
     expect(await read.highlightsCurrent!(characterId, view.asOfDate, ids)).toBe(false);
     expect((await list()).items.map((v) => v.phase)).toContain('today');
+    // 一条已审核且仍可发布的公共草稿。撤回后尝试交给之前没有收到过的好友。
+    clock.advance(12 * 3600000);
+    expect(await db.transaction((tx) => read.publishable!(characterId, event.updateId, tx))).toBe(
+      true,
+    );
+    const service = app.get(MomentsAiService) as unknown as {
+      postPublic: (userId: string, role: string, publicOnly: boolean) => Promise<void>;
+      schedule: () => { postToday: boolean; hour: number };
+    };
+    const plan = vi.spyOn(service, 'schedule').mockReturnValue({ postToday: true, hour: 9 });
+    const count = async () =>
+      Number(
+        (
+          await db.query<{ n: number }>(
+            'select count(*)::int n from moments.posts where owner_user_id=$1 and author_character_id=$2',
+            [viewer.id, characterId],
+          )
+        ).rows[0]?.n,
+      );
+    await db.query(
+      `INSERT INTO ai_runtime.public_moment_drafts(character_id,local_date,status,text,source_kind,source_id,created_at)
+      VALUES($1,'2026-12-31','ready','那场分享会已经开始筹备了。','public_update',$2,$3)`,
+      [characterId, event.updateId, clock.now()],
+    );
+    const original = read.publishable!.bind(read);
+    const checks = vi.spyOn(read, 'publishable').mockImplementation(original);
+    // 模拟在第一次核验后、真正写入前撤稿。
+    let blocked = false;
+    checks.mockImplementationOnce(async (role, id, tx) => {
+      const allowed = await original(role, id, tx);
+      await db.query("UPDATE characters.public_updates SET status='withdrawn' WHERE id=$1", [id]);
+      blocked = true;
+      return allowed;
+    });
+    await service.postPublic(viewer.id, characterId, false);
+    expect(blocked).toBe(true);
+    expect(await count()).toBe(0);
+    await service.postPublic(viewer.id, characterId, false);
+    expect(await count()).toBe(0);
+    checks.mockRestore();
+    plan.mockRestore();
+    await db.query("UPDATE characters.public_updates SET status='effective' WHERE id=$1", [
+      event.updateId,
+    ]);
+    // 时间恢复到管理登录有效期内，走真实审核 HTTP 撤回。
+    clock.advance(-12 * 3600000);
     await post(review + '/' + event.updateId + '/withdraw', admin.token, { note: '改期' }).expect(
       200,
     );

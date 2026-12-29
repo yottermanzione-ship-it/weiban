@@ -7,7 +7,18 @@ import { MemoryRouter, Route, Routes, useParams, useNavigate } from 'react-route
 import {
   BillingEndpoints,
   CompanionEndpoints,
+  GrowthEndpoints,
+  GrowthCardEndpoints,
+  TimelineEndpoints,
+  CharacterHighlightEndpoints,
+  EcologyEndpoints,
+  MemoryEndpoints,
+  MemoryTierEndpoints,
+  MomentsEndpoints,
+  type MemoryEntry,
+  type MomentsPost,
   VoiceEndpoints,
+  MediaEndpoints,
   type PersonalVoice,
   CharacterEndpoints,
   ChatEndpoints,
@@ -56,6 +67,13 @@ import '../../src/app/action-footer.css';
 import { AuthProvider } from '../../src/app/auth.js';
 import { ChatProvider } from '../../src/app/chat.js';
 import { api, localStore } from '../../src/data/client.js';
+import { FamiliarityLine } from '../../src/features/growth.js';
+import { ChatSettingsPage } from '../../src/features/chat-settings.js';
+import { MemoriesPage } from '../../src/features/memories.js';
+import { FamiliarityOverviewPage, CardAlbumPage } from '../../src/features/cards.js';
+import { TimelinePage } from '../../src/features/timeline.js';
+import { MomentsFeedPage } from '../../src/features/moments.js';
+import { EcologyPage } from '../../src/features/ecology.js';
 import { VoicePickerPage } from '../../src/features/voices.js';
 import { RolePlazaHubPage } from '../../src/features/role-plaza.js';
 import { StickerStorePage } from '../../src/features/sticker-store.js';
@@ -229,13 +247,76 @@ const contacts = [CHAR_1, CHAR_2, CHAR_3, CHAR_4].map((characterId, index) => ({
   addedAt: OLD,
 }));
 
+const directId = contacts[1]!.conversationId;
+const roleId = contacts[1]!.characterId;
+const directMessages: Message[] = [
+  '第一场雪的时候，我想吃一碗热汤面',
+  '好。要放煎蛋的那种，我记下了。',
+  '你看，窗外下雪啦',
+  '（放下手里的书）小满，那碗热汤面还算数吧？',
+].map((text, i) => ({
+  ...groupMessages[i]!,
+  messageId: '0199f0a0-0000-7000-8000-00000000760' + i,
+  conversationId: directId,
+  senderKind: i % 2 ? 'character' : 'user',
+  senderParticipantId: i % 2 ? PART_2 : PART_ME,
+  content: { type: 'text', text },
+  quote:
+    i === 3
+      ? {
+          messageId: '0199f0a0-0000-7000-8000-000000007600',
+          seq: 1,
+          preview: '第一场雪的时候，我想吃一碗热汤面',
+        }
+      : null,
+  createdAt: i < 2 ? OLD : NOW,
+}));
+const food = '0199f0a0-0000-7000-8000-000000003331';
+const showFood = params.get('food') === '1';
+if (showFood) {
+  const photo: Message = {
+    ...directMessages[3]!,
+    messageId: '0199f0a0-0000-7000-8000-000000007606',
+    seq: 6,
+    quote: null,
+    content: { type: 'image', mediaId: food, width: 960, height: 537 },
+  };
+  directMessages.push(
+    {
+      ...photo,
+      seq: 5,
+      messageId: '0199f0a0-0000-7000-8000-000000007605',
+      content: { type: 'text', text: '要不再来一盘刚出锅的水饺？' },
+    },
+    photo,
+  );
+}
+const dm: Conversation = {
+  ...groupConversation,
+  conversationId: directId,
+  lastSeq: directMessages.length,
+  type: 'direct',
+  title: null,
+  group: null,
+  participants: groupConversation.participants.filter((x) => x.participantId !== PART_1),
+  peerReadSeq: 3,
+  lastMessage: {
+    messageId: directMessages[3]!.messageId,
+    seq: 4,
+    senderParticipantId: PART_2,
+    text: '小满，那碗热汤面还算数吧？',
+    createdAt: NOW,
+  },
+};
+const conversationList = [groupConversation, dm];
+const allMessages = [...groupMessages, ...directMessages];
 const syncState = LocalSyncState.parse({
   ...freshSyncState(),
   initialized: true,
   lastSeq: 10,
   contacts,
-  conversations: [groupConversation],
-  messages: groupMessages,
+  conversations: conversationList,
+  messages: allMessages,
 });
 
 // 静默本地合成夹具的 WS 连接，避免打向默认 3000 端口。
@@ -396,6 +477,133 @@ const display = {
   themeColor: null as string | null,
 };
 
+let prefs = {
+  splitBubbles: true,
+  personaFit: 3,
+  actionNarration: false,
+  dailyLife: true,
+  proactiveMessages: true,
+  scenarioMode: 'auto',
+  memoryMode: 'model_window',
+  aiStickerFrequency: 'medium',
+  updatedAt: NOW,
+  instantReply: false,
+};
+let ecology = {
+  enabled: true,
+  eligible: true,
+  runnable: true,
+  introSeen: true,
+  pausedReason: null,
+  activityLevel: 'medium',
+  levels: [
+    { level: 'medium', label: '适中', minPerDay: 2, maxPerDay: 4, pointsPerCharacterPerDay: null },
+  ],
+  characters: contacts.map((c) => ({ characterId: c.characterId, enabled: true })),
+  actions: [
+    {
+      key: 'private_moments',
+      enabled: true,
+      available: true,
+      label: '私人朋友圈',
+      group: 'moments',
+    },
+    { key: 'message', enabled: true, available: true, label: '主动消息', group: 'chat' },
+  ],
+};
+const affection = {
+  characterId: roleId,
+  level: 3,
+  totalPoints: 647,
+  pointsInLevel: 247,
+  pointsToNextLevel: 253,
+  stageName: '亲密好友',
+  capReason: null,
+  progressRules: {
+    thresholds: [0, 100, 400, 900, 1650, 2800],
+    messagePoints: 4,
+    dailyCap: 180,
+    minChars: 2,
+    intervalSeconds: 3,
+  },
+};
+let memories: MemoryEntry[] = [
+  '用户喜欢在下雪那天吃热汤面，要加一个煎蛋。',
+  '用户说过“咖啡留给早上，晚上只喝热牛奶”。',
+  '和用户约好，第一场雪拍给彼此看。',
+].map((content, i) => ({
+  memoryId: crypto.randomUUID(),
+  characterId: roleId,
+  content,
+  category: i === 2 ? 'commitment' : 'preference',
+  createdBy: 'extracted',
+  importance: 3,
+  status: 'current',
+  scope: 'normal',
+  visibility: 'only_this_character',
+  sharingClass: 'never',
+  dueAt: null,
+  knownBy: [roleId],
+  sourceMessageIds: [],
+  origin: 'private_chat',
+  createdAt: OLD,
+  updatedAt: NOW,
+}));
+const actor = { kind: 'character' as const, refId: roleId };
+const self = { kind: 'user' as const, refId: USER_ID };
+const posts: MomentsPost[] = [
+  {
+    postId: crypto.randomUUID(),
+    author: actor,
+    text: '以前写到“我们”两个字，总要犹豫一下。现在可以大大方方地写了。我们。♡',
+    likes: [],
+    images: [],
+    comments: [],
+    likedByMe: false,
+    visibility: null,
+    link: null,
+    onlyForYou: true,
+    sourceKind: null,
+    createdAt: NOW,
+  },
+  {
+    postId: crypto.randomUUID(),
+    author: self,
+    text: '今年的第一场雪，比我想象中来得早一点。',
+    likes: [actor],
+    images: [],
+    comments: [
+      {
+        author: actor,
+        text: '那碗面得加个煎蛋，我还记得。',
+        commentId: crypto.randomUUID(),
+        createdAt: NOW,
+        replyTo: null,
+        replyToCommentId: null,
+        mentionsUser: false,
+      },
+    ],
+    likedByMe: false,
+    visibility: { kind: 'all_characters', characterIds: [] },
+    link: null,
+    sourceKind: null,
+    createdAt: NOW,
+  },
+];
+const news = [
+  ['event', 'upcoming', '2027-01-02', '电影《雨中的信》将在发行方账号举行线上创作分享会。'],
+  ['new_work', 'past', '2026-12-25', '短片《穿过冬日的风》正式上线。'],
+  ['event', 'past', '2026-12-20', '冬日创作谈公开直播。'],
+  ['award', 'past', '2026-12-16', '《栀子》获得青年单元短片奖。'],
+].map(([kind, phase, startDate, content], i) => ({
+  kind,
+  phase,
+  startDate,
+  content,
+  endDate: null,
+  updateId: '0199f0a0-0000-7000-8000-00000000870' + i,
+  sourceUrl: 'https://events.example.org/synthetic/' + i,
+}));
 Object.assign(api, {
   restore: async () => session,
   session: () => session,
@@ -418,6 +626,150 @@ Object.assign(api, {
       params: options.params,
       body: options.body,
     });
+    if (endpoint === EcologyEndpoints.get) return ecology;
+    if (endpoint === EcologyEndpoints.setCharacter) {
+      ecology.characters = ecology.characters.map((row) =>
+        row.characterId === options.params?.characterId
+          ? { ...row, enabled: !!options.body?.enabled }
+          : row,
+      );
+      return ecology;
+    }
+    if (endpoint === EcologyEndpoints.update) {
+      const act = (options.body?.actions as typeof ecology.actions | undefined)?.[0];
+      if (act)
+        ecology.actions = ecology.actions.map((row) =>
+          row.key === act.key ? { ...row, enabled: act.enabled } : row,
+        );
+      else ecology = { ...ecology, ...options.body };
+      return ecology;
+    }
+    if (endpoint === TimelineEndpoints.listTimeline)
+      return {
+        items: news.map((n) => ({
+          entryId: n.updateId,
+          source: 'public_update',
+          occurredAt: n.startDate + 'T00:00:00Z',
+          summary: n.content,
+          withCharacterIds: [],
+          ref: null,
+        })),
+        nextCursor: null,
+      };
+    if (endpoint === CharacterHighlightEndpoints.list)
+      return { asOfDate: '2026-12-30', items: news };
+    if (endpoint === GrowthEndpoints.getDaysKnown)
+      return { knownSince: '2026-12-02', daysKnown: 29, isRomantic: false, anniversaries: [] };
+    if (endpoint === GrowthEndpoints.getFamiliarity) return affection;
+    if (endpoint === GrowthCardEndpoints.listFamiliarity) return { items: [affection] };
+    if (endpoint === GrowthCardEndpoints.getAlbum)
+      return {
+        characterId: roleId,
+        locked: [],
+        obtained: [
+          '用户送来了一张雪落在窗边的照片。',
+          '和用户约好，第一场雪要吃热汤面。',
+          '用户终于等到了这一年的初雪。',
+        ].map((line, i) => ({
+          characterId: roleId,
+          cardId: '0199f0a0-0000-7000-8000-00000000860' + i,
+          serialNo: i + 1,
+          kind: 'moment',
+          title: ['冬天的第一张照片', '我们说好了', '初雪来了'][i],
+          line,
+          obtainedOn: ['2026-12-02', '2026-12-20', '2026-12-29'][i],
+          face: { url: null },
+          sourceMessageIds: [],
+        })),
+      };
+    if (endpoint === MemoryTierEndpoints.status)
+      return {
+        basis: 'member',
+        limits: {
+          libraryLimit: null,
+          residentLimit: 20,
+          retrieveLimit: 8,
+          summaryDays: null,
+          recallDays: null,
+        },
+        libraryCount: memories.length,
+      };
+    if (endpoint === MemoryEndpoints.list) return { items: memories, nextCursor: null };
+    if (endpoint === MemoryEndpoints.remove) {
+      memories = memories.filter((m) => m.memoryId !== options.params?.memoryId);
+      return null;
+    }
+    if (endpoint === MemoryEndpoints.update || endpoint === MemoryEndpoints.create) {
+      const m = memories.find((v) => v.memoryId === options.params?.memoryId);
+      const item = {
+        ...m,
+        characterId: roleId,
+        createdAt: NOW,
+        status: 'current',
+        ...options.body,
+        memoryId: m?.memoryId ?? crypto.randomUUID(),
+        createdBy: 'user_manual',
+      } as MemoryEntry;
+      memories = [item, ...memories.filter((v) => v.memoryId !== item.memoryId)];
+      return item;
+    }
+    if (endpoint === MomentsEndpoints.listFeed) return { items: posts, nextCursor: null };
+    if (endpoint === MomentsEndpoints.getBadge) return { newPosts: 0, newComments: 0 };
+    if (
+      [
+        MomentsEndpoints.getPost,
+        MomentsEndpoints.like,
+        MomentsEndpoints.unlike,
+        MomentsEndpoints.comment,
+      ].some((e) => e === endpoint)
+    ) {
+      const i = posts.findIndex((p) => p.postId === options.params?.postId);
+      const v = posts[i];
+      if (!v) return null;
+      const liked = endpoint === MomentsEndpoints.like;
+      if (liked || endpoint === MomentsEndpoints.unlike)
+        posts[i] = {
+          ...v,
+          likedByMe: liked,
+          likes: [...v.likes.filter((a) => a.kind !== 'user'), ...(liked ? [self] : [])],
+        };
+      if (endpoint === MomentsEndpoints.comment)
+        posts[i] = {
+          ...v,
+          comments: [
+            ...v.comments,
+            {
+              commentId: crypto.randomUUID(),
+              author: self,
+              createdAt: NOW,
+              replyTo: null,
+              replyToCommentId: null,
+              mentionsUser: false,
+              text: String(options.body?.text),
+            },
+          ],
+        };
+      return posts[i];
+    }
+    if (endpoint === ModelAccessEndpoints.getCharacterScenarios) return { scenarios: [] };
+    if (endpoint === MediaEndpoints.getMedia && options.params?.mediaId === food) {
+      const url =
+        (window as unknown as { demoPhoto?: string }).demoPhoto ??
+        new URL('../../../server/assets/public-moments/dumplings.webp', import.meta.url).href;
+      return {
+        mediaId: food,
+        url,
+        thumbnailUrl: url,
+        purpose: 'card_template',
+        width: 960,
+        height: 537,
+        mimeType: 'image/webp',
+        urlExpiresAt: new Date(Date.now() + 300000).toISOString(),
+      };
+    }
+    if (endpoint === GrowthEndpoints.restartChat || endpoint === ChatEndpoints.clearHistory) {
+      return endpoint === ChatEndpoints.clearHistory ? { clearedThroughSeq: dm.lastSeq } : null;
+    }
     if (endpoint === VoiceEndpoints.personalVoice) return { state: voiceState, sample: voice };
     if (endpoint === VoiceEndpoints.listVoices)
       return {
@@ -458,14 +810,15 @@ Object.assign(api, {
       endpoint === CompanionEndpoints.updateForCharacter
     ) {
       if (options.body?.voiceId !== undefined) chosenVoice = options.body.voiceId as string | null;
-      return { voiceId: chosenVoice };
+      if (options.body) prefs = { ...prefs, ...options.body };
+      return { ...prefs, voiceId: chosenVoice };
     }
     if (endpoint === SyncEndpoints.bootstrap) {
       return {
         currentUpdateSeq: 10,
         contacts,
-        conversations: [groupConversation],
-        messages: groupMessages,
+        conversations: conversationList,
+        messages: allMessages,
       };
     }
     if (endpoint === SyncEndpoints.updates) {
@@ -527,7 +880,7 @@ Object.assign(api, {
       return {
         message: {
           messageId: crypto.randomUUID(),
-          conversationId: CONV_GROUP,
+          conversationId: options.params?.conversationId ?? CONV_GROUP,
           seq: 5,
           senderParticipantId: PART_ME,
           senderKind: 'user',
@@ -707,6 +1060,7 @@ function CharacterStub() {
   return (
     <main data-testid="character-profile-stub">
       <h1>角色资料：{namesById[characterId ?? ''] ?? characterId}</h1>
+      <FamiliarityLine characterId={characterId ?? roleId} />
     </main>
   );
 }
@@ -721,6 +1075,13 @@ createRoot(document.getElementById('root')!).render(
           <div className="app-shell">
             <Routes>
               <Route path="/plaza" element={<RolePlazaHubPage />} />
+              <Route path="/characters/:characterId/timeline" element={<TimelinePage />} />
+              <Route path="/characters/:characterId/memories" element={<MemoriesPage />} />
+              <Route path="/characters/:characterId/cards" element={<CardAlbumPage />} />
+              <Route path="/services/ecology" element={<EcologyPage />} />
+              <Route path="/moments" element={<MomentsFeedPage />} />
+              <Route path="/services/familiarity" element={<FamiliarityOverviewPage />} />
+              <Route path="/chat/:conversationId/settings" element={<ChatSettingsPage />} />
               <Route path="/sticker-store" element={<StickerStorePage />} />
               <Route path="/chat/:conversationId" element={<ConversationPage />} />
               <Route path="/chat/:conversationId/group" element={<GroupSettingsPage />} />

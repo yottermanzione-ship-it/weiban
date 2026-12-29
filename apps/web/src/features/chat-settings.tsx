@@ -9,7 +9,6 @@ import {
   type ChatMemoryMode,
   CompanionEndpoints,
   ContactsEndpoints,
-  GrowthEndpoints,
   IdentityEndpoints,
   ModelAccessEndpoints,
   QuietStateEndpoints,
@@ -73,7 +72,7 @@ export function ChatSettingsPage() {
 }
 
 function Settings({ id, characterId }: { id: string; characterId: string }) {
-  const { state, clearHistory, synchronize, assertOwner } = useChat();
+  const { state, clearHistory, restartChat, synchronize, assertOwner } = useChat();
   const conversation = state.conversations.find((item) => item.conversationId === id)!;
   const contact = state.contacts.find((item) => item.characterId === characterId);
   const models = useRemote(ModelAccessEndpoints.listModels);
@@ -118,13 +117,22 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
   >(null);
   const [keepPersona, setKeepPersona] = useState(false);
   const [resetSeq, setResetSeq] = useState(0);
-  async function change(operation: () => Promise<unknown>, after?: () => void, success?: string) {
+  async function change(
+    operation: () => Promise<unknown>,
+    after?: () => void,
+    success?: string,
+    localConfirmed = false,
+  ) {
     setPending(true);
     setError('');
     try {
       assertOwner();
       await operation();
-      await synchronize();
+      assertOwner();
+      if (localConfirmed) {
+        void synchronize().catch(() => {});
+      } else await synchronize();
+      assertOwner();
       if (success) showToast(success, 2000, 'success');
       companion.refresh();
       after?.();
@@ -290,8 +298,21 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
                 });
               }}
             />
-            {/* v5 角色生态（批 C）：原「主动消息」「TA 的日常」由角色生态的角色开关代替（17 号 §1）。 */}
-            <EcologyCharacterRow characterId={characterId} />
+            <EcologyCharacterRow
+              characterId={characterId}
+              dailyLife={switchValues.dailyLife ?? data.dailyLife ?? true}
+              saving={!!switchBusy.dailyLife}
+              onDailyLife={(dailyLife) =>
+                void toggle('dailyLife', dailyLife, async () => {
+                  const saved = await api.call(CompanionEndpoints.updateForCharacter, {
+                    params: { characterId },
+                    body: { dailyLife },
+                  });
+                  if (saved.dailyLife !== dailyLife) throw new Error('暂时无法修改 TA 的日常');
+                  companion.reconcile(() => saved);
+                })
+              }
+            />
             {conversation.type === 'direct' && contact?.status === 'active' && (
               <MenuRow to={petWithPath(characterId)} label="宠物" />
             )}
@@ -538,20 +559,14 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
               void change(
                 async () => {
                   try {
-                    await api.call(GrowthEndpoints.restartChat, {
-                      params: { characterId },
-                      body: {
-                        conversationId: id,
-                        throughSeq: resetSeq,
-                        confirm: 'chat_and_familiarity',
-                      },
-                      networkOnly: true,
-                    });
+                    await restartChat(id, characterId, resetSeq);
                   } finally {
                     setConfirmation(null);
                   }
                 },
                 () => navigate(`/chat/${id}`),
+                '已清除聊天和好感度',
+                true,
               );
               return;
             }

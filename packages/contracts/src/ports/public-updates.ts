@@ -22,6 +22,8 @@ export interface EffectivePublicUpdate {
 }
 
 export interface PublicUpdateReadPort {
+  /** 临发圈时锁定该来源并核对有效状态，旧草稿本身不构成授权。 */
+  publishable?(characterId: string, updateId: string, transaction?: Tx): Promise<boolean>;
   /** 用户私聊和资料页共用，只有自己的好友，忽略未确认的资料。 */
   highlights?(userId: string, characterId: string): Promise<PublicHighlights>;
   highlightsCurrent?(

@@ -781,9 +781,23 @@ export class GrowthService {
 
   // ---------- 删除清单 ----------
 
+  private retireBeforeRestart?: (
+    tx: DbTx,
+    userId: string,
+    characterId: string,
+    conversationId: string,
+    throughSeq: number,
+  ) => Promise<void>;
+  bindChatRestart(handler: NonNullable<GrowthService['retireBeforeRestart']>) {
+    this.retireBeforeRestart = handler;
+  }
   async restartChat(userId: string, characterId: string, input: unknown): Promise<void> {
     const body = parseContract(GrowthEndpoints.restartChat.body!, input);
+    const retire = this.retireBeforeRestart;
+    if (!retire) throw new AppError('service_unavailable', '暂时无法重置，请稍后再试');
     await this.db.transaction(async (tx) => {
+      // 固定顺序：回复引擎用户与会话锁 → 好感度 → 会话行。任一后续校验不通过则整个事务回退。
+      await retire(tx, userId, characterId, body.conversationId, body.throughSeq);
       await this.lockFamiliarity(tx, userId, characterId);
       const contact = await this.contacts.getActiveContact(userId, characterId, tx);
       if (!contact || contact.conversationId !== body.conversationId)

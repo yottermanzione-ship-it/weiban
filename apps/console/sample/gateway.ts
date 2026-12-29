@@ -1,3 +1,4 @@
+import { MusePublicBatch } from '@weiban/contracts';
 import { entity, asText, textOf, listOf, one, type Row, type Op } from '../src/ops';
 import { remoteOrder, sortedRows } from '../src/ordering';
 import type { Gateway } from '../src/runtime';
@@ -145,6 +146,51 @@ export function demo(): Gateway {
     const uidValue = params.userId || q.userId,
       user = users.find((r) => r.userId === uidValue);
     const oneRecord = (id: Op, k: string, v: unknown) => list(id).find((r) => r[k] === v);
+    if (op === 'museRoster')
+      return {
+        items: [
+          {
+            characterId: '0199f0a0-0000-7000-8000-000000009011',
+            characterName: '青川',
+            lastCheckedAt: null,
+          },
+        ],
+        nextCursor: null,
+      };
+    if (op === 'submitMuse') {
+      const batch = MusePublicBatch.parse(v);
+      if (
+        batch.characterName !== '青川' ||
+        batch.characterId !== '0199f0a0-0000-7000-8000-000000009011'
+      )
+        throw new Error('本地体验请选用青川的示范资料');
+      let created = 0;
+      const queue = list('updates');
+      for (const row of batch.items) {
+        if (
+          queue.some(
+            (o) =>
+              o.source === 'muse' &&
+              o.characterId === batch.characterId &&
+              o.startDate === row.startDate &&
+              o.sourceUrl === row.sourceUrl &&
+              o.kind === row.kind,
+          )
+        )
+          continue;
+        queue.unshift({
+          ...row,
+          characterId: batch.characterId,
+          characterName: batch.characterName,
+          updateId: crypto.randomUUID(),
+          status: 'pending',
+          source: 'muse',
+          createdAt: new Date().toISOString(),
+        });
+        created++;
+      }
+      return { created, duplicates: batch.items.length - created };
+    }
     if (op === 'scanStatus') {
       const settings = db.configs.collectionSettings;
       return {

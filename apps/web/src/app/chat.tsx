@@ -34,6 +34,7 @@ interface ChatContextValue {
   retry(id: string, clientMsgId: string): Promise<void>;
   older(id: string, beforeSeq: number): Promise<boolean>;
   clearHistory(id: string): Promise<void>;
+  restartChat(id: string, characterId: string, throughSeq: number): Promise<void>;
   synchronize(): Promise<void>;
   restoreHistory(): Promise<void>;
   assertOwner(): void;
@@ -261,6 +262,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           return current().older(id, beforeSeq);
         },
         clearHistory: (id) => current().clearHistory(id),
+        restartChat: (id, characterId, throughSeq) =>
+          current().restartChat(id, characterId, throughSeq),
         synchronize: () => current().synchronize(),
         restoreHistory: () => current().restoreHistory(),
         assertOwner: () => {
