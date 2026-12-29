@@ -7,7 +7,7 @@
  *   T-20261103d 起放宽为软上限 3 个；带不带、带什么情绪由写回复的聊天模型自己决定（见 planExtras）。
  * - MED-03：角色主动发语音不超过该角色消息的 10%；用户要求时照做；P-45「不方便」静默期内不发；
  *   语音服务未开通时不发语音，用户语音标记「无法识别」，消息保留；只从转出的文字感知情绪。
- *   音色只用音色库（非克隆）：陪伴设置 voiceId → 预设角色默认音色；都没有就不发语音。
+ *   音色可用本账号选中的 MiMo 样本或音色库：陪伴设置 voiceId → 预设角色默认音色；都没有就不发语音。
  * - MED-04：认人只限「角色本人」和「关系网中与角色有公开关系的人」，封闭名单判断，宁可不认；
  *   回复中出现名单外真人姓名会被拦下重写。
  * - H3（契约 3.29）：看图改为「一步看图 + 描述存档」——本轮新图附给回复调用本身，模型顺带输出描述尾标
@@ -37,6 +37,7 @@ import {
   type ImageSlot,
 } from '../domain/image-caption.js';
 import {
+  Id,
   type CharacterNameReadPort,
   type CharacterRelationReadPort,
   type CharacterVoiceReadPort,
@@ -67,6 +68,7 @@ import {
 } from '../../characters/index.js';
 import {
   LINK_PREVIEW_PORT,
+  PersonalVoiceStore,
   MEDIA_ASSET_READ_PORT,
   MEDIA_TRANSCRIPT_PORT,
 } from '../../media/index.js';
@@ -202,6 +204,7 @@ export class MediaAiService {
     /** T-20261103g：私聊分享照片的素材来源；没有时不分享照片。 */
     @Optional() @Inject(ChatPhotoService) private readonly photos?: ChatPhotoService,
     @Optional() @Inject(GROWTH_SERVICE) private readonly growth?: GrowthService,
+    @Optional() @Inject(PersonalVoiceStore) private readonly personalVoices?: PersonalVoiceStore,
   ) {}
 
   private async canOfferSticker(
@@ -647,6 +650,7 @@ export class MediaAiService {
       input.ctx.characterId,
       input.voiceId,
       input.ctx.defaultVoiceId,
+      input.ctx.userId,
     ).catch(() => null);
     if (!voice) return `${prefix}当前角色还没有可用音色，可在陪伴设置中选择可用音色。${textOnly}`;
     return voiceIntent(input.userText) === 'request'
@@ -731,6 +735,7 @@ export class MediaAiService {
           ctx.characterId,
           input.voiceId,
           ctx.defaultVoiceId,
+          ctx.userId,
         ).catch(() => null);
     }
     const lastUser = [...input.history].reverse().find((m) => m.senderKind === 'user');
@@ -870,7 +875,12 @@ export class MediaAiService {
     const until = await this.quiet.getInconvenientUntil(ctx.userId).catch(() => undefined);
     if (until === undefined || (until && Date.parse(until) > this.clock.nowMs())) return null;
     if (!(await this.media.isServiceEnabled('speech_synthesis'))) return null;
-    const voiceId = await this.resolveVoice(ctx.characterId, input.voiceId, ctx.defaultVoiceId);
+    const voiceId = await this.resolveVoice(
+      ctx.characterId,
+      input.voiceId,
+      ctx.defaultVoiceId,
+      ctx.userId,
+    );
     if (!voiceId) return null;
     const text = dialogueAction(input.bubbles.join('\n'), false);
     if (!text) return null;
@@ -897,7 +907,7 @@ export class MediaAiService {
   }
 
   /**
-   * 生态 v1「发语音」：把一段文字合成角色语音（音色库非克隆音色；P-45 静默中不发）。
+   * 生态 v1「发语音」：把一段文字合成角色语音（P-45 静默中不发）。
    * 与回复流程同一套音色选择；平台未开通语音合成或没有可用音色返回 null。
    */
   async synthesizeForEcology(input: {
@@ -911,7 +921,12 @@ export class MediaAiService {
     const until = await this.quiet.getInconvenientUntil(input.userId).catch(() => null);
     if (until && Date.parse(until) > this.clock.nowMs()) return null;
     if (!(await this.media.isServiceEnabled('speech_synthesis'))) return null;
-    const voiceId = await this.resolveVoice(input.characterId, input.voiceId);
+    const voiceId = await this.resolveVoice(
+      input.characterId,
+      input.voiceId,
+      undefined,
+      input.userId,
+    );
     if (!voiceId) return null;
     const text = input.text.slice(0, VOICE_MAX_CHARS * 2);
     const result = await this.media.synthesizeSpeech({
@@ -944,7 +959,20 @@ export class MediaAiService {
     characterId: string,
     preferred: string | null,
     defaultVoiceId?: string | null,
+    messageOwner?: string,
   ): Promise<string | null> {
+    // 私人音色只允许在当前用户明确选中的角色语音消息中使用。通话不传 messageOwner。
+    if (
+      preferred &&
+      messageOwner &&
+      this.personalVoices &&
+      Id.safeParse(preferred).success &&
+      (await this.personalVoices.selected(messageOwner, characterId, preferred))
+    ) {
+      return (await this.media.personalVoiceAvailable?.(messageOwner, characterId)) === 'ready'
+        ? preferred
+        : null;
+    }
     for (const id of [
       preferred,
       defaultVoiceId,

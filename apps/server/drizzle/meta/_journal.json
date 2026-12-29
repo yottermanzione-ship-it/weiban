@@ -1255,6 +1255,13 @@
       "when": 1798556400000,
       "tag": "0196_dialogue_actions",
       "breakpoints": true
+    },
+    {
+      "idx": 197,
+      "version": "7",
+      "when": 1798556500000,
+      "tag": "0197_personal_voice",
+      "breakpoints": true
     }
   ]
 }

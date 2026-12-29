@@ -8537,6 +8537,7 @@ data class MomentsPost(
     @SerialName("visibility") val `visibility`: MomentsVisibility?,
     @SerialName("sourceKind") val `sourceKind`: String? = null,
     @SerialName("forwardedPublic") val `forwardedPublic`: Boolean? = null,
+    @SerialName("onlyForYou") val `onlyForYou`: Boolean? = null,
     @SerialName("likes") val `likes`: List<MomentsActor>,
     @SerialName("likedByMe") val `likedByMe`: Boolean,
     @SerialName("comments") val `comments`: List<MomentsComment>,
@@ -8818,6 +8819,14 @@ data class PersonaVersionSummary(
     @SerialName("stabilityPassed") val `stabilityPassed`: Boolean,
     @SerialName("publishedAt") val `publishedAt`: Timestamp,
     @SerialName("isCurrent") val `isCurrent`: Boolean,
+)
+
+@Serializable
+data class PersonalVoice(
+    @SerialName("voiceId") val `voiceId`: Id,
+    @SerialName("durationMs") val `durationMs`: Long,
+    @SerialName("sizeBytes") val `sizeBytes`: Long,
+    @SerialName("createdAt") val `createdAt`: Timestamp,
 )
 
 @Serializable
@@ -13413,8 +13422,31 @@ data class VoiceContentInput(
 )
 
 @Serializable
+data class VoiceEndpointsDeletePersonalVoiceParams(
+    @SerialName("characterId") val `characterId`: Id,
+    @SerialName("voiceId") val `voiceId`: Id,
+)
+
+@Serializable
 data class VoiceEndpointsListVoicesResponse(
     @SerialName("items") val `items`: List<Voice>,
+)
+
+@Serializable
+data class VoiceEndpointsPersonalVoiceParams(
+    @SerialName("characterId") val `characterId`: Id,
+)
+
+@Serializable
+data class VoiceEndpointsPersonalVoiceResponse(
+    @SerialName("state") val `state`: String,
+    @SerialName("sample") val `sample`: PersonalVoice?,
+)
+
+@Serializable
+data class VoiceEndpointsUploadPersonalVoiceQuery(
+    @EncodeDefault
+    @SerialName("authorization") val `authorization`: String = "adult_consent_v1",
 )
 
 @Serializable

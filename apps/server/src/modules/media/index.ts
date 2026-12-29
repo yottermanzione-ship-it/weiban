@@ -20,6 +20,7 @@ export { LinkPreviewService } from './application/link-preview.js';
 export { fetchAvatarMedia, type AvatarFetchLogger } from './application/avatar-fetch.js';
 export type { FetchDiagnostic } from './application/link-preview.js';
 export { assertNoLinks, readCheckedFile } from './application/sticker-asset-importer.js';
+export { PersonalVoiceStore } from './application/personal-voices.js';
 export type { MediaService } from './application/media.js';
 export {
   MediaVoiceImportService,

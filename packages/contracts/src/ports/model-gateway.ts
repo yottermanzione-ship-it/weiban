@@ -490,6 +490,11 @@ export interface ModelGatewayMediaPort {
    * realtime = 实时语音 / Omni 端到端模型（服务端中转）。不调上游、不扣费。旧实现可不提供，调用方按 cascade 处理。
    */
   voiceCallRoute?(input: { userId: string; characterId: string }): Promise<VoiceCallRoute>;
+  /** MiMo 专属音色，只查语音消息所需模型和协议，不向供应商发送音频。 */
+  personalVoiceAvailable?(
+    userId: string,
+    characterId: string,
+  ): Promise<'ready' | 'choose_model' | 'unavailable'>;
   /** 4.5：打开实时语音 / Omni 通话会话（密钥只在服务端；按供应商每次回应的 token 用量结算）。旧实现可不提供。 */
   openRealtimeVoice?(
     input: OpenRealtimeVoiceInput,

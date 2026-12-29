@@ -5,6 +5,7 @@ import { CompanionEndpoints, VoiceEndpoints } from '@weiban/contracts';
 import { api } from '../data/client.js';
 import { useRemote, friendlyError } from '../data/use-remote.js';
 import { showToast } from './toast.js';
+import { PersonalVoicePanel } from './personal-voice.js';
 import { CheckSlot, NavBar } from './shell-kit.js';
 
 /**
@@ -13,6 +14,11 @@ import { CheckSlot, NavBar } from './shell-kit.js';
  */
 export function VoicePickerPage() {
   const { characterId = '' } = useParams();
+  return <VoicePicker key={api.ownerKey() + '|' + characterId} characterId={characterId} />;
+}
+function VoicePicker({ characterId }: { characterId: string }) {
+  const owner = api.ownerKey();
+  const [busy, setBusy] = useState(false);
   const voices = useRemote(VoiceEndpoints.listVoices, { networkOnly: true });
   const companion = useRemote(CompanionEndpoints.getForCharacter, { params: { characterId } });
   const [chosen, setChosen] = useState<string | null | undefined>(undefined);
@@ -50,25 +56,50 @@ export function VoicePickerPage() {
       if (audio.current === element) setPlaying(null);
     });
   }
-  function choose(voiceId: string | null) {
+  function stop() {
     audio.current?.pause();
     audio.current = null;
     setPlaying(null);
-    const previous = current;
+  }
+  function choose(voiceId: string | null) {
+    if (busy || api.ownerKey() !== owner) return;
+    setBusy(true);
+    stop();
     setChosen(voiceId);
     void api
       .call(CompanionEndpoints.updateForCharacter, {
         params: { characterId },
         body: { voiceId },
       })
+      .then((value) => {
+        if (api.ownerKey() === owner) {
+          companion.reconcile(() => value);
+          setChosen(undefined);
+        }
+      })
       .catch((e) => {
-        setChosen(previous);
+        if (api.ownerKey() !== owner) return;
+        setChosen(undefined);
+        companion.refresh();
         showToast(friendlyError(e));
-      });
+      })
+      .finally(() => setBusy(false));
   }
   return (
     <main className="voice-options">
       <NavBar title="TA 的声音" fallback={`/characters/${characterId}`} />
+      <PersonalVoicePanel
+        characterId={characterId}
+        current={current}
+        choose={choose}
+        stop={stop}
+        locked={setBusy}
+        busy={busy}
+        deleted={(id) => {
+          setChosen(undefined);
+          companion.reconcile((old) => (old.voiceId === id ? { ...old, voiceId: null } : old));
+        }}
+      />
       {voices.loading && !voices.data && (
         <div className="panel rows" aria-busy="true">
           {[0, 1, 2, 3, 4].map((i) => (
@@ -86,6 +117,7 @@ export function VoicePickerPage() {
         <div className="panel rows">
           <button
             className="voice-row"
+            disabled={busy}
             onClick={() => choose(null)}
             aria-pressed={current === null}
           >
@@ -111,6 +143,7 @@ export function VoicePickerPage() {
                 <button
                   className="voice-choose"
                   aria-pressed={current === voice.voiceId}
+                  disabled={busy}
                   onClick={() => choose(voice.voiceId)}
                 >
                   <span className="voice-name">
@@ -128,16 +161,15 @@ export function VoicePickerPage() {
         </div>
       )}
       <p className="hint">
-        所有音色均为合成音，<span className="phrase">不模仿真人声音。</span>
+        试听和保存录音不消耗积分。专属音色只用于语音消息，通话使用角色原有音色。
         <br />
-        语音消息和通话会使用所选音色。请选用与语音模型兼容的音色，
-        <span className="phrase">系统不会自动切换模型。</span>
+        合成语音按所选模型计费。请选用与语音模型兼容的音色，系统不会自动切换模型。
       </p>
     </main>
   );
 }
 
-/** 聊天信息页「TA 的声音」行：平台没开通语音合成（音色列表为空）时不显示。 */
+/** 即使没有公共音色，也允许本人管理、删除专属音色。 */
 export function VoiceRow({
   characterId,
   voiceId,
@@ -146,8 +178,19 @@ export function VoiceRow({
   voiceId: string | null;
 }) {
   const voices = useRemote(VoiceEndpoints.listVoices);
-  if (!voices.data?.items.length) return null;
-  const name = voiceId ? voices.data.items.find((v) => v.voiceId === voiceId)?.name : null;
+  const publicName = voices.data?.items.find((v) => v.voiceId === voiceId)?.name;
+  const own = useRemote(
+    VoiceEndpoints.personalVoice,
+    { params: { characterId }, networkOnly: true },
+    !!voices.data && (!voices.data.items.length || (!!voiceId && !publicName)),
+  );
+  if (
+    !voices.data?.items.length &&
+    !own.data?.sample &&
+    (!own.data || own.data.state === 'unavailable')
+  )
+    return null;
+  const name = voiceId && own.data?.sample?.voiceId === voiceId ? '专属音色' : publicName;
   return (
     <Link className="row-link" to={`/characters/${characterId}/voice`}>
       <span>TA 的声音</span>

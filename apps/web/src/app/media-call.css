@@ -513,6 +513,61 @@ button.danger {
   background: var(--wb-color-status-danger);
 }
 
+/* 专属音色复用设置列表的边距、字号和操作色。 */
+.private-voice {
+  padding: var(--wb-space-2) var(--wb-space-4) var(--wb-space-3);
+  margin-bottom: var(--wb-space-2);
+}
+.private-voice-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wb-space-2);
+  flex-wrap: wrap;
+  min-height: 44px;
+}
+.private-voice p,
+.private-voice-preview label {
+  margin: 0;
+  font-size: 0.875em;
+  line-height: 1.5;
+  color: var(--wb-color-text-secondary);
+}
+.private-voice .text-button {
+  min-height: 44px;
+}
+.private-voice .text-button:disabled {
+  opacity: 0.5;
+}
+.private-voice .tag {
+  margin-left: var(--wb-space-2);
+}
+.private-voice .danger {
+  color: var(--wb-color-text-danger);
+}
+.private-voice a {
+  color: var(--wb-color-text-link);
+}
+.private-voice-preview audio {
+  display: block;
+  width: 100%;
+  margin: var(--wb-space-2) 0;
+}
+.private-voice-preview label {
+  display: flex;
+  gap: var(--wb-space-2);
+  align-items: flex-start;
+  padding: var(--wb-space-2) 0;
+  color: var(--wb-color-text-primary);
+}
+.private-voice-preview input {
+  flex: none;
+  margin: 2px 0 0;
+  width: 20px;
+  height: 20px;
+  accent-color: var(--wb-color-brand-primary);
+}
+
 /* 音色（VoiceToneRow） */
 .voice-row {
   display: flex;

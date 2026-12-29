@@ -3,9 +3,12 @@
  * 按生产 main.tsx 的完整 CSS 层叠与真实 MiSans 字体加载真实业务页面组件。
  */
 import { createRoot } from 'react-dom/client';
-import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useParams, useNavigate } from 'react-router-dom';
 import {
   BillingEndpoints,
+  CompanionEndpoints,
+  VoiceEndpoints,
+  type PersonalVoice,
   CharacterEndpoints,
   ChatEndpoints,
   ContactsEndpoints,
@@ -53,6 +56,7 @@ import '../../src/app/action-footer.css';
 import { AuthProvider } from '../../src/app/auth.js';
 import { ChatProvider } from '../../src/app/chat.js';
 import { api, localStore } from '../../src/data/client.js';
+import { VoicePickerPage } from '../../src/features/voices.js';
 import { RolePlazaHubPage } from '../../src/features/role-plaza.js';
 import { StickerStorePage } from '../../src/features/sticker-store.js';
 import { ConversationPage } from '../../src/features/chat.js';
@@ -104,6 +108,9 @@ const groupLocked = params.get('locked') === '1';
 const failRemoveNewFriend = params.get('failRemove') === '1';
 const balancePoints = Number(params.get('balance') ?? '1234.56');
 let selfChatEnabled = params.get('selfChat') === '1';
+let voice: PersonalVoice | null = null;
+let chosenVoice: string | null = null;
+let voiceState = params.get('voice') ?? 'ready';
 
 const recordedCalls: Array<{ path: string; method?: string; params?: unknown; body?: unknown }> =
   [];
@@ -402,6 +409,7 @@ Object.assign(api, {
       params?: Record<string, string>;
       body?: Record<string, unknown>;
       query?: unknown;
+      file?: Blob;
     } = {},
   ) => {
     recordedCalls.push({
@@ -410,6 +418,48 @@ Object.assign(api, {
       params: options.params,
       body: options.body,
     });
+    if (endpoint === VoiceEndpoints.personalVoice) return { state: voiceState, sample: voice };
+    if (endpoint === VoiceEndpoints.listVoices)
+      return {
+        items: [
+          {
+            name: '清禾',
+            enabled: true,
+            tags: [],
+            voiceId: '0199f0a0-0000-7000-8000-000000005505',
+            sampleUrl: null,
+          },
+        ],
+      };
+    if (endpoint === VoiceEndpoints.uploadPersonalVoice) {
+      if (
+        voice ||
+        !options.file ||
+        options.file.type !== 'audio/wav' ||
+        (options.query as { authorization?: string })?.authorization !== 'adult_consent_v1'
+      )
+        throw Error('invalid voice upload');
+      const ms = Math.round((options.file.size - 44) / 48);
+      voice = {
+        durationMs: ms,
+        voiceId: '0199f0a0-0000-7000-8000-000000005001',
+        createdAt: OLD,
+        sizeBytes: Math.round(ms * 6),
+      };
+      return voice;
+    }
+    if (endpoint === VoiceEndpoints.deletePersonalVoice) {
+      if (voice?.voiceId === chosenVoice) chosenVoice = null;
+      voice = null;
+      return null;
+    }
+    if (
+      endpoint === CompanionEndpoints.getForCharacter ||
+      endpoint === CompanionEndpoints.updateForCharacter
+    ) {
+      if (options.body?.voiceId !== undefined) chosenVoice = options.body.voiceId as string | null;
+      return { voiceId: chosenVoice };
+    }
     if (endpoint === SyncEndpoints.bootstrap) {
       return {
         currentUpdateSeq: 10,
@@ -638,6 +688,20 @@ Object.assign(api, {
   },
 });
 
+function VoiceModelStub() {
+  const nav = useNavigate();
+  return (
+    <button
+      className="voice-row"
+      onClick={() => {
+        voiceState = 'ready';
+        nav(-1);
+      }}
+    >
+      选择 MiMo 音色复刻
+    </button>
+  );
+}
 function CharacterStub() {
   const { characterId } = useParams();
   return (
@@ -661,6 +725,11 @@ createRoot(document.getElementById('root')!).render(
               <Route path="/chat/:conversationId" element={<ConversationPage />} />
               <Route path="/chat/:conversationId/group" element={<GroupSettingsPage />} />
               <Route path="/characters/:characterId" element={<CharacterStub />} />
+              <Route path="/characters/:characterId/voice" element={<VoicePickerPage />} />
+              <Route
+                path="/characters/:characterId/model/voice_message"
+                element={<VoiceModelStub />}
+              />
               <Route path="/wallet" element={<WalletPage />} />
               <Route path="/me" element={<MePage />} />
               <Route path="/services" element={<ServicesPage />} />

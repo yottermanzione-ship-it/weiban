@@ -1,5 +1,19 @@
-import { Body, Controller, Get, Inject, Param, Patch } from '@nestjs/common';
-import { CompanionEndpoints as E } from '@weiban/contracts';
+import {
+  Body,
+  Controller,
+  Get,
+  Inject,
+  Param,
+  Patch,
+  Post,
+  Delete,
+  HttpCode,
+  UploadedFile,
+  UseInterceptors,
+  Query,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { CompanionEndpoints as E, VoiceEndpoints as V } from '@weiban/contracts';
 import {
   ContractPipe,
   CurrentPrincipal,
@@ -13,6 +27,43 @@ export class CompanionSettingsController {
   constructor(
     @Inject(CompanionSettingsService) private readonly settings: CompanionSettingsService,
   ) {}
+  @Get('characters/:characterId/personal-voice')
+  personal(
+    @CurrentPrincipal() p: AuthPrincipal,
+    @Param(new ContractPipe(V.personalVoice.params!)) params: { characterId: string },
+  ) {
+    return this.settings.personalVoice(p.userId, params.characterId);
+  }
+  @Post('characters/:characterId/personal-voice')
+  @HttpCode(201)
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 45 + 24000 * 2 * 20, files: 1, fields: 0, parts: 2 },
+    }),
+  )
+  uploadVoice(
+    @CurrentPrincipal() p: AuthPrincipal,
+    @Param(new ContractPipe(V.uploadPersonalVoice.params!)) params: { characterId: string },
+    @Query(new ContractPipe(V.uploadPersonalVoice.query!))
+    consent: { authorization: 'adult_consent_v1' },
+    @UploadedFile() file?: { buffer: Buffer },
+  ) {
+    return this.settings.addPersonalVoice(
+      p.userId,
+      params.characterId,
+      consent.authorization,
+      file?.buffer,
+    );
+  }
+  @Delete('characters/:characterId/personal-voice/:voiceId')
+  @HttpCode(204)
+  async deleteVoice(
+    @CurrentPrincipal() p: AuthPrincipal,
+    @Param(new ContractPipe(V.deletePersonalVoice.params!))
+    params: { characterId: string; voiceId: string },
+  ) {
+    await this.settings.removePersonalVoice(p.userId, params.characterId, params.voiceId);
+  }
   @Get('characters/:characterId/scenario-modes')
   modes(
     @CurrentPrincipal() p: AuthPrincipal,
