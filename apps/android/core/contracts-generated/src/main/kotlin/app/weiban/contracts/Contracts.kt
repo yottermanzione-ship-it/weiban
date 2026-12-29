@@ -14654,6 +14654,7 @@ data class EventsContactAcceptedPayload(
     @SerialName("conversationId") val `conversationId`: Id,
     @SerialName("mode") val `mode`: String,
     @SerialName("referrerCharacterId") val `referrerCharacterId`: Id?,
+    @SerialName("acceptedSeq") val `acceptedSeq`: Long? = null,
 )
 
 @Serializable
@@ -14877,6 +14878,7 @@ data class EventsDomainEventContactsContactAcceptedPayload(
     @SerialName("conversationId") val `conversationId`: Id,
     @SerialName("mode") val `mode`: String,
     @SerialName("referrerCharacterId") val `referrerCharacterId`: Id?,
+    @SerialName("acceptedSeq") val `acceptedSeq`: Long? = null,
 )
 
 @Serializable
