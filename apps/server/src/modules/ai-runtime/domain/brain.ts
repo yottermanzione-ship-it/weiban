@@ -108,14 +108,13 @@ export function brainPrefix(input: BrainInput): PromptSection[] {
           ? characterCoreText(input.name, card.profileExtra.occupation, card)
           : legacyCoreText(legacyCard!),
     },
-    {
-      title: '说话方式',
-      text: light
-        ? privateRhythm(card, legacyCard)
-        : card
-          ? speechText(card)
-          : legacySpeechText(legacyCard!),
-    },
+    // 轻人设不装配原卡的写作要求与口头禅。只允许固定选项衍生的节奏短句。
+    light
+      ? { title: '对话节奏', text: privateRhythm(card, legacyCard) }
+      : {
+          title: '说话方式',
+          text: card ? speechText(card) : legacySpeechText(legacyCard!),
+        },
     {
       title: '说话示例',
       text: card ? examplesText(cardExamples) : legacyExamplesText(legacyExamples),

@@ -65,6 +65,8 @@ it('从新旧角色卡取有限的说话节奏，不复制自由文本和作者�
   card.speech.tone = '高冷克制，DIRECTIVE_CANARY';
   card.speech.sentenceLength = 'short';
   const brief = brainText(base);
+  expect(brief).toContain('【对话节奏】');
+  expect(brief).not.toContain('【说话方式】');
   expect(brief).toContain('保持克制');
   expect(brief).toContain('平常话少');
   expect(brief).not.toContain('DIRECTIVE_CANARY');

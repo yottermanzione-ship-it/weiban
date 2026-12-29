@@ -78,8 +78,10 @@ describeDb('AI真实HTTP网关/计费与跨应用持久队列', () => {
         res.writeHead(200).end('{"data":[]}');
         return;
       }
+      // 大段历史可能把一个汉字拆进相邻两个 HTTP 数据块，按流解码后再核对每条原文。
+      req.setEncoding('utf8');
       let body = '';
-      for await (const part of req) body += part.toString();
+      for await (const part of req) body += part;
       bodies.push(JSON.parse(body) as Record<string, unknown>);
       expect(req.headers.authorization).toBe(`Bearer ${key}`);
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(

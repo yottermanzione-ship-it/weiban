@@ -648,16 +648,14 @@ describeDb('Muse 公开微博：HTTP、PostgreSQL、朋友圈', () => {
         insufficient: false,
         backgroundRemainingTodayMicros: 100000,
       });
-    const planner = vi
-      .spyOn(app.get(PlannerService), 'decide')
-      .mockResolvedValue({
-        choice: 'post_at:9',
-        confidence: 1,
-        reason: 'test',
-        implementation: 'rules',
-        fallback: null,
-        usageRecordId: null,
-      });
+    const planner = vi.spyOn(app.get(PlannerService), 'decide').mockResolvedValue({
+      choice: 'post_at:9',
+      confidence: 1,
+      reason: 'test',
+      implementation: 'rules',
+      fallback: null,
+      usageRecordId: null,
+    });
     const ai = app.get(MomentsAiService);
     const gateway = vi
       .spyOn(app.get<ModelGatewayPort>(MODEL_GATEWAY_PORT), 'generateText')
