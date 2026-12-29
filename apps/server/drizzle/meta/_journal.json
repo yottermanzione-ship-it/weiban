@@ -1262,6 +1262,13 @@
       "when": 1798556500000,
       "tag": "0197_personal_voice",
       "breakpoints": true
+    },
+    {
+      "idx": 198,
+      "version": "7",
+      "when": 1798556600000,
+      "tag": "0198_muse_public_candidates",
+      "breakpoints": true
     }
   ]
 }

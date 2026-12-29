@@ -9,10 +9,14 @@
  * 自动候选永远以 pending 创建，永不自动生效（hard-boundaries.md SAFE-02）。
  */
 import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
-import { and, desc, eq, inArray, lt, lte, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import {
   Id,
+  type Tx,
   type CreatePublicUpdateRequest,
+  type MusePublicBatch,
+  type PublicHighlight,
+  type PublicHighlights,
   type EffectivePublicUpdate,
   type IdentityDirectoryPort,
   type PublicUpdate,
@@ -26,6 +30,7 @@ import {
 } from '@weiban/contracts';
 import {
   AUDIT_LOG,
+  asDbTx,
   AppError,
   CLOCK,
   DATABASE,
@@ -38,6 +43,12 @@ import {
   type JobQueue,
   type Logger,
 } from '../../../platform/index.js';
+import {
+  activityPhase,
+  allowedHighlight,
+  beijingDay,
+  museCandidateKey,
+} from '../domain/public-highlights.js';
 import { IDENTITY_DIRECTORY_PORT } from '../../identity/index.js';
 import type { WebSearchProvider } from '../../model-access/index.js';
 import { characters, publicUpdateSettings, publicUpdates } from '../infra/db/schema.js';
@@ -58,6 +69,21 @@ export const PUBLIC_UPDATE_SEARCH_JOB = 'characters.public_updates_search';
 const SETTINGS_ID = 'default';
 
 type Row = typeof publicUpdates.$inferSelect;
+// 旧卡只读已发布的显示名。新卡资料正在改稿时 name 指向草稿，跳过该版，不把未发布姓名交给编辑工具。
+const rosterName = sql<string>`CASE WHEN ${characters.legacyCard} IS NOT NULL
+ THEN coalesce(nullif(${characters.legacyCard}->>'display_name',''),nullif(${characters.legacyCard}->>'nickname',''))
+ ELSE ${characters.name} END`;
+const publishedCelebrity = () =>
+  and(
+    eq(characters.kind, 'preset'),
+    eq(characters.status, 'published'),
+    eq(characters.basis, 'real_person'),
+    eq(characters.realPersonKind, 'celebrity'),
+    eq(characters.everPrivatePerson, false),
+    sql`(${characters.eligibilityOverride} IS NULL OR (${characters.eligibilityOverride}->>'realPersonKind'='celebrity' AND ${characters.eligibilityOverride}->>'basis'='real_person'))`,
+    sql`(${characters.legacyCard} IS NOT NULL OR (${characters.publishedCiphertext} IS NOT NULL AND ${characters.revision}=${characters.publishedRevision}))`,
+    sql`length(${rosterName}) BETWEEN 1 AND 80`,
+  );
 
 @Injectable()
 export class PublicUpdateService implements PublicUpdateReadPort, OnModuleInit {
@@ -100,6 +126,10 @@ export class PublicUpdateService implements PublicUpdateReadPort, OnModuleInit {
           eq(publicUpdates.characterId, characterId),
           eq(publicUpdates.status, 'effective'),
           lte(publicUpdates.effectiveDate, asOfDate),
+          or(
+            sql`${publicUpdates.source} <> 'muse'`,
+            sql`exists (select 1 from ${characters} where ${characters.id}=${publicUpdates.characterId} and ${publishedCelebrity()})`,
+          ),
           sql`coalesce(${publicUpdates.endDate}, ${publicUpdates.startDate}) >= ${oldest}`,
         ),
       )
@@ -121,6 +151,183 @@ export class PublicUpdateService implements PublicUpdateReadPort, OnModuleInit {
   // ---------------------------------------------------------------------------
   // 管理端
   // ---------------------------------------------------------------------------
+
+  async museRoster(cursor?: string) {
+    const rows = await this.database.db
+      .select({
+        characterId: characters.id,
+        characterName: rosterName,
+        latest: sql<
+          string | null
+        >`(SELECT max(p.updated_at) FROM characters.public_updates p WHERE p.character_id=${characters.id} AND p.kind IN ('new_work','event','award') AND p.status IN ('pending','effective') AND p.source <> 'weibo_sync')`,
+      })
+      .from(characters)
+      .where(and(publishedCelebrity(), cursor ? gt(characters.id, cursor) : undefined))
+      .orderBy(asc(characters.id))
+      .limit(51);
+    return {
+      items: rows.slice(0, 50).map(({ latest, ...c }) => ({
+        ...c,
+        lastCheckedAt: latest ? new Date(latest).toISOString() : null,
+      })),
+      nextCursor: rows.length > 50 ? rows[49]!.characterId : null,
+    };
+  }
+  /** 独立受限凭据只可向审核页投递。对整批逐条校验后一次写入，任何错误都不留半批。 */
+  async submitMuse(adminId: string, batch: MusePublicBatch) {
+    const now = this.clock.now();
+    const today = beijingDay(now);
+    for (const item of batch.items) {
+      checkDates(item.startDate, item.endDate, item.effectiveDate);
+      if (
+        !allowedHighlight(item) ||
+        item.startDate > addDays(today, 366) ||
+        item.startDate < addDays(today, -730) ||
+        (item.endDate ?? item.startDate) > addDays(item.startDate, 366)
+      )
+        throw new AppError(
+          'bad_request',
+          '请仅提交附有公开来源的作品、获奖或公开活动，不收录传闻与私人行程',
+        );
+    }
+    return this.database.transaction(async (tx) => {
+      const [role] = await tx.db
+        .select({ id: characters.id, name: rosterName })
+        .from(characters)
+        .where(and(publishedCelebrity(), eq(characters.id, batch.characterId)))
+        .for('update');
+      if (!role || role.name !== batch.characterName)
+        throw new AppError('not_found', '未找到对应的已上架公众角色，请核对编号和名称');
+      const [queue] = await tx.db
+        .select({ n: sql<number>`count(*)::int` })
+        .from(publicUpdates)
+        .where(
+          and(
+            eq(publicUpdates.characterId, role.id),
+            eq(publicUpdates.source, 'muse'),
+            eq(publicUpdates.status, 'pending'),
+          ),
+        );
+      let created = 0;
+      for (const item of batch.items) {
+        const inserted = await tx.db
+          .insert(publicUpdates)
+          .values({
+            ...item,
+            id: newId(),
+            characterId: role.id,
+            source: 'muse',
+            status: 'pending',
+            sourceKey: museCandidateKey(item),
+            createdBy: adminId,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .onConflictDoNothing()
+          .returning({ id: publicUpdates.id });
+        created += inserted.length;
+      }
+      if ((queue?.n ?? 0) + created > 48)
+        throw new AppError('rate_limited', '该角色的资料较多，请先审核待处理的条目');
+      const result = { created, duplicates: batch.items.length - created };
+      if (created)
+        await this.audit.record(
+          {
+            module: 'characters',
+            action: 'public_update.muse_submitted',
+            actorType: 'admin',
+            actorId: adminId,
+            targetType: 'character',
+            targetId: role.id,
+            details: result,
+          },
+          tx,
+        );
+      return result;
+    });
+  }
+
+  /** 不允许从昨日快照或已撤回的资料发出新消息。写气泡时与撤回串行。 */
+  async highlightsCurrent(characterId: string, asOfDate: string, ids: string[], transaction?: Tx) {
+    if (!ids.length || ids.length > 10 || asOfDate !== beijingDay(this.clock.now())) return false;
+    const select = (transaction ? asDbTx(transaction).db : this.database.db)
+      .select({ id: publicUpdates.id })
+      .from(publicUpdates)
+      .innerJoin(characters, eq(publicUpdates.characterId, characters.id))
+      .where(
+        and(
+          publishedCelebrity(),
+          eq(publicUpdates.characterId, characterId),
+          inArray(publicUpdates.id, ids),
+          eq(publicUpdates.status, 'effective'),
+          lte(publicUpdates.effectiveDate, asOfDate),
+        ),
+      );
+    const rows = transaction ? await select.for('share') : await select;
+    return rows.length === ids.length;
+  }
+
+  /** 作品和活动分别取数。大量微博或远期预告不能挤掉最近的作品。 */
+  async highlights(userId: string, characterId: string): Promise<PublicHighlights> {
+    if (!(await this.contactAccess.hasContact(userId, characterId)))
+      throw new AppError('not_found', '好友不存在');
+    const asOfDate = beijingDay(this.clock.now());
+    const read = async (upcoming: boolean, works: boolean) => {
+      const rows = await this.database.db
+        .select({
+          updateId: publicUpdates.id,
+          kind: publicUpdates.kind,
+          content: publicUpdates.content,
+          startDate: publicUpdates.startDate,
+          endDate: publicUpdates.endDate,
+          sourceUrl: publicUpdates.sourceUrl,
+        })
+        .from(publicUpdates)
+        .innerJoin(characters, eq(publicUpdates.characterId, characters.id))
+        .where(
+          and(
+            publishedCelebrity(),
+            eq(publicUpdates.characterId, characterId),
+            eq(publicUpdates.status, 'effective'),
+            lte(publicUpdates.effectiveDate, asOfDate),
+            inArray(publicUpdates.source, ['manual', 'muse', 'auto_search']),
+            inArray(publicUpdates.kind, works ? ['new_work', 'award'] : ['event']),
+            upcoming
+              ? and(
+                  gt(publicUpdates.startDate, asOfDate),
+                  lte(publicUpdates.startDate, addDays(asOfDate, 90)),
+                )
+              : and(
+                  lte(publicUpdates.startDate, asOfDate),
+                  gte(
+                    sql<string>`coalesce(${publicUpdates.endDate},${publicUpdates.startDate})`,
+                    addDays(asOfDate, works ? -365 : -45),
+                  ),
+                ),
+          ),
+        )
+        .orderBy((upcoming ? asc : desc)(publicUpdates.startDate), desc(publicUpdates.id))
+        .limit(12);
+      return rows
+        .filter(allowedHighlight)
+        .slice(0, upcoming ? 2 : 3)
+        .map((row) => ({
+          ...row,
+          kind: row.kind as PublicHighlight['kind'],
+          phase: activityPhase(row.startDate, row.endDate, asOfDate),
+        }));
+    };
+    const groups = await Promise.all([
+      read(true, false),
+      read(true, true),
+      read(false, true),
+      read(false, false),
+    ]);
+    const items = groups.flat();
+    if (items.length && !(await this.contactAccess.hasContact(userId, characterId)))
+      throw new AppError('not_found', '好友不存在');
+    return { asOfDate, items };
+  }
 
   async list(q: {
     status?: PublicUpdateStatus;
@@ -467,12 +674,26 @@ export class PublicUpdateService implements PublicUpdateReadPort, OnModuleInit {
     const endDate = edits.endDate === undefined ? current.endDate : edits.endDate;
     const effectiveDate = edits.effectiveDate ?? current.effectiveDate;
     checkDates(startDate, endDate, effectiveDate);
+    if (
+      current.source === 'muse' &&
+      to !== 'rejected' &&
+      to !== 'withdrawn' &&
+      !allowedHighlight({
+        kind: edits.kind ?? current.kind,
+        content: edits.content ?? current.content,
+        sourceUrl: edits.sourceUrl ?? current.sourceUrl,
+      })
+    )
+      throw new AppError('bad_request', '请核对公开作品、活动内容和来源');
     const now = this.clock.now();
     const set: Partial<Row> = {
       ...(edits.kind ? { kind: edits.kind } : {}),
       ...(edits.content ? { content: edits.content } : {}),
       ...(edits.sourceUrl
-        ? { sourceUrl: edits.sourceUrl, sourceKey: sourceKeyOf(edits.sourceUrl) }
+        ? {
+            sourceUrl: edits.sourceUrl,
+            sourceKey: current.source === 'muse' ? current.sourceKey : sourceKeyOf(edits.sourceUrl),
+          }
         : {}),
       startDate,
       endDate,

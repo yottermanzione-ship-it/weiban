@@ -5,7 +5,8 @@
  * - 候选搜索使用契约 3.0 的 ModelGatewayMediaPort.webSearch（prd-answers.md 第 7 节的 WebSearchProvider），
  *   purpose = admin_public_update_search、billingOwner = platform。
  */
-import type { PublicUpdateKind } from '../http/public-updates.js';
+import type { Tx } from './common.js';
+import type { PublicUpdateKind, PublicHighlights } from '../http/public-updates.js';
 
 export interface EffectivePublicUpdate {
   updateId: string;
@@ -21,6 +22,14 @@ export interface EffectivePublicUpdate {
 }
 
 export interface PublicUpdateReadPort {
+  /** 用户私聊和资料页共用，只有自己的好友，忽略未确认的资料。 */
+  highlights?(userId: string, characterId: string): Promise<PublicHighlights>;
+  highlightsCurrent?(
+    characterId: string,
+    asOfDate: string,
+    ids: string[],
+    tx?: Tx,
+  ): Promise<boolean>;
   /**
    * 某角色在 asOfDate（YYYY-MM-DD）已生效的公开动态，按开始日期倒序。
    * pastDays：结束超过这么多天的「经历」不再返回（默认 90）。

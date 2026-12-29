@@ -151,6 +151,10 @@ export class ReplyEngine {
       await this.store.cancel(id);
       return;
     }
+    if (snapshot.activitySources && !(await this.context.activityCurrent(row, snapshot))) {
+      await this.store.cancel(id, 'source_unavailable');
+      return;
+    }
     if (snapshot.trial && (await this.context.currentEpoch(row, snapshot)) !== snapshot.epoch) {
       await this.store.cancel(id);
       return;
@@ -1014,6 +1018,13 @@ export class ReplyEngine {
           )) !== result.snapshot.memoryRevision
         )
           return;
+        if (
+          result.snapshot.activitySources &&
+          !(await this.context.activityCurrent(row, result.snapshot, tx))
+        ) {
+          await this.store.cancel(pending.id, 'source_unavailable', tx, purpose);
+          return;
+        }
         if (pending.manualRequested && !(await this.store.manualTriggerVisible(pending, tx))) {
           await this.store.cancel(pending.id, 'source_unavailable', tx, purpose);
           return;

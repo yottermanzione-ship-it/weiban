@@ -8,6 +8,7 @@ import {
   Delete,
   Get,
   HttpCode,
+  Header,
   Inject,
   Param,
   Patch,
@@ -15,12 +16,14 @@ import {
   Put,
   Query,
 } from '@nestjs/common';
-import { PublicUpdateAdminEndpoints as E } from '@weiban/contracts';
+import { PublicUpdateAdminEndpoints as E, CharacterHighlightEndpoints } from '@weiban/contracts';
 import type { z } from 'zod';
 import {
   ContractPipe,
   CurrentPrincipal,
   RequireAuth,
+  RequireScope,
+  SCOPE_MUSE_PUBLIC_SUBMIT,
   type AuthPrincipal,
 } from '../../../platform/index.js';
 import { PublicUpdateService } from '../application/public-updates.js';
@@ -32,10 +35,42 @@ function schema<S extends z.ZodType>(value: S | undefined): S {
   return value;
 }
 
+@Controller('api/v1/characters')
+@RequireAuth('user')
+export class CharacterHighlightsController {
+  constructor(@Inject(PublicUpdateService) private readonly service: PublicUpdateService) {}
+  @Get(':characterId/public-highlights')
+  @Header('Cache-Control', 'private, no-store')
+  list(
+    @CurrentPrincipal() me: AuthPrincipal,
+    @Param(new ContractPipe(schema(CharacterHighlightEndpoints.list.params)))
+    p: Out<typeof CharacterHighlightEndpoints.list.params>,
+  ) {
+    return this.service.highlights(me.userId, p.characterId);
+  }
+}
+
 @Controller('api/v1/admin')
 export class PublicUpdateAdminController {
   constructor(@Inject(PublicUpdateService) private readonly service: PublicUpdateService) {}
 
+  @Get('muse-public/roster')
+  @Header('Cache-Control', 'no-store')
+  @RequireAuth(E.museRoster.auth)
+  @RequireScope(SCOPE_MUSE_PUBLIC_SUBMIT)
+  roster(@Query(new ContractPipe(schema(E.museRoster.query))) q: Out<typeof E.museRoster.query>) {
+    return this.service.museRoster(q.cursor);
+  }
+  @Post('muse-public/candidates')
+  @HttpCode(202)
+  @RequireAuth(E.submitMuse.auth)
+  @RequireScope(SCOPE_MUSE_PUBLIC_SUBMIT)
+  receive(
+    @CurrentPrincipal() me: AuthPrincipal,
+    @Body(new ContractPipe(schema(E.submitMuse.body))) body: Out<typeof E.submitMuse.body>,
+  ) {
+    return this.service.submitMuse(me.userId, body);
+  }
   @Get('public-updates')
   @RequireAuth(E.list.auth)
   list(@Query(new ContractPipe(schema(E.list.query))) q: Out<typeof E.list.query>) {

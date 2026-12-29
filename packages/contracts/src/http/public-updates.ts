@@ -28,7 +28,7 @@ export const PublicUpdateStatus = z.enum([
 ]);
 export type PublicUpdateStatus = z.infer<typeof PublicUpdateStatus>;
 
-export const PublicUpdateSource = z.enum(['manual', 'auto_search', 'weibo_sync']);
+export const PublicUpdateSource = z.enum(['manual', 'auto_search', 'weibo_sync', 'muse']);
 export type PublicUpdateSource = z.infer<typeof PublicUpdateSource>;
 
 /** 动态类别：新作品 / 活动行程 / 获奖 / 其他。 */
@@ -127,7 +127,78 @@ export type PublicUpdateSettings = z.infer<typeof PublicUpdateSettings>;
 const updateParams = z.object({ updateId: Id });
 const characterParams = z.object({ characterId: Id });
 
+/** Muse 一次只提交一个已上架公众角色的公开作品或活动候选，无法指定审核状态。 */
+export const PublicHighlightKind = z.enum(['new_work', 'event', 'award']);
+export const MusePublicBatch = z.strictObject({
+  characterId: Id,
+  characterName: z.string().trim().min(1).max(80),
+  items: z
+    .array(
+      z.strictObject({
+        kind: PublicHighlightKind,
+        content: z.string().trim().min(2).max(180),
+        startDate: LocalDate,
+        endDate: LocalDate.nullable().default(null),
+        effectiveDate: LocalDate,
+        sourceUrl: z.string().trim().url().startsWith('https://').max(1200),
+      }),
+    )
+    .min(1)
+    .max(12),
+});
+export type MusePublicBatch = z.infer<typeof MusePublicBatch>;
+export const PublicHighlight = z.object({
+  updateId: Id,
+  kind: PublicHighlightKind,
+  content: Content,
+  startDate: LocalDate,
+  endDate: LocalDate.nullable(),
+  sourceUrl: SourceUrl,
+  phase: z.enum(['upcoming', 'today', 'ongoing', 'past']),
+});
+export type PublicHighlight = z.infer<typeof PublicHighlight>;
+export const PublicHighlights = z.object({ asOfDate: LocalDate, items: z.array(PublicHighlight) });
+export type PublicHighlights = z.infer<typeof PublicHighlights>;
+export const CharacterHighlightEndpoints = {
+  list: defineEndpoint({
+    method: 'GET',
+    path: `${API_PREFIX}/characters/:characterId/public-highlights`,
+    auth: 'user',
+    params: characterParams,
+    response: PublicHighlights,
+    summary: '好友的近期作品、获奖与公开活动，仅含审核生效的资料，按北京时间区分预告与过去',
+  }),
+} as const;
+
 export const PublicUpdateAdminEndpoints = {
+  museRoster: defineEndpoint({
+    method: 'GET',
+    path: `${API_PREFIX}/admin/muse-public/roster`,
+    auth: 'admin',
+    query: z.object({ cursor: Id.optional() }),
+    response: z.object({
+      items: z.array(
+        z.object({
+          characterId: Id,
+          characterName: z.string(),
+          lastCheckedAt: Timestamp.nullable(),
+        }),
+      ),
+      nextCursor: Id.nullable(),
+    }),
+    summary: '供 Muse 确认公开角色与最近一次作品或活动资料更新时间，不包含用户或私人角色',
+  }),
+  submitMuse: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/admin/muse-public/candidates`,
+    auth: 'admin',
+    body: MusePublicBatch,
+    response: z.object({
+      created: z.number().int().nonnegative(),
+      duplicates: z.number().int().nonnegative(),
+    }),
+    summary: 'Muse 提交带来源的公开资料，仅进入待审核队列，支持安全重试',
+  }),
   list: defineEndpoint({
     method: 'GET',
     path: `${API_PREFIX}/admin/public-updates`,

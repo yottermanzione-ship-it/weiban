@@ -12,6 +12,50 @@
   font-weight: var(--wb-font-weight-semibold);
   line-height: 1.45;
 }
+.timeline-highlights {
+  padding: var(--wb-space-3) var(--wb-space-4);
+  margin-bottom: var(--wb-space-3);
+}
+.timeline-highlight-title,
+.timeline-highlight-date,
+.timeline-highlight-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--wb-space-2);
+}
+.timeline-highlight-title {
+  justify-content: space-between;
+  min-height: 36px;
+}
+.timeline-highlight-title small,
+.timeline-highlight-date {
+  color: var(--wb-color-text-secondary);
+  font-size: var(--wb-font-size-footnote);
+}
+.timeline-highlights article {
+  border-top: 1px solid var(--wb-color-separator, rgba(128, 128, 128, 0.2));
+  padding-top: var(--wb-space-3);
+}
+.timeline-highlight-date span {
+  color: var(--wb-color-text-link);
+}
+.timeline-highlights p {
+  line-height: 1.55;
+  margin: var(--wb-space-1) 0 0;
+  overflow-wrap: anywhere;
+}
+.timeline-highlight-actions {
+  gap: var(--wb-space-4);
+}
+.timeline-highlight-actions a,
+.timeline-highlight-actions button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--wb-color-text-link);
+  font-size: var(--wb-font-size-footnote);
+}
 .history-context .hint {
   margin: 5px 0 0;
   line-height: 1.55;

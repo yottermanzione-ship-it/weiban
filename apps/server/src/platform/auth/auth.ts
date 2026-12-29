@@ -27,6 +27,7 @@ const SCOPE_KEY = 'weiban:required-scope';
 /** 管理员 API key 的作用域（identity.admin_api_keys.scope 的取值）。 */
 export const SCOPE_ROLE_REQUESTS_COMPLETE = 'role-requests:complete' as const;
 export const SCOPE_ROLE_REQUESTS_FULFILL = 'role-requests:fulfill' as const;
+export const SCOPE_MUSE_PUBLIC_SUBMIT = 'muse-public:submit' as const;
 export const SCOPE_MUSE_WEIBO_PUBLISH = 'muse-weibo:publish' as const;
 export const SCOPE_CHARACTERS_CORRECT = 'characters:correct' as const;
 /** 只读当前生效价目表（含售价与成本），供 Muse 等自动化对齐价格。 */

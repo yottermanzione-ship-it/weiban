@@ -6,6 +6,7 @@ import {
   type EcologySettings,
   DailyEventEndpoints,
   TimelineEndpoints,
+  CharacterHighlightEndpoints,
   type DailyEvent,
   type TimelineEntry,
 } from '@weiban/contracts';
@@ -18,6 +19,7 @@ import { KindIcon } from './while-away.js';
 import { EmptyState, NavBar } from './shell-kit.js';
 import { AlertDialog } from './toast.js';
 import { useAuth } from '../app/auth.js';
+import { PublicActivityList } from './public-highlights.js';
 
 /** 页面内部统一的条目形状：优先来自时间线列表接口（契约 3.0），服务器未提供时退回日常事件接口。 */
 interface Item {
@@ -39,8 +41,11 @@ function fromEntry(entry: TimelineEntry): Item {
   const known = ['daily_event', 'character_interaction', 'public_update', 'shared_episode'];
   return {
     id: entry.entryId,
-    date: localDate(at),
-    time: at.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
+    date: entry.source === 'public_update' ? entry.occurredAt.slice(0, 10) : localDate(at),
+    time:
+      entry.source === 'public_update'
+        ? ''
+        : at.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
     summary: entry.summary,
     kind: entry.kind ?? '',
     source: known.includes(entry.source) ? (entry.source as Item['source']) : 'other',
@@ -273,8 +278,27 @@ export function TimelinePage() {
     observer.observe(element);
     return () => observer.disconnect();
   }, [done, error, load]);
+  const highlights = useRemote(
+    CharacterHighlightEndpoints.list,
+    { params: { characterId }, networkOnly: true },
+    !!contact,
+    'focus',
+  );
+  const recent = highlights.error ? undefined : highlights.data;
+  const pinned = new Set(recent?.items?.map((r) => r.updateId));
+  // 同一条公开活动可能也在首屏时间线中。重新核对到撤回时，不露出旧时间线副本。
+  useEffect(() => {
+    if (!recent?.items?.length) return;
+    const ids = new Set(recent.items.map((x) => x.updateId));
+    setItems((previous) =>
+      previous.some((i) => i.source === 'public_update' && ids.has(i.id))
+        ? previous.filter((i) => i.source !== 'public_update' || !ids.has(i.id))
+        : previous,
+    );
+  }, [recent, items.length]);
   const groups: Array<[string, Item[]]> = [];
   for (const item of items) {
+    if (item.source === 'public_update' && pinned.has(item.id)) continue;
     const last = groups.at(-1);
     if (last && last[0] === item.date) last[1].push(item);
     else groups.push([item.date, [item]]);
@@ -288,6 +312,7 @@ export function TimelinePage() {
       <h2 className="timeline-friend">
         <CharacterName id={characterId} fallback={contact?.remark} />
       </h2>
+      {!!recent?.items?.length && <PublicActivityList data={recent} onAsk={ask} />}
       {ecology.data && !ecology.error && (
         <TimelineEcologyNotice
           settings={ecology.data}
@@ -308,7 +333,7 @@ export function TimelinePage() {
           <button onClick={() => void load()}>重试</button>
         </div>
       )}
-      {items.length === 0 && !loading && !error && done && (
+      {items.length === 0 && !pinned.size && !loading && !error && done && (
         <EmptyState icon="wechat/finder" title="TA 的动态会出现在这里" />
       )}
       {groups.map(([date, list]) => (

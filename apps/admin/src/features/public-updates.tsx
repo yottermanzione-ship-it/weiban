@@ -7,6 +7,7 @@ import { PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import {
   PublicUpdateAdminEndpoints,
+  MusePublicBatch,
   type PublicUpdate,
   type PublicUpdateKind,
   type PublicUpdateSource,
@@ -35,6 +36,93 @@ const KIND_LABELS: Record<PublicUpdateKind, string> = {
   award: '获奖',
   other: '其他',
 };
+
+function MuseImport({
+  onCancel,
+  onSuccess,
+}: {
+  onCancel: () => void;
+  onSuccess: (s: string) => void;
+}) {
+  const [text, setText] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  let draft: MusePublicBatch | undefined;
+  if (text.trim()) {
+    try {
+      draft = MusePublicBatch.parse(JSON.parse(text));
+    } catch {
+      draft = undefined;
+    }
+  }
+  async function submit() {
+    if (!draft || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const receipt = await api.call(PublicUpdateAdminEndpoints.submitMuse, { body: draft });
+      onSuccess(
+        '已提交 ' + receipt.created + ' 条待审，跳过 ' + receipt.duplicates + ' 条重复资料',
+      );
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Modal
+      open
+      title="导入 Muse 的作品与公开活动"
+      okText="提交待审核"
+      cancelText="取消"
+      onCancel={onCancel}
+      onOk={() => void submit()}
+      maskClosable={!busy}
+      closable={!busy}
+      confirmLoading={busy}
+      okButtonProps={{ disabled: !draft }}
+      cancelButtonProps={{ disabled: busy }}
+    >
+      <p>
+        粘贴同一位角色的 JSON 稿件，每次最多 12 条。核对角色和来源后提交，逐条审核通过才会生效。
+      </p>
+      <Input.TextArea
+        aria-label="Muse 稿件"
+        value={text}
+        rows={6}
+        maxLength={30000}
+        disabled={busy}
+        onChange={(e) => {
+          setText(e.target.value);
+          setError('');
+        }}
+      />
+      {text.trim() && !draft && (
+        <Alert type="warning" message="格式有误。请检查角色编号、角色名称、日期和 HTTPS 来源。" />
+      )}
+      {draft && (
+        <>
+          <h3>
+            {draft.characterName} · 共 {draft.items.length} 条
+          </h3>
+          <small>{draft.characterId}</small>
+          <ol>
+            {draft.items.map((v, i) => (
+              <li key={i}>
+                {v.startDate} · {KIND_LABELS[v.kind]} · {v.content}{' '}
+                <a href={v.sourceUrl} rel="noreferrer noopener" target="_blank">
+                  核对来源
+                </a>
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
+      {error && <Alert type="error" message={error} />}
+    </Modal>
+  );
+}
 
 function bjToday(): string {
   return new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
@@ -78,13 +166,14 @@ export function PublicUpdatesPage() {
   const toast = useToast();
   const [tab, setTab] = useState<'pending' | 'all'>('pending');
   const [status, setStatus] = useState<PublicUpdateStatus | ''>('');
+  const [museImport, setMuseImport] = useState(false);
   const [source, setSource] = useState<PublicUpdateSource | ''>('');
   const [characterId, setCharacterId] = useState('');
   const settings = useRemote(PublicUpdateAdminEndpoints.getSettings);
   const list = useRemote(PublicUpdateAdminEndpoints.list, {
     query:
       tab === 'pending'
-        ? { status: 'pending', source: 'auto_search', limit: 100 }
+        ? { status: 'pending', limit: 100 }
         : {
             status: status || undefined,
             source: source || undefined,
@@ -193,11 +282,13 @@ export function PublicUpdatesPage() {
       title: '来源',
       width: 100,
       render: (_, row) =>
-        row.source === 'auto_search'
-          ? '自动搜索'
-          : row.source === 'weibo_sync'
-            ? '微博同步（来源待人工核实）'
-            : '手动录入',
+        row.source === 'muse'
+          ? 'Muse 投稿'
+          : row.source === 'auto_search'
+            ? '自动搜索'
+            : row.source === 'weibo_sync'
+              ? '微博同步（来源待人工核实）'
+              : '手动录入',
     },
     {
       title: '操作',
@@ -276,6 +367,7 @@ export function PublicUpdatesPage() {
           >
             搜索候选
           </Button>
+          <Button onClick={() => setMuseImport(true)}>导入 Muse 稿件</Button>
           <Button
             type="primary"
             icon={<PlusOutlined />}
@@ -287,6 +379,17 @@ export function PublicUpdatesPage() {
       }
     >
       {error && <Alert type="error" showIcon message={error} />}
+      {museImport && (
+        <MuseImport
+          onCancel={() => setMuseImport(false)}
+          onSuccess={(message) => {
+            setMuseImport(false);
+            setTab('pending');
+            toast.success(message);
+            list.refresh();
+          }}
+        />
+      )}
       <div className="page-tabs">
         <Tabs
           activeKey={tab}
@@ -325,6 +428,7 @@ export function PublicUpdatesPage() {
                 options={[
                   { value: 'auto_search', label: '自动搜索' },
                   { value: 'weibo_sync', label: '微博同步' },
+                  { value: 'muse', label: 'Muse 投稿' },
                   { value: 'manual', label: '手动录入' },
                 ]}
               />
@@ -341,7 +445,7 @@ export function PublicUpdatesPage() {
         emptyTitle={tab === 'pending' ? '没有待审核的动态' : '还没有公开动态'}
         emptyHint={
           tab === 'pending'
-            ? '自动搜索到候选后会出现在这里；也可以点右上角「手动录入」自己添加。'
+            ? 'Muse、自动搜索和手动提交的待审资料会出现在这里。'
             : '点右上角「手动录入」，选角色、写内容、填来源链接。'
         }
       />

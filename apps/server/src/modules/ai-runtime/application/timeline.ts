@@ -342,10 +342,14 @@ export class TimelineListService {
     // 3. 公开动态（管理员审核生效，D-L3-02）。
     const updates =
       (await this.publicUpdates
-        ?.listEffective(characterId, now.toISOString().slice(0, 10), {
-          limit: 50,
-          pastDays: TIMELINE_DAYS,
-        })
+        ?.listEffective(
+          characterId,
+          new Date(now.getTime() + 8 * 3600_000).toISOString().slice(0, 10),
+          {
+            limit: 50,
+            pastDays: TIMELINE_DAYS,
+          },
+        )
         .catch(() => [])) ?? [];
     for (const u of updates)
       items.push({

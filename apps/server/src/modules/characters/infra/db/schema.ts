@@ -204,6 +204,9 @@ export const publicUpdates = charactersSchema.table(
     index('public_updates_status_idx').on(t.status, t.createdAt),
     index('public_updates_character_idx').on(t.characterId, t.status, t.startDate),
     index('public_updates_source_key_idx').on(t.characterId, t.sourceKey),
+    uniqueIndex('public_updates_muse_key_idx')
+      .on(t.characterId, t.sourceKey)
+      .where(sql`${t.source}='muse'`),
     uniqueIndex('public_updates_weibo_key_idx')
       .on(t.characterId, t.sourceKey)
       .where(sql`${t.source}='weibo_sync'`),
