@@ -72,6 +72,8 @@ export const MomentsPost = z.object({
    * 写回 recheck 只认此标记，不认 sourceKind。
    */
   forwardedPublic: z.boolean().optional(),
+  /** 仅本人及发帖角色可读，其他角色不参与。 */
+  onlyForYou: z.boolean().optional(),
   likes: z.array(MomentsActor),
   likedByMe: z.boolean(),
   comments: z.array(MomentsComment),

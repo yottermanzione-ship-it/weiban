@@ -531,7 +531,10 @@ export function MomentCard({
         )}
         <div className="moment-meta">
           <Link to={`/moments/posts/${post.postId}`}>
-            <small>{timeText(post.createdAt)}</small>
+            <small>
+              {timeText(post.createdAt)}
+              {post.onlyForYou && ' · 仅你可见'}
+            </small>
           </Link>
           {mine && post.visibility?.kind === 'selected' && (
             <button

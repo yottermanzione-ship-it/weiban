@@ -1,5 +1,5 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, gte, lte, sql } from 'drizzle-orm';
 import {
   FamiliarityInfo,
   GrowthEndpoints,
@@ -38,7 +38,7 @@ import { CONTACTS_READ_PORT } from '../../contacts/index.js';
 import { IDENTITY_MEMBERSHIP_READ_PORT } from '../../identity/index.js';
 import { CHAT_READ_PORT } from '../../chat/index.js';
 import { MEDIA_TRANSCRIPT_PORT } from '../../media/index.js';
-import { familiarity, familiarityEvents, anniversaries } from '../infra/db/schema.js';
+import { familiarity, familiarityEvents, anniversaries, cards } from '../infra/db/schema.js';
 import {
   LEVEL_NAMES,
   MAX_STAGE,
@@ -170,6 +170,40 @@ export class GrowthService {
       minChars: P25_FAMILIARITY.userMessage.minChars,
       intervalSeconds: P25_FAMILIARITY.userMessage.minIntervalMs / 1000,
     };
+  }
+
+  /** 只向私人朋友圈提供本次好友关系中近期的恋人卡编号，不提供聊天、称呼或纪念卡正文。 */
+  async recentRelationshipCard(
+    userId: string,
+    characterId: string,
+    acceptAfter: string,
+    tx?: DbTx,
+  ): Promise<string | null> {
+    const now = this.clock.now();
+    const since = new Date(Math.max(now.getTime() - 7 * 86400_000, Date.parse(acceptAfter)));
+    if (!Number.isFinite(since.getTime())) return null;
+    if (tx) await this.lockFamiliarity(tx, userId, characterId);
+    const [card] = await (tx?.db ?? this.db.db)
+      .select({ id: cards.id })
+      .from(cards)
+      .innerJoin(
+        familiarity,
+        and(eq(familiarity.userId, cards.userId), eq(familiarity.characterId, cards.characterId)),
+      )
+      .where(
+        and(
+          eq(cards.userId, userId),
+          eq(cards.characterId, characterId),
+          eq(cards.kind, 'familiarity'),
+          eq(cards.idempotencyKey, 'familiarity:5'),
+          gte(cards.createdAt, since),
+          lte(cards.createdAt, now),
+          gte(familiarity.level, 5),
+          eq(familiarity.romancePaused, false),
+        ),
+      );
+    if (!card || (await this.ctx.isMinorCharacter(characterId, tx))) return null;
+    return card.id;
   }
 
   /** 3.25：给 ai-runtime 组装提示词（阶段语气、暂停亲密表达、称呼）。没有好友关系时按第一阶段。 */

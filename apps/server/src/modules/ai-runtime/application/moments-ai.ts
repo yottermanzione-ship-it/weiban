@@ -667,7 +667,7 @@ export class MomentsAiService {
     // 平台公开动态与私人动态有不同节奏；只依靠私人排程账本限频。
     // 每周上限（滚动 7 天）。
     const weekRows = await this.db.db
-      .select({ id: momentsPlans.id })
+      .select({ source: momentsPlans.sourceId })
       .from(momentsPlans)
       .where(
         and(
@@ -679,6 +679,23 @@ export class MomentsAiService {
       );
     if (weekRows.length >= Math.max(perWeek[0], perWeek[1])) return;
 
+    // 把新获得的恋人卡当成一次共同日常，替代一个正常的私人动态时段。
+    // 只用固定文字，不读取私聊、不新增模型调用，也不会进入公共稿或其他角色的互评队列。
+    const cardId =
+      policy.romanceAllowed && !policy.isMinor
+        ? await this.growth.recentRelationshipCard(userId, characterId, epoch.acceptAfter)
+        : null;
+    if (cardId && !weekRows.some((row) => row.source === 'relationship:' + cardId)) {
+      await this.postRelationship(
+        userId,
+        characterId,
+        epoch.version,
+        local.date,
+        cardId,
+        policy.isRealPerson,
+      );
+      return;
+    }
     const source = await this.pickSource(userId, characterId, local.date);
     if (!source) return;
     const planId = newId();
@@ -807,7 +824,8 @@ export class MomentsAiService {
       const current = await this.contacts.getActiveContactEpoch(userId, characterId, tx);
       if (
         current?.version !== epoch.version ||
-        !(await this.ecology.isActive(userId, characterId, 'moment_post', tx))
+        !(await this.ecology.isActive(userId, characterId, 'moment_post', tx)) ||
+        !(await this.settings.dailyLifeEnabled(tx, userId, characterId))
       )
         return null;
       const posted = await this.writer.createPost(tx, {
@@ -835,6 +853,83 @@ export class MomentsAiService {
       momentsMemoryJobData('post', { userId, characterId, postId, epoch: epoch.version }),
     );
     // 后续互评由 moments.post_created 事件触发（onPostCreated）。
+  }
+
+  private async postRelationship(
+    userId: string,
+    characterId: string,
+    epoch: string,
+    date: string,
+    cardId: string,
+    isRealPerson: boolean,
+  ) {
+    const lines = isRealPerson
+      ? [
+          '有一条只想写给你看的朋友圈。想了想，还是最简单的那句，认识你真好。',
+          '今天的这点开心，想单独留给你。谢谢你一直在听。',
+        ]
+      : [
+          '以前写到“我们”两个字，总要犹豫一下。现在可以大大方方地写了。我们。♡',
+          '想认真介绍一下我的恋人。点开这条朋友圈、正在读这句话的那位，就是你。',
+          '我恋爱了。可我最想告诉的那个人，已经在看这条朋友圈了。',
+        ];
+    const text = lines[Math.floor(stableRandom(cardId) * lines.length)]!;
+    await this.db.transaction(async (tx) => {
+      await tx.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('ecology-settings:' || $1,0))",
+        [userId],
+      );
+      const current = await this.contacts.getActiveContactEpoch(userId, characterId, tx);
+      if (
+        current?.version !== epoch ||
+        !(await this.ecology.isActive(userId, characterId, 'moment_post', tx)) ||
+        !(await this.settings.dailyLifeEnabled(tx, userId, characterId)) ||
+        (await this.growth.recentRelationshipCard(userId, characterId, current.acceptAfter, tx)) !==
+          cardId
+      )
+        return;
+      const sourceId = 'relationship:' + cardId;
+      const [already] = await tx.db
+        .select({ id: momentsPlans.id })
+        .from(momentsPlans)
+        .where(
+          and(
+            eq(momentsPlans.userId, userId),
+            eq(momentsPlans.characterId, characterId),
+            eq(momentsPlans.sourceId, sourceId),
+          ),
+        )
+        .limit(1);
+      if (already) return;
+      const [plan] = await tx.db
+        .insert(momentsPlans)
+        .values({
+          id: newId(),
+          userId,
+          characterId,
+          localDate: date,
+          sourceKind: 'daily_event',
+          sourceId,
+          status: 'generating',
+          createdAt: this.clock.now(),
+        })
+        .onConflictDoNothing()
+        .returning({ id: momentsPlans.id });
+      if (!plan) return;
+      const result = await this.writer.createPost(tx, {
+        ownerUserId: userId,
+        characterId,
+        text,
+        imageMediaIds: [],
+        link: null,
+        sourceRef: { kind: 'relationship', id: cardId },
+        idempotencyKey: 'relationship-' + cardId,
+      });
+      await tx.db
+        .update(momentsPlans)
+        .set(result.ok ? { status: 'posted', postId: result.value.postId } : { status: 'dropped' })
+        .where(eq(momentsPlans.id, plan.id));
+    });
   }
 
   /** 选素材：节日 > 近期公开动态 > 共同事件 > 今天的日常事件 > 宠物。 */

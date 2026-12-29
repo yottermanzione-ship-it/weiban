@@ -79,6 +79,11 @@ export class CompanionSettingsService {
     if (!(await this.contacts.getActiveContact(userId, characterId, tx))) return false;
     return (await this.load(tx, userId, characterId)).proactiveMessages === true;
   }
+  /** 排程和发布之间也可以关掉 TA 的日常。 */
+  async dailyLifeEnabled(tx: DbTx, userId: string, characterId: string): Promise<boolean> {
+    await this.lock(tx, userId);
+    return (await this.load(tx, userId, characterId)).dailyLife === true;
+  }
   private async load(
     tx: DbTx,
     userId: string,
