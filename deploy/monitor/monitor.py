@@ -496,7 +496,8 @@ def observe(state: State, readings: dict[str, tuple[int, int | None]], now: int,
         # not delay the first alert, queued receipts, or new reconciliation gaps.
         if key == "scan_device":
             if active and not level:
-                if previous or not when or not 30 <= now - when <= 120:
+                # The timer runs minutely. Permit scheduling jitter, never a skipped tick.
+                if previous or not when or not 30 <= now - when <= 90 or now // 60 > when // 60 + 1:
                     state["scan_stable_since"] = now
                 since = state.setdefault("scan_stable_since", now)
                 if since > now:

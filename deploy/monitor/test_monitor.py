@@ -78,6 +78,21 @@ class Monitor(unittest.TestCase):
                 step(t,0)
             self.assertEqual([e["level"] for e in state["queue"]],[2,0],mode)
 
+    def test_missing_whole_tick_restarts_device_recovery(self):
+        for offset in (-1,0,1):
+            state=m.initial()
+            for t in range(0,960,60):
+                m.observe(state,{"scan_device": (2 if t<120 else 0,None)},NOW+t)
+            for minute in range(15):
+                m.observe(state,{"scan_device": (0,None)},NOW+1020+offset+minute*60)
+            self.assertEqual([e["level"] for e in state["queue"]],[2])
+            m.observe(state,{"scan_device":(0,None)},NOW+1920+offset)
+            self.assertEqual([e["level"] for e in state["queue"]],[2,0])
+        state=m.initial()
+        for t in [0,60,*range(120,2400,120)]:
+            m.observe(state,{"scan_device": (2 if t<120 else 0,None)},NOW+t)
+        self.assertEqual([e["level"] for e in state["queue"]],[2])
+
     def test_exact_receipt_silence_keys(self):
         spec = importlib.util.spec_from_file_location("sample", Path(__file__).with_name("sample.py"))
         sampler = importlib.util.module_from_spec(spec)
