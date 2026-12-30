@@ -95,8 +95,52 @@ def scan_counts(monitor):
     return json.loads(data)
 
 
+PREVIEW = Path('/var/lib/weiban-stage')
+
+
+def preview_sms(monitor, now):
+    """Only the rolling count of reserved attempts. Never open secrets or application data."""
+    monitor.check_owner(PREVIEW.lstat(), 0, 0o700, directory=True)
+    data = PREVIEW / 'data'
+    monitor.check_owner(data.lstat(), 0, 0o755, directory=True)
+    monitor.require(data.is_mount())
+    directory = os.open(data / 'quota', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        monitor.check_owner(os.fstat(directory), 1000, 0o700, directory=True)
+        fd = os.open('issued.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(fd)
+            monitor.check_owner(info, 1000, 0o600)
+            monitor.require(2 <= info.st_size <= 4096)
+            raw = stream.read(4097)
+            monitor.require(len(raw) == info.st_size)
+    finally:
+        os.close(directory)
+    rows = json.loads(raw.decode('utf-8'), object_pairs_hook=monitor.unique_object)
+    return sms_usage(monitor, rows, now)
+
+
+def sms_usage(monitor, rows, now):
+    monitor.require(type(rows) is list and len(rows) <= 10)
+    hour = day = 0
+    for row in rows:
+        monitor.require(type(row) is dict and set(row) == {'id','time','purpose','attempts','active'})
+        monitor.require(monitor.integer(row['time'], 1, (now + 5) * 1000))
+        monitor.require(row['purpose'] in ['login','bind'] and monitor.integer(row['attempts'], 0, 5))
+        monitor.require(type(row['active']) is bool and type(row['id']) is str)
+        monitor.require(re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', row['id']))
+        hour += row['time'] > (now - 3600) * 1000
+        day += row['time'] > (now - 86400) * 1000
+    return {'hour': hour, 'day': day}
+
+
 def sample(monitor, now):
     result = {'at': now, 'containers': None, 'scan': None}
+    if PREVIEW.exists():
+        try:
+            result['previewSms'] = preview_sms(monitor, now)
+        except Exception:
+            result['previewSms'] = None
     try:
         result['containers'] = monitor.container_status()
     except Exception:

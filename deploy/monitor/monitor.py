@@ -28,6 +28,8 @@ BEIJING = timezone(timedelta(hours=8))
 SERVICES = ("app", "caddy", "postgres")
 LEVELS = ("恢复", "警告", "严重")
 LABELS = {
+    "sms_budget": "测试服验证码用量接近上限，请确认是本人操作",
+    "sms_probe": "测试服验证码额度无法核对，请检查测试卷及计数文件",
     "available": "系统盘可用空间不足，请留出数据库和临时文件空间",
     "inodes": "磁盘可创建的文件数快用尽，请检查小文件数量",
     "backup_timer": "每日备份已暂停，请核对暂停安排和离机备份",
@@ -54,6 +56,8 @@ LABELS = {
     "monitor": "巡检状态不可用，请检查磁盘、权限和状态文件",
 }
 RECOVERY = {
+    "sms_budget": "测试服验证码用量已回到预警线以下",
+    "sms_probe": "测试服验证码计数读取恢复",
     "available": "系统盘可用空间恢复", "inodes": "可用文件数恢复",
     "backup_timer": "定时备份已重新启用，请另查备份执行结果",
     "backup_space": "预计可容纳下一份备份，请以实际预检为准",
@@ -320,9 +324,25 @@ def read_sample():
 
 def load_sample(now):
     entry = read_sample()
-    require(set(entry) == {"at", "containers", "scan"})
+    require(set(entry) - {"previewSms"} == {"at", "containers", "scan"})
     require(integer(entry["at"], now-30, now+5))
     return entry
+
+
+def sms_readings(host_sample, history):
+    # An absent or invalid count cannot implicitly recover a prior alert.
+    enabled = "sms_probe" in (history or {}).get("samples", {})
+    if "previewSms" not in host_sample and not enabled:
+        return {}
+    try:
+        source = host_sample["previewSms"]
+        require(type(source) is dict and set(source) == {"hour", "day"})
+        hour, day = source["hour"], source["day"]
+        require(integer(day, 0, 10) and integer(hour, 0, day))
+        level = 2 if hour >= 5 or day >= 10 else 1 if hour >= 4 or day >= 8 else 0
+        return {"sms_probe": (0, None), "sms_budget": (level, day)}
+    except Exception:
+        return {"sms_probe": (2, None)}
 
 
 def collect(uid: int | None, now: int, history: State | None = None,
@@ -380,6 +400,7 @@ def collect(uid: int | None, now: int, history: State | None = None,
         except Exception:
             readings["payment_feed"] = (2, None)
     if host_sample is not None:
+        readings.update(sms_readings(host_sample, history))
         try:
             scan = host_sample["scan"]
             validate_scan(scan)
@@ -399,6 +420,10 @@ def message(key: str, level: int, value: int | None) -> str:
         detail = f"（可用 {value}%）"
     if key == "disk":
         detail = f"（已用 {value}%）"
+    if key == "sms_budget":
+        detail = f"（24 小时已预留 {value}/10 条，非账单）"
+        if level == 2:
+            return "【微伴北京·严重】测试服已触发小时或全天短信上限，暂停发码" + detail
     if key == "scan_review":
         detail = f"（{value} 条）"
     if key in ("payment", "scan_gap"):
@@ -443,6 +468,7 @@ def validate_state(state):
         require(re.fullmatch("[0-9a-f]{32}", event["id"]) and integer(event["at"]))
         require(event["key"] in LABELS and integer(event["level"], 0, 2))
         limit = {"disk": 100, "memory": 100, "payment": 999999, "inodes": 100,
+                 "sms_budget": 10,
                  "scan_gap": 999999, "scan_review": 999999,
                  "available": 2**53-1, "backup_space": 2**53-1}.get(event["key"])
         if event["key"] == "backup_space" and event["level"] == 0 and event["value"] is None:
