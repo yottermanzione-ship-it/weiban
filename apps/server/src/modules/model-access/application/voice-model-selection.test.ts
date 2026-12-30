@@ -251,13 +251,23 @@ describe('voice binding cannot override selected scenario/character model', () =
       { baseUrl, model },
       expect.objectContaining({ voice: 'data:audio/mpeg;base64,AQID' }),
     );
+    const revoked = Buffer.from([1, 2, 3]);
     readForSpeech.mockImplementationOnce(async () => {
       pick.mockResolvedValue({ facts: { modelKey: 'other' } });
-      return Buffer.from([1, 2, 3]);
+      return revoked;
     });
     await invoke({ baseUrl, model }, { synthesize });
+    expect(revoked).toEqual(Buffer.alloc(3));
     expect(synthesize).toHaveBeenCalledTimes(1);
     pick.mockResolvedValue({ facts });
+    const busy = Buffer.from([1, 2, 3]);
+    readForSpeech.mockResolvedValueOnce(busy);
+    await invoke(
+      { baseUrl, model },
+      { synthesize, reservePersonalEncoder: async () => ({ ok: false, reason: 'busy' }) },
+    );
+    expect(busy).toEqual(Buffer.alloc(3));
+    expect(synthesize).toHaveBeenCalledTimes(1);
     locked.mockResolvedValue(false);
     const release = vi.fn();
     await invoke(

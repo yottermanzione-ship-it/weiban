@@ -121,6 +121,8 @@ export interface CharacterVoiceReadPort {
     /** 只有未指定媒体主键的旧预设，才允许按供应商键兼容查询。 */
     legacyKey: boolean;
     assignedElsewhere: string[];
+    /** 尚未迁入默认绑定的其他旧预设，占用这些媒体主键或供应商键。 */
+    legacyElsewhere: string[];
   }>;
 }
 

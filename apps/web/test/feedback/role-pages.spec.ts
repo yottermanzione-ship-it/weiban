@@ -168,3 +168,36 @@ for (const width of [320, 390])
     await main.locator('.timeline-highlights article').first().getByText('问问 TA').click();
     await expect(page.getByText(/想听你聊聊这次作品/)).toBeVisible();
   });
+test('切换角色立即停止私人试听，原角色迟到的错误不弹给下一位', async ({ page }) => {
+  await page.addInitScript(() => {
+    const pause = HTMLMediaElement.prototype.pause;
+    HTMLMediaElement.prototype.pause = function () {
+      if (this.getAttribute('aria-label') === '试听本机录音')
+        document.body.dataset.personalStopped = 'yes';
+      pause.call(this);
+    };
+  });
+  await page.goto(path + '&slowWrite=1');
+  await page.locator('.private-voice input[type=file]').setInputFiles(wav(3500));
+  await expect(page.getByLabel('试听本机录音')).toBeVisible();
+  await page.getByText('千问 / 林溪').click();
+  await page.waitForFunction(() => 'finishRoleSave' in window);
+  await page.evaluate(() => {
+    delete document.body.dataset.personalStopped;
+    if ('showRole' in window && typeof window.showRole === 'function')
+      window.showRole('0199f0a0-0000-7000-8000-000000009012', 'voice');
+  });
+  await expect(page.getByText('千问 / 阿满')).toBeVisible();
+  await expect(page.locator('body')).toHaveAttribute('data-personal-stopped', 'yes');
+  await page.evaluate(async () => {
+    if ('finishRoleSave' in window && typeof window.finishRoleSave === 'function')
+      window.finishRoleSave();
+    await new Promise<void>((ok) => requestAnimationFrame(() => requestAnimationFrame(() => ok())));
+  });
+  await expect(page.getByText('原角色已被移除')).toHaveCount(0);
+  await expect(page.getByText('保存音色')).toHaveCount(0);
+  await expect(page.locator('.voice-list button.voice-row')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+});

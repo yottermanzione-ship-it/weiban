@@ -34,6 +34,7 @@ function VoicePicker({ characterId }: { characterId: string }) {
   const [chosen, setChosen] = useState<string | null | undefined>(undefined);
   const [playing, setPlaying] = useState<string | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null);
+  const mounted = useRef(false);
   const recording = useRef<HTMLAudioElement | null>(null);
   const ready = !!companion.data && !companion.error;
   const current = chosen !== undefined ? chosen : (companion.data?.voiceId ?? null);
@@ -49,7 +50,9 @@ function VoicePicker({ characterId }: { characterId: string }) {
     }
   }, [voices.data, voices.error, playing]);
   useEffect(() => {
+    mounted.current = true;
     return () => {
+      mounted.current = false;
       if (audio.current) {
         audio.current.onended = null;
         audio.current.onerror = null;
@@ -104,18 +107,20 @@ function VoicePicker({ characterId }: { characterId: string }) {
         body: { voiceId },
       })
       .then((value) => {
-        if (api.ownerKey() === owner) {
+        if (mounted.current && api.ownerKey() === owner) {
           companion.reconcile(() => value);
           setChosen(undefined);
         }
       })
       .catch((e) => {
-        if (api.ownerKey() !== owner) return;
+        if (!mounted.current || api.ownerKey() !== owner) return;
         setChosen(undefined);
         companion.refresh();
         showToast(friendlyError(e));
       })
-      .finally(() => setBusy(false));
+      .finally(() => {
+        if (mounted.current) setBusy(false);
+      });
   }
   return (
     <main className="voice-options">

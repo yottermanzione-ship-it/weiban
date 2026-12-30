@@ -350,21 +350,23 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
               input.characterId,
               input.voiceId,
             );
-            // 解密和目录可能让出执行权。下方短事务才是发送的最终授权。
-            if (
-              !sample ||
-              !(await this.samples?.selected(input.userId, input.characterId, input.voiceId)) ||
-              (await this.personalVoiceAvailable(input.userId, input.characterId)) !== 'ready'
-            )
-              return { ok: false, category: 'bad_request', zeroCost: true };
-            const { characterId, userId, voiceId } = input;
-            const acquired =
-              format === 'ogg_opus' ? await adapter.reservePersonalEncoder?.() : undefined;
-            if (acquired && !acquired.ok)
-              return acquired.reason === 'busy'
-                ? { ok: false, category: 'rate_limited', zeroCost: true, localRateLimit: true }
-                : { ok: false, category: 'bad_request', zeroCost: true };
+            if (!sample) return { ok: false, category: 'bad_request', zeroCost: true };
+            let acquired:
+              Awaited<ReturnType<NonNullable<MediaAdapter['reservePersonalEncoder']>>> | undefined;
             try {
+              // 解密和目录可能让出执行权。下方短事务才是发送的最终授权。
+              if (
+                !(await this.samples?.selected(input.userId, input.characterId, input.voiceId)) ||
+                (await this.personalVoiceAvailable(input.userId, input.characterId)) !== 'ready'
+              )
+                return { ok: false, category: 'bad_request', zeroCost: true };
+              const { characterId, userId, voiceId } = input;
+              acquired =
+                format === 'ogg_opus' ? await adapter.reservePersonalEncoder?.() : undefined;
+              if (acquired && !acquired.ok)
+                return acquired.reason === 'busy'
+                  ? { ok: false, category: 'rate_limited', zeroCost: true, localRateLimit: true }
+                  : { ok: false, category: 'bad_request', zeroCost: true };
               const started = await this.scenarios?.startPersonalVoice(
                 userId,
                 characterId,
@@ -373,10 +375,10 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
                 () => {
                   const payload = {
                     text,
-                    voice: 'data:audio/mpeg;base64,' + Buffer.from(sample).toString('base64'),
+                    voice: 'data:audio/mpeg;base64,' + sample.toString('base64'),
                     format,
                   } as const;
-                  return acquired
+                  return acquired?.ok
                     ? adapter.synthesize(target, payload, acquired.lease)
                     : adapter.synthesize(target, payload);
                 },
@@ -384,8 +386,8 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
               if (!started) return { ok: false, category: 'bad_request', zeroCost: true };
               result = started;
             } finally {
-              acquired?.lease.release();
               sample.fill(0);
+              if (acquired?.ok) acquired.lease.release();
             }
           } else {
             result = await adapter.synthesize(target, { text, voice: providerVoice, format });

@@ -77,3 +77,33 @@ it('只有明确的旧卡才可以使用唯一供应商键，无权把其他角�
   expect(voiceChoices([qwen, { ...qwen, id: 'duplicate' }], old)).toEqual([]);
   expect(voiceChoices([{ ...spare, providerVoiceKey: qwen.id }], first)).toEqual([]);
 });
+it('旧卡不复用另一角色显式绑定的同源样音，明确绑定的角色保持可用', () => {
+  for (const [primary, peer] of [
+    [qwen, mimo],
+    [mimo, qwen],
+  ] as const) {
+    const scope = {
+      defaultKey: primary.providerVoiceKey,
+      legacyKey: true,
+      assignedElsewhere: [peer.id],
+    };
+    expect(voiceChoices([qwen, mimo], scope)).toEqual([]);
+    expect(voiceChoices([qwen, mimo], { ...first, defaultKey: peer.id })).toContain(peer);
+    const duplicate = { ...primary, id: 'dupe', sampleMediaId: null };
+    expect(voiceChoices([qwen, mimo, duplicate], { ...scope, assignedElsewhere: [] })).toEqual([]);
+  }
+});
+it('未标记的供应商键仍有旧预设使用时不出现在通用列表，老键退役后仍可选普通声音', () => {
+  const exclusive = { ...spare, id: 'held', providerVoiceKey: 'held-key' };
+  const scope = { ...global, legacyElsewhere: ['held-key'] };
+  expect(voiceChoices([spare, exclusive], scope)).toEqual([spare]);
+  expect(
+    voiceChoices([spare, exclusive], { ...scope, defaultKey: 'gone', legacyKey: true }),
+  ).toEqual([spare]);
+});
+it('不同样音但对端的供应商键已被另一个角色占用，不能通过配对取回', () => {
+  const other = { ...mimo, id: 'assigned', sampleMediaId: 'other' };
+  expect(voiceChoices([qwen, mimo, other], { ...first, assignedElsewhere: [other.id] })).toEqual([
+    qwen,
+  ]);
+});

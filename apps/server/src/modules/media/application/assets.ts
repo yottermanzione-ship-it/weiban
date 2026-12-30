@@ -652,29 +652,47 @@ export class MediaAssetService
     };
   }
 
-  private async allowedVoices(rows: VoiceRow[], characterId: string | null, tx?: Tx) {
-    // 导入等独立进程可能没有装配角色端口，此时不能把整库视为通用声音。
-    if (!this.bindings || !rows.length) return [];
-    return voiceChoices(
-      rows,
-      await this.bindings.voiceScope(
+  private async allowedVoices(characterId: string | null, requested?: VoiceRow, tx?: Tx) {
+    // 同一处决定列出、保存、试听和合成的候选。缺少角色端口时不可把专属音色当成通用音色。
+    const bindings = this.bindings;
+    if (!bindings) return [];
+    const db = tx ? asDbTx(tx).db : this.database.db;
+    const scopeFor = (rows: VoiceRow[]) =>
+      bindings.voiceScope(
         characterId,
-        rows.map((v) => v.id),
+        rows.map((row) => row.id),
         tx,
-      ),
-    );
+      );
+    if (requested) {
+      // 已显式绑定的角色仅需同源候选。旧卡的供应商键可能在其他样音中重复，
+      // 只有按全库做唯一性判断，单条校验才能与页面完全一致。
+      const rows = await db
+        .select()
+        .from(voices)
+        .where(
+          or(
+            eq(voices.providerVoiceKey, requested.providerVoiceKey),
+            requested.sampleMediaId ? eq(voices.sampleMediaId, requested.sampleMediaId) : undefined,
+          ),
+        );
+      const scope = await scopeFor(rows);
+      if (!scope.defaultKey || (!scope.legacyKey && scope.defaultKey === requested.id)) {
+        return voiceChoices(rows, scope);
+      }
+      // 请求不同于当前默认值的对端时，同样要看默认值的重复键，不能只看请求一侧。
+      if (!scope.legacyKey && !rows.some((row) => row.id === scope.defaultKey)) return [];
+    }
+    const rows = await db.select().from(voices).orderBy(asc(voices.createdAt), asc(voices.id));
+    if (!rows.length) return [];
+    return voiceChoices(rows, await scopeFor(rows));
   }
 
   async listUserVoices(
     userId: string,
     characterId: string | null = null,
   ): Promise<{ items: Voice[] }> {
-    const rows = await this.database.db
-      .select()
-      .from(voices)
-      .orderBy(asc(voices.createdAt), asc(voices.id));
     // 先判定归属，再生成试听地址。管理台仍保留原名和来源标签。
-    const visible = await this.allowedVoices(rows, characterId);
+    const visible = await this.allowedVoices(characterId);
     const items: Voice[] = [];
     for (const row of visible) {
       if (!row.enabled) continue;
@@ -956,17 +974,7 @@ export class MediaAssetService
     const db = tx ? asDbTx(tx).db : this.database.db;
     const [requested] = await db.select().from(voices).where(eq(voices.id, voiceId));
     if (!requested) return null;
-    // 单条使用与列表共用同一规则。仅补查同源样音和同键旧记录，避免每条语音读取全库。
-    const candidates = await db
-      .select()
-      .from(voices)
-      .where(
-        or(
-          eq(voices.providerVoiceKey, requested.providerVoiceKey),
-          requested.sampleMediaId ? eq(voices.sampleMediaId, requested.sampleMediaId) : undefined,
-        ),
-      );
-    const row = (await this.allowedVoices(candidates, characterId, tx)).find(
+    const row = (await this.allowedVoices(characterId, requested, tx)).find(
       (v) => v.id === voiceId,
     );
     if (!row) return null;

@@ -5,7 +5,7 @@
  * 可访问性检查用 media 的 LinkPreviewPort：保存后立即检查一次，之后每天检查一次；失败的链接角色不再分享。
  */
 import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
-import { and, asc, eq, inArray, isNull, or } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, isNotNull, or, sql } from 'drizzle-orm';
 import {
   WorkLinkWrite,
   type CharacterVoiceReadPort,
@@ -353,9 +353,38 @@ export class CharacterWorkLinkService
         .where(and(eq(characters.id, characterId), isNull(characters.ownerId)));
       if (preset?.legacyCard) defaultKey = parseLegacyCard(preset.legacyCard)?.voiceIds[0] ?? null;
     }
+    // 只投影尚未建立显式绑定的旧预设音色字段。无须读取其人设或其他资料。
+    // 明确绑定的常规选音和只读默认键的流程不走这一步。
+    const legacyElsewhere = new Set<string>();
+    if (candidateIds.length && (legacyKey || !characterId)) {
+      const unassigned = await db
+        .select({
+          id: characters.id,
+          qwen_voice_id: sql<unknown>`${characters.legacyCard}->'qwen_voice_id'`,
+          qwenVoiceId: sql<unknown>`${characters.legacyCard}->'qwenVoiceId'`,
+          voice_json: sql<unknown>`${characters.legacyCard}->'voice_json'`,
+          voice: sql<unknown>`${characters.legacyCard}->'voice'`,
+          cartesia_voice_id: sql<unknown>`${characters.legacyCard}->'cartesia_voice_id'`,
+          mimo_voice_id: sql<unknown>`${characters.legacyCard}->'mimo_voice_id'`,
+        })
+        .from(characters)
+        .leftJoin(defaultVoices, eq(defaultVoices.characterId, characters.id))
+        .where(
+          and(
+            isNull(characters.ownerId),
+            isNotNull(characters.legacyCard),
+            isNull(defaultVoices.characterId),
+          ),
+        );
+      for (const row of unassigned) {
+        if (row.id === characterId) continue;
+        for (const id of parseLegacyCard(row)?.voiceIds ?? []) legacyElsewhere.add(id);
+      }
+    }
     return {
       defaultKey,
       legacyKey,
+      legacyElsewhere: [...legacyElsewhere],
       assignedElsewhere: [
         ...new Set(rows.filter((row) => row.characterId !== characterId).map((row) => row.voiceId)),
       ],

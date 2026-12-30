@@ -267,8 +267,13 @@ Object.assign(api, {
       endpoint === CompanionEndpoints.getForCharacter ||
       endpoint === CompanionEndpoints.updateForCharacter
     ) {
-      if (options.body?.voiceId !== undefined)
+      if (options.body?.voiceId !== undefined) {
+        if (params.get('slowWrite') === '1' && id === CHAR_1) {
+          await new Promise<void>((resolve) => Object.assign(window, { finishRoleSave: resolve }));
+          throw new ApiFailure('bad_request', '原角色已被移除', 400);
+        }
         selected.set(id, options.body.voiceId as string | null);
+      }
       return { voiceId: selected.get(id) ?? null };
     }
     if (endpoint === SyncEndpoints.getState) return { latestUpdateSeq: 10 };

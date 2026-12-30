@@ -392,6 +392,18 @@ export class CompanionSettingsService {
       !allowed.items.some((m) => m.id === patch.scenarioMode)
     )
       throw new AppError('bad_request', '该角色不允许此模式');
+    const personalSelection = !!(
+      characterId &&
+      patch.voiceId &&
+      (await this.samples?.info(userId, characterId))?.voiceId === patch.voiceId
+    );
+    // 目录和模型读取在事务外完成，实际合成时仍要在最终授权点再次验证。
+    if (
+      personalSelection &&
+      characterId &&
+      (await this.personalState(userId, characterId)) !== 'ready'
+    )
+      throw new AppError('bad_request', '请先在语音消息模型中选择可用的 MIMO');
     const activeContacts =
       characterId || !Object.keys(patch).length
         ? []
@@ -404,6 +416,7 @@ export class CompanionSettingsService {
       if (patch.voiceId !== undefined) {
         const own =
           characterId && (await this.samples?.select(tx, userId, characterId, patch.voiceId));
+        if (!!own !== personalSelection) throw new AppError('conflict', '音色已经变更，请重新选择');
         if (
           patch.voiceId &&
           !own &&

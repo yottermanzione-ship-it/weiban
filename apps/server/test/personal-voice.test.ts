@@ -269,6 +269,118 @@ describeDb('专属音色：真实 PG、授权、并发、加密、删除，流�
     ]);
     await db.query('DELETE FROM media.voices WHERE id=ANY($1::uuid[])', [voices.map((v) => v[0])]);
   });
+  it.each(['qwen', 'mimo'])(
+    '旧卡从 %s 找同源音色时，重复键、异角占用都拒绝列表和写入',
+    async (source) => {
+      const sample = await app
+        .get(MediaService)
+        .upload(
+          a.id,
+          'voice_sample',
+          { buffer: wave(4200), mimetype: 'audio/wav' },
+          { admin: true },
+        );
+      const qwen = randomUUID(),
+        mimo = randomUUID(),
+        duplicate = randomUUID();
+      const model = 'demo-old-qwen',
+        key = 'old-q-' + randomUUID(),
+        ref = 'mimo-reference:' + sample.mediaId;
+      const [baseKey, peerId, baseId]: [string, string, string] =
+        source === 'qwen' ? [key, mimo, qwen] : [ref, qwen, mimo];
+      const insert = async (id: string, provider: string, media: string | null) => {
+        await db.query(
+          `INSERT INTO media.voices (id,name,model_key,provider_voice_key,sample_media_id,tags,enabled,created_at,updated_at)
+        VALUES ($1,'同名测试',$2,$3,$4,'["legacy","clone"]',true,now(),now())`,
+          [id, provider === key ? model : 'xiaomi/mimo', provider, media],
+        );
+      };
+      const legacy = (voice: string | null) =>
+        db.query('UPDATE characters.characters SET legacy_card=$1 WHERE id=$2', [
+          JSON.stringify({ display_name: '测试角色', qwen_voice_id: voice }),
+          characterId,
+        ]);
+      const list = async (id = characterId) =>
+        (
+          await request(url)
+            .get('/api/v1/characters/' + id + '/voices')
+            .set('Authorization', 'Bearer ' + a.token)
+            .expect(200)
+        ).body.items as { voiceId: string }[];
+      const ai = app.get(MediaAiService);
+      try {
+        await insert(qwen, key, sample.mediaId);
+        await insert(mimo, ref, sample.mediaId);
+        await legacy(baseKey);
+        expect((await list()).map((v) => v.voiceId).sort()).toEqual([qwen, mimo].sort());
+        await patch(a, characterId, peerId).expect(200);
+        await patch(a, characterId, null).expect(200);
+        await insert(duplicate, baseKey, null);
+        expect(await list()).toEqual([]);
+        await patch(a, characterId, peerId).expect(400);
+        expect(await ai.resolveVoice(characterId, peerId)).toBeNull();
+        await db.query('DELETE FROM media.voices WHERE id=$1', [duplicate]);
+        await db.query(
+          'INSERT INTO characters.default_voices (character_id,voice_id,updated_at) VALUES($1,$2,now())',
+          [otherId, peerId],
+        );
+        expect(await list()).toEqual([]);
+        await patch(a, characterId, baseId).expect(400);
+        await patch(a, characterId, peerId).expect(400);
+        expect(await ai.resolveVoice(characterId, baseId)).toBeNull();
+        expect((await list(otherId)).map((v) => v.voiceId)).toContain(peerId);
+      } finally {
+        await legacy(null);
+        await db.query('DELETE FROM characters.default_voices WHERE character_id=$1', [otherId]);
+        await db.query('DELETE FROM media.voices WHERE id=ANY($1::uuid[])', [
+          [duplicate, qwen, mimo],
+        ]);
+      }
+    },
+  );
+  it('只有旧卡登记、未带迁移标签的音色不进入通用列表，退役键可用普通音色', async () => {
+    const held = randomUUID(),
+      plain = randomUUID();
+    try {
+      await db.query(
+        `INSERT INTO media.voices (id,name,model_key,provider_voice_key,tags,enabled,created_at,updated_at)
+        VALUES ($1,'旧角色','qwen','old-no-tag','[]',true,now(),now()),
+          ($2,'通用','system','generic-test','[]',true,now(),now())`,
+        [held, plain],
+      );
+      await db.query(
+        `UPDATE characters.characters SET legacy_card=jsonb_build_object('display_name','测试角色','voice_json','{"voiceId":"old-no-tag"}') WHERE id=$1`,
+        [characterId],
+      );
+      await db.query(
+        `UPDATE characters.characters SET legacy_card=jsonb_build_object('display_name','测试角色','cartesia_voice_id','retired-id') WHERE id=$1`,
+        [otherId],
+      );
+      const read = async (path: string) =>
+        (
+          await request(url)
+            .get(path)
+            .set('Authorization', 'Bearer ' + a.token)
+            .expect(200)
+        ).body.items;
+      expect(await read('/api/v1/voices')).toEqual([expect.objectContaining({ voiceId: plain })]);
+      expect(await read('/api/v1/characters/' + characterId + '/voices')).toEqual([
+        expect.objectContaining({ voiceId: held }),
+      ]);
+      expect(await read('/api/v1/characters/' + otherId + '/voices')).toEqual([
+        expect.objectContaining({ voiceId: plain }),
+      ]);
+      await patch(a, otherId, held).expect(400);
+      await patch(a, otherId, plain).expect(200);
+      await patch(a, otherId, null).expect(200);
+    } finally {
+      await db.query(
+        `UPDATE characters.characters SET legacy_card='{"display_name":"测试角色"}' WHERE id IN ($1,$2)`,
+        [characterId, otherId],
+      );
+      await db.query('DELETE FROM media.voices WHERE id IN ($1,$2)', [held, plain]);
+    }
+  });
   it('必须登录、确认授权、是当前好友且编码有效，异常状态禁止新增', async () => {
     await request(url).get(path()).expect(401);
     await send(a, characterId, wave(5000), false).expect(400);
@@ -287,6 +399,13 @@ describeDb('专属音色：真实 PG、授权、并发、加密、删除，流�
     const scenarios = app.get(ScenarioService),
       key = 'xiaomi/mimo-v2.5-tts-voiceclone';
     const first = PersonalVoice.parse((await send(b, otherId, wave(5100)).expect(201)).body);
+    available = false;
+    try {
+      await patch(b, otherId, first.voiceId).expect(400);
+      expect(await store.selected(b.id, otherId, first.voiceId)).toBe(false);
+    } finally {
+      available = true;
+    }
     await patch(b, otherId, first.voiceId).expect(200);
     await db.query(
       `INSERT INTO model_access.scenario_selections(user_id,scenario,model_key,updated_at)

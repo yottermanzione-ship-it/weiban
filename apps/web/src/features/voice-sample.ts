@@ -38,6 +38,7 @@ export function encodePersonalWav(
   for (let i = 0; i < n; i++) {
     let v = 0;
     for (const channel of channels) v += channel[i] ?? 0;
+    if (!Number.isFinite(v)) throw new Error('录音数据异常，请换一段录音');
     const mixed = Math.max(-1, Math.min(1, v / channels.length));
     const x = Math.round((mixed < 0 ? 32768 : 32767) * mixed);
     if (Math.abs(x) > 160) audible++;

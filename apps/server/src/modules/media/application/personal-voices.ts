@@ -109,7 +109,9 @@ export class PersonalVoiceStore {
       .where(and(scope(userId, characterId), eq(table.id, voiceId), eq(table.selected, true)));
     if (!v) return null;
     const bytes = await this.crypto.open(userId, context(characterId, voiceId), v.cipher);
-    return bytes.byteLength === v.size && bytes.byteLength <= MAX_PERSONAL_MP3 ? bytes : null;
+    if (bytes.byteLength === v.size && bytes.byteLength <= MAX_PERSONAL_MP3) return bytes;
+    bytes.fill(0);
+    return null;
   }
   async remove(tx: DbTx, userId: string, characterId: string, voiceId?: string) {
     await tx.db

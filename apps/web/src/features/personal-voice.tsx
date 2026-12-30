@@ -62,6 +62,12 @@ export function PersonalVoicePanel({
     setUrl(src);
     return () => URL.revokeObjectURL(src);
   }, [candidate]);
+  useEffect(() => {
+    const active = recording.current;
+    return () => {
+      active?.pause();
+    };
+  }, [recording, url]);
   function valid(seq: number) {
     return live.current && api.ownerKey() === owner && seq === epoch.current;
   }
