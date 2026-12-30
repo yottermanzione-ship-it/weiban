@@ -296,16 +296,17 @@ class ChatRuntime(
                     conversationId = conversationId,
                     body =
                         SendMessageRequest(
-                            UUID.randomUUID().toString(),
-                            UserSendableContentText(
-                                text = text,
-                                mentions =
-                                    mentions
-                                        ?.takeIf {
-                                            it.isNotEmpty()
-                                        }?.take(10),
-                            ),
-                            quoteMessageId,
+                            clientMsgId = UUID.randomUUID().toString(),
+                            content =
+                                UserSendableContentText(
+                                    text = text,
+                                    mentions =
+                                        mentions
+                                            ?.takeIf {
+                                                it.isNotEmpty()
+                                            }?.take(10),
+                                ),
+                            quoteMessageId = quoteMessageId,
                             quietBatch = true,
                         ),
                     now = System.currentTimeMillis(),
@@ -329,7 +330,13 @@ class ChatRuntime(
             current.dispatch(
                 ClientSyncOperationEnqueue(
                     conversationId = conversationId,
-                    body = SendMessageRequest(UUID.randomUUID().toString(), content, quoteMessageId, quietBatch = true),
+                    body =
+                        SendMessageRequest(
+                            clientMsgId = UUID.randomUUID().toString(),
+                            content = content,
+                            quoteMessageId = quoteMessageId,
+                            quietBatch = true,
+                        ),
                     now = System.currentTimeMillis(),
                 ),
             )

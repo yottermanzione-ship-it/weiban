@@ -76,6 +76,50 @@ describeDb('免费畅聊真实消息链路', () => {
         capabilities: ['vision'],
         systemMessageMode: 'single_system',
       });
+      // 通用保存也持有目录事务。省略 routes 时不能借它清空识图、停用或换掉专用线路。
+      const reserved = {
+        modelKey: facts.modelKey,
+        displayName: 'V1 Free',
+        vendorName: 'Weiban',
+        upstreamId: facts.upstreamId,
+        upstreamModelId: facts.upstreamModelId,
+        capabilities: ['vision'],
+        scenarios: ['chat'],
+        tags: [],
+        leaderboardRank: null,
+        sortOrder: 0,
+        defaultFor: [],
+        enabled: true,
+      };
+      for (const patch of [
+        { capabilities: [] },
+        { enabled: false },
+        {
+          upstreamId: (await app.get(CatalogService).fact(FLOW_MODEL)).entry!.upstreamId,
+          upstreamModelId: 'other',
+        },
+      ]) {
+        for (const resource of ['models', 'catalog']) {
+          await http
+            .put(`/api/v1/admin/model/${resource}/${encodeURIComponent(reserved.modelKey)}`)
+            .set('Authorization', 'Bearer ' + adminToken)
+            .send({ ...reserved, ...patch, ...(resource === 'models' ? { rates: null } : {}) })
+            .expect(422);
+        }
+      }
+      for (const action of ['delete-preview', 'delete']) {
+        await http
+          .post('/api/v1/admin/model/models/' + action)
+          .set('Authorization', 'Bearer ' + adminToken)
+          .send({ modelKeys: [FLOW_MODEL, reserved.modelKey] })
+          .expect(409);
+      }
+      expect((await app.get(CatalogService).fact(reserved.modelKey)).entry).toEqual(facts);
+      expect((await app.get(CatalogService).fact(FLOW_MODEL)).entry?.enabled).toBe(true);
+      expect(await app.get(FreeChatService).eligible()).toContainEqual({
+        modelKey: reserved.modelKey,
+        displayName: 'V1 Free',
+      });
       const signed = AuthResponse.parse(
         (
           await http

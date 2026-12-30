@@ -1,5 +1,5 @@
 import { UpstreamService } from './upstreams.js';
-import { FREE_GATEWAY_BASE, FREE_GATEWAY_MODEL, FREE_TEXT_BOUNDS } from '../domain/free-route.js';
+import { FREE_GATEWAY_BASE, FREE_GATEWAY_MODEL } from '../domain/free-route.js';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   CanonicalModelKey,
@@ -72,27 +72,7 @@ export class FreeChatService {
         )
           throw new AppError('conflict', '模型目录有变化，请刷新后再试');
         const upstream = await saveKey(tx, old?.upstreamId);
-        await this.catalog.upsert(
-          actor,
-          FREE_MODEL_KEY,
-          {
-            enabled: true,
-            modelKey: FREE_MODEL_KEY,
-            displayName: 'V1 Free',
-            vendorName: '微伴',
-            upstreamId: upstream.upstreamId,
-            upstreamModelId: FREE_GATEWAY_MODEL,
-            capabilities: ['vision'],
-            scenarios: ['chat'],
-            systemMessageMode: 'single_system',
-            sortOrder: 0,
-            tags: [],
-            leaderboardRank: null,
-            defaultFor: [],
-            billingBounds: { format: 'billing-bounds-v1', text: FREE_TEXT_BOUNDS },
-          },
-          tx,
-        );
+        await this.catalog.provisionFreeModel(actor, upstream.upstreamId, tx);
         const { rows: routes } = await tx.query<{
           upstream_id: string;
           upstream_model_id: string;

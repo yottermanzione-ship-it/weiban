@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { FREE_MODEL_KEY } from '../domain/free-route.js';
 /**
  * 3.23：删除模型（软删，可批量）。
  *
@@ -81,7 +82,7 @@ export class ModelDeletionService {
   }
   /** 删除前预览：将要清理的引用（只读）。 */
   async preview(modelKeys: readonly string[]): Promise<ModelDeletionImpact> {
-    await this.assertNotFixedPrivate(modelKeys);
+    await this.assertRemovable(modelKeys);
     const counted = await this.count(this.database.db, modelKeys);
     const footprint = await this.rates.modelPriceFootprint(modelKeys);
     return {
@@ -96,10 +97,14 @@ export class ModelDeletionService {
    * 3.28：平台固定的私密模型不能直接删——删了会让全站私密模式突然不可用；
    * 先要求管理员换一个固定私密模型，再删旧模型。
    */
-  private async assertNotFixedPrivate(
+  private async assertRemovable(
     modelKeys: readonly string[],
     db: Executor = this.database.db,
   ): Promise<void> {
+    if (modelKeys.includes(FREE_MODEL_KEY))
+      throw new AppError('conflict', '请在 V1 Free 专用入口管理，不能从模型目录删除', {
+        status: 409,
+      });
     const fixed = (await this.modelUses(db)).fixed?.private ?? null;
     if (!fixed || !modelKeys.includes(fixed)) return;
     throw new AppError(
@@ -115,10 +120,10 @@ export class ModelDeletionService {
     options: { expectedRevision?: string } = {},
   ): Promise<ModelDeletionImpact> {
     const keys = [...new Set(modelKeys)];
-    await this.assertNotFixedPrivate(keys);
+    await this.assertRemovable(keys);
     const removed = await this.database.transaction(async (tx) => {
       await tx.query('SELECT pg_advisory_xact_lock($1)', [CATALOG_LOCK_KEY]);
-      await this.assertNotFixedPrivate(keys, tx.db);
+      await this.assertRemovable(keys, tx.db);
       await tx.db
         .select({ modelKey: modelCatalog.modelKey })
         .from(modelCatalog)
