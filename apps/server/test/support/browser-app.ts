@@ -116,6 +116,7 @@ const isolatedChatAccounts = new Set([
   'browser_chat_album',
   'browser_chat_camera',
   'browser_chat_batch',
+  'browser_chat_voices',
   'browser_guide_empty_chat',
 ]);
 const isolatedChatUsers: string[] = [];

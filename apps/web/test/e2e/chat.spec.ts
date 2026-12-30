@@ -970,3 +970,46 @@ test('回前台后，迟到的旧时间线与离线缓存不能复活已改期�
     release();
   }
 });
+test('好友声音从真实接口加载，试听不改选择，保存后能刷新和恢复默认', async ({ page }) => {
+  const writes: string[] = [];
+  const requests: string[] = [];
+  page.on('request', (req) => {
+    const path = new URL(req.url()).pathname;
+    if (req.method() === 'GET' && path.endsWith('/voices')) requests.push(path);
+    if (req.method() === 'PATCH' && path.endsWith('/companion-settings'))
+      writes.push(req.postData() ?? '');
+  });
+  await openChat(page, 'browser_chat_voices');
+  await page.getByRole('link', { name: '聊天信息', exact: true }).click();
+  const entry = page.getByRole('link', { name: /TA 的声音/ });
+  await expect(entry).toContainText('默认');
+  await entry.click();
+  const chosen = page.locator('.voice-choose').filter({ hasText: '浏览器测试音色' });
+  const reset = page.getByRole('button', { name: /默认音色/ });
+  await expect(reset).toHaveAttribute('aria-pressed', 'true');
+  const playback = page.waitForResponse(
+    (r) => r.request().resourceType() === 'media' && r.url().includes('/media/'),
+  );
+  await page.getByRole('button', { name: '试听 浏览器测试音色', exact: true }).click();
+  expect((await playback).ok()).toBe(true);
+  await expect(page.getByRole('button', { name: '停止试听' })).toBeVisible();
+  await expect(reset).toHaveAttribute('aria-pressed', 'true');
+  expect(writes).toEqual([]);
+  const change = () =>
+    page.waitForResponse(
+      (r) => r.request().method() === 'PATCH' && r.url().endsWith('/companion-settings'),
+    );
+  const saved = change();
+  await chosen.click();
+  expect((await saved).ok()).toBe(true);
+  await page.reload();
+  await expect(chosen).toHaveAttribute('aria-pressed', 'true');
+  const restored = change();
+  await reset.click();
+  expect((await restored).ok()).toBe(true);
+  await page.reload();
+  await expect(reset).toHaveAttribute('aria-pressed', 'true');
+  expect(writes).toHaveLength(2);
+  expect(requests.length).toBeGreaterThan(0);
+  expect(requests.every((path) => /^\/api\/v1\/characters\/[^/]+\/voices$/.test(path))).toBe(true);
+});
