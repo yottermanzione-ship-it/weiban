@@ -378,6 +378,13 @@ class AgentSession implements CallAgentSession {
         : userText === null
           ? '喂，听得到吗？'
           : '嗯……我刚刚走神了，你再说一遍好吗？';
+    // 模型回答期间可能改期或撤回，合成之前丢弃已失效的内容，不额外调用一次模型。
+    if (
+      snapshot.activitySources &&
+      !this.careActive &&
+      !(await this.deps.context.activityCurrent(this.info, snapshot).catch(() => false))
+    )
+      text = userText === null ? '喂，听得到吗？' : '嗯，你接着说，我在听。';
     await this.speak(text, n, turn);
   }
 
@@ -536,6 +543,11 @@ export class CallAgentService implements CallAgentPort {
     PortResult<CallAgentSession, 'insufficient_balance' | 'service_disabled' | 'not_available'>
   > {
     if (!this.media.openRealtimeVoice) return { ok: false, error: 'service_disabled' };
+    if (
+      ctx.snapshot.activitySources &&
+      !(await this.context.activityCurrent(input, ctx.snapshot).catch(() => false))
+    )
+      return { ok: false, error: 'not_available' };
     const instructions = realtimeCallInstructions(ctx.snapshot.messages);
     const rt = await this.media.openRealtimeVoice({
       userId: input.userId,

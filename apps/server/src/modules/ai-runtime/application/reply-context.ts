@@ -21,6 +21,7 @@ import {
   type IdentityReadPort,
   type PolicyPort,
   type CharacterTrialReadPort,
+  type PublicUpdateReadPort,
   type ContentScope,
   type Message,
   type Tx,
@@ -34,7 +35,10 @@ import {
 } from '../../../platform/index.js';
 import { CHAT_ADMIN_PORT, CHAT_READ_PORT } from '../../chat/index.js';
 import { CONTACTS_READ_PORT } from '../../contacts/index.js';
-import { CHARACTER_TRIAL_READ_PORT } from '../../characters/index.js';
+import { CHARACTER_TRIAL_READ_PORT, PUBLIC_UPDATE_READ_PORT } from '../../characters/index.js';
+import { activityIntent } from '../domain/role-activity.js';
+import { publicPersona } from './public-persona.js';
+import { healthPrivate } from '../domain/memory.js';
 import { IDENTITY_READ_PORT, IDENTITY_USER_STATUS_PORT } from '../../identity/index.js';
 import { userStatusLine } from '../domain/user-status.js';
 import { POLICY_PORT } from '../../policy/index.js';
@@ -234,6 +238,9 @@ export const ReplySnapshot = z.object({
   stablePrefixChars: z.number().int().nonnegative().default(0),
   /** T-20261103g：这轮提示里给模型分享的那张素材照片（模型写「[照片]」才发）；没有为 null。 */
   photoOffer: PhotoOffer.nullable().default(null),
+  activitySources: z
+    .object({ day: z.iso.date(), ids: z.array(z.uuid()).min(1).max(10) })
+    .optional(),
   /**
    * T-20261103j：这次回复针对的用户消息序号（本轮：上一条角色消息之后的用户消息）。
    * 回复因上游安全策略拦截（content_rejected）失败时登记为「不再发给模型」；上线前存下的旧快照没有，按触发消息一条算。
@@ -299,6 +306,7 @@ export class ReplyContext {
     @Optional() @Inject(EcologySettingsService) readonly ecology?: EcologySettingsService,
     /** H3：图片描述存档。 */
     @Optional() @Inject(ImageCaptionStore) readonly captions?: ImageCaptionStore,
+    @Optional() @Inject(PUBLIC_UPDATE_READ_PORT) readonly activities?: PublicUpdateReadPort,
   ) {}
   async buildCall(input: CallContextInput): Promise<ReplySnapshot | null> {
     return this.build(
@@ -701,7 +709,27 @@ export class ReplyContext {
       ? undefined
       : ((await this.settings.scenarioPrompt(settings, conversation.contentScope)) ??
         (privateScope ? scenarioText('adult') : undefined));
+    const healthHint =
+      !short && (row.kind === 'message' || voiceCall)
+        ? await this.healthCare.chatHint({
+            userId: row.userId,
+            characterId: row.characterId,
+            userText,
+          })
+        : { prompt: null, healthUsed: false };
+    // 公开补充跟随角色卡，不依赖用户是否开启长期记忆、生态或说了关键词。
+    const activity =
+      policy.isRealPerson &&
+      conversation.contentScope === 'normal' &&
+      !inCare &&
+      risk === 'none' &&
+      !healthHint.healthUsed &&
+      !healthPrivate(userText) &&
+      role.profile.characterId === row.characterId
+        ? await publicPersona(this.activities, row.userId, role, userText)
+        : undefined;
     const { head, context: brainContext } = brainPromptParts({
+      publicPersona: activity?.profile,
       name: role.profile.name,
       card,
       legacyCard: legacy,
@@ -792,15 +820,6 @@ export class ReplyContext {
           (await this.pets?.listPetsForCharacter(row.userId, row.characterId).catch(() => [])) ??
             [],
         );
-    // T-060 私聊中自然体现：现取经期摘要（不缓存），只在私聊回复中使用。
-    const healthHint =
-      !short && (row.kind === 'message' || voiceCall)
-        ? await this.healthCare.chatHint({
-            userId: row.userId,
-            characterId: row.characterId,
-            userText,
-          })
-        : { prompt: null, healthUsed: false };
     // T-066：圈子资料——今天的日常、与朋友的共同事件（SOC-02）、公开动态、用户朋友圈（SOC-09 第 5 条）、
     // 朋友转述（MEM-07 闸门）、名片推荐提示与推荐人（CHR-04）。失败不影响回复。
     const socialBlocks = short
@@ -811,6 +830,14 @@ export class ReplyContext {
             characterId: row.characterId,
             userText,
             timeZone: profile.timeZone,
+            weiboOnly: policy.isRealPerson,
+            skipPublic:
+              privateScope ||
+              risk !== 'none' ||
+              inCare ||
+              healthHint.healthUsed ||
+              healthPrivate(userText) ||
+              (policy.isRealPerson && activityIntent(userText) !== 'none'),
             greeting: row.kind === 'greeting',
           })
           .catch(() => [] as string[]);
@@ -967,6 +994,7 @@ export class ReplyContext {
       // 日期逐轮现取并放在历史之后；大块稳定材料保留前置，避免短对话每轮重复支付整块输入。
       ...brainContext,
       { title: '刚刚一起经历的', text: episodes.recent },
+      { title: '公开作品和活动', text: activity?.turn ?? '' },
       { title: '相关经历', text: episodes.relevant },
       {
         title: '私聊场景',
@@ -1294,6 +1322,7 @@ export class ReplyContext {
       habits,
       repeatedOpening,
       photoOffer: photo?.offer ?? null,
+      ...(activity?.sources ? { activitySources: activity.sources } : {}),
       turnUserSeqs: turnUserSeqs(history),
     });
   }
@@ -1455,6 +1484,13 @@ export class ReplyContext {
       before = oldest;
     }
     return { messages: pages.reverse().flat(), unreadThrough };
+  }
+  async activityCurrent(row: Pick<ReplyPlan, 'characterId'>, snapshot: ReplySnapshot, tx?: Tx) {
+    const refs = snapshot.activitySources;
+    if (!refs) return true;
+    return (
+      (await this.activities?.highlightsCurrent?.(row.characterId, refs.day, refs.ids, tx)) === true
+    );
   }
   async currentEpoch(
     row: ReplyPlan,

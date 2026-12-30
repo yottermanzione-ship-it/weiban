@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.9. Regenerate: pnpm android:generate
+// Contract 9.13. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.9"
+const val CONTRACT_VERSION: String = "9.13"
 
 @Serializable
 data class AccountAlias(
@@ -2728,6 +2728,11 @@ data class CharacterEndpointsSearchPlazaQuery(
 data class CharacterEndpointsSearchPlazaResponse(
     @SerialName("items") val `items`: List<CharacterSummary>,
     @SerialName("nextCursor") val `nextCursor`: String?,
+)
+
+@Serializable
+data class CharacterHighlightEndpointsListParams(
+    @SerialName("characterId") val `characterId`: Id,
 )
 
 typealias CharacterKind = String
@@ -8532,6 +8537,59 @@ typealias MomentsVisibilityInput = JsonElement
 typealias MoneyMicros = Long
 
 @Serializable
+data class MusePublicBatch(
+    @SerialName("characterId") val `characterId`: Id,
+    @SerialName("characterName") val `characterName`: String,
+    @SerialName("items") val `items`: List<MusePublicBatchItemsItem>,
+)
+
+@Serializable
+data class MusePublicBatchInput(
+    @SerialName("characterId") val `characterId`: Id,
+    @SerialName("characterName") val `characterName`: String,
+    @SerialName("items") val `items`: List<MusePublicBatchInputItemsItem>,
+)
+
+typealias MuseSyncChange = JsonElement
+
+typealias MuseSyncChangeInput = JsonElement
+
+@Serializable
+data class MuseSyncEndpointsEntriesQuery(
+    @SerialName("characterId") val `characterId`: Id,
+    @SerialName("cursor") val `cursor`: Id? = null,
+)
+
+@Serializable
+data class MuseSyncEndpointsEntriesResponse(
+    @SerialName("items") val `items`: List<MuseSyncEntry>,
+    @SerialName("nextCursor") val `nextCursor`: Id?,
+)
+
+@Serializable
+data class MuseSyncEntry(
+    @SerialName("entryId") val `entryId`: Id,
+    @SerialName("revision") val `revision`: Long,
+    @SerialName("updateId") val `updateId`: Id,
+    @SerialName("status") val `status`: String,
+    @SerialName("kind") val `kind`: PublicHighlightKind,
+    @SerialName("content") val `content`: String,
+    @SerialName("startDate") val `startDate`: LocalDate,
+    @SerialName("endDate") val `endDate`: LocalDate?,
+    @SerialName("authority") val `authority`: String,
+    @SerialName("sourceUrl") val `sourceUrl`: String,
+)
+
+@Serializable
+data class MuseSyncReceipt(
+    @SerialName("entryId") val `entryId`: Id,
+    @SerialName("revision") val `revision`: Long,
+    @SerialName("updateId") val `updateId`: Id,
+    @SerialName("status") val `status`: String,
+    @SerialName("replayed") val `replayed`: Boolean,
+)
+
+@Serializable
 data class MuseWeiboAdminEndpointsGetParams(
     @SerialName("receiptId") val `receiptId`: Id,
 )
@@ -9730,6 +9788,25 @@ data class ProtocolVector(
 )
 
 @Serializable
+data class PublicHighlight(
+    @SerialName("updateId") val `updateId`: Id,
+    @SerialName("kind") val `kind`: PublicHighlightKind,
+    @SerialName("content") val `content`: String,
+    @SerialName("startDate") val `startDate`: LocalDate,
+    @SerialName("endDate") val `endDate`: LocalDate?,
+    @SerialName("sourceUrl") val `sourceUrl`: String,
+    @SerialName("phase") val `phase`: String,
+)
+
+typealias PublicHighlightKind = String
+
+@Serializable
+data class PublicHighlights(
+    @SerialName("asOfDate") val `asOfDate`: LocalDate,
+    @SerialName("items") val `items`: List<PublicHighlight>,
+)
+
+@Serializable
 data class PublicPriceItem(
     @SerialName("modelKey") val `modelKey`: ModelKey,
     @SerialName("unit") val `unit`: PriceUnit,
@@ -9780,8 +9857,20 @@ data class PublicUpdateAdminEndpointsListResponse(
 )
 
 @Serializable
-data class PublicUpdateAdminEndpointsTriggerSearchParams(
-    @SerialName("characterId") val `characterId`: Id,
+data class PublicUpdateAdminEndpointsMuseRosterQuery(
+    @SerialName("cursor") val `cursor`: Id? = null,
+)
+
+@Serializable
+data class PublicUpdateAdminEndpointsMuseRosterResponse(
+    @SerialName("items") val `items`: List<PublicUpdateAdminEndpointsMuseRosterResponseItemsItem>,
+    @SerialName("nextCursor") val `nextCursor`: Id?,
+)
+
+@Serializable
+data class PublicUpdateAdminEndpointsSubmitMuseResponse(
+    @SerialName("created") val `created`: Long,
+    @SerialName("duplicates") val `duplicates`: Long,
 )
 
 @Serializable
@@ -15769,6 +15858,26 @@ data class MomentsPostLink(
 )
 
 @Serializable
+data class MusePublicBatchItemsItem(
+    @SerialName("kind") val `kind`: PublicHighlightKind,
+    @SerialName("content") val `content`: String,
+    @SerialName("startDate") val `startDate`: LocalDate,
+    @SerialName("endDate") val `endDate`: LocalDate?,
+    @SerialName("effectiveDate") val `effectiveDate`: LocalDate,
+    @SerialName("sourceUrl") val `sourceUrl`: String,
+)
+
+@Serializable
+data class MusePublicBatchInputItemsItem(
+    @SerialName("kind") val `kind`: PublicHighlightKind,
+    @SerialName("content") val `content`: String,
+    @SerialName("startDate") val `startDate`: LocalDate,
+    @SerialName("endDate") val `endDate`: LocalDate? = null,
+    @SerialName("effectiveDate") val `effectiveDate`: LocalDate,
+    @SerialName("sourceUrl") val `sourceUrl`: String,
+)
+
+@Serializable
 data class MuseWeiboBindingPageItemsItem(
     @SerialName("characterId") val `characterId`: Id,
     @SerialName("name") val `name`: String,
@@ -15854,6 +15963,13 @@ data class ProtocolVectorStepsItem(
 data class ProtocolVectorExpected(
     @SerialName("state") val `state`: ClientSyncState,
     @SerialName("effects") val `effects`: List<ClientSyncEffect>,
+)
+
+@Serializable
+data class PublicUpdateAdminEndpointsMuseRosterResponseItemsItem(
+    @SerialName("characterId") val `characterId`: Id,
+    @SerialName("characterName") val `characterName`: String,
+    @SerialName("lastCheckedAt") val `lastCheckedAt`: Timestamp?,
 )
 
 @Serializable

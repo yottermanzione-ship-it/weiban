@@ -1165,6 +1165,7 @@ export const options: Record<string, string> = {
   moment_reply: '回复动态',
   moment_peer: '同伴互动',
   weibo_sync: '微博同步',
+  muse: 'Muse 公开资料',
   private_moments: '私人动态',
   status: '状态',
   care_absence: '久未联系',
