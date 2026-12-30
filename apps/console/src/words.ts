@@ -1387,7 +1387,6 @@ export const options: Record<string, string> = {
   new_work: '新作',
   award: '获奖',
   auto_search: '自动搜索',
-  muse: 'Muse 投稿',
   lastCheckedAt: '最近收稿',
   effective: '生效中',
   rejected: '已驳回',
