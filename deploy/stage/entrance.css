@@ -1,0 +1,133 @@
+* {
+  box-sizing: border-box;
+}
+:root {
+  --bg: #fff;
+  --text: #181818;
+  --sub: #6b6b6b;
+  --line: #dedede;
+  --action: #07bf62;
+  --error: #c23b39;
+  font:
+    16px/1.6 system-ui,
+    'PingFang SC',
+    'Microsoft YaHei',
+    sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+body {
+  margin: 0;
+}
+main {
+  width: min(100%, 436px);
+  margin: auto;
+  padding: clamp(56px, 14vh, 144px) 28px 36px;
+}
+header {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 18px;
+  font-weight: 600;
+}
+header span {
+  display: inline-block;
+  background: var(--action);
+  width: 24px;
+  height: 20px;
+  position: relative;
+  border-radius: 9px;
+}
+header span:before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  bottom: -3px;
+  border: 4px solid transparent;
+  border-left-color: var(--action);
+}
+header span:after {
+  content: '';
+  position: absolute;
+  top: 8px;
+  left: 7px;
+  width: 3px;
+  height: 3px;
+  background: white;
+  border-radius: 50%;
+  box-shadow: 7px 0 white;
+}
+h1 {
+  font-weight: 600;
+  font-size: 26px;
+  margin: 34px 0 10px;
+}
+p {
+  font-size: 15px;
+  color: var(--sub);
+  margin: 0;
+  text-wrap: pretty;
+}
+form {
+  margin-top: 36px;
+}
+label {
+  font-size: 14px;
+}
+input {
+  display: block;
+  background: none;
+  font: inherit;
+  font-size: 17px;
+  color: inherit;
+  width: 100%;
+  height: 50px;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+input:focus {
+  outline: none;
+  border-color: var(--action);
+}
+button {
+  display: block;
+  cursor: pointer;
+  background: var(--action);
+  min-height: 46px;
+  border: none;
+  border-radius: 8px;
+  width: 100%;
+  color: white;
+  font: inherit;
+  font-size: 17px;
+  font-weight: 500;
+  margin: 32px 0 16px;
+}
+button:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 4px;
+}
+p[role='alert'] {
+  color: var(--error);
+  margin-top: 8px;
+  font-size: 14px;
+}
+footer {
+  text-align: center;
+  font-size: 13px;
+  color: var(--sub);
+  text-wrap: balance;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #191919;
+    --text: #f0f0f0;
+    --sub: #aaa;
+    --line: #444;
+    --action: #069e53;
+    --error: #ff9494;
+  }
+}

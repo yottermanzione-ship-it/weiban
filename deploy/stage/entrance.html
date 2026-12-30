@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="robots" content="noindex,nofollow,noarchive" />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/__preview/entrance.css" />
+    <title>微伴 · 测试服</title>
+  </head>
+  <body>
+    <main>
+      <header><span aria-hidden="true"></span>微伴</header>
+      <h1>进入测试服</h1>
+      <p>首次进入需要测试口令。这里的账号、聊天和积分与正式服分开。</p>
+      <form method="post" action="/__preview/enter">
+        <label for="pass">测试口令</label>
+        <input
+          id="pass"
+          type="password"
+          name="pass"
+          autocomplete="off"
+          placeholder="输入专用口令"
+          required
+          maxlength="48"
+          autocapitalize="characters"
+          spellcheck="false"
+        />
+        <!--alert-->
+        <button type="submit">进入</button>
+      </form>
+      <footer>仅在自己的设备上使用，验证后保留 14 天。</footer>
+    </main>
+  </body>
+</html>

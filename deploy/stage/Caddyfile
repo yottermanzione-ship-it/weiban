@@ -1,0 +1,42 @@
+{
+  admin off
+  auto_https off
+}
+:8080 {
+  @wrong not host test.weiban.online
+  respond @wrong 404
+  encode zstd gzip
+  header {
+    Cache-Control "private, no-store"
+    X-Content-Type-Options nosniff
+    Referrer-Policy no-referrer
+    Permissions-Policy "camera=(), microphone=(self), geolocation=()"
+    X-Robots-Tag "noindex, nofollow, noarchive"
+    Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'; worker-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+    -Server
+  }
+  route {
+    @door path /__preview/enter /__preview/entrance.css
+    reverse_proxy @door gate:9081 {
+      header_up -Authorization
+    }
+    forward_auth gate:9081 {
+      uri /check
+      header_up -Authorization
+    }
+    @off path /admin /admin/* /api/v1/admin /api/v1/admin/* /api/v1/billing/scan /api/v1/billing/scan/* /api/v1/billing/opc /api/v1/billing/opc/* /api/v1/push /api/v1/push/* /api/v1/channels /api/v1/channels/* /download-assets/* /sw.js
+    respond @off 404
+    @backend path /api/* /health
+    reverse_proxy @backend app:3000 {
+      header_up -Cookie
+      header_up X-Forwarded-For {http.request.header.X-WB-Test-IP}
+      header_up X-Forwarded-Proto https
+      header_up -X-WB-Test-IP
+      header_down -Set-Cookie
+    }
+    root * /srv/web
+    @spa not path /assets/* /build-info.json
+    try_files @spa {path} /index.html
+    file_server
+  }
+}
