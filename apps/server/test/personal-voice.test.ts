@@ -1,0 +1,417 @@
+import 'reflect-metadata';
+import { randomUUID, randomBytes } from 'node:crypto';
+import type { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { AuthResponse, PersonalVoice, type ModelGatewayMediaPort } from '@weiban/contracts';
+import request from 'supertest';
+import { afterAll, beforeAll, it, expect, vi } from 'vitest';
+import { MediaAiService } from '../src/modules/ai-runtime/testing.js';
+import { AppModule } from '../src/app.module.js';
+import { configureHttpApp } from '../src/main.js';
+import { PersonalVoiceStore } from '../src/modules/media/index.js';
+import {
+  MediaService,
+  encodePersonalVoice,
+  personalVoicePcm,
+} from '../src/modules/media/testing.js';
+import { IdentityCommands } from '../src/modules/identity/index.js';
+import { ScenarioService } from '../src/modules/model-access/testing.js';
+import { MODEL_GATEWAY_MEDIA_PORT } from '../src/modules/model-access/index.js';
+import { DATABASE, TestClock, type Database } from '../src/platform/index.js';
+import { NestPinoLogger } from '../src/platform/logging/nest-logger.js';
+import { describeDb, resetTestDatabase, roundTripMigration } from './support/db.js';
+import { captureLogger, testConfig, testKekRing } from './support/fixtures.js';
+
+function wave(ms = 20000) {
+  const n = ms * 48;
+  const data = Buffer.alloc(44 + n);
+  data.write('RIFF');
+  data.writeUInt32LE(36 + n, 4);
+  data.write('WAVEfmt ', 8);
+  data.writeUInt32LE(16, 16);
+  data.writeUInt16LE(1, 20);
+  data.writeUInt16LE(1, 22);
+  data.writeUInt32LE(24000, 24);
+  data.writeUInt32LE(48000, 28);
+  data.writeUInt16LE(2, 32);
+  data.writeUInt16LE(16, 34);
+  data.write('data', 36);
+  data.writeUInt32LE(n, 40);
+  for (let i = 0; i < n; i += 2) data.writeInt16LE(Math.round(2000 * Math.sin(i * 0.03)), 44 + i);
+  return data;
+}
+it('规范录音精确处理边界，拒绝超长、伪装容器、尾巴与静音', () => {
+  expect(personalVoicePcm(wave(3000)).durationMs).toBe(3000);
+  expect(personalVoicePcm(wave()).durationMs).toBe(20000);
+  for (const invalid of [
+    wave(2999),
+    wave(20001),
+    wave(5000).fill(0, 44),
+    wave(3300).fill(0, 4, 8),
+    wave(3310).fill(2, 22, 24),
+    Buffer.from('not audio'),
+    Buffer.concat([wave(3000), Buffer.alloc(2)]),
+  ]) {
+    expect(() => personalVoicePcm(invalid)).toThrow();
+  }
+});
+
+describeDb('专属音色：真实 PG、授权、并发、加密、删除，流量留在本机', () => {
+  const clock = new TestClock('2026-12-30T09:00:00Z');
+  const characterId = randomUUID(),
+    otherId = randomUUID(),
+    { logger } = captureLogger();
+  let db: Database, app: INestApplication, url: string, store: PersonalVoiceStore;
+  let a: { id: string; token: string }, b: typeof a;
+  let available = true;
+  const capability = vi.fn(async () => (available ? ('ready' as const) : ('unavailable' as const)));
+  async function account() {
+    const cmd = app.get(IdentityCommands);
+    const username = 'sound_' + randomBytes(5).toString('hex'),
+      password = randomBytes(24).toString('base64url');
+    const id = await cmd.createAdmin(username, password);
+    await cmd.setRole(username, 'user');
+    const login = await request(url)
+      .post('/api/v1/auth/login')
+      .send({
+        username,
+        password,
+        device: { platform: 'web', name: 'synthetic', appVersion: '1', timeZone: 'Asia/Shanghai' },
+        kind: 'app',
+      })
+      .expect(200);
+    return { id, token: AuthResponse.parse(login.body).session.token };
+  }
+  const path = (id: string = characterId) => '/api/v1/characters/' + id + '/personal-voice';
+  const patch = (u: typeof a, id: string, voiceId: string | null) =>
+    request(url)
+      .patch('/api/v1/characters/' + id + '/companion-settings')
+      .set('Authorization', 'Bearer ' + u.token)
+      .send({ voiceId });
+  const send = (u: typeof a, id = characterId, bytes = wave(), consented = true) =>
+    request(url)
+      .post(path(id))
+      .set('Authorization', 'Bearer ' + u.token)
+      .query(consented ? { authorization: 'adult_consent_v1' } : {})
+      .attach('file', bytes, 'sample.wav');
+  const erase = (u: typeof a, id: string, voiceId: string) =>
+    request(url)
+      .delete(path(id) + '/' + voiceId)
+      .set('Authorization', 'Bearer ' + u.token);
+  beforeAll(async () => {
+    await resetTestDatabase();
+    await roundTripMigration('0197_personal_voice');
+    const config = testConfig({ HTTP_TRUST_PROXY: 'true' });
+    const module = await Test.createTestingModule({
+      imports: [
+        AppModule.forRoot({
+          config,
+          clock,
+          logger,
+          kekRing: testKekRing().ring,
+          background: false,
+        }),
+      ],
+    }).compile();
+    app = module.createNestApplication({ logger: new NestPinoLogger(logger) });
+    configureHttpApp(app, config);
+    await app.init();
+    await app.listen(0, '127.0.0.1');
+    url = await app.getUrl();
+    db = app.get(DATABASE);
+    store = app.get(PersonalVoiceStore);
+    vi.spyOn(store, 'ready').mockResolvedValue(true);
+    const encoder = process.env.WB_TEST_FFMPEG;
+    // CI 未配置 ffmpeg 时单独验证 HTTP/PG。启用编码器时走实际管道。
+    vi.spyOn(store, 'encode').mockImplementation(async (bytes) => {
+      if (encoder) return encodePersonalVoice(bytes, encoder);
+      const { durationMs } = personalVoicePcm(bytes);
+      return { durationMs, bytes: Buffer.alloc(120000, 73) };
+    });
+    vi.spyOn(
+      app.get<ModelGatewayMediaPort>(MODEL_GATEWAY_MEDIA_PORT),
+      'personalVoiceAvailable',
+    ).mockImplementation(capability);
+    a = await account();
+    b = await account();
+    for (const id of [characterId, otherId]) {
+      await db.query(
+        `INSERT INTO characters.characters
+        (id,owner_id,kind,status,name,search_text,basis,age_setting,child_appearance,child_features_detected,checks,legacy_card,created_at,updated_at)
+        VALUES ($1,NULL,'preset','published','测试角色','测试角色','original','adult',false,false,$2,$3,$4,$4)`,
+        [
+          id,
+          JSON.stringify({
+            revision: 1,
+            requiredFieldsComplete: false,
+            personaStabilityPassed: false,
+            hardBoundaryCasesPassed: false,
+            hasFallbackGreeting: false,
+            checked: false,
+          }),
+          JSON.stringify({ display_name: '测试角色' }),
+          clock.now(),
+        ],
+      );
+      for (const user of [a, b]) {
+        await db.query(
+          `INSERT INTO contacts.contacts
+        (id,user_id,character_id,status,request_id,acceptance_mode,accept_after,known_since,added_at,relationship_type,conversation_id)
+        VALUES($1,$2,$3,'active',$4,'new',$5,'2026-12-30',$5,'friend',$6)`,
+          [randomUUID(), user.id, id, randomUUID(), clock.now(), randomUUID()],
+        );
+      }
+    }
+  }, 90000);
+  afterAll(async () => {
+    vi.restoreAllMocks();
+    await app?.close();
+  });
+  it('同名角色各有自己的音色和试听，跨角色或全局写入无效；换绑后旧偏好不参与合成', async () => {
+    const list = (id: string) =>
+      request(url)
+        .get('/api/v1/characters/' + id + '/voices')
+        .set('Authorization', 'Bearer ' + a.token);
+    await request(url)
+      .get('/api/v1/characters/' + characterId + '/voices')
+      .expect(401);
+    await list(randomUUID()).expect(404);
+    const sample = await app
+      .get(MediaService)
+      .upload(a.id, 'voice_sample', { buffer: wave(5000), mimetype: 'audio/wav' }, { admin: true });
+    const [qwen, mimo, other, orphan, plain] = [
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+      randomUUID(),
+    ] as const;
+    const voices = [
+      [qwen, '小夏 - 千问', 'qwen-audio', 'demo-qwen', sample.mediaId, ['legacy', 'clone']],
+      [
+        mimo,
+        '小夏 / MiMo Clone',
+        'mimo-v2',
+        'mimo-reference:' + sample.mediaId,
+        sample.mediaId,
+        ['legacy', 'clone'],
+      ],
+      [other, '小冬 - Qwen', 'qwen-audio', 'demo-other', null, []],
+      [
+        orphan,
+        '孤立 - MiMo Clone',
+        'mimo-v2',
+        'mimo-reference:' + randomUUID(),
+        null,
+        ['legacy', 'clone'],
+      ],
+      [plain, '通用', 'system', 'system', null, []],
+    ] as const;
+    for (const [id, name, model, key, sampleId, tags] of voices)
+      await db.query(
+        `INSERT INTO media.voices
+        (id,name,model_key,provider_voice_key,sample_media_id,tags,enabled,created_at,updated_at)
+        VALUES($1,$2,$3,$4,$5,$6,true,now(),now())`,
+        [id, name, model, key, sampleId, JSON.stringify(tags)],
+      );
+    const bind = (id: string, voice: string) =>
+      db.query(
+        `INSERT INTO characters.default_voices
+      (character_id,voice_id,updated_at) VALUES($1,$2,now())
+      ON CONFLICT(character_id) DO UPDATE SET voice_id=excluded.voice_id`,
+        [id, voice],
+      );
+    await bind(characterId, qwen);
+    await bind(otherId, other);
+    const main = await list(characterId).expect(200);
+    expect(main.body.items.map((v: { name: string }) => v.name).sort()).toEqual([
+      'MIMO / 小夏',
+      '千问 / 小夏',
+    ]);
+    expect(main.body.items).toEqual([
+      expect.objectContaining({ tags: [], sampleUrl: expect.any(String) }),
+      expect.objectContaining({ tags: [], sampleUrl: expect.any(String) }),
+    ]);
+    const second = await list(otherId).expect(200);
+    expect(second.body.items).toEqual([
+      expect.objectContaining({ voiceId: other, name: '千问 / 小冬' }),
+    ]);
+    expect(second.text).not.toContain(sample.mediaId);
+    const generic = await request(url)
+      .get('/api/v1/voices')
+      .set('Authorization', 'Bearer ' + a.token)
+      .expect(200);
+    expect(generic.body.items).toEqual([expect.objectContaining({ voiceId: plain })]);
+    await patch(a, characterId, mimo).expect(200);
+    for (const id of [qwen, mimo, orphan]) await patch(a, otherId, id).expect(400);
+    await request(url)
+      .patch('/api/v1/me/companion-defaults')
+      .set('Authorization', 'Bearer ' + a.token)
+      .send({ voiceId: mimo })
+      .expect(400);
+    const ai = app.get(MediaAiService);
+    expect(await ai.resolveVoice(characterId, mimo)).toBe(mimo);
+    expect(await ai.resolveVoice(otherId, mimo)).toBe(other);
+    expect(await ai.resolveVoice(otherId, null, 'demo-qwen')).toBe(other);
+    await bind(characterId, plain);
+    await bind(otherId, qwen);
+    const get = await request(url)
+      .get('/api/v1/characters/' + characterId + '/companion-settings')
+      .set('Authorization', 'Bearer ' + a.token)
+      .expect(200);
+    expect(get.body.voiceId).toBeNull();
+    expect(await ai.resolveVoice(characterId, mimo)).toBe(plain);
+    await patch(a, characterId, mimo).expect(400);
+    await patch(a, characterId, null).expect(200);
+    await db.query('DELETE FROM characters.default_voices WHERE character_id IN ($1,$2)', [
+      characterId,
+      otherId,
+    ]);
+    await db.query('DELETE FROM media.voices WHERE id=ANY($1::uuid[])', [voices.map((v) => v[0])]);
+  });
+  it('必须登录、确认授权、是当前好友且编码有效，异常状态禁止新增', async () => {
+    await request(url).get(path()).expect(401);
+    await send(a, characterId, wave(5000), false).expect(400);
+    await send(a, randomUUID(), wave(5000)).expect(404);
+    await send(a, characterId, wave(5000).fill(0, 44)).expect(400);
+    await send(a, characterId, wave(20001)).expect(413);
+    available = false;
+    try {
+      await send(a).expect(503);
+    } finally {
+      available = true;
+    }
+    expect(await store.info(a.id, characterId)).toBeNull();
+  });
+  it('仅在最后锁住模型和样本后交付，已删除或切换不能再发，发出后不占连接等供应商', async () => {
+    const scenarios = app.get(ScenarioService),
+      key = 'xiaomi/mimo-v2.5-tts-voiceclone';
+    const first = PersonalVoice.parse((await send(b, otherId, wave(5100)).expect(201)).body);
+    await patch(b, otherId, first.voiceId).expect(200);
+    await db.query(
+      `INSERT INTO model_access.scenario_selections(user_id,scenario,model_key,updated_at)
+        VALUES($1,'voice_message',$2,now())`,
+      [b.id, key],
+    );
+    const start = vi.fn().mockResolvedValue('sent');
+    const attempt = () =>
+      scenarios.startPersonalVoice(
+        b.id,
+        otherId,
+        key,
+        (tx) => store.lockForSpeech(tx, b.id, otherId, first.voiceId),
+        start,
+      );
+    expect(await attempt()).toBe('sent');
+    await db.query(
+      `INSERT INTO model_access.character_scenario_overrides(user_id,character_id,scenario,model_key,updated_at)
+      VALUES($1,$2,'voice_message','other',now())`,
+      [b.id, otherId],
+    );
+    expect(await attempt()).toBeNull();
+    await db.query(
+      `DELETE FROM model_access.character_scenario_overrides WHERE user_id=$1 AND character_id=$2`,
+      [b.id, otherId],
+    );
+    await db.query(
+      `UPDATE model_access.scenario_selections SET model_key='other' WHERE user_id=$1 AND scenario='voice_message'`,
+      [b.id],
+    );
+    expect(await attempt()).toBeNull();
+    expect(start).toHaveBeenCalledOnce();
+    await db.query(
+      `UPDATE model_access.scenario_selections SET model_key=$2 WHERE user_id=$1 AND scenario='voice_message'`,
+      [b.id, key],
+    );
+    let resolve!: () => void;
+    const provider = new Promise<void>((r) => {
+      resolve = r;
+    });
+    start.mockReturnValueOnce(provider);
+    const alreadyLaunched = attempt();
+    try {
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+      await erase(b, otherId, first.voiceId).timeout(4000).expect(204);
+      expect(await attempt()).toBeNull();
+      expect(start).toHaveBeenCalledTimes(2);
+    } finally {
+      resolve();
+      await alreadyLaunched;
+    }
+    await db.query(`DELETE FROM model_access.scenario_selections WHERE user_id=$1`, [b.id]);
+  });
+  it('同一用户同角色并发只留一个，样本不公开，切换或撤回后拒绝使用，旧 DELETE 不能误删下一条', async () => {
+    const results = await Promise.all([send(a), send(a)]);
+    expect(results.map((x) => x.status).sort()).toEqual([201, 409]);
+    const first = PersonalVoice.parse(results.find((x) => x.status === 201)!.body);
+    expect(first.durationMs).toBe(20000);
+    expect(first.sizeBytes).toBeGreaterThan(100000);
+    expect(first.sizeBytes).toBeLessThanOrEqual(128000);
+    expect(
+      (
+        await request(url)
+          .get(path())
+          .set('Authorization', 'Bearer ' + b.token)
+          .expect(200)
+      ).body,
+    ).toEqual({ state: 'ready', sample: null });
+    expect(
+      (
+        await request(url)
+          .get(path())
+          .set('Authorization', 'Bearer ' + a.token)
+          .expect(200)
+      ).body,
+    ).toEqual({ state: 'ready', sample: first });
+    const sample = () => store.readForSpeech(a.id, characterId, first.voiceId);
+    expect(await sample()).toBeNull();
+    await patch(b, characterId, first.voiceId).expect(400);
+    await patch(a, otherId, first.voiceId).expect(400);
+    await request(url)
+      .patch('/api/v1/me/companion-defaults')
+      .set('Authorization', 'Bearer ' + a.token)
+      .send({ voiceId: first.voiceId })
+      .expect(400);
+    await patch(a, characterId, first.voiceId).expect(200);
+    expect(await store.readForSpeech(b.id, characterId, first.voiceId)).toBeNull();
+    expect(await store.readForSpeech(a.id, otherId, first.voiceId)).toBeNull();
+    const bytes = Buffer.from((await sample())!);
+    expect(bytes.length).toBe(first.sizeBytes);
+    const rows = await db.query<{ sample_ciphertext: Buffer }>(
+      'SELECT sample_ciphertext FROM media.personal_voices WHERE id=$1',
+      [first.voiceId],
+    );
+    expect(rows.rows[0]!.sample_ciphertext.includes(bytes.subarray(0, 32))).toBe(false);
+    expect(
+      (await db.query('SELECT 1 FROM media.voices WHERE id=$1', [first.voiceId])).rows,
+    ).toHaveLength(0);
+    await patch(a, characterId, null).expect(200);
+    expect(await sample()).toBeNull();
+    await patch(a, characterId, first.voiceId).expect(200);
+    await erase(b, characterId, first.voiceId).expect(204);
+    expect(await sample()).not.toBeNull();
+    await send(a, otherId, wave(3000)).expect(201);
+    await send(b, characterId, wave(3000)).expect(201);
+    available = false;
+    try {
+      await erase(a, characterId, first.voiceId).expect(204);
+    } finally {
+      available = true;
+    }
+    expect(await sample()).toBeNull();
+    const companion = await request(url)
+      .get('/api/v1/characters/' + characterId + '/companion-settings')
+      .set('Authorization', 'Bearer ' + a.token)
+      .expect(200);
+    expect(companion.body.voiceId).toBeNull();
+    const second = PersonalVoice.parse((await send(a, characterId, wave(3000)).expect(201)).body);
+    await erase(a, characterId, first.voiceId).expect(409);
+    expect((await store.info(a.id, characterId))?.voiceId).toBe(second.voiceId);
+    const media = app.get(MediaService);
+    expect(await media.countUserData(a.id)).toBeGreaterThanOrEqual(2);
+    await media.purgeUser(a.id);
+    expect(await store.info(a.id, otherId)).toBeNull();
+    expect(await store.info(a.id, characterId)).toBeNull();
+    expect(await store.info(b.id, characterId)).not.toBeNull();
+  }, 40000);
+});

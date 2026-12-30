@@ -111,6 +111,17 @@ export interface CharacterWorkLinkReadPort {
 /** 预设角色默认音色（MED-03）。 */
 export interface CharacterVoiceReadPort {
   getDefaultVoiceId(characterId: string): Promise<string | null>;
+  /** 只返回音色键和已被其他角色指定的音色 ID，不向素材层传人设、昵称或联系人。 */
+  voiceScope(
+    characterId: string | null,
+    candidateIds: string[],
+    tx?: Tx,
+  ): Promise<{
+    defaultKey: string | null;
+    /** 只有未指定媒体主键的旧预设，才允许按供应商键兼容查询。 */
+    legacyKey: boolean;
+    assignedElsewhere: string[];
+  }>;
 }
 
 /**

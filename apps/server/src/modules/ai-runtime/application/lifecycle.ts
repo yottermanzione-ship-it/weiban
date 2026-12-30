@@ -880,6 +880,7 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
           await tx.db
             .delete(moodStates)
             .where(and(eq(moodStates.userId, userId), eq(moodStates.characterId, characterId)));
+          await this.companion.purgePersonalVoice(tx, userId, characterId);
           await tx.db
             .delete(companionSettings)
             .where(
@@ -949,6 +950,7 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
         await tx.db
           .delete(moodStates)
           .where(and(eq(moodStates.userId, userId), eq(moodStates.characterId, characterId)));
+        await this.companion.purgePersonalVoice(tx, userId, characterId);
         await tx.db
           .delete(companionSettings)
           .where(

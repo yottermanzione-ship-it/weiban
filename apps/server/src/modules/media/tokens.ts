@@ -1,8 +1,16 @@
-import type { IdentityAccountStatusPort, SyncPort, Tx } from '@weiban/contracts';
+import type {
+  CharacterVoiceReadPort,
+  IdentityAccountStatusPort,
+  SyncPort,
+  Tx,
+} from '@weiban/contracts';
 
 /** 由装配入口绑定；私有媒体写入必须在同一事务中锁定账号状态。 */
 export const MEDIA_ACCOUNT_STATUS = Symbol('weiban.media.account-status');
 export type MediaAccountStatus = IdentityAccountStatusPort;
+
+export const MEDIA_VOICE_SCOPE = Symbol('weiban.media.voice-scope');
+export type MediaVoiceScope = Pick<CharacterVoiceReadPort, 'voiceScope'>;
 
 export const MEDIA_STORAGE = Symbol('weiban.media.storage');
 export const MEDIA_READ_PORT = Symbol('weiban.media.read');

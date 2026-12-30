@@ -14,6 +14,24 @@ import {
 } from 'drizzle-orm/pg-core';
 export const mediaSchema = pgSchema('media');
 const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
+/** 不进入公共音色库或可下载媒体库。只保存重新编码后的密文。 */
+export const personalVoices = mediaSchema.table(
+  'personal_voices',
+  {
+    id: uuid('id').primaryKey(),
+    userId: uuid('user_id').notNull(),
+    characterId: uuid('character_id').notNull(),
+    durationMs: integer('duration_ms').notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    selected: boolean('selected').notNull().default(false),
+    sampleCiphertext: bytea('sample_ciphertext').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    uniqueIndex('personal_voice_pair_uq').on(t.userId, t.characterId),
+    index('personal_voice_role_idx').on(t.characterId),
+  ],
+);
 export const objects = mediaSchema.table(
   'objects',
   {

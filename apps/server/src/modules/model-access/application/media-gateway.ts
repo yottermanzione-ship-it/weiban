@@ -51,7 +51,12 @@ import {
 import { APP_CONFIG, CLOCK, newId, type AppConfig, type Clock } from '../../../platform/index.js';
 import { BILLING_RESERVATION_PORT } from '../../billing/index.js';
 import { IDENTITY_ACCOUNT_STATUS_PORT, IDENTITY_DIRECTORY_PORT } from '../../identity/index.js';
-import { MEDIA_ASSET_READ_PORT, MEDIA_READ_PORT, MEDIA_SYSTEM_PORT } from '../../media/index.js';
+import {
+  MEDIA_ASSET_READ_PORT,
+  MEDIA_READ_PORT,
+  MEDIA_SYSTEM_PORT,
+  PersonalVoiceStore,
+} from '../../media/index.js';
 import {
   FakeMediaAdapter,
   imageProtocol,
@@ -122,6 +127,17 @@ const SERVICE_SCENARIO: Record<Exclude<Service, 'web_search'>, ModelScenario> = 
   image_generation: 'image_generation',
 };
 
+const PERSONAL_MODEL = 'xiaomi/mimo-v2.5-tts-voiceclone';
+type MessageVoice = NonNullable<Awaited<ReturnType<MediaAssetReadPort['getVoice']>>> & {
+  personal?: true;
+};
+/** 私人样本只交给指定的 MiMo 语音复刻端点，模型别名和其他代理地址一律拒绝。 */
+export function trustedPersonalVoiceTarget(baseUrl: string, model: string) {
+  return (
+    model === 'mimo-v2.5-tts-voiceclone' &&
+    /^https:\/\/(?:api|token-plan-cn|token-plan)\.xiaomimimo\.com\/v1\/?$/i.test(baseUrl)
+  );
+}
 interface Resolved {
   modelKey: string;
   upstreamId: string;
@@ -206,6 +222,7 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
     @Inject(MODEL_ACCESS_CHARACTER_VOICE)
     private readonly characterVoice?: ModelAccessCharacterVoice,
     @Optional() @Inject(MODEL_RATE_PORT) private readonly rates?: BillingModelRatePort,
+    @Optional() @Inject(PersonalVoiceStore) private readonly samples?: PersonalVoiceStore,
   ) {}
 
   /** V2：按需复刻（单进程内同一角色 + 模型只复刻一次）；首次使用时创建。 */
@@ -247,6 +264,50 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
             : bounds?.text);
   }
 
+  async personalVoiceAvailable(
+    userId: string,
+    characterId: string,
+  ): Promise<'ready' | 'choose_model' | 'unavailable'> {
+    const facts = await this.catalog.fact(PERSONAL_MODEL);
+    const entry = facts.entry;
+    if (
+      !entry ||
+      entry.modelKey !== PERSONAL_MODEL ||
+      unavailableReason(entry, facts.upstreamStatus) !== null ||
+      !entry.scenarios.includes('voice_message') ||
+      !entry.capabilities.includes('voice_output') ||
+      !trustedPersonalVoiceTarget(facts.upstreamBaseUrl ?? '', entry.upstreamModelId) ||
+      !(await this.bounds?.get(entry.modelKey, entry.upstreamId, entry.upstreamModelId))?.tts
+    )
+      return 'unavailable';
+    const chosen = await this.scenarios?.pick(userId, 'voice_message', characterId);
+    return chosen?.facts.modelKey === PERSONAL_MODEL ? 'ready' : 'choose_model';
+  }
+  private async messageVoice(input: {
+    userId: string;
+    characterId?: string;
+    voiceId: string;
+  }): Promise<MessageVoice | null> {
+    const normal = await this.assets.getVoice(input.voiceId, input.characterId);
+    if (normal) return normal;
+    const { userId, characterId, voiceId } = input;
+    if (
+      !characterId ||
+      !(await this.samples?.selected(userId, characterId, voiceId)) ||
+      (await this.personalVoiceAvailable(userId, characterId)) !== 'ready'
+    )
+      return null;
+    return {
+      voiceId,
+      modelKey: PERSONAL_MODEL,
+      name: '专属音色',
+      providerVoiceKey: '',
+      enabled: true,
+      careFallbackMediaId: null,
+      personal: true,
+    };
+  }
+
   // ---------- 非流式 ----------
 
   async synthesizeSpeech(
@@ -255,7 +316,7 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
     const text = speechText(input.text.trim().slice(0, 2000));
     if (!text || !Id.safeParse(input.voiceId).success) return { ok: false, error: 'bad_request' };
     return this.cached('tts', input, async () => {
-      const voice = await this.assets.getVoice(input.voiceId);
+      const voice = await this.messageVoice(input);
       if (!voice || !voice.enabled) return { ok: false, error: 'bad_request' };
       const model = await this.resolve(
         'speech_synthesis',
@@ -274,11 +335,61 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
         model.value,
         { ttsChars: this.ttsEstimate(model.value, text, chars) },
         async (target, adapter) => {
-          const result = await adapter.synthesize(target, {
-            text,
-            voice: providerVoice,
-            format: input.format === 'pcm16_24k' ? 'wav' : input.format,
-          });
+          const format = input.format === 'pcm16_24k' ? 'wav' : 'ogg_opus';
+          let result: Awaited<ReturnType<MediaAdapter['synthesize']>>;
+          if (voice.personal) {
+            if (
+              !input.characterId ||
+              input.purpose !== 'voice' ||
+              !trustedPersonalVoiceTarget(target.baseUrl, target.model) ||
+              (await this.personalVoiceAvailable(input.userId, input.characterId)) !== 'ready'
+            )
+              return { ok: false, category: 'bad_request', zeroCost: true };
+            const sample = await this.samples?.readForSpeech(
+              input.userId,
+              input.characterId,
+              input.voiceId,
+            );
+            // 解密和目录可能让出执行权。下方短事务才是发送的最终授权。
+            if (
+              !sample ||
+              !(await this.samples?.selected(input.userId, input.characterId, input.voiceId)) ||
+              (await this.personalVoiceAvailable(input.userId, input.characterId)) !== 'ready'
+            )
+              return { ok: false, category: 'bad_request', zeroCost: true };
+            const { characterId, userId, voiceId } = input;
+            const acquired =
+              format === 'ogg_opus' ? await adapter.reservePersonalEncoder?.() : undefined;
+            if (acquired && !acquired.ok)
+              return acquired.reason === 'busy'
+                ? { ok: false, category: 'rate_limited', zeroCost: true, localRateLimit: true }
+                : { ok: false, category: 'bad_request', zeroCost: true };
+            try {
+              const started = await this.scenarios?.startPersonalVoice(
+                userId,
+                characterId,
+                PERSONAL_MODEL,
+                (tx) => this.samples!.lockForSpeech(tx, userId, characterId, voiceId),
+                () => {
+                  const payload = {
+                    text,
+                    voice: 'data:audio/mpeg;base64,' + Buffer.from(sample).toString('base64'),
+                    format,
+                  } as const;
+                  return acquired
+                    ? adapter.synthesize(target, payload, acquired.lease)
+                    : adapter.synthesize(target, payload);
+                },
+              );
+              if (!started) return { ok: false, category: 'bad_request', zeroCost: true };
+              result = started;
+            } finally {
+              acquired?.lease.release();
+              sample.fill(0);
+            }
+          } else {
+            result = await adapter.synthesize(target, { text, voice: providerVoice, format });
+          }
           if (!result.ok) return result;
           let bytes = result.value.bytes;
           let mimeType = result.value.mimeType;
@@ -503,7 +614,7 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
     voiceId: string;
   }): Promise<boolean> {
     if (!Id.safeParse(input.voiceId).success) return false;
-    const voice = await this.assets.getVoice(input.voiceId).catch(() => null);
+    const voice = await this.messageVoice(input).catch(() => null);
     if (!voice || !voice.enabled) return false;
     const model = await this.resolve(
       'speech_synthesis',
@@ -762,10 +873,16 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
   private async realtimeCloneSample(characterId: string): Promise<RealtimeCloneSample | null> {
     const id = await this.characterVoice?.getDefaultVoiceId(characterId).catch(() => null);
     if (!id) return null;
-    let voice = Id.safeParse(id).success ? await this.assets.getVoice(id).catch(() => null) : null;
+    let voice = Id.safeParse(id).success
+      ? await this.assets.getVoice(id, characterId).catch(() => null)
+      : null;
     if (!voice && this.assets.findEnabledVoiceByProviderKey) {
-      const found = await this.assets.findEnabledVoiceByProviderKey(id).catch(() => null);
-      voice = found ? await this.assets.getVoice(found.voiceId).catch(() => null) : null;
+      const found = await this.assets
+        .findEnabledVoiceByProviderKey(id, characterId)
+        .catch(() => null);
+      voice = found
+        ? await this.assets.getVoice(found.voiceId, characterId).catch(() => null)
+        : null;
     }
     const sampleMediaId = voice?.sampleMediaId ?? null;
     if (!voice?.enabled || !sampleMediaId || !Id.safeParse(sampleMediaId).success) return null;
@@ -817,9 +934,9 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
   async streamSpeech(
     input: Omit<SynthesizeSpeechInput, 'format'> & { format: 'pcm16_24k' },
   ): Promise<PortResult<StreamingTtsResult, GenerateError>> {
-    const text = input.text.trim().slice(0, 2000);
+    const text = speechText(input.text.trim().slice(0, 2000));
     if (!text || !(await this.precheck(input))) return { ok: false, error: 'bad_request' };
-    const voice = await this.assets.getVoice(input.voiceId);
+    const voice = await this.assets.getVoice(input.voiceId, input.characterId);
     if (!voice || !voice.enabled) return { ok: false, error: 'bad_request' };
     const model = await this.resolve(
       'speech_synthesis',

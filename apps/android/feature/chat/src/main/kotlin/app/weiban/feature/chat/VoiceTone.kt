@@ -24,20 +24,33 @@ import kotlinx.serialization.json.buildJsonObject
 @Composable internal fun rememberVoices(
     repository: SessionRepository,
     owner: OwnerRecord,
+    characterId: String? = null,
 ): NativeRemote<VoiceEndpointsListVoicesResponse> =
-    remote("${owner.sessionId}:voices") {
-        repository.call(Endpoints.voiceEndpointsListVoices, options = SessionCallOptions(owner = owner, networkOnly = true))
+    remote("${owner.sessionId}:voices:$characterId") {
+        val options = SessionCallOptions(owner = owner, networkOnly = true)
+        if (characterId == null) {
+            repository.call(Endpoints.voiceEndpointsListVoices, options = options)
+        } else {
+            val scoped =
+                repository.call(
+                    Endpoints.voiceEndpointsCharacterVoices,
+                    params = mapOf("characterId" to characterId),
+                    options = options,
+                )
+            VoiceEndpointsListVoicesResponse(scoped.items)
+        }
     }
 
 /** 聊天信息页「TA 的声音」行：平台没开通语音合成（音色列表为空）时不显示（media-l5.md 第 6 节）。 */
 @Composable internal fun VoiceToneRow(
     repository: SessionRepository,
     owner: OwnerRecord,
+    characterId: String,
     voiceId: String?,
     enabled: Boolean,
     onOpen: () -> Unit,
 ) {
-    val voices = rememberVoices(repository, owner)
+    val voices = rememberVoices(repository, owner, characterId)
     val items =
         voices.data
             ?.items
@@ -63,15 +76,16 @@ import kotlinx.serialization.json.buildJsonObject
     val context = LocalContext.current
     val colors = LocalWeibanColors.current
     val scope = rememberCoroutineScope()
-    val voices = rememberVoices(repository, owner)
-    val sample = remember(owner) { SamplePlayer(context, repository, owner, scope) }
+    val voices = rememberVoices(repository, owner, characterId)
+    val sample = remember(owner, characterId) { SamplePlayer(context, repository, owner, scope) }
     DisposableEffect(sample) { onDispose { sample.stop() } }
-    var current by remember(characterId) { mutableStateOf(initialVoiceId) }
+    var current by remember(owner, characterId) { mutableStateOf(initialVoiceId) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
     fun choose(id: String?) {
         if (saving || id == current) return
+        sample.stop()
         val before = current
         current = id
         saving = true
@@ -107,7 +121,7 @@ import kotlinx.serialization.json.buildJsonObject
                     Button(onClick = voices::refresh) { Text("重试") }
                 }
             else -> {
-                VoiceOption("默认", emptyList(), current == null, null, false, { choose(null) }) {}
+                VoiceOption("默认音色", current == null, null, false, { choose(null) }) {}
                 voices.data
                     ?.items
                     .orEmpty()
@@ -115,7 +129,6 @@ import kotlinx.serialization.json.buildJsonObject
                     .forEach { voice ->
                         VoiceOption(
                             voice.name,
-                            voice.tags,
                             current == voice.voiceId,
                             voice.sampleMediaId,
                             sample.playing == voice.voiceId,
@@ -131,7 +144,7 @@ import kotlinx.serialization.json.buildJsonObject
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Spacer(Modifier.height(WbSpace.S5))
         Text(
-            "所有声音都是合成音色，不模仿任何真人的声音。改了以后，语音消息和通话都会用新的声音。",
+            "试听免费，合成语音按所选模型计费。",
             color = colors.textSecondary,
             style = MaterialTheme.typography.bodySmall,
         )
@@ -140,7 +153,6 @@ import kotlinx.serialization.json.buildJsonObject
 
 @Composable private fun VoiceOption(
     name: String,
-    tags: List<String>,
     selected: Boolean,
     sampleMediaId: String?,
     playing: Boolean,
@@ -157,12 +169,7 @@ import kotlinx.serialization.json.buildJsonObject
         } else {
             Spacer(Modifier.width(WbSpace.S8))
         }
-        Text(name)
-        tags.forEach { tag ->
-            Spacer(Modifier.width(WbSpace.S2))
-            SuggestionChip(onClick = onChoose, label = { Text(tag) })
-        }
-        Spacer(Modifier.weight(1f))
+        Text(name, modifier = Modifier.weight(1f))
         if (selected) Text("✓", color = colors.brandPrimary)
     }
     HorizontalDivider(color = colors.borderHairline)

@@ -20,6 +20,7 @@ export { LinkPreviewService } from './application/link-preview.js';
 export { fetchAvatarMedia, type AvatarFetchLogger } from './application/avatar-fetch.js';
 export type { FetchDiagnostic } from './application/link-preview.js';
 export { assertNoLinks, readCheckedFile } from './application/sticker-asset-importer.js';
+export { PersonalVoiceStore } from './application/personal-voices.js';
 export type { MediaService } from './application/media.js';
 export {
   MediaVoiceImportService,
@@ -41,6 +42,7 @@ export {
   type MediaAccountStatus,
   MEDIA_MESSAGE_LOOKUP,
   MEDIA_REAL_PERSON_NAMES,
+  MEDIA_VOICE_SCOPE,
   MEDIA_STORAGE_AUDIT,
   MEDIA_CLASSICAL_CARD_TEMPLATES,
   type MediaClassicalCardTemplates,
@@ -49,6 +51,7 @@ export {
   type MediaSync,
   type MediaMessageLookup,
   type MediaRealPersonNames,
+  type MediaVoiceScope,
 } from './tokens.js';
 export type {
   MediaReadPort,

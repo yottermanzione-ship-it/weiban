@@ -878,3 +878,95 @@ test('角色动态跟随生态开关，切换后返回即生效，历史仍可�
   await revisit();
   await expect(notice).toHaveCount(0);
 });
+
+test('回前台后，迟到的旧时间线与离线缓存不能复活已改期或撤回的活动，仍能看日常', async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  const first = {
+    updateId: '00000000-0000-4000-8000-000000000101',
+    content: '话剧《海风》交流会定档。',
+    startDate: '2026-10-15',
+    endDate: null,
+    kind: 'event',
+    phase: 'upcoming',
+    sourceUrl: 'https://events.example.org/play',
+  };
+  const moved = {
+    ...first,
+    updateId: '00000000-0000-4000-8000-000000000102',
+    startDate: '2026-10-21',
+    content: '话剧《海风》交流会改期。',
+  };
+  const daily = {
+    entryId: '00000000-0000-4000-8000-000000000103',
+    source: 'daily_event',
+    kind: 'rest',
+    summary: '今天在窗边听雨。',
+    occurredAt: '2026-10-04T02:00:00Z',
+    withCharacterIds: [],
+    moodAfter: null,
+    ref: null,
+  };
+  let news: (typeof first)[] = [first];
+  let calls = 0;
+  let offline = false;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route('**/public-highlights', (route) =>
+    offline
+      ? route.abort('internetdisconnected')
+      : route.fulfill({ json: { asOfDate: '2026-10-05', items: news } }),
+  );
+  await page.route('**/timeline?*', async (route) => {
+    if (offline) return route.abort('internetdisconnected');
+    const stale = ++calls === 1,
+      item = stale ? first : moved;
+    if (stale) await gate;
+    await route.fulfill({
+      json: {
+        items: [
+          {
+            ...daily,
+            entryId: item.updateId,
+            source: 'public_update',
+            kind: null,
+            summary: item.content,
+            occurredAt: item.startDate + 'T00:00:00Z',
+          },
+          daily,
+        ],
+        nextCursor: null,
+      },
+    });
+  });
+  try {
+    await openChat(page);
+    await page.getByRole('link', { name: '聊天信息', exact: true }).click();
+    await page.getByRole('link', { name: /测试陪伴角色/ }).click();
+    await page.getByRole('link', { name: /TA 的动态/ }).click();
+    const recent = page.getByRole('region', { name: '作品与公开活动' });
+    await expect(recent).toContainText('2026.10.15');
+    await expect.poll(() => calls).toBe(1);
+    news = [moved];
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await expect(recent).toContainText('2026.10.21');
+    release();
+    await expect(page.getByText(daily.summary, { exact: true })).toBeVisible();
+    await expect(page.getByText(first.content, { exact: true })).toHaveCount(0);
+    await expect(page.getByText(moved.content, { exact: true })).toHaveCount(1);
+    expect(calls).toBe(2);
+    news = [];
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(recent).toHaveCount(0);
+    await expect(page.getByText(/话剧《海风》/)).toHaveCount(0);
+    offline = true;
+    await page.reload();
+    await expect(page.getByText(daily.summary, { exact: true })).toBeVisible();
+    await expect(page.getByText(/话剧《海风》/)).toHaveCount(0);
+  } finally {
+    release();
+  }
+});

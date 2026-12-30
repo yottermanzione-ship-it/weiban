@@ -75,8 +75,10 @@ import {
   type MediaAccountStatus,
   MEDIA_MESSAGE_LOOKUP,
   MEDIA_REAL_PERSON_NAMES,
+  MEDIA_VOICE_SCOPE,
   type MediaMessageLookup,
   type MediaRealPersonNames,
+  type MediaVoiceScope,
 } from './modules/media/index.js';
 import {
   ModelAccessModule,
@@ -327,6 +329,16 @@ class PushCompositionModule {}
       }),
     },
     {
+      provide: MEDIA_VOICE_SCOPE,
+      inject: [ModuleRef],
+      useFactory: (ref: ModuleRef): MediaVoiceScope => ({
+        voiceScope: (characterId, ids, tx) =>
+          ref
+            .get<MediaVoiceScope>(CHARACTER_VOICE_READ_PORT, { strict: false })
+            .voiceScope(characterId, ids, tx),
+      }),
+    },
+    {
       provide: MEDIA_REAL_PERSON_NAMES,
       inject: [ModuleRef],
       useFactory: (ref: ModuleRef): MediaRealPersonNames => ({
@@ -359,7 +371,13 @@ class PushCompositionModule {}
       }),
     },
   ],
-  exports: [MEDIA_SYNC, MEDIA_REAL_PERSON_NAMES, MEDIA_MESSAGE_LOOKUP, MEDIA_ACCOUNT_STATUS],
+  exports: [
+    MEDIA_SYNC,
+    MEDIA_VOICE_SCOPE,
+    MEDIA_REAL_PERSON_NAMES,
+    MEDIA_MESSAGE_LOOKUP,
+    MEDIA_ACCOUNT_STATUS,
+  ],
 })
 class MediaCompositionModule {}
 

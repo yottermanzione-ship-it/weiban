@@ -9,7 +9,7 @@ function HighlightCopy({ text }: { text: string }) {
     <p>
       {text
         .split(
-          /((?:电视剧|电影|短片|话剧|单曲|专辑|节目|歌曲)?《[^《》\n]+》[，。！？、]?|(?:正式上线|正式播出|正式上映|正式发布|将举办|线上(?:创作)?分享会|发布会|创作分享会|见面会|演唱会|音乐节|获(?:得)?[\p{Script=Han}]{1,11}?奖|获奖|首映)[，。！？、]?)/u,
+          /((?:电视剧|电影|短片|话剧|单曲|专辑|节目|歌曲)?《[^《》\n]+》[，。！？、]?|(?:正式上线|正式播出|正式上映|正式发布|将举办|线上(?:创作)?分享会|发布会|创作分享会|(?:新片)?映后交流会|见面会|演唱会|音乐节|获(?:得)?[\p{Script=Han}]{1,11}?奖|获奖|首映)[，。！？、]?)/u,
         )
         .map((part, i) =>
           i % 2 ? (
@@ -60,7 +60,8 @@ export function PublicActivityList({
           <article key={item.updateId}>
             <div className="timeline-highlight-date">
               <span>
-                {label} · {state}
+                {label}
+                {item.kind === 'award' ? '' : ' · ' + state}
               </span>
               <span className="highlight-days">
                 <time dateTime={item.startDate}>{item.startDate.replaceAll('-', '.')}</time>

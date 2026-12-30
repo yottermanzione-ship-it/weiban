@@ -202,7 +202,7 @@ internal data class InformationNavigation(
         TextButton(onClick = { supplementPage = true }, enabled = !actions.pending) { Text("我的补充设定 ›") }
         PlazaPublishRow(repository, owner, characterId, !actions.pending)
         companion.data?.let { InformationProactive(actions, companion, characterId, it) }
-        VoiceToneRow(repository, owner, companion.data?.voiceId, !actions.pending) { voicePage = true }
+        VoiceToneRow(repository, owner, characterId, companion.data?.voiceId, !actions.pending) { voicePage = true }
         TextButton(onClick = { memoryPage = true }, enabled = !actions.pending) { Text("TA记住了什么") }
         InformationNames(actions, contact, characterId)
         (actions.error ?: companion.error)?.let { Text(it, color = MaterialTheme.colorScheme.error) }

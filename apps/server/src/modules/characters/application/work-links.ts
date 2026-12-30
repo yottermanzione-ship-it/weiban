@@ -5,7 +5,7 @@
  * 可访问性检查用 media 的 LinkPreviewPort：保存后立即检查一次，之后每天检查一次；失败的链接角色不再分享。
  */
 import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, or } from 'drizzle-orm';
 import {
   WorkLinkWrite,
   type CharacterVoiceReadPort,
@@ -13,6 +13,7 @@ import {
   type LinkPreviewPort,
   type MediaAssetReadPort,
   type WorkLink,
+  type Tx,
 } from '@weiban/contracts';
 import {
   AUDIT_LOG,
@@ -20,6 +21,7 @@ import {
   DATABASE,
   JOB_QUEUE,
   AppError,
+  asDbTx,
   newId,
   parseContract,
   type AuditLog,
@@ -201,7 +203,7 @@ export class CharacterWorkLinkService
   ): Promise<{ characterId: string; voiceId: string | null }> {
     await this.assertPreset(characterId);
     if (voiceId) {
-      const voice = await this.assets.getVoice(voiceId);
+      const voice = await this.assets.getVoiceForBinding(voiceId);
       if (!voice) throw new AppError('bad_request', '音色不存在');
     }
     await this.database.transaction(async (tx) => {
@@ -240,7 +242,7 @@ export class CharacterWorkLinkService
       .from(defaultVoices)
       .where(eq(defaultVoices.characterId, characterId));
     if (!row) return { characterId, voiceId: null, voiceName: null };
-    const voice = await this.assets.getVoice(row.voiceId).catch(() => null);
+    const voice = await this.assets.getVoiceForBinding(row.voiceId).catch(() => null);
     return {
       characterId,
       voiceId: row.voiceId,
@@ -327,18 +329,37 @@ export class CharacterWorkLinkService
   }
 
   async getDefaultVoiceId(characterId: string): Promise<string | null> {
-    const [row] = await this.database.db
-      .select()
+    return (await this.voiceScope(characterId, [])).defaultKey;
+  }
+
+  async voiceScope(characterId: string | null, candidateIds: string[], tx?: Tx) {
+    const db = tx ? asDbTx(tx).db : this.database.db;
+    const rows = await db
+      .select({ characterId: defaultVoices.characterId, voiceId: defaultVoices.voiceId })
       .from(defaultVoices)
-      .where(eq(defaultVoices.characterId, characterId));
-    if (row?.voiceId) return row.voiceId;
-    // 旧卡角色：直接读 voice_json / qwen_voice_id；媒体侧再按 provider_voice_key 找已登记音色。
-    const [character] = await this.database.db
-      .select({ legacyCard: characters.legacyCard })
-      .from(characters)
-      .where(eq(characters.id, characterId));
-    const legacy = character?.legacyCard ? parseLegacyCard(character.legacyCard) : null;
-    return legacy?.voiceIds[0] ?? null;
+      .where(
+        or(
+          characterId ? eq(defaultVoices.characterId, characterId) : undefined,
+          inArray(defaultVoices.voiceId, candidateIds),
+        ),
+      );
+    let defaultKey = rows.find((row) => row.characterId === characterId)?.voiceId ?? null;
+    const legacyKey = !defaultKey && !!characterId;
+    if (characterId && legacyKey) {
+      // 旧预设有时只留了供应商音色键，用户自制卡和昵称不能作为归属依据。
+      const [preset] = await db
+        .select({ legacyCard: characters.legacyCard })
+        .from(characters)
+        .where(and(eq(characters.id, characterId), isNull(characters.ownerId)));
+      if (preset?.legacyCard) defaultKey = parseLegacyCard(preset.legacyCard)?.voiceIds[0] ?? null;
+    }
+    return {
+      defaultKey,
+      legacyKey,
+      assignedElsewhere: [
+        ...new Set(rows.filter((row) => row.characterId !== characterId).map((row) => row.voiceId)),
+      ],
+    };
   }
 
   /** 给 media 的音色名称检查（MEDIA_REAL_PERSON_NAMES，由装配入口绑定）：已录入的真人预设角色姓名。 */

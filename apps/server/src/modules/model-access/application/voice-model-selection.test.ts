@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ModelGatewayMedia } from './media-gateway.js';
+import { ModelGatewayMedia, trustedPersonalVoiceTarget } from './media-gateway.js';
 
 const userId = '00000000-0000-4000-8000-000000000001';
 const characterId = '00000000-0000-4000-8000-000000000002';
@@ -176,6 +176,103 @@ describe('voice binding cannot override selected scenario/character model', () =
     );
   });
 
+  it('专属录音只交给明确选择的官方语音复刻模型，切换、改址、删除后拒绝发出', async () => {
+    const { gateway, run, pick, fact } = setup('other');
+    const model = 'mimo-v2.5-tts-voiceclone',
+      key = 'xiaomi/' + model,
+      baseUrl = 'https://api.xiaomimimo.com/v1';
+    const facts = {
+      modelKey: key,
+      upstreamStatus: 'active',
+      upstreamBaseUrl: baseUrl,
+      entry: {
+        modelKey: key,
+        upstreamId: 'mimo',
+        upstreamModelId: model,
+        enabled: true,
+        capabilities: ['voice_output'],
+        scenarios: ['voice_message'],
+      },
+    };
+    fact.mockResolvedValue(facts);
+    const selected = vi.fn(
+      async (u: string, c: string, id: string) =>
+        u === userId && c === characterId && id === voiceId,
+    );
+    const readForSpeech = vi.fn().mockImplementation(() => Promise.resolve(Buffer.from([1, 2, 3])));
+    const locked = vi.fn().mockResolvedValue(true);
+    const startPersonalVoice = vi.fn(
+      async (
+        _u: string,
+        _c: string,
+        _k: string,
+        check: (tx: object) => Promise<boolean>,
+        start: () => Promise<unknown>,
+      ) => ((await check({})) ? start() : null),
+    );
+    Object.assign(gateway, {
+      assets: { getVoice: async () => null },
+      samples: { selected, readForSpeech, lockForSpeech: locked },
+      scenarios: { pick, startPersonalVoice },
+    });
+    const call = () => gateway.synthesizeSpeech({ ...base, format: 'ogg_opus' });
+    expect(await gateway.personalVoiceAvailable(userId, characterId)).toBe('choose_model');
+    expect((await call()).ok).toBe(false);
+    expect(run).not.toHaveBeenCalled();
+    pick.mockResolvedValue({ facts });
+    expect(await gateway.personalVoiceAvailable(userId, characterId)).toBe('ready');
+    expect(await gateway.speechSynthesisReady({ ...base })).toBe(true);
+    expect(await gateway.speechSynthesisReady({ ...base, userId: characterId })).toBe(false);
+    expect(await gateway.speechSynthesisReady({ ...base, characterId: userId })).toBe(false);
+    expect((await gateway.streamSpeech({ ...base, format: 'pcm16_24k' })).ok).toBe(false);
+    await call();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(readForSpeech).not.toHaveBeenCalled();
+    const invoke = run.mock.calls[0]![3] as (t: object, a: object) => Promise<unknown>;
+    const synthesize = vi.fn().mockResolvedValue({ ok: false, category: 'provider_error' });
+    for (const host of [
+      'https://api.xiaomimimo.com.example/v1',
+      'http://api.xiaomimimo.com/v1',
+      'https://someone@api.xiaomimimo.com/v1',
+      'https://api.xiaomimimo.com/v1?redirect=1',
+    ]) {
+      expect(trustedPersonalVoiceTarget(host, model)).toBe(false);
+      await invoke({ baseUrl: host, model }, { synthesize });
+    }
+    await invoke({ baseUrl, model: 'mimo-v2.5-tts' }, { synthesize });
+    expect(readForSpeech).not.toHaveBeenCalled();
+    expect(synthesize).not.toHaveBeenCalled();
+    pick.mockResolvedValue({ facts: { modelKey: 'other' } });
+    await invoke({ baseUrl, model }, { synthesize });
+    expect(readForSpeech).not.toHaveBeenCalled();
+    pick.mockResolvedValue({ facts });
+    await invoke({ baseUrl, model }, { synthesize });
+    expect(synthesize).toHaveBeenCalledWith(
+      { baseUrl, model },
+      expect.objectContaining({ voice: 'data:audio/mpeg;base64,AQID' }),
+    );
+    readForSpeech.mockImplementationOnce(async () => {
+      pick.mockResolvedValue({ facts: { modelKey: 'other' } });
+      return Buffer.from([1, 2, 3]);
+    });
+    await invoke({ baseUrl, model }, { synthesize });
+    expect(synthesize).toHaveBeenCalledTimes(1);
+    pick.mockResolvedValue({ facts });
+    locked.mockResolvedValue(false);
+    const release = vi.fn();
+    await invoke(
+      { baseUrl, model },
+      { synthesize, reservePersonalEncoder: async () => ({ ok: true, lease: { release } }) },
+    );
+    expect(release).toHaveBeenCalledOnce();
+    expect(synthesize).toHaveBeenCalledTimes(1);
+    locked.mockResolvedValue(true);
+    readForSpeech.mockResolvedValue(null);
+    await invoke({ baseUrl, model }, { synthesize });
+    expect(synthesize).toHaveBeenCalledTimes(1);
+    fact.mockResolvedValue({ ...facts, upstreamBaseUrl: 'https://other.test/v1' });
+    expect(await gateway.personalVoiceAvailable(userId, characterId)).toBe('unavailable');
+  });
   it('keeps a compatible selected model for both message and call synthesis', async () => {
     const { gateway, run, reserve, fact } = setup('user-picked');
     await gateway.synthesizeSpeech({ ...base, format: 'ogg_opus' });

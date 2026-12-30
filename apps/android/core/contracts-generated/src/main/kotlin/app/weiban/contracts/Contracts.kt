@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.13. Regenerate: pnpm android:generate
+// Contract 9.14. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.13"
+const val CONTRACT_VERSION: String = "9.14"
 
 @Serializable
 data class AccountAlias(
@@ -8861,6 +8861,14 @@ data class PersonaVersionSummary(
 )
 
 @Serializable
+data class PersonalVoice(
+    @SerialName("voiceId") val `voiceId`: Id,
+    @SerialName("durationMs") val `durationMs`: Long,
+    @SerialName("sizeBytes") val `sizeBytes`: Long,
+    @SerialName("createdAt") val `createdAt`: Timestamp,
+)
+
+@Serializable
 data class Pet(
     @SerialName("petId") val `petId`: Id,
     @SerialName("characterId") val `characterId`: Id,
@@ -13482,8 +13490,36 @@ data class VoiceContentInput(
 )
 
 @Serializable
+data class VoiceEndpointsCharacterVoicesParams(
+    @SerialName("characterId") val `characterId`: Id,
+)
+
+@Serializable
+data class VoiceEndpointsCharacterVoicesResponse(
+    @SerialName("items") val `items`: List<Voice>,
+)
+
+@Serializable
+data class VoiceEndpointsDeletePersonalVoiceParams(
+    @SerialName("characterId") val `characterId`: Id,
+    @SerialName("voiceId") val `voiceId`: Id,
+)
+
+@Serializable
 data class VoiceEndpointsListVoicesResponse(
     @SerialName("items") val `items`: List<Voice>,
+)
+
+@Serializable
+data class VoiceEndpointsPersonalVoiceResponse(
+    @SerialName("state") val `state`: String,
+    @SerialName("sample") val `sample`: PersonalVoice?,
+)
+
+@Serializable
+data class VoiceEndpointsUploadPersonalVoiceQuery(
+    @EncodeDefault
+    @SerialName("authorization") val `authorization`: String = "adult_consent_v1",
 )
 
 @Serializable

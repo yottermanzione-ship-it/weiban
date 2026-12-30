@@ -20,6 +20,7 @@ import {
   OUTBOX,
   type Clock,
   type Database,
+  type DbTx,
   type Outbox,
 } from '../../../platform/index.js';
 import { hasAdultContent } from '../domain/rules.js';
@@ -85,6 +86,63 @@ export class ScenarioService {
     );
   }
 
+  // 同一用户的全局和角色设置共享一把锁，包含从「无覆盖」变成「有覆盖」的插入。
+  private async lockVoiceSelection(userId: string, tx: DbTx) {
+    await tx.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended('model_access:voice_selection:' || $1,0))",
+      [userId],
+    );
+  }
+
+  /** 只覆盖发起请求的瞬间。锁内只核验数据库和同步启动请求，绝不等供应商回包。 */
+  async startPersonalVoice<T>(
+    userId: string,
+    characterId: string,
+    key: string,
+    lockSample: (tx: DbTx) => Promise<boolean>,
+    start: () => Promise<T>,
+  ): Promise<T | null> {
+    let request: Promise<T> | null = null;
+    try {
+      await this.database.transaction(async (tx) => {
+        await this.lockVoiceSelection(userId, tx);
+        // 与 pick 相同的优先级。额外锁住现有记录，防止下架清理在发起请求前删除选择。
+        const [specific] = await tx.db
+          .select({ key: characterScenarioOverrides.modelKey })
+          .from(characterScenarioOverrides)
+          .where(
+            and(
+              eq(characterScenarioOverrides.userId, userId),
+              eq(characterScenarioOverrides.characterId, characterId),
+              eq(characterScenarioOverrides.scenario, 'voice_message'),
+            ),
+          )
+          .for('share');
+        const current =
+          specific ??
+          (
+            await tx.db
+              .select({ key: scenarioSelections.modelKey })
+              .from(scenarioSelections)
+              .where(
+                and(
+                  eq(scenarioSelections.userId, userId),
+                  eq(scenarioSelections.scenario, 'voice_message'),
+                ),
+              )
+              .for('share')
+          )[0];
+        if (current?.key !== key || !(await lockSample(tx))) return;
+        // 不返回 Promise 给事务。这里只读取并锁行，没有要提交的业务写入。
+        request = start();
+        void request.catch(() => undefined);
+      });
+    } catch (err) {
+      // 若已经发起调用，保留唯一的一次调用及其实际结果，不因释放读锁失败而重发。
+      if (!request) throw err;
+    }
+    return request;
+  }
   /** 角色单独设置 > 用户场景配置；都没有 → null。 */
   private async selectedKey(
     userId: string,
@@ -382,6 +440,8 @@ export class ScenarioService {
   ): Promise<void> {
     if (!writes.length) return;
     await this.database.transaction(async (tx) => {
+      if (writes.some((w) => w.scenario === 'voice_message'))
+        await this.lockVoiceSelection(userId, tx);
       const now = this.clock.now();
       for (const w of writes) {
         if (characterId === null) {

@@ -286,13 +286,60 @@ export const AdminVoiceWrite = AdminVoice.omit({
   updatedAt: true,
 }).extend({ name: z.string().min(1).max(20) });
 
+/** 每位用户、每个角色只有一条自有样本。接口不提供下载地址或音频内容。 */
+export const PersonalVoice = z.object({
+  voiceId: Id,
+  durationMs: z.number().int().min(3000).max(20000),
+  sizeBytes: z.number().int().positive().max(128000),
+  createdAt: Timestamp,
+});
+export type PersonalVoice = z.infer<typeof PersonalVoice>;
+const PersonalVoiceStatus = z.object({
+  state: z.enum(['ready', 'choose_model', 'unavailable']),
+  sample: PersonalVoice.nullable(),
+});
+const personalVoiceParams = z.object({ characterId: Id });
 export const VoiceEndpoints = {
+  characterVoices: defineEndpoint({
+    method: 'GET',
+    path: `${API_PREFIX}/characters/:characterId/voices`,
+    auth: 'user',
+    params: personalVoiceParams,
+    response: z.object({ items: z.array(Voice) }),
+    summary: '仅限当前好友可选的音色和试听地址，未绑定专属声音的角色可选通用音色',
+  }),
+  personalVoice: defineEndpoint({
+    method: 'GET',
+    path: `${API_PREFIX}/characters/:characterId/personal-voice`,
+    auth: 'user',
+    params: personalVoiceParams,
+    response: PersonalVoiceStatus,
+    summary: '查看本账号给此角色保留的专属音色和可用状态',
+  }),
+  uploadPersonalVoice: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/characters/:characterId/personal-voice`,
+    auth: 'user',
+    params: personalVoiceParams,
+    query: z.object({ authorization: z.literal('adult_consent_v1') }),
+    response: PersonalVoice,
+    summary:
+      '确认成年本人或已获声音本人明确授权后上传。multipart 的 file 为 24kHz 单声道 PCM16 WAV，3 到 20 秒。已有音色时拒绝覆盖',
+  }),
+  deletePersonalVoice: defineEndpoint({
+    method: 'DELETE',
+    path: `${API_PREFIX}/characters/:characterId/personal-voice/:voiceId`,
+    auth: 'user',
+    params: personalVoiceParams.extend({ voiceId: Id }),
+    response: NoContent,
+    summary: '删除自己的这一条音色，正在使用时恢复默认音色',
+  }),
   listVoices: defineEndpoint({
     method: 'GET',
     path: `${API_PREFIX}/voices`,
     auth: 'user',
     response: z.object({ items: z.array(Voice) }),
-    summary: '可选音色（角色设置中更换音色，MED-03 第 1 条）；平台未开通语音时返回空列表',
+    summary: '通用音色，用于自定义角色；不返回绑定其他角色的音色或私人录音',
   }),
 } as const;
 

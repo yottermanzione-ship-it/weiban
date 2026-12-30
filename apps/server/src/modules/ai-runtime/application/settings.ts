@@ -14,8 +14,9 @@ import {
   type AdultModelReadPort,
   type ScenarioMode,
   type MediaAssetReadPort,
+  type ModelGatewayMediaPort,
 } from '@weiban/contracts';
-import { MEDIA_ASSET_READ_PORT } from '../../media/index.js';
+import { MEDIA_ASSET_READ_PORT, PersonalVoiceStore } from '../../media/index.js';
 import {
   AppError,
   CLOCK,
@@ -32,7 +33,7 @@ import { SYNC_PORT } from '../../realtime/index.js';
 import { POLICY_PORT } from '../../policy/index.js';
 import { CHARACTER_READ_PORT } from '../../characters/index.js';
 import { CHAT_ADMIN_PORT, stickerSettings, writeStickerOptions } from '../../chat/index.js';
-import { ADULT_MODEL_READ_PORT } from '../../model-access/index.js';
+import { ADULT_MODEL_READ_PORT, MODEL_GATEWAY_MEDIA_PORT } from '../../model-access/index.js';
 import { INITIAL_MODES, modeOption, SELECTABLE_MODES } from '../domain/persona.js';
 import { ReplyPlanStore } from './plan-store.js';
 import { invalidateReplyPlans } from './invalidate.js';
@@ -57,6 +58,10 @@ export class CompanionSettingsService {
     /** H2：切出私密模式时登记「干净整理」（测试里可不注入）。 */
     @Optional() @Inject(PrivateDigestService) private readonly digests?: PrivateDigestService,
     @Optional() @Inject(ScenarioCatalog) private readonly catalog?: ScenarioCatalog,
+    @Optional() @Inject(PersonalVoiceStore) private readonly samples?: PersonalVoiceStore,
+    @Optional()
+    @Inject(MODEL_GATEWAY_MEDIA_PORT)
+    private readonly mediaGateway?: ModelGatewayMediaPort,
   ) {}
   private async guard(userId: string, characterId: string | null): Promise<void> {
     parseContract(Id, userId);
@@ -98,6 +103,14 @@ export class CompanionSettingsService {
         );
     const [specific] = await query(characterId);
     const row = specific ?? (characterId !== null ? (await query(null))[0] : undefined);
+    // 老版本允许跨角色选择，失效的偏好在读取时回落默认，避免给当前角色带出别人的声音。
+    const voiceId =
+      row?.voiceId &&
+      ((await this.assets.getVoice(row.voiceId, characterId, tx))?.enabled ||
+        (characterId &&
+          (await this.samples?.info(userId, characterId, tx))?.voiceId === row.voiceId))
+        ? row.voiceId
+        : null;
     return {
       instantReply: false,
       splitBubbles: row?.splitBubbles ?? true,
@@ -110,7 +123,7 @@ export class CompanionSettingsService {
       proactiveFrequency: (row?.proactiveFrequency ?? 'medium') as 'low' | 'medium' | 'high',
       proactiveCalls: row?.proactiveCalls ?? false,
       dailyLife: row?.dailyLife ?? true,
-      voiceId: row?.voiceId ?? null,
+      voiceId,
       updatedAt: (row?.updatedAt ?? this.clock.now()).toISOString(),
       inheritsDefaults: characterId !== null && !specific,
     };
@@ -243,6 +256,82 @@ export class CompanionSettingsService {
       return value;
     });
   }
+  async characterVoices(userId: string, characterId: string) {
+    await this.guard(userId, characterId);
+    return this.assets.listUserVoices(userId, characterId);
+  }
+
+  private async personalState(userId: string, characterId: string) {
+    if (!this.samples || !(await this.samples.ready())) return 'unavailable' as const;
+    return (
+      (await this.mediaGateway
+        ?.personalVoiceAvailable?.(userId, characterId)
+        .catch(() => 'unavailable' as const)) ?? 'unavailable'
+    );
+  }
+  async personalVoice(userId: string, characterId: string) {
+    await this.guard(userId, characterId);
+    const [sample, state] = await Promise.all([
+      this.samples?.info(userId, characterId),
+      this.personalState(userId, characterId),
+    ]);
+    return { sample: sample ?? null, state };
+  }
+  async addPersonalVoice(userId: string, characterId: string, consent: string, bytes?: Buffer) {
+    if (!bytes?.length || consent !== 'adult_consent_v1')
+      throw new AppError('bad_request', '请确认录音授权并选择文件');
+    const samples = this.samples;
+    const epoch = await this.contacts.getActiveContactEpoch(userId, characterId);
+    if (!epoch) throw new AppError('not_found', '好友不存在');
+    if (!samples || (await this.personalState(userId, characterId)) === 'unavailable')
+      throw new AppError('service_unavailable', '专属音色暂不可用');
+    if (await samples.info(userId, characterId))
+      throw new AppError('conflict', '请先删除原有专属音色');
+    const encoded = await samples.encode(bytes);
+    return this.db.transaction(async (tx) => {
+      await this.lock(tx, userId);
+      const current = await this.contacts.getActiveContactEpoch(userId, characterId, tx);
+      if (current?.version !== epoch.version)
+        throw new AppError('conflict', '好友状态有变化，请重新打开');
+      const saved = await samples.add(tx, userId, characterId, encoded);
+      await this.sync.appendUpdate(tx, userId, {
+        type: 'settings.updated',
+        data: { section: 'companion', characterId },
+      });
+      return saved;
+    });
+  }
+  async removePersonalVoice(userId: string, characterId: string, voiceId: string) {
+    const samples = this.samples;
+    if (!samples) throw new AppError('service_unavailable', '暂时无法删除，请稍后再试');
+    await this.db.transaction(async (tx) => {
+      await this.lock(tx, userId);
+      const existing = await samples.info(userId, characterId, tx);
+      if (!existing) return;
+      if (existing.voiceId !== voiceId)
+        throw new AppError('conflict', '音色已更换，请刷新后再操作');
+      await samples.remove(tx, userId, characterId, voiceId);
+      const changed = await tx.db
+        .update(companionSettings)
+        .set({ voiceId: null, updatedAt: this.clock.now() })
+        .where(
+          and(
+            eq(companionSettings.userId, userId),
+            eq(companionSettings.characterId, characterId),
+            eq(companionSettings.voiceId, voiceId),
+          ),
+        )
+        .returning({ id: companionSettings.id });
+      if (changed.length) await invalidateReplyPlans(tx, this.plans, userId, characterId);
+      await this.sync.appendUpdate(tx, userId, {
+        type: 'settings.updated',
+        data: { section: 'companion', characterId },
+      });
+    });
+  }
+  async purgePersonalVoice(tx: DbTx, userId: string, characterId: string) {
+    await this.samples?.remove(tx, userId, characterId);
+  }
   async update(
     userId: string,
     characterId: string | null,
@@ -303,11 +392,6 @@ export class CompanionSettingsService {
       !allowed.items.some((m) => m.id === patch.scenarioMode)
     )
       throw new AppError('bad_request', '该角色不允许此模式');
-    // T-071：音色只能选音色库里启用的音色（MED-03 第 1 条，非克隆）。
-    if (patch.voiceId) {
-      const voice = await this.assets.getVoice(patch.voiceId);
-      if (!voice || !voice.enabled) throw new AppError('bad_request', '音色不存在或已停用');
-    }
     const activeContacts =
       characterId || !Object.keys(patch).length
         ? []
@@ -317,6 +401,16 @@ export class CompanionSettingsService {
       if (characterId && !(await this.contacts.getActiveContactEpoch(userId, characterId, tx)))
         throw new AppError('not_found', '好友不存在');
       const old = await this.load(tx, userId, characterId);
+      if (patch.voiceId !== undefined) {
+        const own =
+          characterId && (await this.samples?.select(tx, userId, characterId, patch.voiceId));
+        if (
+          patch.voiceId &&
+          !own &&
+          !(await this.assets.getVoice(patch.voiceId, characterId, tx))?.enabled
+        )
+          throw new AppError('bad_request', '该音色不可用，请重新选择');
+      }
       const scope = { userId, characterId };
       if (!Object.keys(patch).length) {
         if (hasStickerPatch) {

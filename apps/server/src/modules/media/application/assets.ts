@@ -5,6 +5,7 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, asc, count, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import {
   AdminVoiceWrite,
+  Id,
   CardTemplateWrite,
   StickerAdminEndpoints,
   StickerPackWrite,
@@ -46,11 +47,14 @@ import { toStickerListOption } from './sticker-labels.js';
 import {
   MEDIA_MESSAGE_LOOKUP,
   MEDIA_REAL_PERSON_NAMES,
+  MEDIA_VOICE_SCOPE,
+  type MediaVoiceScope,
   type MediaMessageLookup,
   type MediaRealPersonNames,
   type MediaStickerCheck,
   type MediaClassicalCardTemplates,
 } from '../tokens.js';
+import { voiceChoices, voiceLabel } from '../domain/voice-choice.js';
 import { MediaService } from './media.js';
 
 type PackRow = typeof stickerPacks.$inferSelect;
@@ -80,6 +84,7 @@ export class MediaAssetService
     @Optional()
     @Inject(MEDIA_REAL_PERSON_NAMES)
     private readonly realPeople: MediaRealPersonNames | null = null,
+    @Optional() @Inject(MEDIA_VOICE_SCOPE) private readonly bindings?: MediaVoiceScope,
   ) {}
 
   // ---------- 表情包库 ----------
@@ -647,22 +652,39 @@ export class MediaAssetService
     };
   }
 
-  async listUserVoices(userId: string): Promise<{ items: Voice[] }> {
+  private async allowedVoices(rows: VoiceRow[], characterId: string | null, tx?: Tx) {
+    // 导入等独立进程可能没有装配角色端口，此时不能把整库视为通用声音。
+    if (!this.bindings || !rows.length) return [];
+    return voiceChoices(
+      rows,
+      await this.bindings.voiceScope(
+        characterId,
+        rows.map((v) => v.id),
+        tx,
+      ),
+    );
+  }
+
+  async listUserVoices(
+    userId: string,
+    characterId: string | null = null,
+  ): Promise<{ items: Voice[] }> {
     const rows = await this.database.db
       .select()
       .from(voices)
-      .where(eq(voices.enabled, true))
-      .orderBy(asc(voices.createdAt));
+      .orderBy(asc(voices.createdAt), asc(voices.id));
+    // 先判定归属，再生成试听地址。管理台仍保留原名和来源标签。
+    const visible = await this.allowedVoices(rows, characterId);
     const items: Voice[] = [];
-    for (const row of rows) {
-      const v = await this.toAdminVoice(row, userId);
+    for (const row of visible) {
+      if (!row.enabled) continue;
       items.push({
-        voiceId: v.voiceId,
-        name: v.name,
-        tags: v.tags,
-        sampleMediaId: v.sampleMediaId,
-        sampleUrl: v.sampleUrl,
-        enabled: v.enabled,
+        voiceId: row.id,
+        name: characterId ? voiceLabel(row) : row.name,
+        tags: [],
+        sampleMediaId: row.sampleMediaId,
+        sampleUrl: row.sampleMediaId ? await this.media.urlFor(userId, row.sampleMediaId) : null,
+        enabled: row.enabled,
       });
     }
     return { items };
@@ -908,7 +930,19 @@ export class MediaAssetService
     });
   }
 
-  async getVoice(voiceId: string): Promise<{
+  async getVoiceForBinding(voiceId: string) {
+    const [voice] = await this.database.db
+      .select({ name: voices.name, enabled: voices.enabled })
+      .from(voices)
+      .where(eq(voices.id, voiceId));
+    return voice ?? null;
+  }
+
+  async getVoice(
+    voiceId: string,
+    characterId: string | null = null,
+    tx?: Tx,
+  ): Promise<{
     voiceId: string;
     name: string;
     providerVoiceKey: string;
@@ -918,7 +952,23 @@ export class MediaAssetService
     sampleMediaId?: string | null;
     tags?: string[];
   } | null> {
-    const [row] = await this.database.db.select().from(voices).where(eq(voices.id, voiceId));
+    if (!Id.safeParse(voiceId).success) return null;
+    const db = tx ? asDbTx(tx).db : this.database.db;
+    const [requested] = await db.select().from(voices).where(eq(voices.id, voiceId));
+    if (!requested) return null;
+    // 单条使用与列表共用同一规则。仅补查同源样音和同键旧记录，避免每条语音读取全库。
+    const candidates = await db
+      .select()
+      .from(voices)
+      .where(
+        or(
+          eq(voices.providerVoiceKey, requested.providerVoiceKey),
+          requested.sampleMediaId ? eq(voices.sampleMediaId, requested.sampleMediaId) : undefined,
+        ),
+      );
+    const row = (await this.allowedVoices(candidates, characterId, tx)).find(
+      (v) => v.id === voiceId,
+    );
     if (!row) return null;
     return {
       voiceId: row.id,
@@ -935,13 +985,16 @@ export class MediaAssetService
   /** 旧卡音色：按供应商音色键找一条已启用的 media.voices（voice_json / qwen_voice_id 存的是供应商 id）。 */
   async findEnabledVoiceByProviderKey(
     providerVoiceKey: string,
+    characterId: string | null = null,
   ): Promise<{ voiceId: string } | null> {
-    const [row] = await this.database.db
+    const matches = await this.database.db
       .select({ voiceId: voices.id })
       .from(voices)
-      .where(and(eq(voices.providerVoiceKey, providerVoiceKey), eq(voices.enabled, true)))
-      .limit(1);
-    return row ?? null;
+      .where(eq(voices.providerVoiceKey, providerVoiceKey))
+      .limit(2);
+    const first = matches[0];
+    if (matches.length !== 1 || !first) return null;
+    return (await this.getVoice(first.voiceId, characterId))?.enabled ? first : null;
   }
 
   async listCardTemplates(
