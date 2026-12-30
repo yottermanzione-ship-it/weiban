@@ -263,6 +263,8 @@ class Monitor(unittest.TestCase):
         spec=importlib.util.spec_from_file_location("sample",Path(__file__).with_name("sample.py"))
         sampler=importlib.util.module_from_spec(spec)
         spec.loader.exec_module(sampler)
+        # No test may read the host's actual preview ledger.
+        sampler.PREVIEW=SimpleNamespace(exists=lambda: False)
         example=self.sample()
         self.shell.side_effect=["app|False|running|Up\n",json.dumps(example["scan"]).encode()]
         result=sampler.sample(m,NOW)
