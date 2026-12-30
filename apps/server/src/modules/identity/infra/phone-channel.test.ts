@@ -59,7 +59,12 @@ describe('短信授权环境', () => {
     const service = channel(cfg);
     expect(service.number(phone)).toBe(authorized);
     expect(() => service.number('19900000010')).toThrow('已授权');
-    expect(service.access()).toEqual({ mode: 'aliyun', environment: 'test', signature: '演练' });
+    expect(service.access()).toEqual({
+      mode: 'aliyun',
+      environment: 'test',
+      signature: '演练',
+      registration: true,
+    });
     expect(service.limit).toBe(10);
     expect(channel({ ...cfg, budgetFen: 24 }).limit).toBe(4);
     expect(() => channel({ ...cfg, environment: 'live' }, 'https://app.weiban.online')).toThrow(
@@ -77,6 +82,28 @@ describe('短信授权环境', () => {
       'https://app.weiban.online',
     );
     expect(live.number(phone)).not.toEqual(authorized);
+  });
+  it('注册沿用登录注册模板的发送和校验通道，保持唯一流水号', async () => {
+    const stub = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ accepted: true }))
+      .mockResolvedValueOnce(Response.json({ accepted: true }));
+    vi.stubGlobal('fetch', stub);
+    const service = channel(cfg);
+    const req = { purpose: 'register' as const, id: randomUUID(), phone };
+    await expect(service.send(req)).resolves.toBeUndefined();
+    await expect(service.check(req, '345678')).resolves.toBe(true);
+    expect(JSON.parse(stub.mock.calls[0]![1].body)).toEqual({
+      ...req,
+      purpose: 'login',
+      environment: 'test',
+    });
+    expect(JSON.parse(stub.mock.calls[1]![1].body)).toEqual({
+      ...req,
+      purpose: 'login',
+      environment: 'test',
+      code: '345678',
+    });
   });
   it('只请求内部网关，不从网关响应向网页转发验证码或错误内容', async () => {
     const stub = vi

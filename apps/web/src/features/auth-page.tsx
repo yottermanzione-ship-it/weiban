@@ -74,10 +74,10 @@ export function AuthPage() {
     return (
       <PhoneLoginPage
         access={phoneStatus.data}
-        back={() => {
-          switchMode(false);
-          setPhone(false);
-        }}
+        key={register ? 'signup' : 'signin'}
+        registering={register}
+        back={() => setPhone(false)}
+        switchPhoneMode={() => switchMode(!register)}
       />
     );
   if (welcome)
@@ -159,31 +159,33 @@ export function AuthPage() {
         </div>
         <p className="wx-auth-note">
           {isPreviewSite && register
-            ? '请设置独立的测试密码。测试服与正式服账号、好友、积分分开。'
+            ? '测试账号与正式账号分开，请设置独立密码。'
             : register
-              ? '微伴号由 4–32 位字母、数字或下划线组成，设置后用于登录。'
+              ? '微伴号由 4–32 位字母、数字或下划线组成。'
               : '微伴号是注册时设置的账号，由字母、数字或下划线组成。'}
         </p>
-        <button
-          type="button"
-          className="wx-auth-link"
-          disabled={pending || phoneStatus.loading}
-          onClick={() => {
-            if (phoneStatus.error) {
-              phoneStatus.refresh();
-              showToast('正在重新检查短信服务，请稍后再试', 2000, 'info');
-              return;
-            }
-            if (!phoneStatus.data || phoneStatus.data.mode === 'off') {
-              showComingSoon();
-              return;
-            }
-            form.current?.reset();
-            setPhone(true);
-          }}
-        >
-          用手机号登录
-        </button>{' '}
+        {(!register || (phoneStatus.data?.registration && phoneStatus.data.mode !== 'off')) && (
+          <button
+            type="button"
+            className="wx-auth-link"
+            disabled={pending || phoneStatus.loading}
+            onClick={() => {
+              if (phoneStatus.error) {
+                phoneStatus.refresh();
+                showToast('正在重新检查短信服务，请稍后再试', 2000, 'info');
+                return;
+              }
+              if (!phoneStatus.data || phoneStatus.data.mode === 'off') {
+                showComingSoon();
+                return;
+              }
+              form.current?.reset();
+              setPhone(true);
+            }}
+          >
+            {register ? '用手机号注册' : '用手机号登录'}
+          </button>
+        )}
         {error && (
           <p role="alert" className="wx-auth-error">
             {error}

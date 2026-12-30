@@ -20,7 +20,7 @@ const shape = z
   })
   .strict();
 type Settings = z.infer<typeof shape>;
-export type PhonePurpose = 'bind' | 'login';
+export type PhonePurpose = 'bind' | 'login' | 'register';
 type Call = { purpose: PhonePurpose; phone: string; id: string };
 const failed = () =>
   new AppError('service_unavailable', '短信服务暂不可用，请稍后再试或使用微伴号登录');
@@ -65,6 +65,7 @@ export class PhoneChannel {
       environment: this.cfg?.environment ?? 'live',
       mode: this.cfg?.mode ?? 'off',
       signature: this.cfg?.signature ?? null,
+      ...(this.cfg ? { registration: true } : {}),
     };
   }
   get limit() {
@@ -115,7 +116,14 @@ export class PhoneChannel {
       const res = await fetch('http://sms:9080/' + (code ? 'check' : 'send'), {
         method: 'POST',
         headers: { authorization: 'Bearer ' + cfg.relayToken, 'content-type': 'application/json' },
-        body: JSON.stringify({ ...call, environment: cfg.environment, ...(code ? { code } : {}) }),
+        // 阿里云 100001 同时适用登录和注册。网关共享同一限额和旧码覆盖规则。
+        // 业务凭证按 challengeId 和具体用途单独校验，不接受跨接口提交。
+        body: JSON.stringify({
+          ...call,
+          purpose: call.purpose === 'register' ? 'login' : call.purpose,
+          environment: cfg.environment,
+          ...(code ? { code } : {}),
+        }),
         signal: AbortSignal.timeout(9000),
         redirect: 'error',
       });

@@ -189,12 +189,14 @@ export type SyncOnboardingGuidesRequest = z.infer<typeof SyncOnboardingGuidesReq
 export const SyncOnboardingGuidesResponse = OnboardingGuideState.extend({ claimed: z.boolean() });
 export type SyncOnboardingGuidesResponse = z.infer<typeof SyncOnboardingGuidesResponse>;
 
-// 手机号只作为现有普通账号的登录凭证。环境、用途、验证次数、过期和会话在服务端核验。
+// 手机号注册、已有账号登录与绑定分开申请和核验，只有明确注册才允许创建账号。
 export const PhoneNumberCN = z.string().regex(/^1[3-9][0-9]{9}$/);
 export const PhoneAccess = z.object({
   environment: z.enum(['test', 'live']),
   mode: z.enum(['off', 'demo', 'aliyun']),
   signature: z.string().max(40).nullable(),
+  /** 旧服务端未返回时不展示手机号注册。 */
+  registration: z.boolean().optional(),
 });
 export type PhoneAccess = z.infer<typeof PhoneAccess>;
 export const PhoneChallenge = z.object({
@@ -258,6 +260,22 @@ export const IdentityEndpoints = {
     body: z.object({ password: LoginPassword }).strict(),
     response: PhoneBinding,
     summary: '确认本人密码后解除手机登录，不影响微伴号与原资料',
+  }),
+  requestRegistrationCode: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/auth/phone/register/code`,
+    auth: 'none',
+    body: z.object({ phone: PhoneNumberCN }).strict(),
+    response: PhoneChallenge,
+    summary: '申请手机号注册验证码，不在验证前透露是否已绑定',
+  }),
+  registerWithPhone: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/auth/phone/register`,
+    auth: 'none',
+    body: phoneCheck.extend({ password: Password, device: DeviceInfo }),
+    response: AuthResponse,
+    summary: '手机号验证后创建普通账号、绑定且登录，已有账号保持不变',
   }),
   requestLoginCode: defineEndpoint({
     method: 'POST',

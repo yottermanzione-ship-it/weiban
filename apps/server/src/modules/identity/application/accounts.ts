@@ -1,6 +1,7 @@
 /**
  * 账号：开放注册、登录、退出、注销申请；邀请码及新增赠分按11 C8停用。
  */
+import { randomBytes } from 'node:crypto';
 import { invalidatePhoneProofs } from './phone-revocation.js';
 import { Inject, Injectable } from '@nestjs/common';
 import type { AuthResponse, CurrentUser, DeviceInfo, SessionKind } from '@weiban/contracts';
@@ -90,13 +91,7 @@ export class AccountService {
     input: RegisterInput,
     ip: string,
   ): Promise<{ response: AuthResponse; created: boolean }> {
-    if (!isValidTimeZone(input.device.timeZone)) throw invalidTimeZone('device.timeZone');
-    const ipKey = throttleKey('ip', ip);
-    if (await this.throttle.isLocked([ipKey])) {
-      throw new AppError('rate_limited', '尝试次数太多，请 15 分钟后再试');
-    }
-    const weakness = passwordWeakness(input.password, input.username);
-    if (weakness) throw new AppError('password_too_weak', weakness);
+    await this.checkRegistration(input, ip);
 
     const passwordHash = await this.hasher.hash(input.password);
 
@@ -119,34 +114,69 @@ export class AccountService {
         }
         if (existing) throw new AppError('username_taken', '用户名已被占用');
 
-        const userId = newId();
-        await tx.db.insert(users).values({
-          id: userId,
-          username: input.username,
-          passwordHash,
-          role: 'user',
-          status: 'active',
-          createdAt: now,
-          updatedAt: now,
-        });
-        await this.settings.createDefaults(tx, userId, input.device.timeZone);
-        await tx.db
-          .insert(loginAliases)
-          .values({ alias: input.username.toLowerCase(), userId, createdAt: now });
-        const session = await this.sessions.create(tx, userId, 'app', input.device);
-        await this.outbox.publish(tx, 'identity.user_registered', 'identity', {
-          userId,
-        });
-        const [user] = await tx.db.select().from(users).where(eq(users.id, userId));
-        this.log.info({ userId }, '新用户注册');
-        return { response: await this.authResponse(tx, user as UserRow, session), created: true };
+        const response = await this.createAccount(tx, input, passwordHash, now);
+        return { response, created: true };
       });
     } catch (error) {
       // 两个请求同时注册同一个用户名：后到的撞上唯一索引
       if (isUniqueViolation(error)) throw new AppError('username_taken', '用户名已被占用');
       throw error;
     }
+    if (outcome.created) this.log.info({ userId: outcome.response.user.userId }, '新用户注册');
     return outcome;
+  }
+
+  private async checkRegistration(input: RegisterInput, ip: string) {
+    if (!isValidTimeZone(input.device.timeZone)) throw invalidTimeZone('device.timeZone');
+    const ipKey = throttleKey('ip', ip);
+    if (await this.throttle.isLocked([ipKey])) {
+      throw new AppError('rate_limited', '尝试次数太多，请 15 分钟后再试');
+    }
+    const weakness = passwordWeakness(input.password, input.username);
+    if (weakness) throw new AppError('password_too_weak', weakness);
+  }
+
+  private async createAccount(tx: DbTx, input: RegisterInput, passwordHash: string, now: Date) {
+    const userId = newId();
+    await tx.db.insert(users).values({
+      id: userId,
+      username: input.username,
+      passwordHash,
+      role: 'user',
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    });
+    await this.settings.createDefaults(tx, userId, input.device.timeZone);
+    await tx.db
+      .insert(loginAliases)
+      .values({ alias: input.username.toLowerCase(), userId, createdAt: now });
+    const session = await this.sessions.create(tx, userId, 'app', input.device);
+    await this.outbox.publish(tx, 'identity.user_registered', 'identity', {
+      userId,
+    });
+    const [user] = await tx.db.select().from(users).where(eq(users.id, userId));
+    return this.authResponse(tx, user as UserRow, session);
+  }
+
+  /** 手机注册不走用户名重试分支，不给已有账号换绑。校验短信时不持有数据库连接。 */
+  async registerByPhone(
+    password: string,
+    device: DeviceInfo,
+    ip: string,
+    prove: () => Promise<(tx: DbTx, userId: string) => Promise<void>>,
+  ): Promise<AuthResponse> {
+    const input = { username: 'wb_' + randomBytes(8).toString('hex'), password, device };
+    await this.checkRegistration(input, ip);
+    const attach = await prove();
+    const hash = await this.hasher.hash(password);
+    const response = await this.database.transaction(async (tx) => {
+      const result = await this.createAccount(tx, input, hash, this.clock.now());
+      await attach(tx, result.user.userId);
+      return result;
+    });
+    this.log.info({ userId: response.user.userId }, '新用户注册');
+    return response;
   }
 
   // ---------- 登录 ----------

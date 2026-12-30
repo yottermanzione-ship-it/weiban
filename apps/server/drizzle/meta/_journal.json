@@ -1283,6 +1283,13 @@
       "when": 1798668000000,
       "tag": "0201_phone_quota_detach",
       "breakpoints": true
+    },
+    {
+      "idx": 202,
+      "version": "7",
+      "when": 1798671600000,
+      "tag": "0202_phone_registration",
+      "breakpoints": true
     }
   ]
 }

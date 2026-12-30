@@ -38,6 +38,9 @@ interface Target {
 const badCode = () => new AppError('bad_request', '验证码不正确或已过期，请重试');
 const changed = () => new AppError('conflict', '绑定状态已变化，请重新操作');
 const over = () => new AppError('rate_limited', '验证码请求过于频繁，请稍后再试');
+const registered = () => new AppError('conflict', '该手机号已绑定账号，请用手机号登录。');
+const lockIssues = (tx: DbTx) =>
+  tx.query("SELECT pg_advisory_xact_lock(hashtextextended('identity.phone:issue',0))");
 const lifetime = 300;
 const wait = 60;
 
@@ -83,6 +86,15 @@ export class PhoneLoginService {
     );
     return result.rows[0];
   }
+  async issueRegistration(phone: string, ip: string) {
+    return this.issue({
+      id: newId(),
+      purpose: 'register',
+      phone,
+      mac: this.channel.number(phone),
+      ipMac: this.channel.mac('ip', ip),
+    });
+  }
   async issueLogin(phone: string, ip: string) {
     return this.issue({
       id: newId(),
@@ -111,7 +123,7 @@ export class PhoneLoginService {
     const authorized = await this.db.transaction(async (tx) => {
       if (actor && (await this.actorHash(tx, actor)) !== req.passwordHash) throw changed();
       // 单独的短锁仅覆盖登记与额度检查。发送与核验一律不占用数据库事务。
-      await tx.query("SELECT pg_advisory_xact_lock(hashtextextended('identity.phone:issue',0))");
+      await lockIssues(tx);
       const now = this.clock.now();
       await tx.query(
         "DELETE FROM identity.phone_challenges WHERE created_at<=$1::timestamptz-interval '24 hours'",
@@ -137,15 +149,27 @@ export class PhoneLoginService {
           .rowCount
       )
         throw changed();
-      const existing = await this.target(tx, mac);
-      // 未绑定、封禁、已注销的号码不发送登录短信，也不消耗整站额度。
-      if (!actor && !existing) return false;
+      const existing = purpose === 'login' ? await this.target(tx, mac) : undefined;
+      // 只有显式注册才允许陌生号码收码。注册时先验证本人，不能用发码接口查询注册状态。
+      if (purpose === 'login' && !existing) return false;
+      const bindingId =
+        purpose === 'register'
+          ? (
+              await tx.query<{ id: string }>(
+                'SELECT id FROM identity.phone_bindings WHERE number_mac=$1',
+                [mac],
+              )
+            ).rows[0]?.id
+          : existing?.id;
       const stamp = actor
         ? this.channel.mac('bind', id, mac, actor.userId, actor.sessionId, req.passwordHash!)
-        : this.channel.mac('login', id, mac, existing?.id ?? '', existing?.password_hash ?? '');
+        : purpose === 'register'
+          ? this.channel.mac('register', id, mac, bindingId ?? '')
+          : this.channel.mac('login', id, mac, existing?.id ?? '', existing?.password_hash ?? '');
+      // 登录和注册共用短信模板。发新码后即使原请求已在等云端核验，旧码也不能再生效。
       await tx.query(
-        `UPDATE identity.phone_challenges SET closed=true WHERE NOT closed AND purpose=$1 AND
-        (number_mac=$2 OR ($3::uuid IS NOT NULL AND user_id=$3))`,
+        `UPDATE identity.phone_challenges SET closed=true,ready=false,state_mac=''
+        WHERE (purpose='bind')=($1::text='bind') AND (number_mac=$2 OR ($3::uuid IS NOT NULL AND user_id=$3))`,
         [purpose, mac, actor?.userId ?? null],
       );
       await tx.query(
@@ -159,7 +183,7 @@ export class PhoneLoginService {
           purpose,
           actor?.userId ?? null,
           stamp,
-          existing?.id ?? null,
+          bindingId ?? null,
           now,
           new Date(+now + lifetime * 1000),
         ],
@@ -181,10 +205,10 @@ export class PhoneLoginService {
       ...(demoCode ? { demoCode } : {}),
     };
   }
-  private async verify(req: Challenge, actor?: AuthPrincipal) {
+  private async verify(req: Challenge, purpose: PhonePurpose, actor?: AuthPrincipal) {
+    if ((purpose === 'bind') !== !!actor) throw badCode();
     if (actor) this.user(actor);
     const { phone, id, code } = req,
-      purpose = actor ? 'bind' : 'login',
       mac = this.channel.number(phone);
     if (actor) {
       // 同一账号的另一台设备也不能试码或消耗当前会话的绑定凭证。
@@ -227,22 +251,67 @@ export class PhoneLoginService {
     if (!consumed.rowCount) throw badCode();
     return { mac, stamp: record.state_mac, bindingId: record.binding_id };
   }
+  /** 成功验码只代表拥有号码。创建绑定前仍须核对凭证有效期、发码时的绑定与当前归属。 */
+  private async attach(
+    tx: DbTx,
+    req: Challenge,
+    purpose: 'register' | 'bind',
+    userId: string,
+    mac: string,
+    stamp: string,
+  ) {
+    await lockIssues(tx);
+    const now = this.clock.now();
+    const current = await tx.query(
+      `SELECT 1 FROM identity.phone_challenges WHERE id=$1 AND number_mac=$2 AND state_mac=$3
+       AND purpose=$4 AND closed AND checking AND ready AND expires_at>$5 FOR UPDATE`,
+      [req.id, mac, stamp, purpose, now],
+    );
+    if (!current.rowCount) throw badCode();
+    const mask = req.phone.slice(0, 3) + '****' + req.phone.slice(-4);
+    const added = await tx.query(
+      `INSERT INTO identity.phone_bindings
+       (id,user_id,number_mac,masked_phone,environment,created_at) VALUES ($1,$2,$3,$4,$5,$6)
+       ON CONFLICT DO NOTHING`,
+      [newId(), userId, mac, mask, this.access().environment, now],
+    );
+    if (!added.rowCount)
+      throw purpose === 'register'
+        ? registered()
+        : new AppError('conflict', '该手机号或账号已经绑定，请先在原账号解除绑定');
+    // 绑定后即使马上解除，也不得恢复办理中或更早的注册/绑定凭证。保留防刷计数。
+    await tx.query(
+      `UPDATE identity.phone_challenges SET closed=true,ready=false,checking=false,state_mac=''
+       WHERE number_mac=$1`,
+      [mac],
+    );
+    return { maskedPhone: mask };
+  }
+
+  async register(
+    req: Challenge,
+    password: string,
+    device: DeviceInfo,
+    ip: string,
+  ): Promise<AuthResponse> {
+    if (password.includes(req.phone)) throw new AppError('password_too_weak', '密码不能包含手机号');
+    return this.accounts.registerByPhone(password, device, ip, async () => {
+      const { mac, stamp, bindingId } = await this.verify(req, 'register');
+      if (bindingId) throw registered();
+      if (stamp !== this.channel.mac('register', req.id, mac, '')) throw changed();
+      return async (tx, userId) => {
+        await this.attach(tx, req, 'register', userId, mac, stamp);
+      };
+    });
+  }
+
   async bind(actor: AuthPrincipal, req: Challenge): Promise<PhoneBinding> {
-    const { mac, stamp } = await this.verify(req, actor);
+    const { mac, stamp } = await this.verify(req, 'bind', actor);
     return this.db.transaction(async (tx) => {
       const hash = await this.actorHash(tx, actor);
       if (stamp !== this.channel.mac('bind', req.id, mac, actor.userId, actor.sessionId, hash))
         throw changed();
-      const mask = req.phone.slice(0, 3) + '****' + req.phone.slice(-4);
-      const added = await tx.query(
-        `INSERT INTO identity.phone_bindings
-        (id,user_id,number_mac,masked_phone,environment,created_at) VALUES ($1,$2,$3,$4,$5,$6)
-        ON CONFLICT DO NOTHING`,
-        [newId(), actor.userId, mac, mask, this.access().environment, this.clock.now()],
-      );
-      if (!added.rowCount)
-        throw new AppError('conflict', '该手机号或账号已经绑定，请先在原账号解除绑定');
-      return { maskedPhone: mask };
+      return this.attach(tx, req, 'bind', actor.userId, mac, stamp);
     });
   }
   async unbind(actor: AuthPrincipal, password: string, ip: string): Promise<PhoneBinding> {
@@ -256,7 +325,7 @@ export class PhoneLoginService {
   }
   async login(req: Challenge, device: DeviceInfo): Promise<AuthResponse> {
     if (!isValidTimeZone(device.timeZone)) throw new AppError('bad_request', '设备时区无效');
-    const { mac, bindingId, stamp } = await this.verify(req);
+    const { mac, bindingId, stamp } = await this.verify(req, 'login');
     if (!bindingId)
       throw new AppError(
         'invalid_credentials',

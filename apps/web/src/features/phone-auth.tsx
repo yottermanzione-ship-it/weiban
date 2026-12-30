@@ -18,7 +18,7 @@ import { showToast } from './toast.js';
 import './phone-auth.css';
 
 // 同一页内切换登录方式时只保留时限，不保存手机号或验证码。
-let nextTestSend = 0;
+const nextTestSend = { login: 0, register: 0, bind: 0 };
 export function PhoneSettingsRow() {
   const status = useRemote(E.phoneAccess, { networkOnly: true });
   const enabled = !!status.data && status.data.mode !== 'off';
@@ -83,7 +83,17 @@ export function PhoneSettingsPage() {
   );
 }
 
-export function PhoneLoginPage({ access, back }: { access: PhoneAccess; back: () => void }) {
+export function PhoneLoginPage({
+  access,
+  back,
+  registering,
+  switchPhoneMode,
+}: {
+  access: PhoneAccess;
+  back: () => void;
+  registering: boolean;
+  switchPhoneMode: () => void;
+}) {
   return (
     <main className="auth-page wx-auth">
       <div className="wx-auth-top">
@@ -91,7 +101,12 @@ export function PhoneLoginPage({ access, back }: { access: PhoneAccess; back: ()
           <OldIcon name="wechat/close" size={24} />
         </button>
       </div>
-      <PhoneForm access={access} back={back} />
+      <PhoneForm
+        access={access}
+        back={back}
+        registering={registering}
+        switchPhoneMode={switchPhoneMode}
+      />
     </main>
   );
 }
@@ -99,12 +114,17 @@ function PhoneForm({
   access,
   masked,
   back,
+  registering = false,
+  switchPhoneMode,
 }: {
   access: PhoneAccess;
   masked?: string | null;
   back?: () => void;
+  registering?: boolean;
+  switchPhoneMode?: () => void;
 }) {
-  const login = !!back;
+  const login = !!back && !registering;
+  const purpose = registering ? 'register' : login ? 'login' : 'bind';
   const unlink = !!masked;
   const navigate = useNavigate();
   const auth = useAuth();
@@ -113,7 +133,9 @@ function PhoneForm({
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [proof, setProof] = useState<PhoneChallenge | null>(null);
-  const [retryAt, setRetryAt] = useState(() => (access.environment === 'test' ? nextTestSend : 0));
+  const [retryAt, setRetryAt] = useState(() =>
+    access.environment === 'test' ? nextTestSend[purpose] : 0,
+  );
   const [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState<'send' | 'verify' | null>(null);
   const [error, setError] = useState('');
@@ -141,7 +163,11 @@ function PhoneForm({
     };
   }, [retryAt]);
   const active = () => mounted.current && api.ownerKey() === owner;
-  const ready = PhoneNumberCN.safeParse(phone).success && (login || password.length > 0);
+  const ready =
+    PhoneNumberCN.safeParse(phone).success && (registering || login || password.length > 0);
+  const canSubmit = unlink
+    ? !!password
+    : !!proof && code.length === 6 && (!registering || password.length >= 8);
   async function send() {
     if (!ready || !active() || unlink || inFlight.current || retryAt > Date.now()) return;
     inFlight.current = true;
@@ -150,14 +176,16 @@ function PhoneForm({
     setCode('');
     setProof(null);
     try {
-      const result = login
-        ? await api.call(E.requestLoginCode, { body: { phone } })
-        : await api.call(E.requestBindCode, { body: { phone, password } });
+      const result = registering
+        ? await api.call(E.requestRegistrationCode, { body: { phone } })
+        : login
+          ? await api.call(E.requestLoginCode, { body: { phone } })
+          : await api.call(E.requestBindCode, { body: { phone, password } });
       if (!active()) return;
       const receivedAt = Date.now();
       setNow(receivedAt);
       const deadline = receivedAt + result.resendAfterSeconds * 1000;
-      if (access.environment === 'test') nextTestSend = deadline;
+      if (access.environment === 'test') nextTestSend[purpose] = deadline;
       setRetryAt(deadline);
       setProof(result);
       codeInput.current?.focus();
@@ -170,7 +198,7 @@ function PhoneForm({
   }
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (inFlight.current || !active() || (unlink ? !password : !proof || code.length !== 6)) return;
+    if (inFlight.current || !active() || !canSubmit) return;
     inFlight.current = true;
     setBusy('verify');
     setError('');
@@ -179,13 +207,15 @@ function PhoneForm({
       if (unlink) await api.call(E.unbindPhone, { body: { password } });
       else if (proof) {
         const body = { challengeId: proof.challengeId, phone, code };
-        if (login) {
+        if (login || registering) {
           await localStore.ensureWritable();
           stage = 'device';
           const device = await currentDevice();
           if (!active()) return;
           stage = 'request';
-          const result = await api.call(E.loginWithPhone, { body: { ...body, device } });
+          const result = registering
+            ? await api.call(E.registerWithPhone, { body: { ...body, password, device } })
+            : await api.call(E.loginWithPhone, { body: { ...body, device } });
           if (!active()) return;
           stage = 'session_save';
           await auth.accept(result);
@@ -198,7 +228,8 @@ function PhoneForm({
       showToast(unlink ? '已解除绑定' : '手机号已绑定', 2000, 'success');
       navigate('/settings/security', { replace: true });
     } catch (e) {
-      if (active()) setError(login ? authFailureMessage(e, stage) : friendlyError(e));
+      if (active())
+        setError(login || registering ? authFailureMessage(e, stage) : friendlyError(e));
     } finally {
       inFlight.current = false;
       if (mounted.current) setBusy(null);
@@ -207,7 +238,7 @@ function PhoneForm({
   return (
     <>
       <h1 className="wx-auth-title">
-        {login ? '手机号登录' : unlink ? '已绑定手机号' : '绑定手机号'}
+        {registering ? '手机号注册' : login ? '手机号登录' : unlink ? '已绑定手机号' : '绑定手机号'}
       </h1>
       <form className="wx-auth-form wb-phone-form" onSubmit={(event) => void submit(event)}>
         <div className="wx-auth-fields">
@@ -248,9 +279,10 @@ function PhoneForm({
               <span>密码</span>
               <input
                 type="password"
-                autoComplete="current-password"
+                autoComplete={registering ? 'new-password' : 'current-password'}
+                minLength={registering ? 8 : 1}
                 maxLength={128}
-                placeholder="微伴号密码"
+                placeholder={registering ? '设置密码，至少 8 位' : '微伴号密码'}
                 value={password}
                 readOnly={!!busy}
                 onChange={(e) => {
@@ -287,7 +319,7 @@ function PhoneForm({
                 {busy === 'send'
                   ? '正在发送…'
                   : remaining > 0
-                    ? remaining + ' 秒后重发'
+                    ? remaining + (login ? ' 秒后再试' : ' 秒后重发')
                     : proof
                       ? '重新发送'
                       : '发送验证码'}
@@ -301,20 +333,34 @@ function PhoneForm({
             : proof
               ? access.mode === 'demo' && proof.demoCode
                 ? '本机演练码 ' + proof.demoCode
-                : (login ? '已绑定的手机号会收到验证码' : '验证码已发送') +
-                  (access.signature ? '，短信签名为【' + access.signature + '】' : '') +
-                  '。5 分钟内有效。'
-              : login
-                ? '首次使用请先用微伴号登录，在「我 → 设置 → 账号与安全」绑定手机号。'
-                : '验证通过后，就能用短信登录这个微伴号。'}
+                : (login ? '仅已绑定的手机号可收登录码。' : '已提交发送请求。') +
+                  (access.signature ? '短信签名为【' + access.signature + '】。' : '') +
+                  '5 分钟内有效。'
+              : registering
+                ? '注册后自动分配微伴号，可用手机号或密码登录。'
+                : login
+                  ? '只有已绑定的手机号才能收到登录码。'
+                  : '验证通过后，就能用短信登录这个微伴号。'}
         </p>
         {access.environment === 'test' && (
           <p className="wx-auth-note">仅用于测试服，不影响正式服账号。</p>
         )}
-        {login && (
-          <button type="button" className="wx-auth-link" disabled={!!busy} onClick={back}>
-            用微伴号登录
-          </button>
+        {!!back && (
+          <div className="wb-phone-alternatives">
+            <button type="button" className="wx-auth-link" disabled={!!busy} onClick={back}>
+              {registering ? '用微伴号注册' : '用微伴号登录'}
+            </button>
+            {access.registration && switchPhoneMode && (
+              <button
+                type="button"
+                className="wx-auth-link"
+                disabled={!!busy}
+                onClick={switchPhoneMode}
+              >
+                {registering ? '用手机号登录' : '用手机号注册'}
+              </button>
+            )}
+          </div>
         )}
         {error && (
           <p className="wx-auth-error" role="alert">
@@ -325,15 +371,17 @@ function PhoneForm({
           <button
             type="submit"
             className={'primary wx-auth-submit' + (unlink ? ' wb-phone-unlink' : '')}
-            disabled={!!busy || (unlink ? !password : !proof || code.length !== 6)}
+            disabled={!!busy || !canSubmit}
           >
             {busy === 'verify'
               ? '请稍候…'
-              : login
-                ? '同意并登录'
-                : unlink
-                  ? '解除绑定'
-                  : '确认绑定'}
+              : registering
+                ? '同意并注册'
+                : login
+                  ? '同意并登录'
+                  : unlink
+                    ? '解除绑定'
+                    : '确认绑定'}
           </button>
         </div>
       </form>

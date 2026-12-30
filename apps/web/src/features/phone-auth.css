@@ -19,6 +19,17 @@
 .wb-phone-form .wx-auth-note + .wx-auth-note {
   margin-top: var(--wb-space-2);
 }
+.wb-phone-alternatives {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--wb-space-5);
+  margin-top: var(--wb-space-2);
+}
+.wb-phone-form .wb-phone-alternatives .wx-auth-link {
+  margin-top: 0;
+  min-height: 44px;
+  white-space: nowrap;
+}
 .wb-phone-settings .primary.wb-phone-unlink {
   background: var(--wb-color-text-danger);
 }

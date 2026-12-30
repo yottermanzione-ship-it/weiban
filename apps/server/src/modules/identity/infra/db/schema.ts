@@ -396,7 +396,7 @@ export const phoneChallenges = identitySchema.table(
     closed: boolean('closed').notNull().default(false),
   },
   (t) => [
-    check('phone_challenges_purpose_check', sql`${t.purpose} in ('bind','login')`),
+    check('phone_challenges_purpose_check', sql`${t.purpose} in ('bind','login','register')`),
     index('phone_challenge_number_time').on(t.numberMac, t.createdAt),
     index('phone_challenge_user_time').on(t.userId, t.createdAt),
     index('phone_challenge_created').on(t.createdAt),

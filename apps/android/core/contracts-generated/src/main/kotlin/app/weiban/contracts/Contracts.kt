@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.17. Regenerate: pnpm android:generate
+// Contract 9.18. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.17"
+const val CONTRACT_VERSION: String = "9.18"
 
 @Serializable
 data class AccountAlias(
@@ -6938,6 +6938,15 @@ data class IdentityEndpointsLoginWithPhoneBody(
 )
 
 @Serializable
+data class IdentityEndpointsRegisterWithPhoneBody(
+    @SerialName("challengeId") val `challengeId`: Id,
+    @SerialName("phone") val `phone`: PhoneNumberCN,
+    @SerialName("code") val `code`: String,
+    @SerialName("password") val `password`: Password,
+    @SerialName("device") val `device`: DeviceInfoInput,
+)
+
+@Serializable
 data class IdentityEndpointsRequestBindCodeBody(
     @SerialName("phone") val `phone`: PhoneNumberCN,
     @SerialName("password") val `password`: LoginPassword,
@@ -6945,6 +6954,11 @@ data class IdentityEndpointsRequestBindCodeBody(
 
 @Serializable
 data class IdentityEndpointsRequestLoginCodeBody(
+    @SerialName("phone") val `phone`: PhoneNumberCN,
+)
+
+@Serializable
+data class IdentityEndpointsRequestRegistrationCodeBody(
     @SerialName("phone") val `phone`: PhoneNumberCN,
 )
 
@@ -9133,6 +9147,7 @@ data class PhoneAccess(
     @SerialName("environment") val `environment`: String,
     @SerialName("mode") val `mode`: String,
     @SerialName("signature") val `signature`: String?,
+    @SerialName("registration") val `registration`: Boolean? = null,
 )
 
 @Serializable

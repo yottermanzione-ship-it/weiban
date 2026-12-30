@@ -13,7 +13,7 @@ import { AppModule } from '../src/app.module.js';
 import { configureHttpApp } from '../src/main.js';
 import { DATABASE, TestClock, type Database } from '../src/platform/index.js';
 import { NestPinoLogger } from '../src/platform/logging/nest-logger.js';
-import { describeDb, resetTestDatabase } from './support/db.js';
+import { describeDb, resetTestDatabase, roundTripMigration } from './support/db.js';
 import { captureLogger, testConfig, testKekRing } from './support/fixtures.js';
 
 const password = 'test-only-password-42';
@@ -46,6 +46,7 @@ describeDb('手机登录和账号绑定（回环演练）', () => {
   }
   beforeAll(async () => {
     await resetTestDatabase();
+    await roundTripMigration('0202_phone_registration');
     const dir = mkdtempSync(join(tmpdir(), 'wb-login-'));
     try {
       const file = join(dir, 'demo.json');
@@ -128,7 +129,12 @@ describeDb('手机登录和账号绑定（回环演练）', () => {
   it('仅允许本人确认密码，限制重发，绑定后只显示尾号，禁止跨用途和重复验证', async () => {
     const phone = '19900000001';
     const status = await request(base).get('/api/v1/auth/phone/status').expect(200);
-    expect(status.body).toEqual({ mode: 'demo', environment: 'test', signature: null });
+    expect(status.body).toEqual({
+      mode: 'demo',
+      environment: 'test',
+      signature: null,
+      registration: true,
+    });
     expect(status.headers['cache-control']).toContain('no-store');
     await post('me/phone/code', { phone, password }).expect(401);
     const first = await register('own_phone');
@@ -354,6 +360,122 @@ describeDb('手机登录和账号绑定（回环演练）', () => {
       owner.user.userId,
     ]);
     expect(rows.rowCount).toBe(8);
+  });
+  async function registration(phone: string) {
+    secrets.add(phone);
+    const sent = await post('auth/phone/register/code', { phone }).expect(200);
+    const { challengeId, demoCode } = PhoneChallenge.parse(sent.body);
+    expect(demoCode).toMatch(/^\d{6}$/);
+    return { challengeId, code: demoCode!, phone, password, device };
+  }
+  const signUp = 'auth/phone/register';
+  const userCount = async () =>
+    Number((await db.query<{ n: string }>('SELECT count(*) AS n FROM identity.users')).rows[0]!.n);
+  it('全新手机号无需先注册微伴号，提交一次即创建、绑定和登录，之后用原号或短信进入同一账号', async () => {
+    clock.advance(86400001);
+    const before = await userCount();
+    const body = await registration('19900004001');
+    expect(await userCount()).toBe(before);
+    await post('auth/phone/code', { phone: body.phone }).expect(429);
+    await post('auth/phone/login', {
+      phone: body.phone,
+      challengeId: body.challengeId,
+      code: body.code,
+      device,
+    }).expect(400);
+    await post(signUp, { ...body, username: 'other_user' }).expect(400);
+    await post(signUp, { ...body, role: 'admin' }).expect(400);
+    await post(signUp, { ...body, password: 'short' }).expect(400);
+    await post(signUp, { ...body, password: 'no-' + body.phone }).expect(422);
+    await post(signUp, { ...body, device: { ...device, timeZone: 'no/such_zone' } }).expect(400);
+    await post(signUp, { ...body, phone: '19900004000' }).expect(400);
+    const results = await Promise.all(Array.from({ length: 6 }, () => post(signUp, body)));
+    expect(results.map((r) => r.status).sort()).toEqual([201, 400, 400, 400, 400, 400]);
+    const a = AuthResponse.parse(results.find((r) => r.status === 201)!.body);
+    secrets.add(a.session.token);
+    expect(a.user).toMatchObject({ role: 'user', profileCompleted: false });
+    expect(a.user.username).toMatch(/^wb_[a-f0-9]{16}$/);
+    expect(JSON.stringify(a)).not.toContain(body.phone);
+    expect(await userCount()).toBe(before + 1);
+    await request(base)
+      .get('/api/v1/me/phone')
+      .set('Authorization', 'Bearer ' + a.session.token)
+      .expect(200, { maskedPhone: '199****4001' });
+    const regular = await post('auth/login', {
+      username: a.user.username,
+      password,
+      device,
+    }).expect(200);
+    expect(AuthResponse.parse(regular.body).user.userId).toBe(a.user.userId);
+    clock.advance(61000);
+    const login = await issue(body.phone);
+    await post(signUp, { ...login, device, password }).expect(400);
+    expect(
+      AuthResponse.parse((await post('auth/phone/login', { ...login, device }).expect(200)).body)
+        .user.userId,
+    ).toBe(a.user.userId);
+    clock.advance(61000);
+    const dupe = await registration(body.phone);
+    const conflict = await post(signUp, { ...dupe, password: 'Another-safe-account-1' }).expect(
+      409,
+    );
+    expect(conflict.body.error.message).toContain('手机号登录');
+    expect(await userCount()).toBe(before + 1);
+    await post('auth/login', { username: a.user.username, password, device }).expect(200);
+  });
+  it('注册时错误验证码、过期和重发均不能建号，未绑定号码走登录不会悄悄注册', async () => {
+    clock.advance(86400001);
+    const before = await userCount();
+    const phone = '19900004002';
+    const unbound = PhoneChallenge.parse(
+      (await post('auth/phone/code', { phone }).expect(200)).body,
+    );
+    expect(unbound.demoCode).toBeUndefined();
+    const expired = await registration(phone);
+    const wrong = expired.code === '000000' ? '111111' : '000000';
+    await post(signUp, { ...expired, code: wrong }).expect(400);
+    clock.advance(300001);
+    await post(signUp, expired).expect(400);
+    const first = await registration(phone);
+    clock.advance(61000);
+    const last = await registration(phone);
+    await post(signUp, first).expect(400);
+    for (let i = 0; i < 5; i++)
+      await post(signUp, { ...last, code: last.code === '111111' ? '222222' : '111111' }).expect(
+        400,
+      );
+    await post(signUp, last).expect(400);
+    expect(await userCount()).toBe(before);
+  });
+  it('申请注册后号码被已有账号绑定又解绑，旧注册凭证不能复活', async () => {
+    clock.advance(86400001);
+    const owner = await register('temporary_holder');
+    const body = await registration('19900004003');
+    const before = await userCount();
+    clock.advance(61000);
+    const proof = await issue(body.phone, owner.session.token);
+    await post(signUp, { ...proof, password, device }).expect(400);
+    await post('me/phone/bind', proof, owner.session.token).expect(200);
+    await post('me/phone/unbind', { password }, owner.session.token).expect(200);
+    await post(signUp, body).expect(400);
+    expect(await userCount()).toBe(before);
+  });
+  it('手机号绑定写入失败时账号、会话和注册事件一起回滚，旧码不能重放', async () => {
+    clock.advance(86400001);
+    const body = await registration('19900004004');
+    const before = await userCount();
+    await db.query(
+      "ALTER TABLE identity.phone_bindings ADD CONSTRAINT test_only_no_mask CHECK(masked_phone <> '199****4004')",
+    );
+    try {
+      await post(signUp, body).expect(500);
+      expect(await userCount()).toBe(before);
+    } finally {
+      await db.query('ALTER TABLE identity.phone_bindings DROP CONSTRAINT test_only_no_mask');
+    }
+    await post(signUp, body).expect(400);
+    clock.advance(61000);
+    await post(signUp, await registration(body.phone)).expect(201);
   });
   it('服务端拒绝额外参数、明文号码不写进数据库或日志', async () => {
     await post('auth/phone/code', { phone: '19900000004', environment: 'live' }).expect(400);

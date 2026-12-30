@@ -62,6 +62,32 @@ export class PhoneController {
   ) {
     return this.service.unbind(user, body.password, ip(req));
   }
+  @Post('auth/phone/register/code')
+  @HttpCode(200)
+  @RequireAuth('none')
+  @Header('Cache-Control', 'no-store')
+  issueRegistration(
+    @Req() req: Request,
+    @Body(new ContractPipe(E.requestRegistrationCode.body!)) body: { phone: string },
+  ) {
+    return this.service.issueRegistration(body.phone, ip(req));
+  }
+  @Post('auth/phone/register')
+  @HttpCode(201)
+  @RequireAuth('none')
+  @Header('Cache-Control', 'no-store')
+  register(
+    @Req() req: Request,
+    @Body(new ContractPipe(E.registerWithPhone.body!))
+    body: Proof & { password: string; device: DeviceInfo },
+  ) {
+    return this.service.register(
+      { phone: body.phone, code: body.code, id: body.challengeId },
+      body.password,
+      body.device,
+      ip(req),
+    );
+  }
   @Post('auth/phone/code')
   @HttpCode(200)
   @RequireAuth('none')
