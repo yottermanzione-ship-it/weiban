@@ -25,9 +25,8 @@ internal object ShellPolicy {
     private val appUpdatePath = Regex("/download-assets/weiban-[a-zA-Z0-9.-]{1,96}\\.apk")
 
     fun appUpdate(url: String?): Boolean {
-        if (preview) return false
         val parsed = parse(url) ?: return false
-        return parsed.scheme == "https" && parsed.host in setOf("app.weiban.online", "weiban.online") &&
+        return !preview && parsed.scheme == "https" && parsed.host in setOf("app.weiban.online", "weiban.online") &&
             parsed.port in setOf(-1, 443) && parsed.rawUserInfo == null &&
             parsed.rawQuery == null && parsed.rawFragment == null && appUpdatePath.matches(parsed.rawPath.orEmpty())
     }
