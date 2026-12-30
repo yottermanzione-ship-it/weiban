@@ -319,7 +319,7 @@ export class AccountService {
           ? new AppError('unauthenticated', '登录已失效')
           : new AppError('not_found', '账号不存在或已在注销中');
       await this.sessions.revokeAll(tx, userId, 'account_deleting');
-      await invalidatePhoneProofs(tx, userId, true);
+      await invalidatePhoneProofs(tx, userId, 'delete');
       await this.crypto.destroyKey(userId, tx);
       await this.outbox.publish(tx, 'identity.user_deletion_requested', 'identity', {
         userId,

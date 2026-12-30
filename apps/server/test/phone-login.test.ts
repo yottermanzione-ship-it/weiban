@@ -335,6 +335,26 @@ describeDb('手机登录和账号绑定（回环演练）', () => {
     await issue('19900002009', owner.session.token);
     expect(await count()).toBe(7);
   });
+  it('解绑和重复解绑不返还账号小时额度，旧绑定码也不能再次使用', async () => {
+    clock.advance(86400001);
+    const owner = await register('still_limited');
+    const token = owner.session.token;
+    const first = await issue('19900003000', token);
+    await post('me/phone/bind', first, token).expect(200);
+    await post('me/phone/unbind', { password }, token).expect(200);
+    for (let k = 1; k <= 5; k++) await issue('1990000300' + k, token);
+    clock.advance(600001);
+    await issue('19900003006', token);
+    const proof = await issue('19900003007', token);
+    await post('me/phone/code', { phone: '19900003008', password }, token).expect(429);
+    await post('me/phone/unbind', { password }, token).expect(200);
+    await post('me/phone/bind', proof, token).expect(400);
+    await post('me/phone/code', { phone: '19900003008', password }, token).expect(429);
+    const rows = await db.query('SELECT id FROM identity.phone_challenges WHERE user_id=$1', [
+      owner.user.userId,
+    ]);
+    expect(rows.rowCount).toBe(8);
+  });
   it('服务端拒绝额外参数、明文号码不写进数据库或日志', async () => {
     await post('auth/phone/code', { phone: '19900000004', environment: 'live' }).expect(400);
     const rows = (await db.query('select * from identity.phone_challenges')).rows;

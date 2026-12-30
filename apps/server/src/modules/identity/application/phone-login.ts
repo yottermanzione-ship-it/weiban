@@ -250,7 +250,7 @@ export class PhoneLoginService {
     const proof = await this.accounts.confirmPhonePassword(actor.userId, password, ip);
     return this.db.transaction(async (tx) => {
       if ((await this.actorHash(tx, actor)) !== proof) throw changed();
-      await invalidatePhoneProofs(tx, actor.userId, true);
+      await invalidatePhoneProofs(tx, actor.userId, 'unbind');
       return { maskedPhone: null };
     });
   }
