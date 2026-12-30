@@ -1498,7 +1498,7 @@ export class ReplyContext {
   }
   async activityCurrent(
     row: Pick<ReplyPlan, 'userId' | 'characterId'>,
-    snapshot: ReplySnapshot,
+    snapshot: Pick<ReplySnapshot, 'activitySources' | 'weiboSources'>,
     tx?: Tx,
   ) {
     const refs = snapshot.activitySources;

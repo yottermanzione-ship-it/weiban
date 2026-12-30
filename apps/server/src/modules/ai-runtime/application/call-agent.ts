@@ -569,6 +569,15 @@ export class CallAgentService implements CallAgentPort {
               ? 'service_disabled'
               : 'not_available',
       };
+    const callReason = input.direction === 'incoming' ? await this.reasonFor(input.callId) : null;
+    // 连接供应商也可能耗时。真正开口前再核实一次授权。
+    if (
+      (ctx.snapshot.activitySources || ctx.snapshot.weiboSources) &&
+      !(await this.context.activityCurrent(input, ctx.snapshot).catch(() => false))
+    ) {
+      await rt.value.close().catch(() => undefined);
+      return { ok: false, error: 'not_available' };
+    }
     const session = new RealtimeAgentSession(
       { billing: this.billing, memory: this.memory, clock: this.clock, context: this.context },
       {
@@ -579,7 +588,11 @@ export class CallAgentService implements CallAgentPort {
         conversationId: input.conversationId,
         direction: input.direction,
         policy: ctx.snapshot.policy,
-        callReason: input.direction === 'incoming' ? await this.reasonFor(input.callId) : null,
+        callReason,
+        currentSources: {
+          activitySources: ctx.snapshot.activitySources,
+          weiboSources: ctx.snapshot.weiboSources,
+        },
         instructions,
         healthUsed: ctx.snapshot.healthUsed,
       },

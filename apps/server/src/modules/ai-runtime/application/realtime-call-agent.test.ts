@@ -88,6 +88,7 @@ function setup(
     direction?: 'outgoing' | 'incoming';
     depleted?: boolean;
     initial?: string;
+    prior?: { day: string; ids: string[] };
     reason?: string;
     context?: ReplyContext;
   } = {},
@@ -118,6 +119,7 @@ function setup(
       policy: POLICY,
       callReason: opts.reason ?? null,
       instructions: opts.initial ?? '基础指令',
+      ...(opts.prior ? { currentSources: { weiboSources: opts.prior } } : {}),
     },
     fake.rt,
   );
@@ -549,6 +551,66 @@ describe('通话入口按场景路由到实时模型', () => {
     expect(t.calls.instructions.at(-1)).not.toContain('已撤回的微博');
     expect(t.signals).toContainEqual({ kind: 'end', outcome: 'failed' });
     await t.session.close({ durationSec: 0, outcome: 'failed' });
+  });
+  it('原微博在刷新前撤回，新快照没有来源也不可继续发声', async () => {
+    vi.useFakeTimers();
+    const buildCall = vi.fn(async () => ({
+      epoch: 'e1',
+      policy: POLICY,
+      messages: [{ role: 'system', content: '不含旧微博' }],
+    }));
+    const prior = { day: '2026-12-30', ids: ['old'] };
+    let current = true;
+    const activityCurrent = vi.fn(async () => current);
+    const t = setup({
+      context: { buildCall, activityCurrent } as unknown as ReplyContext,
+      initial: '曾经发布的文字',
+      prior,
+    });
+    t.push({ kind: 'response_started' });
+    await flush();
+    current = false;
+    t.push({ kind: 'user_transcript', text: '你刚才说什么？' });
+    t.push({ kind: 'audio', chunk: new Uint8Array([1, 2]) });
+    await flush();
+    expect(t.audio).toHaveLength(0);
+    expect(t.calls.interrupts).toBe(1);
+    expect(t.calls.instructions.at(-1)).not.toContain('曾经发布的文字');
+    expect(t.signals).toContainEqual({ kind: 'end', outcome: 'failed' });
+    await t.session.close({ durationSec: 0, outcome: 'failed' });
+  });
+  it('语音已连接但来源在接通前失效时关闭未开口的上游', async () => {
+    const fake = fakeRealtime();
+    const s = await service({
+      route: { kind: 'realtime', modelKey: 'qwen/rt' },
+      weiboSources: { day: '2026-12-30', ids: ['old'] },
+      activityCurrent: vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false),
+      open: vi.fn(async () => ({ ok: true, value: fake.rt })),
+    });
+    try {
+      expect(s.opened).toEqual({ ok: false, error: 'not_available' });
+      expect(fake.calls.closed).toBe(1);
+      expect(fake.calls.respond).toHaveLength(0);
+    } finally {
+      await s.module.close();
+    }
+  });
+  it('已安装有效微博可继续正常通话，在第一段音频输出前再核对', async () => {
+    vi.useFakeTimers();
+    const prior = { day: '2026-12-30', ids: ['old'] };
+    const activityCurrent = vi.fn(async () => true);
+    const t = setup({
+      context: { activityCurrent } as unknown as ReplyContext,
+      initial: '在录音棚',
+      prior,
+    });
+    t.push({ kind: 'response_started' });
+    t.push({ kind: 'audio', chunk: new Uint8Array([1, 2]) });
+    await flush();
+    expect(t.audio).toHaveLength(1);
+    expect(activityCurrent).toHaveBeenCalledTimes(2);
+    expect(t.calls.interrupts).toBe(0);
+    await t.session.close({ durationSec: 0, outcome: 'completed' });
   });
   it('排队中的微博在回应结束前被撤回时再次核验，不重放失效材料', async () => {
     vi.useFakeTimers();

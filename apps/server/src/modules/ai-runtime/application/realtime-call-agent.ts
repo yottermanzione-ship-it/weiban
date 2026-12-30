@@ -61,6 +61,7 @@ class Queue<T> {
   }
 }
 
+type PublicRefs = Pick<ReplySnapshot, 'activitySources' | 'weiboSources'>;
 export interface RealtimeAgentInfo {
   epoch: string;
   callId: string;
@@ -71,6 +72,7 @@ export interface RealtimeAgentInfo {
   policy: ReplySnapshot['policy'];
   callReason: string | null;
   instructions: string;
+  currentSources?: PublicRefs;
   healthUsed?: boolean;
 }
 
@@ -93,6 +95,7 @@ export class RealtimeAgentSession implements CallAgentSession {
   private responseActive = false;
   private doneWaiters: Array<() => void> = [];
   private instructions: string;
+  private installedSources: PublicRefs | undefined;
   private refreshVersion = 0;
   private queuedContext: { snapshot: ReplySnapshot; version: number } | null = null;
   private responseTurn: ChatMessageForModel | null = null;
@@ -110,6 +113,7 @@ export class RealtimeAgentSession implements CallAgentSession {
   ) {
     this.startedAt = deps.clock.nowMs();
     this.instructions = info.instructions;
+    this.installedSources = info.currentSources;
   }
 
   start(): void {
@@ -216,9 +220,26 @@ export class RealtimeAgentSession implements CallAgentSession {
     await this.applyContext(snapshot, version);
   }
 
+  /** 只验证当前上游正在使用的材料。新快照已不含撤稿时，仍须复核旧材料。 */
+  private async checkInstalledSources(): Promise<boolean> {
+    const previous = this.installedSources;
+    // 旧调用方若只传含微博摘录的整段指令、没传来源，则无法证明其仍可见。
+    const untracked = !previous && this.instructions.includes('人设补充·我最近同步到朋友圈的微博');
+    const needsCheck = previous?.activitySources || previous?.weiboSources;
+    const allowed =
+      !untracked &&
+      (!needsCheck ||
+        (await this.deps.context?.activityCurrent?.(this.info, previous).catch(() => false)) ===
+          true);
+    if (this.closed || this.endRequested) return false;
+    if (!allowed) this.dropOutdatedContext();
+    return allowed;
+  }
+
   private dropOutdatedContext() {
     if (this.closed || this.ending) return;
     this.queuedContext = null;
+    this.installedSources = undefined;
     this.ending = true;
     this.blocked = true;
     this.markInterrupted();
@@ -252,6 +273,10 @@ export class RealtimeAgentSession implements CallAgentSession {
       return;
     }
     this.info.policy = snapshot.policy;
+    this.installedSources = {
+      activitySources: snapshot.activitySources,
+      weiboSources: snapshot.weiboSources,
+    };
     this.instructions = realtimeCallInstructions(snapshot.messages);
     try {
       this.rt.updateInstructions(this.withInstructions(''));
@@ -286,11 +311,14 @@ export class RealtimeAgentSession implements CallAgentSession {
             const text = event.text.trim();
             if (!text) break;
             this.turns.push({ role: 'user', content: text });
+            if (!(await this.checkInstalledSources())) return;
             if (highRisk(text) === 'high' && !this.careActive) {
               this.careActive = true;
               this.rt.updateInstructions(this.withInstructions(CARE_ADDENDUM));
             }
-            void this.refreshContext();
+            if (this.installedSources?.activitySources || this.installedSources?.weiboSources)
+              await this.refreshContext();
+            else void this.refreshContext();
             break;
           }
           case 'response_started':
@@ -299,9 +327,11 @@ export class RealtimeAgentSession implements CallAgentSession {
             this.spokeThisResponse = false;
             this.interrupted = false;
             this.responseTurn = null;
+            if (!(await this.checkInstalledSources())) return;
             break;
           case 'audio':
             if (this.blocked || !event.chunk.length) break;
+            if (!this.spokeThisResponse && !(await this.checkInstalledSources())) return;
             if (!this.speaking) {
               this.speaking = true;
               this.signalQ.push({ kind: 'speaking', speaking: true });
@@ -340,7 +370,7 @@ export class RealtimeAgentSession implements CallAgentSession {
             if (this.queuedContext) {
               const next = this.queuedContext;
               this.queuedContext = null;
-              void this.applyContext(next.snapshot, next.version);
+              await this.applyContext(next.snapshot, next.version);
             }
             this.doneWaiters.splice(0).forEach((w) => w());
             break;
