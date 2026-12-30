@@ -264,7 +264,7 @@ class Monitor(unittest.TestCase):
         sampler=importlib.util.module_from_spec(spec)
         spec.loader.exec_module(sampler)
         # No test may read the host's actual preview ledger.
-        sampler.PREVIEW=SimpleNamespace(exists=lambda: False)
+        self.stack.enter_context(patch.object(sampler, "PREVIEW", SimpleNamespace(lstat=unittest.mock.Mock(side_effect=FileNotFoundError))))
         example=self.sample()
         self.shell.side_effect=["app|False|running|Up\n",json.dumps(example["scan"]).encode()]
         result=sampler.sample(m,NOW)

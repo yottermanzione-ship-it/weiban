@@ -136,7 +136,15 @@ def sms_usage(monitor, rows, now):
 
 def sample(monitor, now):
     result = {'at': now, 'containers': None, 'scan': None}
-    if PREVIEW.exists():
+    # The optional test volume may be absent, unavailable, or fail during lookup.
+    # Nothing in this optional branch can block container or receipt sampling.
+    try:
+        PREVIEW.lstat()
+    except FileNotFoundError:
+        pass
+    except Exception:
+        result['previewSms'] = None
+    else:
         try:
             result['previewSms'] = preview_sms(monitor, now)
         except Exception:

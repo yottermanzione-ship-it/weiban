@@ -35,7 +35,7 @@ class PreviewSMS(unittest.TestCase):
         with patch.object(sampler, "scan_counts", side_effect=ValueError()), \
                 patch.object(m, "container_status", return_value=[]), \
                 patch.object(sampler, "preview_sms", return_value=counts), \
-                patch.object(Path, "exists", return_value=True):
+                patch.object(Path, "lstat", return_value=object()):
             result = sampler.sample(m, NOW)
         self.assertEqual(result["previewSms"], counts)
         for field in ("purpose", "attempts", "active", "01234567", "phone", "bind"):
@@ -83,6 +83,22 @@ class PreviewSMS(unittest.TestCase):
         apply(sample(0,0),480)
         apply(sample(0,0),540)
         self.assertEqual([v["level"] for v in state["queue"]],[1,2,2,0,0])
+
+    def test_failed_stage_lookup_does_not_block_receipt_or_container_sampling(self):
+        scan={"missing": 1,"review": 0,"lastReview": 0,"deviceDown":False,"deviceQueue":False}
+        for error in [OSError(5, 'IO'), PermissionError(), FileNotFoundError()]:
+            with patch.object(Path, "lstat", side_effect=error), \
+                    patch.object(sampler,"scan_counts", return_value=scan) as receipts, \
+                    patch.object(m, "container_status", return_value=["app"]) as containers:
+                result=sampler.sample(m, NOW)
+                receipts.assert_called_once_with(m)
+                containers.assert_called_once_with()
+                self.assertEqual(result['containers'],['app'])
+                self.assertEqual(result['scan']['missing'],1)
+                if isinstance(error,FileNotFoundError):
+                    self.assertNotIn('previewSms',result)
+                else:
+                    self.assertIsNone(result['previewSms'])
 
     def test_warning_by_recent_day_total_even_without_recent_spike(self):
         for hour,day,level in [(1,7,0),(0,8,1),(0,9,1),(2,10,2),(4,5,1),(5,5,2)]:
