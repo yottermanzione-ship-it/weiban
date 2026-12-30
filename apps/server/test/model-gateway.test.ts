@@ -557,6 +557,23 @@ function gatewaySuite(groupOnly: boolean, freeOnly = false) {
       ])
         await adjust(reason);
       expect(await pool.hasPaid(left)).toBe(false);
+      for (const reason of [
+        '实收一元',
+        '实收壹元',
+        '实收 1 元',
+        '已收款１元',
+        '确认收款但尚未收到',
+        '收到一元后充值',
+      ]) {
+        await adjust(reason, 12900000);
+        const matched = (await pool.reviews()).items.find(
+          (e) => e.userId === left && e.note === reason,
+        );
+        expect(matched, reason).toBeDefined();
+        expect(await pool.review(admin, matched!.entryId, reason === '实收一元' ? 100 : 0)).toEqual(
+          { eligible: false },
+        );
+      }
       const before = await pool.reviews();
       const row = await adjust('旧账查收', 4920000);
       const pending = (await pool.reviews()).items.find(

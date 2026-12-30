@@ -95,8 +95,12 @@ FROM billing.accounts a
 JOIN billing.ledger_entries e ON e.account_id=a.id
 LEFT JOIN billing.free_chat_decisions d ON d.entry_id=e.id
 CROSS JOIN LATERAL (
-   SELECT COALESCE(e.reason,'') ~* '(确认收款|充值到账|到账补单|实收|实付|支付成功|已收款|已到账|转账到账|^((微信|支付宝|手动|人工|扫码|用户|线下|积分|代客|代|后台)[[:space:]]*)*(充值|补单|补账|代充|收款|转账)[[:space:]0-9.元积分¥￥]*$)'
-     AND COALESCE(e.reason,'') !~* '([0-9０-９]|未|非|无|不|没|待|失败|错误|疑|否|取消|作废|重复|虚拟|活动|优惠券|撤销|异常|不足|扣款|核实|待核|会员|减免|欠款|垫付|取消|示例|样例)' AS confirmed
+   -- 仅接受完整、无金额的收款用语，不猜测数字、中文大写、混合补偿或不确定备注的含义。
+   SELECT btrim(COALESCE(e.reason,'')) IN (
+     '确认收款','充值到账','到账补单','支付成功','已收款','已到账','转账到账','已付款','已支付',
+     '收款成功','转账成功','充值','手动充值','人工充值','微信充值','支付宝充值','线下充值',
+     '扫码充值','后台充值','用户充值','积分充值','补单','补账','代充','收款','转账'
+   ) AS confirmed
 ) x
 WHERE a.kind='user' AND a.user_id IS NOT NULL AND e.purpose IS NULL
   AND e.operator_user_id IS NOT NULL
