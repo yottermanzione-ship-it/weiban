@@ -36,6 +36,17 @@ export async function createApp(options: PlatformOptions): Promise<INestApplicat
 
 /** HTTP 应用的 Express 设置（createApp 与集成测试共用）。 */
 export function configureHttpApp(app: INestApplication, config: AppConfig): void {
+  if (new URL(config.media.publicBaseUrl).origin === 'https://test.weiban.online') {
+    // 测试域不接受管理、真实支付或外发接口。与入口使用相同的大小写无关规则。
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      const hidden = /^\/+api\/+v1\/+(?:admin|billing\/+(?:scan|opc)|push|channels)(?:\/+|$)/i;
+      if (hidden.test(req.path)) {
+        res.status(404).json({ error: { code: 'not_found', message: '测试服未开放此功能' } });
+        return;
+      }
+      next();
+    });
+  }
   // Only the authenticated QR settings endpoint accepts two bounded image data URLs.
   // Other endpoints keep Nest's existing request-body size limit.
   const qrJson = json({ limit: '850kb' });

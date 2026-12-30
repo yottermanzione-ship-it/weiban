@@ -11,6 +11,7 @@ import {
   type DbTx,
 } from '../../../platform/index.js';
 import { PhoneChannel, type PhonePurpose } from '../infra/phone-channel.js';
+import { invalidatePhoneProofs } from './phone-revocation.js';
 import { AccountService } from './accounts.js';
 import { SessionService } from './sessions.js';
 import { isValidTimeZone } from '../domain/rules.js';
@@ -107,18 +108,20 @@ export class PhoneLoginService {
   }
   private async issue(req: Issue): Promise<PhoneChallenge> {
     const { id, purpose, phone, mac, actor } = req;
-    await this.db.transaction(async (tx) => {
+    const authorized = await this.db.transaction(async (tx) => {
       if (actor && (await this.actorHash(tx, actor)) !== req.passwordHash) throw changed();
       // 单独的短锁仅覆盖登记与额度检查。发送与核验一律不占用数据库事务。
       await tx.query("SELECT pg_advisory_xact_lock(hashtextextended('identity.phone:issue',0))");
       const now = this.clock.now();
       await tx.query(
-        "DELETE FROM identity.phone_challenges WHERE created_at<$1::timestamptz-interval '2 days'",
+        "DELETE FROM identity.phone_challenges WHERE created_at<=$1::timestamptz-interval '24 hours'",
         [now],
       );
       const budget = await tx.query<{ blocked: boolean }>(
         `SELECT
-       count(*) FILTER (WHERE created_at >= date_trunc('day',$1::timestamptz,'Asia/Shanghai')) >= $4
+       count(*) >= $4
+       OR count(*) FILTER (WHERE created_at>$1::timestamptz-interval '1 minute')>=10
+       OR count(*) FILTER (WHERE ip_mac=$3 AND created_at>$1::timestamptz-interval '10 minutes') >= 6
        OR count(*) FILTER (WHERE ip_mac=$3 AND created_at>$1::timestamptz-interval '1 hour') >= 20
        OR count(*) FILTER (WHERE user_id=$5 AND created_at>$1::timestamptz-interval '1 hour')>=8
        OR count(*) FILTER (WHERE number_mac=$2 AND created_at>$1::timestamptz-interval '1 hour')>=5
@@ -135,6 +138,8 @@ export class PhoneLoginService {
       )
         throw changed();
       const existing = await this.target(tx, mac);
+      // 未绑定、封禁、已注销的号码不发送登录短信，也不消耗整站额度。
+      if (!actor && !existing) return false;
       const stamp = actor
         ? this.channel.mac('bind', id, mac, actor.userId, actor.sessionId, req.passwordHash!)
         : this.channel.mac('login', id, mac, existing?.id ?? '', existing?.password_hash ?? '');
@@ -159,7 +164,10 @@ export class PhoneLoginService {
           new Date(+now + lifetime * 1000),
         ],
       );
+      return true;
     });
+    if (!authorized)
+      return { challengeId: id, expiresInSeconds: lifetime, resendAfterSeconds: wait };
     const demoCode = await this.channel.send({ id, purpose, phone });
     const activated = await this.db.query(
       'UPDATE identity.phone_challenges SET ready=true WHERE id=$1 AND NOT closed AND expires_at>$2',
@@ -242,12 +250,7 @@ export class PhoneLoginService {
     const proof = await this.accounts.confirmPhonePassword(actor.userId, password, ip);
     return this.db.transaction(async (tx) => {
       if ((await this.actorHash(tx, actor)) !== proof) throw changed();
-      await tx.query(
-        `UPDATE identity.phone_challenges SET closed=true WHERE user_id=$1 OR binding_id IN
-       (SELECT id FROM identity.phone_bindings WHERE user_id=$1)`,
-        [actor.userId],
-      );
-      await tx.query('DELETE FROM identity.phone_bindings WHERE user_id=$1', [actor.userId]);
+      await invalidatePhoneProofs(tx, actor.userId, true);
       return { maskedPhone: null };
     });
   }

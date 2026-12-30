@@ -1,6 +1,7 @@
 /**
  * 账号：开放注册、登录、退出、注销申请；邀请码及新增赠分按11 C8停用。
  */
+import { invalidatePhoneProofs } from './phone-revocation.js';
 import { Inject, Injectable } from '@nestjs/common';
 import type { AuthResponse, CurrentUser, DeviceInfo, SessionKind } from '@weiban/contracts';
 import { and, eq, or, sql } from 'drizzle-orm';
@@ -318,11 +319,7 @@ export class AccountService {
           ? new AppError('unauthenticated', '登录已失效')
           : new AppError('not_found', '账号不存在或已在注销中');
       await this.sessions.revokeAll(tx, userId, 'account_deleting');
-      await tx.query(
-        'DELETE FROM identity.phone_challenges WHERE user_id=$1 OR binding_id IN (SELECT id FROM identity.phone_bindings WHERE user_id=$1)',
-        [userId],
-      );
-      await tx.query('DELETE FROM identity.phone_bindings WHERE user_id=$1', [userId]);
+      await invalidatePhoneProofs(tx, userId, true);
       await this.crypto.destroyKey(userId, tx);
       await this.outbox.publish(tx, 'identity.user_deletion_requested', 'identity', {
         userId,

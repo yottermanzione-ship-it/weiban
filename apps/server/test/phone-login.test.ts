@@ -8,6 +8,7 @@ import { Test } from '@nestjs/testing';
 import { AuthResponse, PhoneChallenge } from '@weiban/contracts';
 import request from 'supertest';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { IdentityCommands } from '../src/modules/identity/index.js';
 import { AppModule } from '../src/app.module.js';
 import { configureHttpApp } from '../src/main.js';
 import { DATABASE, TestClock, type Database } from '../src/platform/index.js';
@@ -83,6 +84,47 @@ describeDb('手机登录和账号绑定（回环演练）', () => {
   afterAll(async () => {
     await app?.close();
   });
+  it('独立测试域在应用层禁用外发、真实扫码及管理入口，不影响普通业务接口', async () => {
+    const cfg = testConfig({ MEDIA_PUBLIC_BASE_URL: 'https://test.weiban.online' });
+    const ref = await Test.createTestingModule({
+      imports: [
+        AppModule.forRoot({
+          config: cfg,
+          clock,
+          logger,
+          kekRing: testKekRing().ring,
+          background: false,
+        }),
+      ],
+    }).compile();
+    const trial = ref.createNestApplication({ logger: new NestPinoLogger(logger) });
+    try {
+      configureHttpApp(trial, cfg);
+      await trial.init();
+      await trial.listen(0, '127.0.0.1');
+      const agent = request(await trial.getUrl());
+      for (const path of [
+        'admin/users',
+        'Admin/users',
+        'Billing/scan/options',
+        'billing/SCAN/orders',
+        'billing/opc',
+        'Push/vapid-public-key',
+        'Channels',
+        'channels/wechat/qr',
+      ]) {
+        await agent.get('/api/v1/' + path).expect(404);
+        await agent
+          .post('/api/v1/' + path)
+          .send({})
+          .expect(404);
+      }
+      await agent.get('/api/v1/auth/phone/status').expect(200);
+      await agent.get('/api/v1/characters?limit=50').expect(401);
+    } finally {
+      await trial.close();
+    }
+  });
   it('仅允许本人确认密码，限制重发，绑定后只显示尾号，禁止跨用途和重复验证', async () => {
     const phone = '19900000001';
     const status = await request(base).get('/api/v1/auth/phone/status').expect(200);
@@ -135,8 +177,24 @@ describeDb('手机登录和账号绑定（回环演练）', () => {
   });
   it('未绑定手机号不能自动注册，过期或猜测五次后不允许使用原验证码', async () => {
     const phone = '19900000002';
-    const proof = await issue(phone);
-    await post('auth/phone/login', { ...proof, device }).expect(401);
+    clock.advance(3600001);
+    const absent = PhoneChallenge.parse(
+      (await post('auth/phone/code', { phone }).expect(200)).body,
+    );
+    expect(absent.demoCode).toBeUndefined();
+    expect(
+      (await db.query('SELECT id FROM identity.phone_challenges WHERE id=$1', [absent.challengeId]))
+        .rowCount,
+    ).toBe(0);
+    await post('auth/phone/login', {
+      phone,
+      challengeId: absent.challengeId,
+      code: '111111',
+      device,
+    }).expect(400);
+    const user = await register('expiry_phone');
+    const bind = await issue(phone, user.session.token);
+    await post('me/phone/bind', bind, user.session.token).expect(200);
     clock.advance(61000);
     const stale = await issue(phone);
     clock.advance(300000);
@@ -148,11 +206,14 @@ describeDb('手机登录和账号绑定（回环演练）', () => {
     await post('auth/phone/login', { ...limited, device }).expect(400);
   });
   it('并发申请只放行一次，更换密码使验证作废', async () => {
+    clock.advance(3600001);
     const user = await register('phone_burst');
     const phone = '19900000003';
     secrets.add(phone);
     const attempts = await Promise.all(
-      Array.from({ length: 9 }, () => post('auth/phone/code', { phone })),
+      Array.from({ length: 9 }, () =>
+        post('me/phone/code', { phone, password }, user.session.token),
+      ),
     );
     expect(attempts.filter((c) => c.status === 200)).toHaveLength(1);
     expect(attempts.filter((c) => c.status === 429)).toHaveLength(8);
@@ -172,6 +233,107 @@ describeDb('手机登录和账号绑定（回环演练）', () => {
       (await db.query('SELECT 1 FROM identity.phone_bindings WHERE user_id=$1', [user.user.userId]))
         .rowCount,
     ).toBe(0);
+  });
+  it('注销清除账号关联但保留限流，在新账号重绑也不能退还额度', async () => {
+    clock.advance(3600001);
+    const phone = '19900000005';
+    const owner = await register('delete_phone');
+    const first = await issue(phone, owner.session.token);
+    await post('me/phone/bind', first, owner.session.token).expect(200);
+    clock.advance(61000);
+    const second = await issue(phone);
+    await request(base)
+      .delete('/api/v1/me')
+      .set('Authorization', 'Bearer ' + owner.session.token)
+      .send({ password, confirm: 'DELETE' })
+      .expect(202);
+    const attempts = await db.query(
+      'SELECT user_id,binding_id,state_mac,closed,ready FROM identity.phone_challenges WHERE id = ANY($1::uuid[])',
+      [[first.challengeId, second.challengeId]],
+    );
+    expect(attempts.rowCount).toBe(2);
+    for (const row of attempts.rows)
+      expect(row).toEqual({
+        user_id: null,
+        binding_id: null,
+        state_mac: '',
+        closed: true,
+        ready: false,
+      });
+    await post('auth/phone/login', { ...second, device }).expect(400);
+    const other = await register('new_phone');
+    await post('me/phone/code', { phone, password }, other.session.token).expect(429);
+    clock.advance(61000);
+    await issue(phone, other.session.token);
+  });
+  it('封禁后解封、升管理员再转回普通账号都不能恢复旧验证码', async () => {
+    clock.advance(3600001);
+    const phone = '19900000006';
+    const commands = app.get(IdentityCommands);
+    await commands.createAdmin('phone_admin', password);
+    const admin = AuthResponse.parse(
+      (
+        await post('auth/login', {
+          username: 'phone_admin',
+          device,
+          password,
+          kind: 'admin',
+        }).expect(200)
+      ).body,
+    );
+    const user = await register('ban_phone');
+    const bind = await issue(phone, user.session.token);
+    await post('me/phone/bind', bind, user.session.token).expect(200);
+    clock.advance(61000);
+    const before = await issue(phone);
+    const path = 'admin/users/' + user.user.userId;
+    await post(path + '/ban', { reason: '测试封禁' }, admin.session.token).expect(200);
+    await post(path + '/unban', {}, admin.session.token).expect(200);
+    await post('auth/phone/login', { ...before, device }).expect(400);
+    clock.advance(61000);
+    const old = await issue(phone);
+    await commands.setRole(user.user.username, 'admin');
+    await commands.setRole(user.user.username, 'user');
+    await post('auth/phone/login', { ...old, device }).expect(400);
+    clock.advance(61000);
+    const current = await issue(phone);
+    await post('auth/phone/login', { ...current, device }).expect(200);
+  });
+  it('未绑定号码不触发短信，换号码或跨午夜仍受整站滚动上限约束', async () => {
+    clock.advance(86400001);
+    const count = async () =>
+      Number(
+        (
+          await db.query<{ c: string }>(
+            "SELECT count(*) AS c FROM identity.phone_challenges WHERE created_at>$1::timestamptz-interval '24 hours'",
+            [clock.now()],
+          )
+        ).rows[0]!.c,
+      );
+    for (let i = 0; i < 25; i++)
+      await post('auth/phone/code', { phone: '199000010' + String(i).padStart(2, '0') }).expect(
+        200,
+      );
+    expect(await count()).toBe(0);
+    const owner = await register('burst_limit');
+    for (let i = 0; i < 6; i++) await issue('1990000200' + i, owner.session.token);
+    await post('me/phone/code', { phone: '19900002007', password }, owner.session.token).expect(
+      429,
+    );
+    expect(await count()).toBe(6);
+    await db.query(
+      `INSERT INTO identity.phone_challenges (id,number_mac,ip_mac,purpose,state_mac,created_at,expires_at,closed)
+     SELECT gen_random_uuid(), 'test'||i, 'test'||i, 'bind','',$1::timestamptz-interval '23 hours',$1::timestamptz-interval '22 hours',true FROM generate_series(1,14) i`,
+      [clock.now()],
+    );
+    clock.advance(601000);
+    await post('me/phone/code', { phone: '19900002008', password }, owner.session.token).expect(
+      429,
+    );
+    expect(await count()).toBe(20);
+    clock.advance(3600000);
+    await issue('19900002009', owner.session.token);
+    expect(await count()).toBe(7);
   });
   it('服务端拒绝额外参数、明文号码不写进数据库或日志', async () => {
     await post('auth/phone/code', { phone: '19900000004', environment: 'live' }).expect(400);

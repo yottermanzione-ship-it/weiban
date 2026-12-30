@@ -15,6 +15,8 @@ const shape = z
     signature: z.string().trim().min(1).max(40).optional(),
     allowedPhoneMac: key.optional(),
     dailyLimit: z.number().int().min(1).max(5000),
+    // 按单条不超过 6 分的单段预置验证码预留。真实发送前必须先占用额度。
+    budgetFen: z.number().int().min(6).max(30000).optional(),
   })
   .strict();
 type Settings = z.infer<typeof shape>;
@@ -35,7 +37,13 @@ function settings(config: AppConfig): Settings | null {
       if (input.dailyLimit > 20) throw Error();
       if (input.mode === 'aliyun' && !input.allowedPhoneMac) throw Error();
       if (input.mode === 'demo' && !local) throw Error();
-    } else if (url.origin !== 'https://app.weiban.online' || input.mode !== 'aliyun') throw Error();
+    } else if (
+      url.origin !== 'https://app.weiban.online' ||
+      input.mode !== 'aliyun' ||
+      !input.budgetFen ||
+      !input.allowedPhoneMac
+    )
+      throw Error();
     if (
       input.mode === 'aliyun' &&
       (!input.relayToken || !input.signature || input.relayToken === input.indexKey)
@@ -60,7 +68,14 @@ export class PhoneChannel {
     };
   }
   get limit() {
-    return this.cfg?.dailyLimit ?? 0;
+    if (!this.cfg) return 0;
+    const maxFen =
+      this.cfg.environment === 'test'
+        ? Math.min(this.cfg.budgetFen ?? 60, 60)
+        : (this.cfg.budgetFen ?? 0);
+    return this.cfg.mode === 'demo'
+      ? this.cfg.dailyLimit
+      : Math.min(this.cfg.dailyLimit, Math.floor(maxFen / 6));
   }
   mac(...parts: string[]) {
     if (!this.cfg) throw failed();

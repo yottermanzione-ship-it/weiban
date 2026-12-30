@@ -60,8 +60,20 @@ describe('短信授权环境', () => {
     expect(service.number(phone)).toBe(authorized);
     expect(() => service.number('19900000010')).toThrow('已授权');
     expect(service.access()).toEqual({ mode: 'aliyun', environment: 'test', signature: '演练' });
+    expect(service.limit).toBe(10);
+    expect(channel({ ...cfg, budgetFen: 24 }).limit).toBe(4);
+    expect(() => channel({ ...cfg, environment: 'live' }, 'https://app.weiban.online')).toThrow(
+      ConfigError,
+    );
     const live = channel(
-      { ...cfg, environment: 'live', allowedPhoneMac: undefined },
+      {
+        ...cfg,
+        environment: 'live',
+        budgetFen: 60,
+        allowedPhoneMac: createHmac('sha256', Buffer.from(indexKey, 'hex'))
+          .update(JSON.stringify(['live', 'aliyun', 'phone', phone]))
+          .digest('hex'),
+      },
       'https://app.weiban.online',
     );
     expect(live.number(phone)).not.toEqual(authorized);

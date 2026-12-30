@@ -2,6 +2,7 @@
  * 命令行脚本（src/cli/identity.ts）调用的运维操作：创建管理员、重置密码、改角色、生成邀请码、注销核验。
  * 用法见 docs/backend/identity.md 第 7 节。
  */
+import { invalidatePhoneProofs } from './phone-revocation.js';
 import { Inject, Injectable } from '@nestjs/common';
 import { Password, Username } from '@weiban/contracts';
 import { eq, sql } from 'drizzle-orm';
@@ -178,6 +179,7 @@ export class IdentityCommands {
         .update(users)
         .set({ role, updatedAt: this.clock.now() })
         .where(eq(users.id, user.id));
+      if (user.role !== role) await invalidatePhoneProofs(tx, user.id);
       if (role === 'user') await this.sessions.revokeAll(tx, user.id, 'revoked', 'admin');
       await this.audit.record(
         {

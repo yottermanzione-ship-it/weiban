@@ -1276,6 +1276,13 @@
       "when": 1798664400000,
       "tag": "0200_phone_login",
       "breakpoints": true
+    },
+    {
+      "idx": 201,
+      "version": "7",
+      "when": 1798668000000,
+      "tag": "0201_phone_quota_detach",
+      "breakpoints": true
     }
   ]
 }

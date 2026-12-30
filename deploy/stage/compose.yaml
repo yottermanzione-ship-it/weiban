@@ -124,7 +124,7 @@ services:
           '-e',
           "require('http').get('http://127.0.0.1:9080/ready',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))",
         ]
-      interval: 2m
+      interval: 20s
       start_period: 15s
       timeout: 5s
       retries: 2

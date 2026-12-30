@@ -385,7 +385,7 @@ export const phoneChallenges = identitySchema.table(
     numberMac: text('number_mac').notNull(),
     ipMac: text('ip_mac').notNull(),
     purpose: text('purpose').notNull(),
-    userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').references(() => users.id, { onDelete: 'set null' }),
     stateMac: text('state_mac').notNull(),
     bindingId: uuid('binding_id'),
     createdAt: tz('created_at').notNull(),

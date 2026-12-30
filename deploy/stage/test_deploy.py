@@ -48,6 +48,8 @@ class PreviewChecks(unittest.TestCase):
         self.assertNotIn('external: true',compose)
         self.assertNotIn('ports:',compose)
         self.assertNotIn(' app:3000',proxy)
+        self.assertIn('uri /check?',proxy)
+        self.assertIn('path_regexp restricted (?i)',proxy)
         self.assertIn('weiban-preview-api:3000',proxy)
         self.assertIn('weiban-preview-door:9081',proxy)
         self.assertIn('aliases: [weiban-preview-api]',compose)

@@ -299,9 +299,9 @@ function PhoneForm({
           {unlink
             ? '解绑后只能使用微伴号和密码登录。聊天记录和好友会保留。'
             : proof
-              ? access.mode === 'demo'
+              ? access.mode === 'demo' && proof.demoCode
                 ? '本机演练码 ' + proof.demoCode
-                : '验证码已发送' +
+                : (login ? '已绑定的手机号会收到验证码' : '验证码已发送') +
                   (access.signature ? '，短信签名为【' + access.signature + '】' : '') +
                   '。5 分钟内有效。'
               : login
