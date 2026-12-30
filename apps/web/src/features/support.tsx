@@ -14,6 +14,7 @@ import { friendlyError, useRemote } from '../data/use-remote.js';
 import { useUpdates } from '../data/updates.js';
 import { uploadMedia, prepareImage } from '../data/upload.js';
 import { NavBar, MenuGroup, MenuRow } from './shell-kit.js';
+import { InlineAction } from './inline-action.js';
 import { SelectField } from './wheel-picker.js';
 export const feedbackLabels: Record<Category, string> = {
   bug: '功能异常',
@@ -222,17 +223,17 @@ export function SupportCreatePage() {
             <small>添加截图 · {images.length}/9</small>
           </span>
         </label>
-        <div className="request-image-grid">
+        <div className="request-image-grid feedback-screenshots">
           {images.map((i) => (
             <div key={i.mediaId}>
               <img src={i.url} alt="截图" width={80} />
-              <button
-                type="button"
+              <InlineAction
+                tone="neutral"
                 disabled={busy}
                 onClick={() => setImages((v) => v.filter((x) => x.mediaId !== i.mediaId))}
               >
                 移除
-              </button>
+              </InlineAction>
             </div>
           ))}
         </div>

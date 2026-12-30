@@ -86,6 +86,7 @@ test.describe('需求 1：角色广场双页签光学字号与对齐（不破坏
 
       for (const tab of [official, custom]) {
         await tab.click();
+        await expect(tab).toHaveAttribute('aria-selected', 'true');
         await page.evaluate(() => document.fonts.ready);
         const metrics = await page.evaluate(() => {
           const off = document.querySelector('#role-plaza-tab-official .tab-label') as HTMLElement;

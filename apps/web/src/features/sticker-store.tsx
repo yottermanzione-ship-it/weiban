@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import '../app/stickers.css';
+import { InlineAction } from './inline-action.js';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { StickerStoreEndpoints as E } from '@weiban/contracts';
 import { api } from '../data/client.js';
@@ -186,14 +187,14 @@ export function StickerStorePage() {
                 subtitle={p.enabled ? undefined : '已停用，可移除'}
               />
               <div className="sticker-manage-actions">
-                <button
-                  type="button"
+                <InlineAction
+                  tone="neutral"
                   disabled={busy || p.builtIn}
                   aria-label={`移除${p.name}`}
                   onClick={() => void change(p.packId, true)}
                 >
                   {p.builtIn ? '默认' : '移除'}
-                </button>
+                </InlineAction>
               </div>
             </div>
           ))}
@@ -217,14 +218,14 @@ export function StickerStorePage() {
                     <PackCover packId={p.packId} url={p.coverUrl} updatedAt={p.updatedAt} />
                     <span>{p.name}</span>
                   </Link>
-                  <button
-                    type="button"
+                  <InlineAction
+                    tone="neutral"
                     disabled={busy || p.added}
                     aria-label={`${p.added ? '已添加' : '添加'}${p.name}`}
                     onClick={() => void change(p.packId)}
                   >
                     {p.added ? '已添加' : '添加'}
-                  </button>
+                  </InlineAction>
                 </div>
               ))}
             </div>

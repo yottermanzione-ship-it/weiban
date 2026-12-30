@@ -1471,7 +1471,10 @@ export function MomentsNotificationsPage() {
       <NavBar title="消息" fallback="/moments" />
       {error && (
         <p role="alert" className="notice-bar">
-          {error} <button onClick={load}>重试</button>
+          <span>{error}</span>
+          <button type="button" className="notice-bar-action" onClick={load}>
+            重试
+          </button>
         </p>
       )}
       {items.length === 0 && cursor === null && <EmptyState icon="wechat/chat" title="暂无消息" />}

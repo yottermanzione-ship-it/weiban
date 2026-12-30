@@ -1,0 +1,47 @@
+button.inline-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  background: transparent;
+  color: var(--ui-button-primary-text);
+  font-size: var(--wb-font-size-subhead);
+  font-weight: var(--wb-font-weight-medium);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+button.inline-action > span {
+  display: grid;
+  place-items: center;
+  min-height: 28px;
+  padding: var(--wb-space-2) var(--wb-space-4);
+  border-radius: var(--wb-radius-xs);
+  background: var(--ui-button-primary-bg);
+}
+button.inline-action:enabled:active > span {
+  background: var(--ui-button-primary-bg-pressed);
+}
+button.inline-action[data-tone='neutral'] > span {
+  background: var(--ui-fill-1);
+  color: var(--wb-color-text-primary);
+}
+button.inline-action[data-tone='neutral']:enabled:active > span {
+  background: var(--ui-fill-2);
+}
+button.inline-action[data-tone='soft'] > span {
+  background: var(--wb-color-brand-soft);
+  color: var(--wb-color-brand-on-soft);
+}
+button.inline-action[data-tone='soft']:enabled:active > span {
+  background: var(--wb-color-brand-primary-pressed);
+  color: var(--ui-button-primary-text);
+}
+button.inline-action[data-tone='brand']:disabled {
+  opacity: 1;
+}
+button.inline-action[data-tone='brand']:disabled > span {
+  background: var(--wb-color-ui-brand-disabled);
+}

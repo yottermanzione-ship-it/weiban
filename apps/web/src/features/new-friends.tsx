@@ -12,6 +12,7 @@ import { StatusTag } from './role-plaza.js';
 import { markNewFriendsSeen, useNewFriendsDot } from './tab-badges.js';
 import { NavBar, MenuGroup, MenuRow, LongPressMenu } from './shell-kit.js';
 import { SwipeRow } from './swipe-row.js';
+import { InlineAction } from './inline-action.js';
 import { showToast } from './toast.js';
 
 export { useNewFriendsDot };
@@ -240,9 +241,7 @@ export function NewFriendsPage() {
                         {status ? (
                           <small>{status}</small>
                         ) : (
-                          <button type="button" className="friend-add" onClick={() => navigate(to)}>
-                            <span>添加</span>
-                          </button>
+                          <InlineAction onClick={() => navigate(to)}>添加</InlineAction>
                         )}
                         <button
                           type="button"

@@ -121,19 +121,6 @@ dialog.version-sheet {
   line-height: 1.6;
   text-wrap: pretty;
 }
-.version-item button {
-  border: 0;
-  border-radius: 7px;
-  padding: 8px 13px;
-  white-space: nowrap;
-  min-height: 38px;
-  font-size: var(--wb-font-size-callout);
-  font-weight: var(--wb-font-weight-medium);
-}
-.version-item .web-also {
-  color: var(--wb-color-brand-on-soft);
-  background: var(--wb-color-brand-soft);
-}
 .version-platform,
 .version-check {
   width: 24px;
@@ -224,9 +211,6 @@ dialog.version-sheet {
     gap: 8px;
     padding: 14px;
     grid-template-columns: 22px minmax(0, 1fr) auto;
-  }
-  .version-item button {
-    padding-inline: 10px;
   }
   .version-item:has(button) {
     grid-template-columns: 22px minmax(0, 1fr);

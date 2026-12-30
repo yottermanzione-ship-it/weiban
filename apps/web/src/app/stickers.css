@@ -181,16 +181,6 @@
     height: 48px;
   }
 }
-.sticker-store-row > button,
-.sticker-manage-actions button {
-  flex: none;
-  min-height: 32px;
-  padding: 4px 12px;
-  border: 0;
-  border-radius: var(--wb-radius-xs);
-  background: var(--wb-color-bg-page);
-  color: var(--wb-color-text-primary);
-}
 .sticker-store-tiles {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

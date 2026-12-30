@@ -2421,9 +2421,6 @@ html[data-apple-standalone]
 .stacked-composer > .char-count {
   justify-self: start;
 }
-.stacked-composer > button {
-  min-height: 36px;
-}
 .choice-group .choice-row {
   justify-content: flex-start;
 }
@@ -2498,6 +2495,24 @@ html[data-apple-standalone]
 }
 .request-image-grid.readonly {
   margin: var(--wb-space-3) 0;
+}
+.request-image-grid.feedback-screenshots {
+  font-size: var(--wb-font-size-subhead);
+  grid-template-columns: repeat(
+    auto-fill,
+    minmax(max(2em + 24px, (100% - 3 * var(--wb-space-2)) / 4), 1fr)
+  );
+}
+.feedback-screenshots > div {
+  display: grid;
+  justify-items: center;
+  grid-template-rows: auto 1fr;
+  align-items: end;
+}
+.feedback-screenshots img {
+  width: 100%;
+  max-width: 80px;
+  height: auto;
 }
 .request-image {
   position: relative;
