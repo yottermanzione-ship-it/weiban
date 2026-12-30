@@ -20,6 +20,16 @@ export const scanOrderStatus: Record<ScanOrder['status'], string> = {
   review: '待人工核对',
 };
 const money = (fen: number) => (fen / 100).toFixed(2);
+function priceChange(order: ScanOrder) {
+  if (order.amountFen === order.baseFen) return null;
+  if (order.kind === 'membership') return '本单已减去零头，会员权益不变。';
+  if (order.amountFen > order.baseFen) {
+    return `5 元档多人同时付款，本单多付 ${money(order.amountFen - order.baseFen)} 元，多得 ${order.points - order.baseFen} 积分。不接受可在付款前取消。`;
+  }
+  if (order.amountFen < 500 && order.points === 500)
+    return '本单已减去零头，仍到账 500 积分。请按上方金额付款。';
+  return '本单已减去零头，按建单时显示的金额和积分到账。';
+}
 // 支付能力只认扫码服务当前返回的三个条件，充值档位的旧 paymentEnabled 不参与判断。
 export function paymentBlocker(scan: {
   loading: boolean;
@@ -187,7 +197,13 @@ export function ScanCheckout({
     }
   }
   async function saveQr() {
-    if (!showing?.qr || saving) return;
+    if (
+      !showing?.qr ||
+      saving ||
+      showing.status !== 'pending' ||
+      !(Date.now() < Date.parse(showing.expiresAt))
+    )
+      return;
     setSaving(true);
     setSaveNotice('');
     try {
@@ -213,6 +229,9 @@ export function ScanCheckout({
     }
   }
   const countdown = showing ? formatScanCountdown(showing.expiresAt, nowMs) : null;
+  // A delayed status poll must not keep a reusable static collection code on screen.
+  const mayPay = showing?.status === 'pending' && !!countdown && countdown.remainingSec > 0;
+  const adjustment = showing ? priceChange(showing) : null;
   return (
     <>
       <Dialog
@@ -230,11 +249,14 @@ export function ScanCheckout({
               <p role="status">{scanOrderStatus[showing.status]}</p>
               <div className="scan-amount-row">
                 <p className="scan-amount">¥{money(showing.amountFen)}</p>
-                {showing.status === 'pending' && (
+                {mayPay && (
                   <button
                     type="button"
                     className="scan-copy-btn"
-                    onClick={() => void copyText(money(showing.amountFen))}
+                    onClick={() => {
+                      if (Date.now() < Date.parse(showing.expiresAt))
+                        void copyText(money(showing.amountFen));
+                    }}
                   >
                     复制金额
                   </button>
@@ -245,8 +267,12 @@ export function ScanCheckout({
                   ? `到账 ${showing.points} 积分`
                   : `开通后赠送 ${showing.points} 积分`}
               </p>
-              {showing.status === 'pending' && (
+              {showing.status === 'pending' && !mayPay && (
+                <p role="alert">付款时间已到，请勿继续付款。已付款请查询到账。</p>
+              )}
+              {mayPay && (
                 <>
+                  {adjustment && <p className="hint">{adjustment}</p>}
                   <img
                     className="scan-qr"
                     src={showing.qr}
@@ -265,11 +291,6 @@ export function ScanCheckout({
                     用{showing.channel === 'wechat' ? '微信' : '支付宝'}
                     扫码或识别图片，务必支付上面的准确金额。
                   </p>
-                  {showing.amountFen < showing.baseFen && (
-                    <p className="hint">
-                      同渠道已有相同金额的待付款订单，本单减去少量零头以区分到账；充值积分按实付金额计算，会员权益不变。
-                    </p>
-                  )}
                   <p className="hint scan-countdown">
                     {countdown && countdown.remainingSec > 0
                       ? `剩余 ${countdown.label}（有效至 ${new Date(showing.expiresAt).toLocaleTimeString('zh-CN', { hour12: false })}）`
@@ -293,6 +314,12 @@ export function ScanCheckout({
             <>
               {(recent.loading || options.loading) && <p>正在查询付款状态…</p>}
               {purchase && summary && <p className="scan-summary">{summary}</p>}
+              {purchase?.kind === 'recharge' && purchase.amountFen === 500 && !blocker && (
+                <p className="hint">
+                  多人同时付款时，5 元档实付 4.90～5.10 元。至少到账 500 积分，超过 5 元每多付 1
+                  分多得 1 积分。请先核对金额再付款。
+                </p>
+              )}
               {purchase && pendingOrders.length > 0 && (
                 <p className="hint">
                   另有未完成的付款订单，可选择空闲渠道购买当前商品。已付款请勿取消或重复付款；原订单可在下方“最近付款记录”查看。
@@ -362,7 +389,7 @@ export function ScanCheckout({
           )}
         </div>
       </Dialog>
-      {confirmCancel && showing?.status === 'pending' && (
+      {confirmCancel && mayPay && (
         <AlertDialog
           title="确认取消订单？"
           message="如已付款请勿取消，可点查询到账核实状态；确认尚未付款再取消订单。"

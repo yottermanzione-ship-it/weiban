@@ -52,6 +52,26 @@ type ReceiptRow = typeof scanReceipts.$inferSelect;
 type DeviceRow = typeof scanDevices.$inferSelect;
 const SETTINGS_KEY = 'scan_payment';
 const MINUTE = 60_000;
+const fiveYuanFen = 500;
+const fiveYuanRange = 10;
+
+/** Cent-denominated amounts. Only the five-yuan top-up may go above its quoted price.
+ * The caller serializes selection and insertion in the same scan transaction. */
+function checkoutAmount(baseFen: number, recharge: boolean, occupied: ReadonlySet<number>) {
+  const fiveYuan = recharge && baseFen === fiveYuanFen;
+  // A nearby custom amount must not get a lower cash price than the minimum tier.
+  const lower = Math.max(recharge ? fiveYuanFen - fiveYuanRange : 1, baseFen - 99);
+  for (let fen = baseFen; fen >= lower; fen--) {
+    if (!occupied.has(fen)) return fen;
+  }
+  if (fiveYuan) {
+    for (let fen = baseFen + 1; fen <= baseFen + fiveYuanRange; fen++) {
+      if (!occupied.has(fen)) return fen;
+    }
+    throw new AppError('conflict', '当前渠道的 5 元档已满，未创建订单。请换个渠道或稍后重试。');
+  }
+  throw new AppError('conflict', '这个金额暂时没有可用付款位，请换金额、渠道或稍后再试');
+}
 const DEFAULTS: ScanPaymentSettings = {
   enabled: false,
   cutoverConfirmed: false,
@@ -323,13 +343,10 @@ export class ScanPaymentService {
           ),
         );
       const amounts = new Set(used.map((r) => r.fen));
-      // The selected recharge tier starts at ¥5; the actual discounted amount may be lower.
-      // Otherwise the smallest tier could only serve one buyer per channel at a time.
-      const min = 1;
-      let amountFen = baseFen;
-      while (amounts.has(amountFen) && amountFen >= Math.max(min, baseFen - 99)) amountFen--;
-      if (amountFen < Math.max(min, baseFen - 99))
-        throw new AppError('conflict', '这个金额暂时没有可用付款位，请换金额、渠道或稍后再试');
+      const amountFen = checkoutAmount(baseFen, input.purchase.kind === 'recharge', amounts);
+      // Freeze the promised points together with the exact amount. Both confirmed receipts
+      // and manually reconciled late payments credit this same immutable order snapshot.
+      const rechargePoints = Math.max(amountFen, fiveYuanFen);
       const now = this.clock.now();
       const [row] = await tx.db
         .insert(scanOrders)
@@ -344,7 +361,7 @@ export class ScanPaymentService {
           title,
           baseFen,
           amountFen,
-          points: snapshot.plan?.bonusPoints ?? amountFen,
+          points: snapshot.plan?.bonusPoints ?? rechargePoints,
           qr,
           status: 'pending',
           createdAt: now,
@@ -588,7 +605,8 @@ export class ScanPaymentService {
         })
         .returning();
       if (reason === 'no_order') {
-        // Both notification timestamps must fit. Do not assign late money to the next buyer of the same amount.
+        // Use the server receipt time from BEFORE advisory-lock wait as well as the
+        // device times. A fast device clock must not match a still-uncreated order.
         const candidates = await tx.db
           .select()
           .from(scanOrders)
@@ -597,7 +615,10 @@ export class ScanPaymentService {
               eq(scanOrders.channel, e.channel),
               eq(scanOrders.amountFen, e.amountFen),
               eq(scanOrders.status, 'pending'),
+              lte(scanOrders.createdAt, now),
               lte(scanOrders.createdAt, posted),
+              lte(scanOrders.createdAt, observed),
+              gt(scanOrders.expiresAt, posted),
               gt(scanOrders.expiresAt, observed),
               gt(scanOrders.expiresAt, now),
             ),

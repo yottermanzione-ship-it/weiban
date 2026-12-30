@@ -8,6 +8,7 @@ import {
   AuthResponse,
   ScanOrder,
   ScanMonitorEndpoints,
+  pointsToMicros,
   type ScanMonitorReport,
 } from '@weiban/contracts';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -411,7 +412,7 @@ describeDb('扫码支付：真实数据库、设备签名、并发与用户隔�
     const lowTierUsers = await Promise.all([user(), user()]);
     const lowTier = await Promise.all(lowTierUsers.map((u) => order(u.id, 500, 'alipay')));
     expect(lowTier.map((o) => o.amountFen).sort()).toEqual([499, 500]);
-    expect(lowTier.map((o) => o.points).sort()).toEqual([499, 500]);
+    expect(lowTier.map((o) => o.points)).toEqual([500, 500]);
   });
   it('同一用户的微信充值不会阻止支付宝会员，但同渠道仍只能有一笔待付款订单', async () => {
     const u = await user();
@@ -539,6 +540,65 @@ describeDb('扫码支付：真实数据库、设备签名、并发与用户隔�
       service.resolve(adminId, unmatched.id, o.id, '金额不符必须拒绝'),
     ).rejects.toMatchObject({ code: 'conflict' });
   });
+  it('锁等待中手机时钟快一秒，服务器先收到的旧收款不能匹配稍后才建的同额订单', async () => {
+    clock.advance(16 * 60_000);
+    await heartbeat();
+    const first = await user(),
+      next = await user();
+    const old = await order(first.id, 500, 'wechat');
+    await service.get(first.id, old.id, true);
+    const received = clock.now();
+    const deviceTime = new Date(+received + 1000).toISOString();
+    const input = await receipt(old, { postedAt: deviceTime, observedAt: deviceTime });
+    const result = await withClient(async (client) => {
+      await client.query('BEGIN');
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('billing:scan-payments',0))",
+      );
+      const waitFor = async (count: number) => {
+        await expect
+          .poll(
+            async () => {
+              const locks =
+                await client.query(`SELECT count(*)::int waiting FROM pg_locks blocked JOIN pg_locks held
+            ON held.locktype='advisory' AND blocked.locktype=held.locktype
+            AND held.classid=blocked.classid AND held.objid=blocked.objid AND held.objsubid=blocked.objsubid
+            AND held.database=blocked.database
+            WHERE held.pid=pg_backend_pid() AND held.granted AND NOT blocked.granted`);
+              return locks.rows[0].waiting;
+            },
+            { timeout: 8000, interval: 25 },
+          )
+          .toBe(count);
+      };
+      try {
+        const claim = order(next.id, 500, 'wechat');
+        await waitFor(1);
+        const arrival = service.report(input);
+        await waitFor(2);
+        clock.advance(500);
+        await client.query('COMMIT');
+        const [created, notice] = await Promise.all([claim, arrival]);
+        return { created, notice };
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      }
+    });
+    expect(result.created.amountFen).toBe(500);
+    expect(Date.parse(result.created.createdAt)).toBe(+received + 500);
+    expect(result.notice.status).toBe('review');
+    expect((await service.get(next.id, result.created.id)).status).toBe('pending');
+    expect((await q.ledgerOf(next.id)).filter((e) => e.purpose === 'scan_recharge')).toHaveLength(
+      0,
+    );
+    expect((await service.report(input)).status).toBe('review');
+    clock.advance(2000);
+    expect((await service.report(await receipt(result.created))).status).toBe('matched');
+    expect((await q.ledgerOf(next.id)).filter((e) => e.purpose === 'scan_recharge')).toHaveLength(
+      1,
+    );
+  });
   it('取消与过期订单不自动履约', async () => {
     const u = await user(),
       o = await order(u.id);
@@ -607,6 +667,50 @@ describeDb('扫码支付：真实数据库、设备签名、并发与用户隔�
       quarter: false,
       year: false,
     });
+  });
+  it('三档会员按实际赠分及首购价结算，首购用完按原价，两种渠道共用资格', async () => {
+    const settings = app.get(MembershipOrderService),
+      before = await settings.getSettings();
+    const bonuses = { month: 2000, quarter: 6000, year: 24000 };
+    try {
+      await settings.updateSettings(adminId, {
+        ...before,
+        plans: before.plans.map((p) => ({ ...p, bonusPoints: bonuses[p.planId] })),
+      });
+      const u = await user();
+      for (const [planId, first, regular] of [
+        ['month', 1290, 2000],
+        ['quarter', 3990, 5800],
+        ['year', 15990, 19800],
+      ] as const) {
+        for (const [channel, expected] of [
+          ['alipay', first],
+          ['wechat', regular],
+        ] as const) {
+          const buy = () =>
+            service.create(u.id, {
+              clientOrderId: randomUUID(),
+              channel,
+              purchase: { kind: 'membership', planId },
+            });
+          if (planId === 'year' && channel === 'wechat') {
+            await expect(buy()).rejects.toThrow('创建订单过于频繁');
+            clock.advance(16 * 60_000);
+            await heartbeat();
+          }
+          const o = await buy();
+          expect(o).toMatchObject({ baseFen: expected, points: bonuses[planId] });
+          const input = await receipt(o);
+          expect((await service.report(input)).status).toBe('matched');
+          await service.report(input);
+          expect((await settings.offer(u.id)).firstPurchaseAvailableByPlan?.[planId]).toBe(false);
+        }
+      }
+      expect((await settings.listOrders({ userId: u.id, limit: 10 })).items).toHaveLength(6);
+      expect(Number((await q.account(u.id))?.bonus_balance_micros)).toBe(64000 * 10000);
+    } finally {
+      await settings.updateSettings(adminId, before);
+    }
   });
   it('会员优惠被后台开通占用时不重复优惠，保留到账待核对', async () => {
     const u = await user(),
@@ -814,4 +918,89 @@ describeDb('扫码支付：真实数据库、设备签名、并发与用户隔�
     );
     expect(rows[0]!.found).toBe(false);
   });
+
+  it('5 元档逐分降至 4.90 再上探到 5.10，每个订单按展示的承诺入账，迟到通知不挪用', async () => {
+    clock.advance(16 * 60_000);
+    await heartbeat();
+    const amounts = [
+      500, 499, 498, 497, 496, 495, 494, 493, 492, 491, 490, 501, 502, 503, 504, 505, 506, 507, 508,
+      509, 510,
+    ];
+    const buyers = [];
+    for (let i = 0; i < 22; i++) buyers.push(await user());
+    const first: ScanOrder[] = [];
+    for (let i = 0; i < amounts.length; i++) {
+      const created = await order(buyers[i]!.id, 500, 'alipay');
+      expect(created).toMatchObject({
+        baseFen: 500,
+        amountFen: amounts[i],
+        points: Math.max(500, amounts[i]!),
+        status: 'pending',
+      });
+      first.push(created);
+    }
+    const extra = buyers[21]!;
+    await expect(order(extra.id, 500, 'alipay')).rejects.toMatchObject({ code: 'conflict' });
+    await expect(order(extra.id, 501, 'alipay')).rejects.toMatchObject({ code: 'conflict' });
+    expect((await service.list(extra.id, { limit: 10 })).items).toHaveLength(0);
+    // A different payment channel has independent capacity.
+    const parallel = await Promise.allSettled(buyers.map((b) => order(b.id, 500, 'wechat')));
+    const accepted = parallel.flatMap((p) => (p.status === 'fulfilled' ? [p.value] : []));
+    expect(accepted.map((o) => o.amountFen).sort((a, b) => a - b)).toEqual(
+      [...amounts].sort((a, b) => a - b),
+    );
+    expect(parallel.filter((p) => p.status === 'rejected')).toEqual([
+      expect.objectContaining({ reason: expect.objectContaining({ code: 'conflict' }) }),
+    ]);
+    expect(accepted.every((o) => o.points === Math.max(500, o.amountFen))).toBe(true);
+    const old = await receipt(first[0]!);
+    await service.get(buyers[0]!.id, first[0]!.id, true);
+    clock.advance(1000);
+    const claim = {
+      clientOrderId: randomUUID(),
+      channel: 'alipay' as const,
+      purchase: { kind: 'recharge' as const, amountFen: 500 },
+    };
+    const [newOrder, duplicate] = await Promise.all([
+      service.create(extra.id, claim),
+      service.create(extra.id, claim),
+    ]);
+    expect(newOrder.amountFen).toBe(500);
+    expect(duplicate.id).toBe(newOrder.id);
+    expect((await service.report(old)).status).toBe('review');
+    const beforeCreate = new Date(clock.nowMs() - 750).toISOString();
+    for (const invalid of [{ observedAt: beforeCreate }, { postedAt: beforeCreate }]) {
+      expect((await service.report(await receipt(newOrder, invalid))).status).toBe('review');
+    }
+    expect((await service.get(extra.id, newOrder.id)).status).toBe('pending');
+    for (let i = 1; i < first.length; i++) {
+      const o = first[i]!;
+      const input = await receipt(o);
+      const [a, b] = await Promise.all([service.report(input), service.report(input)]);
+      expect([a.status, b.status]).toEqual(['matched', 'matched']);
+      const postings = (await q.ledgerOf(buyers[i]!.id)).filter(
+        (e) => e.purpose === 'scan_recharge',
+      );
+      expect(postings).toHaveLength(1);
+      expect(Number(postings[0]!.amount_micros)).toBe(pointsToMicros(Math.max(500, o.amountFen)));
+      expect((await service.get(buyers[i]!.id, o.id)).status).toBe('paid');
+    }
+    clock.advance(16 * 60_000);
+    await heartbeat();
+    const regular = await order(extra.id, 500, 'alipay');
+    expect(regular.amountFen).toBe(500);
+    const lower = await order(buyers[0]!.id, 500, 'alipay');
+    expect(lower).toMatchObject({ amountFen: 499, points: 500 });
+    await service.get(buyers[0]!.id, lower.id, true);
+    const custom1 = await order(buyers[1]!.id, 501, 'alipay');
+    expect(custom1.amountFen).toBe(501);
+    const custom2 = await order(buyers[2]!.id, 501, 'alipay');
+    expect(custom2).toMatchObject({ amountFen: 499, points: 500 });
+    clock.advance(15 * 60_000 - 1000);
+    await heartbeat();
+    expect(
+      (await service.report(await receipt(regular, { postedAt: regular.expiresAt }))).status,
+    ).toBe('review');
+    expect((await service.get(extra.id, regular.id)).status).toBe('pending');
+  }, 90000);
 });
