@@ -1,3 +1,4 @@
+import { previewFetch } from '../data/preview-site.js';
 /*
  * F1-6 头像 / 图片缓存（2026-10-25 重做：快速上下滑动时会话列表 / 聊天里的头像和图片又闪一下）。
  *
@@ -383,7 +384,7 @@ function startTransfer(key: string, url: string): Promise<ByteResult> {
   const owner = scope;
   const startedAt = generation;
   const controller = new AbortController();
-  const job = fetch(url, { credentials: 'omit', signal: controller.signal })
+  const job = previewFetch(url, { signal: controller.signal })
     .then(async (response): Promise<ByteResult> => {
       if (!response.ok) {
         if (startedAt === generation && (response.status === 401 || response.status === 403))

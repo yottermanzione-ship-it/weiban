@@ -1,3 +1,4 @@
+import { previewFetch } from './preview-site.js';
 import { REGION_GROUPS } from './regions.js';
 
 export type Region = { label: string; hint?: string; value: string; search: string };
@@ -20,8 +21,7 @@ export async function atlas<T>(stem: string): Promise<T> {
   if (!/^[a-zA-Z-]+$/.test(stem)) throw new Error('无效地区');
   let result = recent.get(stem);
   if (!result) {
-    const pending = fetch(folder + stem + '.json', {
-      credentials: 'omit',
+    const pending = previewFetch(folder + stem + '.json', {
       referrerPolicy: 'no-referrer',
     }).then(async (response) => {
       if (!response.ok) throw new Error('地区列表读取失败');

@@ -1,3 +1,4 @@
+import { previewFetch } from '../data/preview-site.js';
 import { memo, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { openMicrophone } from './microphone.js';
 import { registerPlaybackStop, releaseAudioPlayback } from './audio-playback.js';
@@ -205,7 +206,7 @@ export function LocalImageBubble({
 export async function saveImage(mediaId: string) {
   try {
     const media = await api.call(MediaEndpoints.getMedia, { params: { mediaId } });
-    const response = await fetch(media.url, { credentials: 'omit' });
+    const response = await previewFetch(media.url);
     if (!response.ok) throw new Error(`download_failed_${response.status}`);
     const contentType = (response.headers.get('content-type') ?? '')
       .split(';')[0]!

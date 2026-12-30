@@ -36,6 +36,8 @@ test('未授权用户不能加载应用、接口和升级连接。页面不含�
   const html = await page.text();
   assert.equal(html.includes(pass), false);
   assert.match(html, /进入测试服/);
+  // Chromium 和 Safari 在 no-referrer 表单下可以把 Origin 变为 null，入口应保留同源声明。
+  assert.match(html, /<meta name="referrer" content="same-origin"/);
   assert.equal((await check()).status, 403);
   assert.equal((await fetch(base + '/__preview/enter?pass=invalid')).status, 404);
   assert.equal((await fetch(base + '/__preview/entrance.css')).status, 200);
