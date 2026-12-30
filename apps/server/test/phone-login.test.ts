@@ -7,7 +7,9 @@ import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { AuthResponse, PhoneChallenge } from '@weiban/contracts';
 import request from 'supertest';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { PhoneChannel } from '../src/modules/identity/testing.js';
+import { AppError } from '../src/platform/index.js';
 import { IdentityCommands } from '../src/modules/identity/index.js';
 import { AppModule } from '../src/app.module.js';
 import { configureHttpApp } from '../src/main.js';
@@ -596,6 +598,50 @@ describeDb('手机登录和账号绑定（回环演练）', () => {
       device,
     }).expect(200);
     expect(AuthResponse.parse(login.body).user.userId).toBe(owner.user.userId);
+  });
+  it('真实短信通道对已绑定和未知号码的找回、登录及网关错误统一回执，只有真实发送占短信额度', async () => {
+    clock.advance(86400001);
+    const taken = '19900005960',
+      empty = '19900005961';
+    await post(signUp, await registration(taken)).expect(201);
+    clock.advance(86400001);
+    const channel = app.get(PhoneChannel);
+    const state = vi
+      .spyOn(channel, 'access')
+      .mockReturnValue({ ...channel.access(), mode: 'aliyun' });
+    const send = vi.spyOn(channel, 'send').mockImplementation(async () => undefined);
+    try {
+      for (const action of [recoveryRoute + 'code', 'auth/phone/code']) {
+        for (const fail of [null, 'rate_limited', 'service_unavailable'] as const) {
+          clock.advance(86400001);
+          send.mockClear();
+          if (fail) send.mockRejectedValueOnce(new AppError(fail, 'upstream'));
+          const responses = await Promise.all(
+            [taken, empty].map(async (phone) => {
+              const one = await post(action, { phone }).expect(200);
+              const again = await post(action, { phone }).expect(429);
+              expect(again.body.error.code).toBe('rate_limited');
+              await post('auth/phone/register/code', { phone }).expect(429);
+              const { challengeId, ...rest } = one.body;
+              expect(challengeId).toEqual(expect.any(String));
+              return rest;
+            }),
+          );
+          expect(responses[0]).toEqual(responses[1]);
+          expect(responses[1]).toEqual({ resendAfterSeconds: 60, expiresInSeconds: 300 });
+          expect(send).toHaveBeenCalledTimes(1);
+          expect(
+            (await db.query('SELECT count(*) AS n FROM identity.phone_challenges')).rows[0],
+          ).toMatchObject({ n: '1' });
+          expect(
+            (await db.query('SELECT count(*) AS n FROM identity.phone_public_requests')).rows[0],
+          ).toMatchObject({ n: '2' });
+        }
+      }
+    } finally {
+      state.mockRestore();
+      send.mockRestore();
+    }
   });
   it('服务端拒绝额外参数、明文号码不写进数据库或日志', async () => {
     await post('auth/phone/code', { phone: '19900000004', environment: 'live' }).expect(400);

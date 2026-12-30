@@ -378,6 +378,15 @@ export const phoneBindings = identitySchema.table(
   },
   (t) => [check('phone_bindings_environment_check', sql`${t.environment} in ('test','live')`)],
 );
+export const phonePublicRequests = identitySchema.table(
+  'phone_public_requests',
+  {
+    numberMac: text('number_mac').notNull(),
+    ipMac: text('ip_mac').notNull(),
+    createdAt: tz('created_at').notNull(),
+  },
+  (t) => [index('phone_public_request_time').on(t.createdAt)],
+);
 export const phoneChallenges = identitySchema.table(
   'phone_challenges',
   {

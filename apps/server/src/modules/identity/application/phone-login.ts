@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { setTimeout as waitFor } from 'node:timers/promises';
 import { Inject, Injectable } from '@nestjs/common';
 import type { AuthResponse, DeviceInfo, PhoneBinding, PhoneChallenge } from '@weiban/contracts';
 import {
@@ -130,7 +131,53 @@ export class PhoneLoginService {
       passwordHash,
     });
   }
+  // The public response and its short cooldown depend on the request, never on
+  // a lookup result. Unknown numbers consume no SMS units. Use a separate
+  // counter so a second endpoint cannot reveal whether delivery was attempted.
+  private async publicAttempt(req: Issue) {
+    await this.db.transaction(async (tx) => {
+      await lockIssues(tx);
+      const now = this.clock.now();
+      await tx.query(
+        "DELETE FROM identity.phone_public_requests WHERE created_at <= $1::timestamptz - interval '1 hour'",
+        [now],
+      );
+      const row = await tx.query<{ limited: boolean }>(
+        `SELECT count(*)>=10000 OR count(*) FILTER(WHERE ip_mac=$1)>=20
+        OR count(*) FILTER(WHERE ip_mac=$1 AND created_at>$3::timestamptz-interval '10 minutes')>=6
+        OR count(*) FILTER(WHERE number_mac=$2)>=5
+        OR count(*) FILTER(WHERE number_mac=$2 AND created_at>$3::timestamptz-interval '1 minute')>0
+        AS limited FROM identity.phone_public_requests`,
+        [req.ipMac, req.mac, now],
+      );
+      if (row.rows[0]?.limited !== false) throw over();
+      await tx.query(
+        'INSERT INTO identity.phone_public_requests (number_mac,ip_mac,created_at) VALUES ($1,$2,$3)',
+        [req.mac, req.ipMac, now],
+      );
+    });
+  }
   private async issue(req: Issue): Promise<PhoneChallenge> {
+    if (req.actor || this.channel.access().mode !== 'aliyun') return this.issueReserved(req);
+    await this.publicAttempt(req);
+    if (req.purpose === 'register') return this.issueReserved(req);
+    const started = performance.now();
+    try {
+      return await this.issueReserved(req);
+    } catch (e) {
+      if (
+        !(e instanceof AppError) ||
+        !['service_unavailable', 'rate_limited', 'conflict'].includes(e.code)
+      )
+        throw e;
+      return { challengeId: req.id, expiresInSeconds: lifetime, resendAfterSeconds: wait };
+    } finally {
+      // Pad the ordinary no-send and short-rejection paths outside the transaction.
+      const rest = 1200 - (performance.now() - started);
+      if (rest > 0) await waitFor(rest);
+    }
+  }
+  private async issueReserved(req: Issue): Promise<PhoneChallenge> {
     const { id, purpose, phone, mac, actor } = req;
     const authorized = await this.db.transaction(async (tx) => {
       if (actor) {

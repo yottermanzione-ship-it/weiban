@@ -74,6 +74,7 @@ export class IdentityTestQueries {
     return parts.join('\n');
   }
 }
+export { PhoneChannel } from './infra/phone-channel.js';
 export { LoginThrottle } from './infra/login-throttle.js';
 export { throttleKey } from './domain/rules.js';
 
