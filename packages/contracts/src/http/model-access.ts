@@ -427,7 +427,7 @@ export const CharacterScenarioConfig = z.object({
 });
 export type CharacterScenarioConfig = z.infer<typeof CharacterScenarioConfig>;
 
-/** 全站按上游请求计数，失败和重试也可能占用上游免费额度。 */
+/** dailyLimit 为 0 表示只统计，不截断。上游忙时暂停免费模型，绝不转为收费。 */
 export const FreeChatSettings = z
   .object({
     enabled: z.boolean(),
@@ -438,11 +438,29 @@ export const FreeChatSettings = z
 export type FreeChatSettings = z.infer<typeof FreeChatSettings>;
 export const FreeChatStatus = z.object({
   selected: z.boolean(),
+  unlimited: z.boolean().optional(),
+  inherited: z.boolean().optional(),
+  globalSelected: z.boolean().optional(),
+  characterId: Id.optional(),
   state: z.enum(['closed', 'ready', 'exhausted', 'unavailable', 'payment_required']),
   remaining: z.number().int().nonnegative(),
   resetAt: Timestamp,
 });
 export type FreeChatStatus = z.infer<typeof FreeChatStatus>;
+export const FreeChatManualReview = z.object({
+  entryId: Id,
+  userId: Id,
+  recordedFen: z.number().int().positive(),
+  creditedFen: z.number().int().nonnegative(),
+  createdAt: Timestamp,
+});
+export const FreeChatReviewQueue = z.object({ items: z.array(FreeChatManualReview) });
+export const FreeChatDecision = z
+  .object({
+    entryId: Id,
+    confirmedFen: z.number().int().min(0).max(100000000),
+  })
+  .strict();
 export const FreeChatOverview = z.object({
   settings: FreeChatSettings,
   used: z.number().int().nonnegative(),
@@ -455,14 +473,21 @@ export const ModelAccessEndpoints = {
     method: 'GET',
     path: `${API_PREFIX}/model/free-chat`,
     auth: 'user',
+    query: z.object({ characterId: Id.optional() }).strict(),
     response: FreeChatStatus,
-    summary: '查看全站免费单聊余量及当前选择',
+    summary: '查看免费图文单聊资格与默认或角色选择',
   }),
   setFreeChat: defineEndpoint({
     method: 'PUT',
     path: `${API_PREFIX}/model/free-chat`,
     auth: 'user',
-    body: z.object({ selected: z.boolean() }).strict(),
+    body: z
+      .object({
+        selected: z.boolean(),
+        characterId: Id.optional(),
+        inherit: z.boolean().optional(),
+      })
+      .strict(),
     response: FreeChatStatus,
     summary: '切换仅使用免费图文单聊，保留原模型选择',
   }),
@@ -1363,6 +1388,21 @@ export const GatewayLimits = z.object({
 export type GatewayLimits = z.infer<typeof GatewayLimits>;
 
 export const ModelAccessAdminEndpoints = {
+  freeChatReviews: defineEndpoint({
+    method: 'GET',
+    path: `${API_PREFIX}/admin/model/free-chat/reviews`,
+    auth: 'admin',
+    response: FreeChatReviewQueue,
+    summary: '只列未达到门槛的待核人工入账，不含补偿、赠送和已核记录',
+  }),
+  decideFreeChatReview: defineEndpoint({
+    method: 'PUT',
+    path: `${API_PREFIX}/admin/model/free-chat/reviews`,
+    auth: 'admin',
+    body: FreeChatDecision,
+    response: z.object({ eligible: z.boolean() }),
+    summary: '仅确认指定人工记录的免费聊天资格金额，不变动余额。零元表示不计入',
+  }),
   getFreeChatPool: defineEndpoint({
     method: 'GET',
     path: `${API_PREFIX}/admin/model/free-chat`,

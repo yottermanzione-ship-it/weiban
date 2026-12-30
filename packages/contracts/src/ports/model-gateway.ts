@@ -236,6 +236,8 @@ export interface ModelContextBudget {
 }
 export interface ChatSourceRange {
   conversationId: string;
+  characterId?: string;
+  clearedThroughSeq?: number;
   firstSeq: number;
   lastSeq: number;
 }
