@@ -180,7 +180,14 @@ export class ReservationService implements BillingReservationPort {
       }
 
       if (
-        !(await this.freeChat.permits(tx, userId, input.modelKey, input.freeChatLease)) ||
+        !(await this.freeChat.permits(
+          tx,
+          userId,
+          input.modelKey,
+          input.freeChatLease,
+          input.characterId,
+          input.purpose === 'chat_reply',
+        )) ||
         (input.freeChatLease && (input.purpose !== 'chat_reply' || kind !== 'user' || background))
       )
         return fail('price_missing', '该调用不在免费畅聊范围内');
@@ -442,6 +449,8 @@ export class ReservationService implements BillingReservationPort {
           hold.modelKey,
           hold.priceVersionId,
           hold.riskSnapshot.freeChatLease,
+          hold.characterId,
+          hold.purpose === 'chat_reply',
         ))
       )
         return false;

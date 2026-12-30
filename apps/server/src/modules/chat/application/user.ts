@@ -175,13 +175,24 @@ export class ChatUserService implements ChatUserPort {
           );
         }
         const added = confirmed.filter((ack) => ack.message.seq > initialSeq);
-        if (added.length)
+        if (
+          added.length &&
+          ((row.type === 'direct' && row.characterId) || items.some((i) => i.freeChatOnly))
+        )
           await this.freeChat?.bindMessages(
             tx,
             userId,
-            { conversationId, firstSeq: added[0]!.message.seq, lastSeq: added.at(-1)!.message.seq },
+            {
+              conversationId,
+              characterId: row.characterId ?? undefined,
+              clearedThroughSeq: view.state.clearedThroughSeq,
+              firstSeq: added[0]!.message.seq,
+              lastSeq: added.at(-1)!.message.seq,
+            },
             row.type === 'direct' &&
+              !!row.characterId &&
               row.contentScope === 'normal' &&
+              items.filter((i) => i.content.type === 'image').length <= 4 &&
               items.every((i) => i.content.type === 'text' || i.content.type === 'image'),
             items.some((i) => i.freeChatOnly),
           );

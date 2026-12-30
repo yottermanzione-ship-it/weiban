@@ -336,8 +336,8 @@ for (const [name, balance] of [
   if (name === 'browser_chat_free_unpaid') continue;
   await app.get(BillingAdminService).adjust(admin, user, {
     direction: 'grant',
-    amountMicros: balance,
-    reason: name === 'browser_chat_free' ? '浏览器测试人工充值' : '浏览器测试赠送',
+    amountMicros: name === 'browser_chat_free' ? 5000000 : balance,
+    reason: name === 'browser_chat_free' ? '确认收款' : '浏览器测试赠送',
     idempotencyKey: newId(),
   });
 }

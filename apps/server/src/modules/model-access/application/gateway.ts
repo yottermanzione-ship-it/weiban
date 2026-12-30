@@ -304,12 +304,13 @@ export class ModelGateway implements ModelGatewayPort {
       input.meta.scenarioMode === 'adult' ||
       (input.scenario && input.scenario !== 'chat') ||
       input.modelKeyOverride ||
+      input.messages.reduce((n, m) => n + (m.images?.length ?? 0), 0) > 4 ||
       input.ecologyTask ||
       input.countAsBackground ||
       !this.valid(input)
     )
       return { ok: false, error: 'policy_denied' };
-    const lease = await free.pool.acquire(input.userId);
+    const lease = await free.pool.acquire(input.userId, input.characterId);
     if (!lease) return { ok: false, error: 'provider_unavailable', message: 'concurrency_limited' };
     try {
       const claim = await this.cache.claim(input);
@@ -352,7 +353,7 @@ export class ModelGateway implements ModelGatewayPort {
         )
           break;
         const { settings, used } = await free.pool.read();
-        if (used >= settings.dailyLimit) {
+        if (settings.dailyLimit > 0 && used >= settings.dailyLimit) {
           result = { ok: false, error: 'budget_exceeded' };
           break;
         }
@@ -372,7 +373,11 @@ export class ModelGateway implements ModelGatewayPort {
     };
     if (input.freeChat) return this.generateFree(input);
     if (!Id.safeParse(input.userId).success) return { ok: false, error: 'bad_request' };
-    if (input.billingOwner === 'user' && (await this.isFreeChat(input.userId)))
+    if (
+      input.billingOwner === 'user' &&
+      input.purpose === 'chat_reply' &&
+      (await this.free?.pool.choice(input.userId, input.characterId))?.selected
+    )
       return { ok: false, error: 'policy_denied' };
     // 主模型自身最多60秒；未指定整体时限时再留一分钟给备用，否则超时失败永远走不到备用。
     const deadlineAt = input.deadlineAt ?? new Date(this.clock.nowMs() + 120_000).toISOString();
@@ -599,7 +604,7 @@ export class ModelGateway implements ModelGatewayPort {
       input.purpose === 'chat_reply' &&
       input.modelRole === 'chat' &&
       (!input.scenario || input.scenario === 'chat') &&
-      (await this.isFreeChat(input.userId))
+      (await this.free.pool.choice(input.userId, input.characterId)).selected
     ) {
       const key = (await this.free.ready(input.userId)).keys[0];
       return key ? { facts: await this.catalog.fact(key) } : null;

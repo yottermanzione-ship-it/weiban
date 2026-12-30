@@ -358,8 +358,8 @@ function gatewaySuite(groupOnly: boolean, freeOnly = false) {
     await commands.setRole('gateway_user', 'user');
     await app.get(BillingAdminService).adjust(admin, user, {
       direction: 'grant',
-      amountMicros: 1000000,
-      reason: 'gateway tests',
+      amountMicros: freeOnly ? 5000000 : 1000000,
+      reason: freeOnly ? '充值到账' : 'gateway tests',
       idempotencyKey: newId(),
     });
     const upstream = await app.get(UpstreamService).create(admin, {
@@ -453,11 +453,25 @@ function gatewaySuite(groupOnly: boolean, freeOnly = false) {
       await commands.setRole('pool_credit_classification', 'user');
       await app.get(BillingAdminService).adjust(admin, who, {
         direction: 'grant',
+        amountMicros: 4990000,
+        reason: '线下充值',
+        idempotencyKey: newId(),
+      });
+      expect(await pool.hasPaid(who)).toBe(false);
+      await app.get(BillingAdminService).adjust(admin, who, {
+        direction: 'grant',
         amountMicros: 10000,
-        reason: '合成的代充资格测试',
+        reason: '确认收款',
         idempotencyKey: newId(),
       });
       expect(await pool.hasPaid(who)).toBe(true);
+      await app.get(BillingAdminService).adjust(admin, who, {
+        direction: 'deduct',
+        amountMicros: 10000,
+        reason: '原路退款',
+        idempotencyKey: newId(),
+      });
+      expect(await pool.hasPaid(who)).toBe(false);
       const ledger = app.get(Ledger);
       let sequence = 0;
       for (const [purpose, bonus, allowed] of [
@@ -468,8 +482,7 @@ function gatewaySuite(groupOnly: boolean, freeOnly = false) {
         ['private_refund_50', 0, false],
         ['annual_points_restore', 10000, false],
         ['future_reward', 0, false],
-        ['scan_recharge', 0, true],
-        ['opc_recharge', 0, true],
+        ['scan_recharge', 0, false],
         [null, 10000, false],
       ] as const) {
         const name = `pool_credit_${sequence++}`;
@@ -482,13 +495,56 @@ function gatewaySuite(groupOnly: boolean, freeOnly = false) {
             purpose,
             bonusCredit: bonus !== 0,
             operatorUserId: admin,
-            amountMicros: 10000,
+            amountMicros: 5000000,
             idempotencyKey: newId(),
           });
         });
         expect(await pool.hasPaid(accountUser), String(purpose)).toBe(allowed);
       }
       expect(await pool.hasPaid(newId())).toBe(false);
+      const left = await commands.createAdmin('pool_review_manual', 'correct horse battery');
+      await commands.setRole('pool_review_manual', 'user');
+      const adjust = (reason: string, amountMicros = 5000000) =>
+        app.get(BillingAdminService).adjust(admin, left, {
+          direction: 'grant',
+          amountMicros,
+          reason,
+          idempotencyKey: newId(),
+        });
+      for (const reason of [
+        '误充冲正',
+        '充值未到账',
+        '测试充值',
+        '迁移补偿',
+        '退款',
+        '系统赠送',
+        '活动奖励',
+      ])
+        await adjust(reason);
+      expect(await pool.hasPaid(left)).toBe(false);
+      const before = await pool.reviews();
+      const row = await adjust('旧账查收', 4920000);
+      const pending = (await pool.reviews()).items.find(
+        (x) => x.userId === left && x.recordedFen === 492,
+      );
+      expect(pending).toBeTruthy();
+      expect((await pool.reviews()).items.length).toBe(before.items.length + 1);
+      const wallet = async () =>
+        (await db.query('SELECT balance_micros FROM billing.accounts WHERE user_id=$1', [left]))
+          .rows;
+      const old = await wallet();
+      await expect(pool.review(admin, pending!.entryId, 501)).rejects.toThrow();
+      expect(
+        await Promise.all([
+          pool.review(admin, pending!.entryId, 500),
+          pool.review(admin, pending!.entryId, 500),
+        ]),
+      ).toEqual([{ eligible: true }, { eligible: true }]);
+      expect(await wallet()).toEqual(old);
+      await expect(pool.review(admin, pending!.entryId, 0)).rejects.toThrow();
+      expect(row).toBeDefined();
+      await adjust('第二次补登');
+      expect((await pool.reviews()).items.some((x) => x.userId === left)).toBe(false);
       expect((await pool.read()).used).toBe(0);
     });
     it('免费池只走专用多模态线路，零余额可用，重放不重复扣额度，失败只切免费模型', async () => {
@@ -597,7 +653,13 @@ function gatewaySuite(groupOnly: boolean, freeOnly = false) {
       expect((await gateway.generateText({ ...request, idempotencyKey: newId() })).ok).toBe(false);
       expect(calls).toBe(used);
       expect(
-        (await db.query('SELECT 1 FROM billing.ledger_entries WHERE amount_micros<0')).rowCount,
+        (
+          await db.query(
+            `SELECT 1 FROM billing.ledger_entries e JOIN billing.accounts a ON a.id=e.account_id
+             WHERE e.amount_micros<0 AND (a.user_id=$1 OR e.type='charge')`,
+            [user],
+          )
+        ).rowCount,
       ).toBe(0);
       await service.configure(admin, { enabled: false, dailyLimit: used, modelKeys: [keys[1]!] });
       expect((await service.status(user)).selected).toBe(true);
@@ -695,6 +757,66 @@ function gatewaySuite(groupOnly: boolean, freeOnly = false) {
       });
       await pool.choose(b, false);
       await pool.release(b, lease!);
+    });
+    it('不限日次数，按人按角色隔离，清空轮换会话，切回收费后旧消息仍不能被扣款', async () => {
+      const pool = app.get(FreeChatService).pool;
+      const character = newId(),
+        other = newId(),
+        version = (
+          await db.query<{ id: string }>(
+            "SELECT id FROM billing.price_versions WHERE status='active'",
+          )
+        ).rows[0]!.id;
+      const key = 'gateway/first-free';
+      await pool.configure(admin, { enabled: true, dailyLimit: 0, modelKeys: [key] });
+      await pool.choose(user, false);
+      await pool.choose(user, true, character);
+      expect((await pool.choice(user, other)).selected).toBe(false);
+      expect(await pool.choice(user, character)).toMatchObject({
+        selected: true,
+        inherited: false,
+      });
+      const msg = { conversationId: newId(), firstSeq: 2, lastSeq: 2, characterId: character };
+      const bind = async (firstSeq: number, clearedThroughSeq: number) =>
+        db.transaction((tx) =>
+          pool.bindMessages(
+            tx,
+            user,
+            { ...msg, firstSeq, lastSeq: firstSeq, clearedThroughSeq },
+            true,
+            true,
+          ),
+        );
+      await bind(2, 0);
+      await db.query('UPDATE billing.free_chat_days SET attempts=99999');
+      const lease = await pool.acquire(user, character);
+      expect(lease).toBeTruthy();
+      const id = await pool.session(user, character, msg.conversationId, lease!);
+      expect(id).toMatch(/^[a-f0-9]{64}$/u);
+      expect(await pool.session(user, character, msg.conversationId, lease!)).toBe(id);
+      expect(await pool.session(user, character, newId(), lease!)).not.toBe(id);
+      expect(
+        await db.transaction((tx) => pool.authorizeSend(tx, user, key, version, lease!, other)),
+      ).toBe(false);
+      expect(
+        await db.transaction((tx) => pool.authorizeSend(tx, user, key, version, lease!, character)),
+      ).toBe(true);
+      await bind(3, 2);
+      expect(await pool.session(user, character, msg.conversationId, lease!)).not.toBe(id);
+      await pool.choose(user, false, character);
+      expect(
+        await db.transaction((tx) => pool.authorizeSend(tx, user, key, version, lease!, character)),
+      ).toBe(false);
+      expect(await pool.selected(user, msg)).toBe(true);
+      expect((await pool.choice(user, character)).selected).toBe(false);
+      await pool.release(user, lease!);
+      await pool.choose(user, true);
+      expect((await pool.choice(user, other)).selected).toBe(true);
+      expect((await pool.choice(user, character)).selected).toBe(false);
+      await pool.choose(user, false, character, true);
+      expect(await pool.choice(user, character)).toMatchObject({ selected: true, inherited: true });
+      await pool.choose(user, false);
+      await pool.configure(admin, { enabled: false, dailyLimit: 0, modelKeys: [] });
     });
     return;
   }

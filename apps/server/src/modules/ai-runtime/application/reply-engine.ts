@@ -150,6 +150,7 @@ export class ReplyEngine {
         row.kind === 'message'
           ? {
               conversationId: row.conversationId,
+              characterId: row.characterId,
               firstSeq: row.batchFirstSeq ?? row.triggerSeq,
               lastSeq: row.triggerSeq,
             }

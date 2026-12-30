@@ -9,6 +9,7 @@ import { AppError } from '../../../platform/index.js';
 import { FreeChatPool } from '../../billing/index.js';
 import { CatalogService } from './catalog.js';
 import { BillingBoundsService } from './billing-bounds.js';
+import { MODEL_ACCESS_POLICY, type ModelPolicy } from '../tokens.js';
 import { UpstreamScheduler } from './scheduler.js';
 
 @Injectable()
@@ -18,6 +19,7 @@ export class FreeChatService {
     @Inject(CatalogService) private readonly catalog: CatalogService,
     @Inject(BillingBoundsService) private readonly bounds: BillingBoundsService,
     @Inject(UpstreamScheduler) private readonly scheduler: UpstreamScheduler,
+    @Inject(MODEL_ACCESS_POLICY) private readonly policy: ModelPolicy,
   ) {}
 
   async eligible(filter?: readonly string[]): Promise<FreeChatOverview['eligible']> {
@@ -78,33 +80,45 @@ export class FreeChatService {
     if (settings.enabled && !(await this.pool.hasPaid(userId))) {
       return { state: 'payment_required' as const, keys: [], remaining: 0, resetAt };
     }
+    const unlimited = settings.dailyLimit === 0;
     const remaining = Math.max(0, settings.dailyLimit - used);
-    const valid = settings.enabled && remaining ? await this.eligible(settings.modelKeys) : [];
+    const valid =
+      settings.enabled && (unlimited || remaining > 0)
+        ? await this.eligible(settings.modelKeys)
+        : [];
     const keys = settings.modelKeys.filter((k) => valid.some((v) => v.modelKey === k));
     const state: FreeChatStatus['state'] = !settings.enabled
       ? 'closed'
-      : !remaining
+      : !unlimited && !remaining
         ? 'exhausted'
         : keys.length
           ? 'ready'
           : 'unavailable';
-    return { state, keys, remaining, resetAt };
+    return { state, keys, remaining, resetAt, unlimited };
   }
-  async status(userId: string): Promise<FreeChatStatus> {
-    const [{ state, remaining, resetAt }, selected] = await Promise.all([
+  async status(userId: string, characterId?: string): Promise<FreeChatStatus> {
+    const [{ state, remaining, resetAt, unlimited }, choice] = await Promise.all([
       this.ready(userId),
-      this.pool.selected(userId),
+      this.pool.choice(userId, characterId),
     ]);
-    return { selected, state, remaining, resetAt };
+    return { ...choice, state, remaining, resetAt, unlimited };
   }
-  async select(userId: string, selected: boolean) {
-    if (selected) {
+  async select(userId: string, selected: boolean, characterId?: string, inherit = false) {
+    if (characterId) {
+      const access = await this.policy.checkModelForCharacter({
+        userId,
+        characterId,
+        modelHasAdultContent: false,
+      });
+      if (!access.allowed) throw new AppError('not_found', '角色不存在或当前不可用');
+    }
+    if (selected && !inherit) {
       const { state } = await this.ready(userId);
       if (state === 'payment_required')
-        throw new AppError('forbidden', '充值过积分或购买过会员后，才可使用免费畅聊');
+        throw new AppError('forbidden', '累计充值或购买会员满 5 元后即可使用 V1 Free');
       if (state !== 'ready') throw new AppError('conflict', '免费池暂不可用，请稍后再试');
     }
-    await this.pool.choose(userId, selected);
-    return this.status(userId);
+    await this.pool.choose(userId, selected, characterId, inherit);
+    return this.status(userId, characterId);
   }
 }

@@ -91,8 +91,11 @@ export class ModelController {
 
   @Get('free-chat')
   @RequireAuth(E.getFreeChat.auth)
-  getFreeChat(@CurrentPrincipal() me: AuthPrincipal) {
-    return this.freeChat.status(me.userId);
+  getFreeChat(
+    @CurrentPrincipal() me: AuthPrincipal,
+    @Query(new ContractPipe(schema(E.getFreeChat.query))) query: Out<typeof E.getFreeChat.query>,
+  ) {
+    return this.freeChat.status(me.userId, query.characterId);
   }
 
   @Put('free-chat')
@@ -101,7 +104,7 @@ export class ModelController {
     @CurrentPrincipal() me: AuthPrincipal,
     @Body(new ContractPipe(schema(E.setFreeChat.body))) body: Out<typeof E.setFreeChat.body>,
   ) {
-    return this.freeChat.select(me.userId, body.selected);
+    return this.freeChat.select(me.userId, body.selected, body.characterId, body.inherit);
   }
 
   @Get('scenarios')
@@ -222,7 +225,7 @@ export class ModelController {
     @Query(new ContractPipe(schema(E.getModelStatus.query)))
     query: Out<typeof E.getModelStatus.query>,
   ): Promise<ModelStatus> {
-    if (await this.freeChat.pool.selected(me.userId)) {
+    if ((await this.freeChat.pool.choice(me.userId, query.characterId ?? undefined)).selected) {
       const ready = (await this.freeChat.ready(me.userId)).state === 'ready';
       return {
         characterId: query.characterId ?? null,
@@ -347,6 +350,21 @@ export class ModelAdminController {
   ) {}
 
   // ---------- 3.22 场景推荐模型 / 平台内部模型 ----------
+
+  @Get('free-chat/reviews')
+  @RequireAuth(A.freeChatReviews.auth)
+  freeChatReviews() {
+    return this.freeChat.pool.reviews();
+  }
+  @Put('free-chat/reviews')
+  @RequireAuth(A.decideFreeChatReview.auth)
+  reviewFreeChat(
+    @CurrentPrincipal() me: AuthPrincipal,
+    @Body(new ContractPipe(schema(A.decideFreeChatReview.body)))
+    body: Out<typeof A.decideFreeChatReview.body>,
+  ) {
+    return this.freeChat.pool.review(me.userId, body.entryId, body.confirmedFen);
+  }
 
   @Get('free-chat')
   @RequireAuth(A.getFreeChatPool.auth)

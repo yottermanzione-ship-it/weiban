@@ -21,6 +21,7 @@ import {
   BillingLifecycle,
   MembershipOrderService,
 } from '../src/modules/billing/testing.js';
+import { FreeChatPool } from '../src/modules/billing/index.js';
 import { IdentityCommands } from '../src/modules/identity/index.js';
 import { DATABASE, TestClock, type Database } from '../src/platform/index.js';
 import { NestPinoLogger } from '../src/platform/logging/nest-logger.js';
@@ -984,6 +985,12 @@ describeDb('扫码支付：真实数据库、设备签名、并发与用户隔�
       expect(postings).toHaveLength(1);
       expect(Number(postings[0]!.amount_micros)).toBe(pointsToMicros(Math.max(500, o.amountFen)));
       expect((await service.get(buyers[i]!.id, o.id)).status).toBe('paid');
+      expect(await app.get(FreeChatPool).hasPaid(buyers[i]!.id)).toBe(true);
+      const paid = await database.query<{ fen: string }>(
+        'SELECT sum(paid_fen)::text AS fen FROM billing.free_chat_payments WHERE user_id=$1',
+        [buyers[i]!.id],
+      );
+      expect(Number(paid.rows[0]!.fen)).toBe(Math.max(500, o.amountFen));
     }
     clock.advance(16 * 60_000);
     await heartbeat();

@@ -141,8 +141,8 @@ describeDb('免费畅聊真实消息链路', () => {
       for (const direction of ['grant', 'deduct'] as const) {
         await app.get(BillingAdminService).adjust(adminId, registered.user.userId, {
           direction,
-          amountMicros: 10000,
-          reason: '付费历史与零余额验证',
+          amountMicros: 5000000,
+          reason: direction === 'grant' ? '确认收款' : '消费后余额扣除',
           idempotencyKey: newId(),
         });
       }

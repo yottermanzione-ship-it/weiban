@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { type ChatSourceRange, FreeChatSettings } from '@weiban/contracts';
 import {
@@ -15,23 +16,10 @@ import {
 type Reader = Pick<DbTx, 'query'>;
 type Limits = { enabled: boolean; daily_limit: number; model_keys: string[]; attempts: number };
 
-// $1 is always the authenticated user. Allow only positive, non-bonus recharge entries
-// (including historical administrator top-ups) or a paid membership order.
-// The broader growth entitlement also accepts other admin grants such as refunds.
-const paidHistory = `(
-  EXISTS (
-    SELECT 1 FROM billing.accounts a
-    JOIN billing.ledger_entries e ON e.account_id=a.id
-    WHERE a.user_id=$1::uuid AND a.kind='user'
-      AND e.type='admin_grant' AND e.amount_micros>0 AND e.bonus_delta_micros=0
-      AND (e.purpose IN ('scan_recharge','opc_recharge')
-        OR (e.purpose IS NULL AND e.operator_user_id IS NOT NULL))
-  ) OR EXISTS (
-    SELECT 1 FROM billing.membership_orders o
-    WHERE o.user_id=$1::uuid AND o.price_fen>0
-  )
-)`;
-
+// 按当期已核实金额累计。不能由余额、会员等级、赠送积分、前端参数或某次回执猜测。
+const paidHistory = `(SELECT coalesce(sum(paid_fen),0)>=500 FROM billing.free_chat_payments WHERE user_id=$1::uuid)`;
+const leaseIsActive = `coalesce((SELECT active FROM billing.free_chat_characters ch
+  WHERE ch.user_id=u.user_id AND ch.character_id=u.lease_character_id), u.active)`;
 const DAY = 86400000;
 const OFFSET = 8 * 3600000;
 function period(ms: number) {
@@ -42,7 +30,7 @@ function period(ms: number) {
   };
 }
 
-/** 单一全站额度。只在 beginCall 的事务内扣一次，不依赖进程缓存或定时重置。 */
+/** 默认不限总次数。在 beginCall 的事务内记一次调用，不依赖进程缓存或定时重置。 */
 @Injectable()
 export class FreeChatPool {
   constructor(
@@ -81,11 +69,8 @@ export class FreeChatPool {
 
   async configure(adminId: string, settings: FreeChatSettings) {
     const { enabled, dailyLimit, modelKeys } = FreeChatSettings.parse(settings);
-    if (
-      new Set(modelKeys).size !== modelKeys.length ||
-      (enabled && (!dailyLimit || !modelKeys.length))
-    )
-      throw new AppError('bad_request', '请设置每日共享上限并选择不重复的免费模型');
+    if (new Set(modelKeys).size !== modelKeys.length || (enabled && !modelKeys.length))
+      throw new AppError('bad_request', '请选择不重复的免费模型');
     await this.db.transaction(async (tx) => {
       await tx.query(
         'UPDATE billing.free_chat_config SET enabled=$1,daily_limit=$2,model_keys=$3 WHERE singleton',
@@ -114,37 +99,142 @@ export class FreeChatPool {
 
   async requirePaid(userId: string, reader: Reader = this.db) {
     if (!(await this.hasPaid(userId, reader)))
-      throw new AppError('forbidden', '充值过积分或购买过会员后，才可使用免费畅聊');
+      throw new AppError('forbidden', '累计充值或购买会员满 5 元后即可使用 V1 Free');
   }
 
-  // A saved free-only choice or historical message must never fall back to a billed route,
-  // even when its owner no longer has a qualifying entry.
+  async reviews() {
+    const { rows } = await this.db.query<{
+      entry_id: string;
+      user_id: string;
+      recorded_fen: string;
+      credited_fen: string;
+      created_at: Date;
+    }>(`WITH candidates AS (
+       SELECT p.*, sum(paid_fen) OVER (PARTITION BY user_id) AS total
+       FROM billing.free_chat_payments p
+     )
+     SELECT source_id entry_id, user_id, recorded_fen, greatest(0,total) credited_fen, created_at
+       FROM candidates WHERE kind='pending' AND total<500
+       ORDER BY created_at,source_id LIMIT 200`);
+    return {
+      items: rows.map((r) => ({
+        entryId: r.entry_id,
+        userId: r.user_id,
+        recordedFen: Number(r.recorded_fen),
+        creditedFen: Number(r.credited_fen),
+        createdAt: r.created_at.toISOString(),
+      })),
+    };
+  }
+
+  /** 只给无法自动归类的既有人工入账补充认款证据。原流水和余额不可修改。 */
+  async review(adminId: string, entryId: string, confirmedFen: number) {
+    return this.db.transaction(async (tx) => {
+      const {
+        rows: [payment],
+      } = await tx.query<{ user_id: string; recorded_fen: string }>(
+        `SELECT p.user_id,p.recorded_fen FROM billing.free_chat_payments p
+         JOIN billing.accounts a ON a.user_id=p.user_id AND a.kind='user'
+         WHERE p.source_id=$1 AND p.kind IN ('pending','reviewed') FOR UPDATE OF a`,
+        [entryId],
+      );
+      if (!payment) throw new AppError('not_found', '这条记录不需要核对');
+      const prior = await tx.query<{ confirmed_fen: number }>(
+        'SELECT confirmed_fen FROM billing.free_chat_decisions WHERE entry_id=$1',
+        [entryId],
+      );
+      if (prior.rows.length) {
+        if (prior.rows[0]!.confirmed_fen !== confirmedFen)
+          throw new AppError('conflict', '这条记录已经核对过');
+        return { eligible: await this.hasPaid(payment.user_id, tx) };
+      }
+      if (await this.hasPaid(payment.user_id, tx)) return { eligible: true };
+      const recorded = Number(payment.recorded_fen);
+      if (
+        !Number.isSafeInteger(confirmedFen) ||
+        confirmedFen < 0 ||
+        (confirmedFen > recorded && !(confirmedFen === 500 && recorded >= 490 && recorded < 500))
+      )
+        throw new AppError('bad_request', '确认的金额不能超过实际补账金额，五元档差额除外');
+      await tx.query(
+        'INSERT INTO billing.free_chat_decisions(entry_id,confirmed_fen,reviewed_at) VALUES ($1,$2,$3)',
+        [entryId, confirmedFen, this.clock.now()],
+      );
+      await this.audit.record(
+        {
+          module: 'billing',
+          action: 'free_chat.reconciled',
+          actorType: 'admin',
+          actorId: adminId,
+          targetType: 'ledger_entry',
+          targetId: entryId,
+          details: { confirmedFen, recordedFen: recorded },
+        },
+        tx,
+      );
+      return { eligible: await this.hasPaid(payment.user_id, tx) };
+    });
+  }
+
+  async choice(userId: string, characterId?: string, reader: Reader = this.db) {
+    const {
+      rows: [r],
+    } = await reader.query<{ active: boolean; override: boolean | null }>(
+      `SELECT u.active, ch.active AS override FROM billing.free_chat_users u
+       LEFT JOIN billing.free_chat_characters ch ON ch.user_id=u.user_id AND ch.character_id=$2
+       WHERE u.user_id=$1`,
+      [userId, characterId ?? null],
+    );
+    return {
+      selected: r?.override ?? r?.active ?? false,
+      ...(characterId
+        ? { characterId, inherited: r?.override == null, globalSelected: r?.active ?? false }
+        : {}),
+    };
+  }
+
+  // A historical free-only message must never turn into a billed reply after toggling.
   async selected(userId: string, source?: ChatSourceRange, reader: Reader = this.db) {
+    if (!source) return (await this.choice(userId, undefined, reader)).selected;
     const {
       rows: [r],
     } = await reader.query<{ active: boolean }>(
-      `SELECT active OR EXISTS(SELECT 1 FROM billing.free_chat_sources
+      `SELECT coalesce(ch.active,u.active) OR EXISTS(SELECT 1 FROM billing.free_chat_sources
          WHERE user_id=$1 AND conversation_id=$2 AND last_seq >= $3 AND first_seq <= $4) AS active
-        FROM billing.free_chat_users WHERE user_id=$1`,
-      [userId, source?.conversationId ?? null, source?.firstSeq ?? null, source?.lastSeq ?? null],
+       FROM billing.free_chat_users u LEFT JOIN billing.free_chat_characters ch
+         ON ch.user_id=u.user_id AND ch.character_id=$5 WHERE u.user_id=$1`,
+      [userId, source.conversationId, source.firstSeq, source.lastSeq, source.characterId ?? null],
     );
     return r?.active === true;
   }
 
-  async choose(userId: string, selected: boolean) {
+  async choose(userId: string, selected: boolean, characterId?: string, inherit = false) {
+    if (inherit && !characterId) throw new AppError('bad_request', '请选择角色');
     await this.db.transaction(async (tx) => {
-      if (selected) await this.requirePaid(userId, tx);
-      if (selected && !(await this.read(tx)).settings.enabled)
+      if (selected && !inherit) await this.requirePaid(userId, tx);
+      if (selected && !inherit && !(await this.read(tx)).settings.enabled)
         throw new AppError('conflict', '免费池暂未开放');
       await tx.query(
         `INSERT INTO billing.free_chat_users(user_id,active) VALUES($1,$2)
-        ON CONFLICT(user_id) DO UPDATE SET active=excluded.active`,
-        [userId, selected],
+         ON CONFLICT(user_id) DO UPDATE SET active=CASE WHEN $3::uuid IS NULL
+           THEN excluded.active ELSE billing.free_chat_users.active END`,
+        [userId, characterId ? false : selected, characterId ?? null],
       );
+      if (!characterId) return;
+      if (inherit)
+        await tx.query(
+          'DELETE FROM billing.free_chat_characters WHERE user_id=$1 AND character_id=$2',
+          [userId, characterId],
+        );
+      else
+        await tx.query(
+          `INSERT INTO billing.free_chat_characters(user_id,character_id,active) VALUES($1,$2,$3)
+         ON CONFLICT(user_id,character_id) DO UPDATE SET active=excluded.active`,
+          [userId, characterId, selected],
+        );
     });
   }
 
-  /** 在用户消息落库的同一事务里绑定。老消息重放不改原模式。 */
   async bindMessages(
     tx: DbTx,
     userId: string,
@@ -155,57 +245,90 @@ export class FreeChatPool {
     const {
       rows: [member],
     } = await tx.query<{ active: boolean }>(
-      'SELECT active FROM billing.free_chat_users WHERE user_id=$1 FOR SHARE',
-      [userId],
+      `SELECT coalesce(ch.active,u.active) AS active FROM billing.free_chat_users u
+       LEFT JOIN billing.free_chat_characters ch ON ch.user_id=u.user_id AND ch.character_id=$2
+       WHERE u.user_id=$1 FOR SHARE OF u`,
+      [userId, source.characterId ?? null],
     );
     if (!member?.active) {
       if (onlyFree) throw new AppError('conflict', '免费模式已切换，请重新确认后再发送');
       return;
     }
-    if (!allowed) throw new AppError('bad_request', '免费畅聊只支持普通单聊的文字和图片');
+    if (!allowed) throw new AppError('bad_request', 'V1 Free 仅支持普通单聊的文字和图片');
     await this.requirePaid(userId, tx);
     const { settings, used } = await this.read(tx);
-    if (!settings.enabled || used >= settings.dailyLimit)
+    if (!settings.enabled || (settings.dailyLimit > 0 && used >= settings.dailyLimit))
       throw new AppError('conflict', settings.enabled ? '今日免费额度已用完' : '免费池暂停中');
     await tx.query(
-      `INSERT INTO billing.free_chat_sources(user_id,conversation_id,first_seq,last_seq)
-       VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
-      [userId, source.conversationId, source.firstSeq, source.lastSeq],
+      `INSERT INTO billing.free_chat_sources(user_id,conversation_id,first_seq,last_seq,clear_seq)
+       VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
+      [
+        userId,
+        source.conversationId,
+        source.firstSeq,
+        source.lastSeq,
+        source.clearedThroughSeq ?? 0,
+      ],
     );
   }
 
-  /** 租期大于整个网关调用时限。过期的旧执行者不能释放新租约。 */
-  async acquire(userId: string) {
+  // The upstream only receives a pseudonym. A conversation reset/clear rotates it.
+  async session(userId: string, characterId: string, conversationId: string, lease: string) {
+    const {
+      rows: [row],
+    } = await this.db.query<{ salt: string; epoch: string }>(
+      `SELECT session_salt AS salt,coalesce((SELECT clear_seq FROM billing.free_chat_sources
+        WHERE user_id=$1 AND conversation_id=$2 ORDER BY last_seq DESC LIMIT 1),0)::text AS epoch
+        FROM billing.free_chat_users WHERE user_id=$1 AND lease_id=$3 AND lease_character_id=$4`,
+      [userId, conversationId, lease, characterId],
+    );
+    if (!row) throw new AppError('conflict', '本次免费聊天已结束，请重新发送');
+    return createHash('sha256')
+      .update([row.salt, userId, characterId, conversationId, row.epoch].join('|'))
+      .digest('hex');
+  }
+
+  /** 单账号共享一个在途请求。到期的执行者不能释放新租约。 */
+  async acquire(userId: string, characterId?: string) {
     const id = newId();
     const { rowCount } = await this.db.query(
-      `UPDATE billing.free_chat_users SET lease_id=$2,expires_at=$3
-       WHERE user_id=$1 AND active AND (lease_id IS NULL OR expires_at<=$4)
-       AND ${paidHistory}`,
-      [userId, id, new Date(this.clock.nowMs() + 180000), this.clock.now()],
+      `UPDATE billing.free_chat_users u SET lease_id=$2,expires_at=$3,lease_character_id=$5
+       WHERE user_id=$1 AND coalesce((SELECT active FROM billing.free_chat_characters ch WHERE ch.user_id=$1 AND ch.character_id=$5),u.active)
+       AND (lease_id IS NULL OR expires_at<=$4) AND ${paidHistory}`,
+      [userId, id, new Date(this.clock.nowMs() + 180000), this.clock.now(), characterId ?? null],
     );
     return rowCount ? id : null;
   }
+
   async release(userId: string, id: string) {
     await this.db.query(
-      'UPDATE billing.free_chat_users SET lease_id=NULL,expires_at=NULL WHERE user_id=$1 AND lease_id=$2',
+      'UPDATE billing.free_chat_users SET lease_id=NULL,lease_character_id=NULL,expires_at=NULL WHERE user_id=$1 AND lease_id=$2',
       [userId, id],
     );
   }
 
-  /** 同时保护其他用途和常规降级。免费模型专用，不能从常规模型列表绕过上限。 */
-  async permits(tx: DbTx, userId: string | null, modelKey: string, lease?: string) {
+  async permits(
+    tx: DbTx,
+    userId: string | null,
+    modelKey: string,
+    lease?: string,
+    characterId?: string | null,
+    chat = true,
+  ) {
     const {
       rows: [r],
     } = await tx.query<{ member: boolean; reserved: boolean; valid: boolean }>(
-      `SELECT coalesce(u.active,false) AS member, $2=ANY(c.model_keys) AS reserved,
-          CASE WHEN $3::uuid IS NOT NULL THEN
-            c.enabled AND u.active AND u.lease_id=$3 AND u.expires_at>$4 AND ${paidHistory}
-          ELSE false END AS valid
-       FROM billing.free_chat_config c LEFT JOIN billing.free_chat_users u ON u.user_id=$1 WHERE c.singleton`,
-      [userId, modelKey, lease ?? null, this.clock.now()],
+      `SELECT coalesce(ch.active,u.active,false) AS member, $2=ANY(c.model_keys) AS reserved,
+        CASE WHEN $3::uuid IS NOT NULL THEN c.enabled AND ${leaseIsActive}
+          AND u.lease_character_id IS NOT DISTINCT FROM $5 AND u.lease_id=$3 AND u.expires_at>$4
+          AND ${paidHistory}
+        ELSE false END AS valid FROM billing.free_chat_config c
+        LEFT JOIN billing.free_chat_users u ON u.user_id=$1
+        LEFT JOIN billing.free_chat_characters ch ON ch.user_id=u.user_id AND ch.character_id=$5 WHERE c.singleton`,
+      [userId, modelKey, lease ?? null, this.clock.now(), characterId ?? null],
     );
     if (!r) return false;
-    return lease ? r.valid === true && r.reserved : !r.member && !r.reserved;
+    return lease ? r.valid === true && r.reserved : (!chat || !r.member) && !r.reserved;
   }
 
   async authorizeSend(
@@ -214,24 +337,26 @@ export class FreeChatPool {
     modelKey: string,
     priceVersionId: string,
     lease?: string,
+    characterId?: string | null,
+    chat = true,
   ) {
-    if (!lease) return this.permits(tx, userId, modelKey);
+    if (!lease) return this.permits(tx, userId, modelKey, undefined, characterId, chat);
     const {
       rows: [config],
     } = await tx.query<{ daily_limit: number }>(
       `SELECT c.daily_limit FROM billing.free_chat_config c JOIN billing.free_chat_users u ON u.user_id=$1
        JOIN billing.price_versions v ON v.id=$5 AND v.status='active'
-       WHERE c.enabled AND $2=ANY(c.model_keys) AND u.active AND u.lease_id=$3 AND u.expires_at>$4
-       AND ${paidHistory}
-       FOR SHARE OF c,u,v`,
-      [userId, modelKey, lease, this.clock.now(), priceVersionId],
+       WHERE c.enabled AND $2=ANY(c.model_keys) AND ${leaseIsActive}
+       AND u.lease_character_id IS NOT DISTINCT FROM $6 AND u.lease_id=$3 AND u.expires_at>$4
+       AND ${paidHistory} FOR SHARE OF c,u,v`,
+      [userId, modelKey, lease, this.clock.now(), priceVersionId, characterId ?? null],
     );
     if (!config) return false;
     const { day } = period(this.clock.nowMs());
     const { rowCount } = await tx.query(
-      `INSERT INTO billing.free_chat_days(day, attempts) VALUES($1,1)
+      `INSERT INTO billing.free_chat_days(day,attempts) VALUES($1,1)
        ON CONFLICT(day) DO UPDATE SET attempts=free_chat_days.attempts+1
-       WHERE free_chat_days.attempts<$2`,
+       WHERE $2::int=0 OR free_chat_days.attempts<$2`,
       [day, config.daily_limit],
     );
     return rowCount === 1;
