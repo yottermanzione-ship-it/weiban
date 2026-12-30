@@ -66,6 +66,12 @@ import {
 
 /** 每角色每次最多候选条数（prd-answers.md 第 7 节第 3 条）。 */
 const MAX_CANDIDATES = 5;
+
+// 只有直同步成功的版本能以条目自身作为来源标识，手建及旧待审入口仍需真实链接。
+const directText = sql<boolean>`(${publicUpdates.source}='muse' AND exists (
+ select 1 from ${musePublicRevisions} r where r.character_id=${publicUpdates.characterId}
+ and r.update_id=${publicUpdates.id} and r.operation='publish' and r.source_url=${publicUpdates.sourceUrl}
+))`;
 /** 搜索最近多少天（第 7 节第 2 条）。 */
 const RECENCY_DAYS = 7;
 /** 每周一次自动搜索：北京时间周一 03:00 = UTC 周日 19:00。 */
@@ -347,6 +353,7 @@ export class PublicUpdateService implements PublicUpdateReadPort, OnModuleInit {
           startDate: publicUpdates.startDate,
           endDate: publicUpdates.endDate,
           sourceUrl: publicUpdates.sourceUrl,
+          directText,
         })
         .from(publicUpdates)
         .innerJoin(characters, eq(publicUpdates.characterId, characters.id))
@@ -399,9 +406,9 @@ export class PublicUpdateService implements PublicUpdateReadPort, OnModuleInit {
     const items = new Map<string, PublicHighlight>();
     const queries = new Set<string>();
     const regular = new Set<string>();
-    for (const { queryOnly, ...row } of rows) {
+    for (const { queryOnly, directText: verified, ...row } of rows) {
       (queryOnly ? queries : regular).add(row.updateId);
-      if (items.has(row.updateId) || !allowedHighlight(row)) continue;
+      if (items.has(row.updateId) || !allowedHighlight({ ...row, directText: verified })) continue;
       items.set(row.updateId, {
         ...row,
         kind: row.kind as PublicHighlight['kind'],
@@ -431,6 +438,7 @@ export class PublicUpdateService implements PublicUpdateReadPort, OnModuleInit {
           startDate: publicUpdates.startDate,
           endDate: publicUpdates.endDate,
           sourceUrl: publicUpdates.sourceUrl,
+          directText,
         })
         .from(publicUpdates)
         .innerJoin(characters, eq(publicUpdates.characterId, characters.id))
@@ -461,10 +469,14 @@ export class PublicUpdateService implements PublicUpdateReadPort, OnModuleInit {
       return rows
         .filter(allowedHighlight)
         .slice(0, upcoming ? 2 : 3)
-        .map((row) => ({
-          ...row,
-          kind: row.kind as PublicHighlight['kind'],
-          phase: activityPhase(row.startDate, row.endDate, asOfDate),
+        .map(({ updateId, kind, content, startDate, endDate, sourceUrl }) => ({
+          updateId,
+          content,
+          startDate,
+          endDate,
+          sourceUrl,
+          kind: kind as PublicHighlight['kind'],
+          phase: activityPhase(startDate, endDate, asOfDate),
         }));
     };
     const groups = await Promise.all([

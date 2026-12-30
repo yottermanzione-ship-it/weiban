@@ -23,32 +23,44 @@ class SyncFailure extends Error {
 }
 
 // 初次发布可省去编号。即便 Muse 在落盘前重启，同一角色和同一份公告也得到相同的 UUIDv8。
-// 日期或原文变了就必须使用 entries 找回原编号，只允许基于已看过的版本更正。
+// 无网址时按角色、类别、日期和正文计算。更正或改期先从 entries 找回原编号。
 function identify(data) {
   if (!record(data)) throw new SyncFailure('invalid_input');
   if ('entryId' in data || 'revision' in data || data.operation !== 'publish') return data;
-  if (!isId(data.characterId) || typeof data.sourceUrl !== 'string')
+  if (
+    !isId(data.characterId) ||
+    typeof data.content !== 'string' ||
+    !data.content.trim() ||
+    data.content.length > 180
+  )
     throw new SyncFailure('invalid_input');
-  let url;
-  try {
-    url = new URL(data.sourceUrl);
-  } catch {
-    throw new SyncFailure('invalid_source');
+  let identity = [
+    'weiban-public-text-v1',
+    data.characterId.toLowerCase(),
+    data.kind,
+    data.startDate,
+    data.content.trim().normalize('NFKC').replace(/\s+/gu, ' '),
+  ];
+  // 旧稿带链接时沿用原编号，避免升级后重放既有条目。
+  if (data.sourceUrl !== undefined) {
+    let url;
+    try {
+      url = new URL(data.sourceUrl);
+    } catch {
+      throw new SyncFailure('invalid_source');
+    }
+    for (const k of [...url.searchParams.keys()])
+      if (/^(?:utm_.+|from|spm|refer|ref_src)$/i.test(k)) url.searchParams.delete(k);
+    url.searchParams.sort();
+    identity = [
+      'weiban-public-v1',
+      data.characterId.toLowerCase(),
+      data.kind,
+      data.startDate,
+      url.href,
+    ];
   }
-  for (const k of [...url.searchParams.keys()])
-    if (/^(?:utm_.+|from|spm|refer|ref_src)$/i.test(k)) url.searchParams.delete(k);
-  url.searchParams.sort();
-  const id = createHash('sha256')
-    .update(
-      JSON.stringify([
-        'weiban-public-v1',
-        data.characterId.toLowerCase(),
-        data.kind,
-        data.startDate,
-        url.href,
-      ]),
-    )
-    .digest();
+  const id = createHash('sha256').update(JSON.stringify(identity)).digest();
   id[6] = (id[6] & 15) | 128;
   id[8] = (id[8] & 63) | 128;
   const hex = id.subarray(0, 16).toString('hex');
@@ -153,8 +165,8 @@ export function createClient(key, transport = fetch, pause = wait) {
             revision < 1 ||
             !['effective', 'withdrawn'].includes(status) ||
             typeof content !== 'string' ||
-            typeof sourceUrl !== 'string' ||
-            !sourceUrl.startsWith('https://')
+            (sourceUrl !== undefined &&
+              (typeof sourceUrl !== 'string' || !sourceUrl.startsWith('https://')))
           )
             throw new SyncFailure('invalid_entry');
           list.push({
@@ -166,7 +178,7 @@ export function createClient(key, transport = fetch, pause = wait) {
             content,
             startDate,
             endDate,
-            sourceUrl,
+            ...(sourceUrl === undefined ? {} : { sourceUrl }),
             authority,
           });
         }
@@ -239,8 +251,8 @@ export function createClient(key, transport = fetch, pause = wait) {
         !Number.isInteger(data.revision) ||
         data.revision < 1 ||
         !['artist', 'studio', 'organizer', 'publisher', 'award_body'].includes(data.authority) ||
-        typeof data.sourceUrl !== 'string' ||
-        !data.sourceUrl.startsWith('https://') ||
+        (data.sourceUrl !== undefined &&
+          (typeof data.sourceUrl !== 'string' || !data.sourceUrl.startsWith('https://'))) ||
         (publish &&
           (!['event', 'award', 'new_work'].includes(data.kind) ||
             typeof data.startDate !== 'string' ||
@@ -249,25 +261,27 @@ export function createClient(key, transport = fetch, pause = wait) {
             data.content.length > 180))
       )
         throw new SyncFailure('invalid_input');
-      let url;
-      try {
-        url = new URL(data.sourceUrl);
-      } catch {
-        throw new SyncFailure('invalid_source');
-      }
-      if (
-        url.username ||
-        url.password ||
-        url.port ||
-        url.hash ||
-        [...url.searchParams].some(
-          ([name, value]) =>
-            !/^(?:id|uid|mid|aid|bvid|av|vid|v|cid|sid_article|nid|rid|article[_-]?id|content[_-]?id|post[_-]?id|news[_-]?id|event[_-]?id|item[_-]?id|video[_-]?id|album[_-]?id|show[_-]?id|work[_-]?id|doc[_-]?id|__biz|idx|sn|chksm|page|lang|locale|from|spm|refer|ref_src|utm_(?:source|medium|campaign|content|term))$/iu.test(
-              name,
-            ) || !/^[\p{L}\p{N}_.~+=-]{1,180}$/u.test(value),
+      if (data.sourceUrl !== undefined) {
+        let url;
+        try {
+          url = new URL(data.sourceUrl);
+        } catch {
+          throw new SyncFailure('invalid_source');
+        }
+        if (
+          url.username ||
+          url.password ||
+          url.port ||
+          url.hash ||
+          [...url.searchParams].some(
+            ([name, value]) =>
+              !/^(?:id|uid|mid|aid|bvid|av|vid|v|cid|sid_article|nid|rid|article[_-]?id|content[_-]?id|post[_-]?id|news[_-]?id|event[_-]?id|item[_-]?id|video[_-]?id|album[_-]?id|show[_-]?id|work[_-]?id|doc[_-]?id|__biz|idx|sn|chksm|page|lang|locale|from|spm|refer|ref_src|utm_(?:source|medium|campaign|content|term))$/iu.test(
+                name,
+              ) || !/^[\p{L}\p{N}_.~+=-]{1,180}$/u.test(value),
+          )
         )
-      )
-        throw new SyncFailure('invalid_source');
+          throw new SyncFailure('invalid_source');
+      }
       const receipt = await request('sync', data);
       if (
         !record(receipt) ||

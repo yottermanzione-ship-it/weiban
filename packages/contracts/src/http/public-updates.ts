@@ -155,7 +155,8 @@ const syncIdentity = {
   entryId: Id,
   revision: z.number().int().positive().max(2147483647),
   authority: z.enum(['artist', 'studio', 'organizer', 'publisher', 'award_body']),
-  sourceUrl: z.string().trim().url().startsWith('https://').max(1200),
+  /** 直同步无须上传网址。旧版本如仍带公开 HTTPS 原文，保留原有校验。 */
+  sourceUrl: z.string().trim().url().startsWith('https://').max(1200).optional(),
 };
 export const MuseSyncChange = z.discriminatedUnion('operation', [
   z.strictObject({
@@ -201,7 +202,7 @@ export const MuseSyncEndpoints = {
     auth: 'admin',
     body: MuseSyncChange,
     response: MuseSyncReceipt,
-    summary: 'Muse 核实来源后发布、更正或撤回自己的公开作品、获奖和公开活动，无需人工审批',
+    summary: 'Muse 发布、更正或撤回已核实的作品、获奖和公开活动，无需提供网址或人工审批',
   }),
 };
 export const PublicHighlight = z.object({

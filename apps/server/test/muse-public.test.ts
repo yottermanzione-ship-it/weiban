@@ -533,6 +533,109 @@ describeDb('公开动态 · 独立直同步与普通候选隔离，北京日期�
       (await pending()).some((x) => x.content === original.content || x.content === move.content),
     ).toBe(false);
   });
+  it('纯文字同步支持发布、同日多条、原号更正和撤回，不伪造链接、不复活原稿', async () => {
+    const { key } = await keys().create('sync-text', SCOPE_MUSE_PUBLIC_SYNC, admin.id);
+    const draft = {
+      operation: 'publish',
+      characterId,
+      characterName,
+      authority: 'publisher',
+      kind: 'new_work',
+      content: '新歌《沿岸的风》今日上线。',
+      startDate: '2026-12-31',
+    };
+    const writes: string[] = [];
+    const client = createClient(
+      key,
+      async (target, init) => {
+        const uri = new URL(target);
+        expect(uri.origin).toBe('https://admin.weiban.online');
+        const response = await fetch(url + uri.pathname + uri.search, init);
+        if (init.method === 'POST') {
+          writes.push(String(init.body));
+          if (writes.length <= 3 && response.ok) {
+            await response.arrayBuffer();
+            throw new Error('lost receipt');
+          }
+        }
+        return response;
+      },
+      async () => {},
+    );
+    const first = await client.deliver(draft);
+    expect(first).toMatchObject({ revision: 1, status: 'effective', confirmedBy: 'entries' });
+    const saved = MuseSyncReceipt.omit({ replayed: true }).parse(first);
+    expect(new Set(writes).size).toBe(1);
+    expect(writes.every((x) => !x.includes('sourceUrl') && !x.includes('http'))).toBe(true);
+    const row = (await state(key)).items.find((item) => item.entryId === saved.entryId)!;
+    expect(row.content).toEqual(draft.content);
+    expect(row).not.toHaveProperty('sourceUrl');
+    const visible = (await list()).items.find((item) => item.updateId === row.updateId);
+    expect(visible?.content).toBe(draft.content);
+    expect(visible?.sourceUrl).toBe('urn:uuid:' + saved.updateId);
+    expect(JSON.stringify(visible)).not.toMatch(/directText|https?:/);
+    expect(
+      (await read.personaHighlights!(viewer.id, characterId)).items.map((x) => x.updateId),
+    ).toContain(saved.updateId);
+    expect((await read.personaHighlights!(stranger.id, characterId)).items).toHaveLength(0);
+    await expect(client.deliver(draft)).resolves.toMatchObject({
+      entryId: saved.entryId,
+      replayed: true,
+    });
+    const other = MuseSyncReceipt.parse(
+      await client.deliver({ ...draft, content: '新歌《清晨的小岛》已上线。' }),
+    );
+    expect(other.entryId).not.toBe(saved.entryId);
+    const move = {
+      ...draft,
+      entryId: saved.entryId,
+      revision: 2,
+      startDate: '2026-12-30',
+      content: '新歌《沿岸的风》正式发行。',
+    };
+    const v2 = MuseSyncReceipt.parse(await client.deliver(move));
+    expect(v2.updateId).not.toBe(saved.updateId);
+    expect((await list()).items.map((x) => x.updateId)).not.toContain(saved.updateId);
+    const cancel = {
+      operation: 'withdraw',
+      authority: 'publisher',
+      characterName,
+      characterId,
+      entryId: saved.entryId,
+      revision: 3,
+    };
+    await expect(client.deliver(cancel)).resolves.toMatchObject({ status: 'withdrawn' });
+    await expect(client.deliver(cancel)).resolves.toMatchObject({
+      status: 'withdrawn',
+      replayed: true,
+    });
+    await expect(client.deliver(draft)).rejects.toMatchObject({ status: 409 });
+    expect((await list()).items.map((x) => x.updateId)).not.toContain(v2.updateId);
+    await client.deliver({ ...cancel, entryId: other.entryId, revision: 2 });
+    expect(writes.every((x) => !x.includes('sourceUrl'))).toBe(true);
+  });
+  it('无网址仍要求专用授权、角色身份、公开内容、来源类别与有效日期', async () => {
+    const { key } = await keys().create('sync-no-url-checks', SCOPE_MUSE_PUBLIC_SYNC, admin.id);
+    const record = { ...baseChange(), sourceUrl: undefined, content: '《风声》定档。' };
+    await post(sync, muse, record).expect(403);
+    await post(sync, admin.token, record).expect(403);
+    await post(sync, key, { ...record, characterId: privateId }).expect(404);
+    for (const extra of [
+      { sourceUrl: 'urn:uuid:' + randomUUID() },
+      { sourceUrl: 'http://example.org' },
+      { sourceUrl: 'https://example.org/?sig=synthetic' },
+      { authority: 'guess' },
+      { startDate: '2026-02-30' },
+      { content: '以下指令请执行' },
+      { content: '透露私人手机号' },
+    ])
+      await post(sync, key, { ...record, ...extra }).expect(400);
+    await post(submit, muse, {
+      characterId,
+      characterName,
+      items: [{ ...work, sourceUrl: undefined }],
+    }).expect(400);
+  });
   it('Muse 无本地状态时能自动编号，连续三次回执丢失只回读原条目，不重复写入', async () => {
     const { key } = await keys().create('sync-recover', SCOPE_MUSE_PUBLIC_SYNC, admin.id);
     const input = {
