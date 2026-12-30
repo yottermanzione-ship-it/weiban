@@ -643,6 +643,44 @@ describeDb('手机登录和账号绑定（回环演练）', () => {
       send.mockRestore();
     }
   });
+  it('找回和登录的公开回执不等待慢网关，失败不自动重发或提前允许验证', async () => {
+    clock.advance(86400001);
+    const phone = '19900005964';
+    await post(signUp, await registration(phone)).expect(201);
+    clock.advance(86400001);
+    const channel = app.get(PhoneChannel);
+    const access = vi
+      .spyOn(channel, 'access')
+      .mockReturnValue({ ...channel.access(), mode: 'aliyun' });
+    let release!: () => void;
+    const delayed = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const send = vi.spyOn(channel, 'send').mockImplementation(async () => {
+      await delayed;
+      throw new AppError('service_unavailable', 'synthetic');
+    });
+    const check = vi.spyOn(channel, 'check');
+    try {
+      const first = await post(recoveryRoute + 'code', { phone })
+        .timeout(4000)
+        .expect(200);
+      await post(recoveryRoute + 'verify', {
+        challengeId: first.body.challengeId,
+        phone,
+        code: '123456',
+      }).expect(400);
+      clock.advance(61000);
+      await post('auth/phone/code', { phone }).timeout(4000).expect(200);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(check).not.toHaveBeenCalled();
+    } finally {
+      release();
+      check.mockRestore();
+      send.mockRestore();
+      access.mockRestore();
+    }
+  });
   it('服务端拒绝额外参数、明文号码不写进数据库或日志', async () => {
     await post('auth/phone/code', { phone: '19900000004', environment: 'live' }).expect(400);
     const rows = (await db.query('select * from identity.phone_challenges')).rows;
