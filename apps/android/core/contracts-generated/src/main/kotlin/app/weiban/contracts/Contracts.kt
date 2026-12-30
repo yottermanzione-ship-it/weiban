@@ -6629,6 +6629,7 @@ data class FreeChatDecision(
 @Serializable
 data class FreeChatManualReview(
     @SerialName("entryId") val `entryId`: Id,
+    @SerialName("kind") val `kind`: String,
     @SerialName("username") val `username`: String,
     @SerialName("note") val `note`: String,
     @SerialName("userId") val `userId`: Id,

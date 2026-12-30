@@ -3,7 +3,11 @@ import request from 'supertest';
 import { expect, it, vi } from 'vitest';
 import { AuthResponse } from '@weiban/contracts';
 import { DATABASE, type Database, newId } from '../src/platform/index.js';
-import { freeTransport, UpstreamService } from '../src/modules/model-access/testing.js';
+import {
+  CatalogService,
+  freeTransport,
+  UpstreamService,
+} from '../src/modules/model-access/testing.js';
 import {
   BillingAdminService,
   PriceService,
@@ -79,6 +83,35 @@ describeDb('仅管理中心的线路准备和资格核对', () => {
       );
       expect(candidates).toHaveLength(1);
       expect(candidates[0]!.enabled).toBe(false);
+      const uidLine = candidates[0]!.upstreamId;
+      const sink = vi.fn(async () => true);
+      await expect(app.get(UpstreamService).withApiKey(uidLine, sink)).rejects.toMatchObject({
+        code: 'forbidden',
+      });
+      expect(sink).not.toHaveBeenCalled();
+      const catalog = app.get(CatalogService);
+      await expect(
+        catalog.upsert(adminId, 'probe/test', {
+          modelKey: 'probe/test',
+          displayName: '不可关联',
+          vendorName: '测试',
+          enabled: false,
+          upstreamId: uidLine,
+          upstreamModelId: 'test',
+          capabilities: [],
+          tags: [],
+          defaultFor: [],
+          sortOrder: 0,
+          leaderboardRank: null,
+        }),
+      ).rejects.toMatchObject({ code: 'bad_request' });
+      const primary = (await catalog.adminList())[0]!;
+      await expect(
+        catalog.replaceRoutes(adminId, primary.modelKey, [
+          { upstreamId: uidLine, upstreamModelId: 'test', enabled: true, priority: 1, weight: 100 },
+        ]),
+      ).rejects.toThrow();
+      expect(stub).toHaveBeenCalledTimes(2);
       await expect(
         app.get(UpstreamService).update(adminId, candidates[0]!.upstreamId, { enabled: true }),
       ).rejects.toThrow();
@@ -142,7 +175,7 @@ describeDb('仅管理中心的线路准备和资格核对', () => {
       }
       const found = (await pending()).filter((r) => r.userId === uid);
       expect(found).toHaveLength(1);
-      expect(found[0]!.recordedFen).toBe(492);
+      expect(found[0]!).toMatchObject({ recordedFen: 492, kind: 'recharge' });
       const balance = async () =>
         (await db.query('SELECT balance_micros FROM billing.accounts WHERE user_id=$1', [uid]))
           .rows;

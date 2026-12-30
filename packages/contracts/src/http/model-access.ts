@@ -1326,6 +1326,7 @@ export type GatewayLimits = z.infer<typeof GatewayLimits>;
 
 export const FreeChatManualReview = z.object({
   entryId: Id,
+  kind: z.enum(['recharge', 'membership']),
   username: z.string(),
   note: z.string().max(200),
   userId: Id,
