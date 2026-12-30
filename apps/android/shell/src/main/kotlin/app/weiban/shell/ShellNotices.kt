@@ -1,6 +1,7 @@
 package app.weiban.shell
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -24,12 +25,26 @@ import androidx.work.Worker
 import androidx.work.WorkerParameters
 import app.weiban.contracts.NotificationEnvelope
 import java.time.OffsetDateTime
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 internal object ShellNotices {
     const val PERIODIC = "weiban-shell-notices-periodic"
     const val ONCE = "weiban-shell-notices-once"
     const val TAG = "weiban-shell-notices"
+    const val CHANNEL_SOUND = "weiban_messages"
+    const val CHANNEL_QUIET = "weiban_messages_quiet"
+    const val LOCAL_TEST_TAG = "weiban_local_test"
+    const val LOCAL_TEST_ID = 2
+    const val MAX_LOCAL_TEST_DELAY_SECONDS = 15
+
+    private val localTestLock = Any()
+    private var pendingLocalTest: ScheduledFuture<*>? = null
+    private val localTestScheduler =
+        Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "weiban-shell-local-test").apply { isDaemon = true }
+        }
 
     fun permitted(context: Context): Boolean =
         NotificationManagerCompat.from(context).areNotificationsEnabled() &&
@@ -38,7 +53,42 @@ internal object ShellNotices {
                     ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
             )
 
+    fun ensureChannels(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (manager.getNotificationChannel(CHANNEL_SOUND) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_SOUND,
+                    "新消息通知",
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = "微伴新消息提醒，支持提示音、横幅与锁屏显示"
+                    enableVibration(true)
+                    lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                    setShowBadge(true)
+                },
+            )
+        }
+        if (manager.getNotificationChannel(CHANNEL_QUIET) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_QUIET,
+                    "静音消息通知",
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = "静默提醒，不响铃不震动"
+                    setSound(null, null)
+                    enableVibration(false)
+                    lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                    setShowBadge(true)
+                },
+            )
+        }
+    }
+
     fun schedule(context: Context) {
+        ensureChannels(context)
         val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
             PERIODIC,
@@ -68,6 +118,7 @@ internal object ShellNotices {
     }
 
     fun stop(context: Context) {
+        cancelLocalTest(context)
         WorkManager.getInstance(context).cancelAllWorkByTag(TAG)
         NotificationManagerCompat.from(context).cancelAll()
     }
@@ -111,6 +162,20 @@ internal object ShellNotices {
         }
     }
 
+    private fun publicVersion(
+        context: Context,
+        channel: String,
+        title: String = "微伴",
+        body: String = "你收到一条新消息",
+    ): Notification =
+        NotificationCompat
+            .Builder(context, channel)
+            .setSmallIcon(R.drawable.shell_notice)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .build()
+
     @Suppress("MissingPermission")
     fun show(
         context: Context,
@@ -118,24 +183,9 @@ internal object ShellNotices {
         state: ShellNoticeState,
     ) {
         check(permitted(context))
+        ensureChannels(context)
         val manager = context.getSystemService(NotificationManager::class.java)
-        val channel = if (item.sound) "weiban_messages" else "weiban_messages_quiet"
-        if (Build.VERSION.SDK_INT >=
-            26
-        ) {
-            manager.createNotificationChannel(
-                NotificationChannel(
-                    channel,
-                    if (item.sound) "新消息通知" else "静音消息通知",
-                    if (item.sound) NotificationManager.IMPORTANCE_DEFAULT else NotificationManager.IMPORTANCE_LOW,
-                ).apply {
-                    if (!item.sound) {
-                        setSound(null, null)
-                        enableVibration(false)
-                    }
-                },
-            )
-        }
+        val channel = if (item.sound) CHANNEL_SOUND else CHANNEL_QUIET
         val intent =
             Intent(
                 context,
@@ -164,6 +214,12 @@ internal object ShellNotices {
                     item.body,
                 ).setStyle(
                     NotificationCompat.BigTextStyle().bigText(item.body),
+                ).setCategory(
+                    NotificationCompat.CATEGORY_MESSAGE,
+                ).setPriority(
+                    if (item.sound) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW,
+                ).setDefaults(
+                    if (item.sound) NotificationCompat.DEFAULT_ALL else 0,
                 ).setContentIntent(
                     pending,
                 ).setAutoCancel(
@@ -171,9 +227,101 @@ internal object ShellNotices {
                 ).setOnlyAlertOnce(true)
                 .setSilent(!item.sound)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setPublicVersion(publicVersion(context, channel))
                 .setNumber(item.count.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
                 .build()
         manager.notify(item.collapseKey, 1, notice)
+    }
+
+    @Suppress("MissingPermission")
+    private fun postLocalTest(
+        context: Context,
+        withSound: Boolean,
+    ): Boolean {
+        if (!permitted(context)) return false
+        ensureChannels(context)
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val channel = if (withSound) CHANNEL_SOUND else CHANNEL_QUIET
+        val body =
+            if (withSound) {
+                "本机模拟提醒（非服务器推送）。若锁屏与通知栏可见且有提示音，说明系统已放行提醒。"
+            } else {
+                "本机静音模拟提醒（非服务器推送）。若锁屏与通知栏可见，说明系统已放行显示。"
+            }
+        val intent =
+            Intent(context, ShellActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val pending =
+            PendingIntent.getActivity(
+                context,
+                LOCAL_TEST_ID,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        val notice =
+            NotificationCompat
+                .Builder(context, channel)
+                .setSmallIcon(R.drawable.shell_notice)
+                .setContentTitle("微伴本机测试通知")
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setPriority(if (withSound) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW)
+                .setDefaults(if (withSound) NotificationCompat.DEFAULT_ALL else 0)
+                .setContentIntent(pending)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(false)
+                .setSilent(!withSound)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setPublicVersion(
+                    publicVersion(
+                        context,
+                        channel,
+                        title = "微伴本机测试通知",
+                        body = "锁屏已收到本机模拟提醒（非服务器推送）",
+                    ),
+                ).build()
+        manager.notify(LOCAL_TEST_TAG, LOCAL_TEST_ID, notice)
+        return true
+    }
+
+    fun scheduleLocalTest(
+        context: Context,
+        delaySeconds: Int = 0,
+        withSound: Boolean = true,
+        onPosted: ((Boolean) -> Unit)? = null,
+    ): Int? {
+        val appContext = context.applicationContext
+        if (!permitted(appContext)) return null
+        ensureChannels(appContext)
+        val clamped = delaySeconds.coerceIn(0, MAX_LOCAL_TEST_DELAY_SECONDS)
+        synchronized(localTestLock) {
+            pendingLocalTest?.cancel(false)
+            pendingLocalTest = null
+            if (clamped == 0) {
+                val posted = postLocalTest(appContext, withSound)
+                onPosted?.invoke(posted)
+            } else {
+                pendingLocalTest =
+                    localTestScheduler.schedule(
+                        {
+                            val posted = runCatching { postLocalTest(appContext, withSound) }.getOrDefault(false)
+                            onPosted?.invoke(posted)
+                        },
+                        clamped.toLong(),
+                        TimeUnit.SECONDS,
+                    )
+            }
+        }
+        return clamped
+    }
+
+    fun cancelLocalTest(context: Context) {
+        synchronized(localTestLock) {
+            pendingLocalTest?.cancel(false)
+            pendingLocalTest = null
+        }
+        context.getSystemService(NotificationManager::class.java).cancel(LOCAL_TEST_TAG, LOCAL_TEST_ID)
     }
 }
 

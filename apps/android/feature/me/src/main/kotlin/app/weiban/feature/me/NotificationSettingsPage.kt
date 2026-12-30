@@ -77,6 +77,9 @@ import kotlinx.serialization.json.put
         }
     }
     controls?.systemSettings?.let { open -> TextButton(onClick = open) { Text("系统通知设置") } }
+    if (controls != null) {
+        LockscreenPermissionGuide(controls)
+    }
     state.notificationSettings?.let { settings ->
         ListItem(headlineContent = { Text("声音") }, trailingContent = {
             Switch(checked = settings.pushSoundEnabled, enabled = !state.busy, onCheckedChange = { enabled ->
@@ -142,4 +145,40 @@ import kotlinx.serialization.json.put
     if (!timesValid) Text("请填写 24 小时制时间，例如 22:00。")
     Text("按账号时区执行；开始与结束相同时全天静音。")
     OutlinedButton(enabled = !state.busy && timesValid, onClick = { save(quiet.enabled, start, end) }) { Text("保存免打扰时段") }
+}
+
+@Composable private fun LockscreenPermissionGuide(controls: DeviceNotificationControls) {
+    val hasExtra =
+        controls.diagnosticsSummary != null ||
+            controls.guideItems.isNotEmpty() ||
+            controls.sendLocalTestNow != null ||
+            controls.sendLocalTestDelayed != null
+    if (!hasExtra) return
+    HorizontalDivider(Modifier.padding(vertical = app.weiban.designsystem.tokens.WbSpace.S3))
+    Text("锁屏提醒与后台权限", style = MaterialTheme.typography.titleSmall)
+    controls.brandLabel?.let { Text("当前机型引导：$it", style = MaterialTheme.typography.bodySmall) }
+    controls.diagnosticsSummary?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    Row(horizontalArrangement = Arrangement.spacedBy(app.weiban.designsystem.tokens.WbSpace.S2)) {
+        controls.channelSettings?.let { open -> TextButton(onClick = open) { Text("渠道声音与锁屏") } }
+        controls.batterySettings?.let { open -> TextButton(onClick = open) { Text("省电限制") } }
+        controls.autoStartSettings?.let { open -> TextButton(onClick = open) { Text("自启动设置") } }
+    }
+    if (controls.sendLocalTestNow != null || controls.sendLocalTestDelayed != null) {
+        Text("本机测试通知（仅本机模拟提醒，不连服务器推送）", style = MaterialTheme.typography.titleSmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(app.weiban.designsystem.tokens.WbSpace.S2)) {
+            controls.sendLocalTestNow?.let { send ->
+                OutlinedButton(onClick = send) { Text("立即发送测试通知") }
+            }
+            controls.sendLocalTestDelayed?.let { send ->
+                OutlinedButton(onClick = send) { Text("5 秒后锁屏测试") }
+            }
+        }
+        controls.testNoticeStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    }
+    controls.guideItems.forEach { item ->
+        Column(Modifier.padding(top = app.weiban.designsystem.tokens.WbSpace.S2)) {
+            Text(item.title, style = MaterialTheme.typography.labelLarge)
+            Text(item.steps, style = MaterialTheme.typography.bodySmall)
+        }
+    }
 }

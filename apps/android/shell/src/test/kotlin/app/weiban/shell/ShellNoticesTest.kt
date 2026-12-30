@@ -1,5 +1,6 @@
 package app.weiban.shell
 
+import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
 import androidx.work.ListenableWorker.Result
@@ -19,6 +20,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.time.Instant
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import javax.crypto.spec.SecretKeySpec
 
 @RunWith(RobolectricTestRunner::class)
@@ -200,5 +203,79 @@ class ShellNoticesTest {
         server.enqueue(MockResponse().setResponseCode(204))
         assertEquals(Result.success(), runDelivery())
         assertEquals(1, context.getSystemService(NotificationManager::class.java).activeNotifications.size)
+    }
+
+    @Test fun ensureChannelsAndShowConfigureLockscreenPublicVersion() {
+        ShellNotices.ensureChannels(context)
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val soundChannel = manager.getNotificationChannel(ShellNotices.CHANNEL_SOUND)
+        val quietChannel = manager.getNotificationChannel(ShellNotices.CHANNEL_QUIET)
+        assertNotNull(soundChannel)
+        assertNotNull(quietChannel)
+        assertEquals(NotificationManager.IMPORTANCE_HIGH, soundChannel.importance)
+        assertEquals(Notification.VISIBILITY_PRIVATE, soundChannel.lockscreenVisibility)
+        assertEquals(NotificationManager.IMPORTANCE_LOW, quietChannel.importance)
+        assertNull(quietChannel.sound)
+
+        server.enqueue(reply(payload()))
+        server.enqueue(MockResponse().setResponseCode(204))
+        assertEquals(Result.success(), runDelivery())
+        val rendered = manager.activeNotifications.single().notification
+        assertEquals(Notification.CATEGORY_MESSAGE, rendered.category)
+        assertEquals(Notification.VISIBILITY_PRIVATE, rendered.visibility)
+        assertNotNull(rendered.publicVersion)
+        assertEquals("微伴", rendered.publicVersion.extras.getString("android.title"))
+        assertEquals("你收到一条新消息", rendered.publicVersion.extras.getString("android.text"))
+    }
+
+    @Test fun localSyntheticTestNotificationRespectsPermissionAndDelayAndNeverCarriesOwnerExtras() {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        assertEquals(0, ShellNotices.scheduleLocalTest(context, delaySeconds = 0, withSound = true))
+        val posted =
+            manager.activeNotifications.single {
+                it.tag == ShellNotices.LOCAL_TEST_TAG && it.id == ShellNotices.LOCAL_TEST_ID
+            }
+        assertEquals(ShellNotices.CHANNEL_SOUND, posted.notification.channelId)
+        assertTrue(
+            posted.notification.extras
+                .getString("android.title")
+                .orEmpty()
+                .contains("本机测试通知"),
+        )
+        assertTrue(
+            posted.notification.extras
+                .getString("android.text")
+                .orEmpty()
+                .contains("非服务器推送"),
+        )
+        assertNotNull(posted.notification.publicVersion)
+        val click = shadowOf(posted.notification.contentIntent).savedIntent
+        assertNull(click.getStringExtra("noticeOwner"))
+        assertNull(click.getStringExtra("noticeRoute"))
+
+        ShellNotices.cancelLocalTest(context)
+        assertEquals(0, manager.activeNotifications.size)
+
+        val latch = CountDownLatch(1)
+        var delayedPosted = false
+        assertEquals(
+            1,
+            ShellNotices.scheduleLocalTest(context, delaySeconds = 1, withSound = false) { ok ->
+                delayedPosted = ok
+                latch.countDown()
+            },
+        )
+        assertTrue(latch.await(5, TimeUnit.SECONDS))
+        assertTrue(delayedPosted)
+        val quietPosted =
+            manager.activeNotifications.single {
+                it.tag == ShellNotices.LOCAL_TEST_TAG && it.id == ShellNotices.LOCAL_TEST_ID
+            }
+        assertEquals(ShellNotices.CHANNEL_QUIET, quietPosted.notification.channelId)
+        ShellNotices.cancelLocalTest(context)
+
+        shadowOf(manager).setNotificationsEnabled(false)
+        assertNull(ShellNotices.scheduleLocalTest(context, delaySeconds = 0, withSound = true))
+        assertEquals(0, manager.activeNotifications.size)
     }
 }

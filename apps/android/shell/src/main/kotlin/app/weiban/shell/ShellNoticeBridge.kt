@@ -1,9 +1,7 @@
 package app.weiban.shell
 
 import android.Manifest
-import android.content.Intent
 import android.os.Build
-import android.provider.Settings
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -13,7 +11,8 @@ import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
-private typealias NoticeAnswer = (Boolean, Boolean, String?) -> Unit
+private typealias NoticeExtra = (JSONObject) -> Unit
+private typealias NoticeAnswer = (Boolean, Boolean, String?, NoticeExtra?) -> Unit
 
 /** Origin-limited native notification bridge; late registration cannot revive a cleared account. */
 internal class ShellNoticeBridge(
@@ -41,11 +40,13 @@ internal class ShellNoticeBridge(
         ) { _, message, origin, mainFrame, reply ->
             if (!mainFrame || !ShellPolicy.trusted(origin.toString()) || !ShellPolicy.trusted(currentUrl())) return@addWebMessageListener
             val data = parse(message.data) ?: return@addWebMessageListener
-            val answer: NoticeAnswer = { ok, enabled, reason -> respond(reply, data, ok, enabled, reason) }
+            val answer: NoticeAnswer = { ok, enabled, reason, extra ->
+                respond(reply, data, ok, enabled, reason, extra)
+            }
             try {
                 dispatch(data, answer)
             } catch (_: Exception) {
-                answer(false, false, "failed")
+                answer(false, false, "failed", null)
             }
         }
     }
@@ -63,6 +64,7 @@ internal class ShellNoticeBridge(
         ok: Boolean,
         enabled: Boolean,
         reason: String?,
+        extra: NoticeExtra? = null,
     ) {
         activity.runOnUiThread {
             if (!activity.isDestroyed && ShellPolicy.trusted(currentUrl())) {
@@ -70,6 +72,7 @@ internal class ShellNoticeBridge(
                     val result = JSONObject().put("id", data.getString("id")).put("ok", ok).put("enabled", enabled)
                     if (reason != null) result.put("reason", reason)
                     if (ok) consumeRoute(data)?.let { result.put("route", it) }
+                    extra?.invoke(result)
                     reply.postMessage(result.toString())
                 }
             }
@@ -98,20 +101,62 @@ internal class ShellNoticeBridge(
         when (data.optString("type")) {
             "enable" -> enable(data, answer)
             "resume" -> resume(data, answer)
-            "status" -> answer(true, enabled(owner), null)
+            "status" -> answer(true, enabled(owner), null, null)
             "disable" -> {
                 disable(owner)
-                answer(true, false, null)
+                answer(true, false, null, null)
             }
             "check" -> {
                 if (enabled(owner)) ShellNotices.checkSoon(activity)
-                answer(true, false, null)
+                answer(true, false, null, null)
             }
-            "settings" -> {
-                openSettings()
-                answer(true, false, null)
+            "diagnostics" -> {
+                val diagnostics = ShellNotificationGuide.inspect(activity)
+                answer(true, diagnostics.notificationsPermitted, null) {
+                    it.put("diagnostics", diagnostics.toJson())
+                }
             }
-            else -> answer(false, false, "unsupported")
+            "settings" -> openSettingsTarget(ShellNotificationGuide.SettingsTarget.APP, answer)
+            "settings-channel" -> openSettingsTarget(ShellNotificationGuide.SettingsTarget.CHANNEL, answer)
+            "settings-battery" -> openSettingsTarget(ShellNotificationGuide.SettingsTarget.BATTERY, answer)
+            "settings-autostart" -> openSettingsTarget(ShellNotificationGuide.SettingsTarget.AUTOSTART, answer)
+            "test-local" -> sendLocalTest(data, answer)
+            else -> answer(false, false, "unsupported", null)
+        }
+    }
+
+    private fun openSettingsTarget(
+        target: ShellNotificationGuide.SettingsTarget,
+        answer: NoticeAnswer,
+    ) {
+        val opened = ShellNotificationGuide.openSettings(activity, target)
+        answer(opened, false, if (opened) null else "failed", null)
+    }
+
+    private fun sendLocalTest(
+        data: JSONObject,
+        answer: NoticeAnswer,
+    ) {
+        val delaySeconds = data.optInt("delaySeconds", 0)
+        val sound = data.optBoolean("sound", true)
+        val run: (Boolean) -> Unit = { granted ->
+            val scheduled =
+                if (granted && ShellNotices.permitted(activity)) {
+                    ShellNotices.scheduleLocalTest(activity, delaySeconds, sound)
+                } else {
+                    null
+                }
+            if (scheduled != null) {
+                answer(true, true, null) { it.put("scheduledSeconds", scheduled) }
+            } else {
+                answer(false, false, "permission", null)
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 33 && !ShellNotices.permitted(activity) && permissionDone == null) {
+            permissionDone = run
+            permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            run(ShellNotices.permitted(activity))
         }
     }
 
@@ -135,17 +180,7 @@ internal class ShellNoticeBridge(
             ?.let(::disable)
         val enabled = enabled(owner)
         if (enabled) ShellNotices.schedule(activity)
-        answer(true, enabled, null)
-    }
-
-    private fun openSettings() {
-        val intent =
-            if (Build.VERSION.SDK_INT >= 26) {
-                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
-            } else {
-                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + activity.packageName))
-            }
-        activity.startActivity(intent)
+        answer(true, enabled, null, null)
     }
 
     private fun enable(
@@ -153,7 +188,7 @@ internal class ShellNoticeBridge(
         answer: NoticeAnswer,
     ) {
         if (bindingOwner != null) {
-            answer(false, false, "busy")
+            answer(false, false, "busy", null)
             return
         }
         val raw = data.getJSONObject("auth").toString()
@@ -170,7 +205,7 @@ internal class ShellNoticeBridge(
                 executor.execute { register(ShellNoticeState(auth, raw, "", true, seen), epoch, answer) }
             } else {
                 bindingOwner = null
-                answer(false, false, "permission")
+                answer(false, false, "permission", null)
             }
         }
         if (Build.VERSION.SDK_INT >= 33 && !ShellNotices.permitted(activity)) {
@@ -200,11 +235,11 @@ internal class ShellNoticeBridge(
                     }
                 }
             if (!accepted) runCatching { http.unregister(bound) }
-            answer(accepted, accepted, if (accepted) null else "changed")
+            answer(accepted, accepted, if (accepted) null else "changed", null)
         } catch (
             _: Exception,
         ) {
-            answer(false, false, "failed")
+            answer(false, false, "failed", null)
         } finally {
             activity.runOnUiThread { if (generation == epoch) bindingOwner = null }
         }

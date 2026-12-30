@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application>
+        <!-- Debug-only offline probe for verifying local synthetic notifications without opening production WebView. -->
+        <activity
+            android:name=".ShellLockscreenProbeActivity"
+            android:exported="${enableNoticeProbe}"
+            android:enabled="${enableNoticeProbe}"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            tools:ignore="ExportedActivity" />
+    </application>
+</manifest>
