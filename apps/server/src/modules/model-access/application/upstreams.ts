@@ -216,60 +216,72 @@ export class UpstreamService {
       });
       throw testFailed(failure);
     }
+    if (isFreeGateway(baseUrl)) throw new AppError('conflict', '请从 V1 Free 专用入口绑定');
+    return this.database.transaction((tx) =>
+      this.insertChecked(tx, adminId, input, baseUrl, apiKey, failure),
+    );
+  }
+
+  private async insertChecked(
+    tx: DbTx,
+    adminId: string,
+    input: { name: string; kind: Kind } & UpstreamPoolFields,
+    baseUrl: string,
+    apiKey: string,
+    failure: UpstreamTestFailure | null,
+  ) {
     const id = newId();
     const now = this.clock.now();
     const mask = maskParts(apiKey);
     const initial = statusAfterTest(failure);
-    return this.database.transaction(async (tx) => {
-      const sealed = await this.crypto.seal(PLATFORM_KEY_OWNER, upstreamAad(id), apiKey, tx);
-      const [row] = await tx.db
-        .insert(upstreams)
-        .values({
-          id,
-          name: input.name,
-          kind: input.kind,
-          baseUrl,
-          secretCiphertext: sealed,
-          displayPrefix: mask.prefix,
-          displaySuffix: mask.suffix,
-          status: initial,
-          statusChangedAt: now,
-          lastTestedAt: now,
-          createdAt: now,
-          updatedAt: now,
-          provider: input.provider ?? input.kind,
-          priority: input.priority ?? 1,
-          weight: input.weight ?? 100,
-          maxConcurrency: input.maxConcurrency ?? null,
-          rpmLimit: input.rpmLimit ?? null,
-          enabled: input.enabled ?? true,
-          note: input.note ?? null,
-          lastError: failure,
-        })
-        .returning();
-      await tx.db.insert(upstreamStatus).values({
-        id: newId(),
-        upstreamId: id,
-        fromStatus: null,
-        toStatus: initial,
-        source: 'created',
-        failure,
-        changedAt: now,
-      });
-      await this.audit.record(
-        {
-          module: 'model_access',
-          action: 'upstream.created',
-          actorType: 'admin',
-          actorId: adminId,
-          targetType: 'upstream',
-          targetId: id,
-          details: { name: input.name, kind: input.kind, baseUrl },
-        },
-        tx,
-      );
-      return toUpstream(must(row));
+    const sealed = await this.crypto.seal(PLATFORM_KEY_OWNER, upstreamAad(id), apiKey, tx);
+    const [row] = await tx.db
+      .insert(upstreams)
+      .values({
+        id,
+        name: input.name,
+        kind: input.kind,
+        baseUrl,
+        secretCiphertext: sealed,
+        displayPrefix: mask.prefix,
+        displaySuffix: mask.suffix,
+        status: initial,
+        statusChangedAt: now,
+        lastTestedAt: now,
+        createdAt: now,
+        updatedAt: now,
+        provider: input.provider ?? input.kind,
+        priority: input.priority ?? 1,
+        weight: input.weight ?? 100,
+        maxConcurrency: input.maxConcurrency ?? null,
+        rpmLimit: input.rpmLimit ?? null,
+        enabled: input.enabled ?? true,
+        note: input.note ?? null,
+        lastError: failure,
+      })
+      .returning();
+    await tx.db.insert(upstreamStatus).values({
+      id: newId(),
+      upstreamId: id,
+      fromStatus: null,
+      toStatus: initial,
+      source: 'created',
+      failure,
+      changedAt: now,
     });
+    await this.audit.record(
+      {
+        module: 'model_access',
+        action: 'upstream.created',
+        actorType: 'admin',
+        actorId: adminId,
+        targetType: 'upstream',
+        targetId: id,
+        details: { name: input.name, kind: input.kind, baseUrl },
+      },
+      tx,
+    );
+    return toUpstream(must(row));
   }
 
   /** v3.4：修改账号（不含密钥）。改地址会清空暂停与连续失败。 */
@@ -437,49 +449,85 @@ export class UpstreamService {
       });
       throw testFailed(failure);
     }
+    if (isFreeGateway(current.baseUrl)) throw new AppError('conflict', '请从 V1 Free 专用入口换钥');
+    return this.database.transaction((tx) => this.replaceChecked(tx, adminId, upstreamId, apiKey));
+  }
+
+  /** 预检在事务外，返回的写入函数仅可在目录和当前价格已锁定时使用。 */
+  async verifyFreeBinding(adminId: string, rawKey: string) {
+    const apiKey = this.checkKey(rawKey);
+    const failure = await this.runProbe('openai_compatible', FREE_GATEWAY_BASE, apiKey);
+    if (failure) throw testFailed(failure);
+    return async (tx: DbTx, expectedId?: string) => {
+      const matches = await tx.db
+        .select()
+        .from(upstreams)
+        .where(and(eq(upstreams.baseUrl, FREE_GATEWAY_BASE), isNull(upstreams.deletedAt)))
+        .limit(2)
+        .for('update');
+      const row = matches[0];
+      if (
+        matches.length > 1 ||
+        row?.id !== expectedId ||
+        (row && (!row.enabled || row.provider !== 'freellmapi' || row.kind !== 'openai_compatible'))
+      )
+        throw new AppError('conflict', '专用线路刚刚变更，原配置已保留');
+      if (row) return this.replaceChecked(tx, adminId, row.id, apiKey);
+      return this.insertChecked(
+        tx,
+        adminId,
+        {
+          name: 'FreeLLMAPI · V1 Free',
+          kind: 'openai_compatible',
+          provider: 'freellmapi',
+          maxConcurrency: 4,
+          rpmLimit: 60,
+          enabled: true,
+        },
+        FREE_GATEWAY_BASE,
+        apiKey,
+        null,
+      );
+    };
+  }
+
+  private async replaceChecked(tx: DbTx, adminId: string, upstreamId: string, apiKey: string) {
     const mask = maskParts(apiKey);
     this.forgetKeyCheck(upstreamId);
-    return this.database.transaction(async (tx) => {
-      const row = await this.lock(tx, upstreamId);
-      const now = this.clock.now();
-      const sealed = await this.crypto.seal(
-        PLATFORM_KEY_OWNER,
-        upstreamAad(upstreamId),
-        apiKey,
-        tx,
-      );
-      await tx.db
-        .update(upstreams)
-        .set({
-          secretCiphertext: sealed,
-          displayPrefix: mask.prefix,
-          displaySuffix: mask.suffix,
-          keyRotatedAt: now,
-          lastTestedAt: now,
-          updatedAt: now,
-          cooldownUntil: null,
-          consecutiveFailures: 0,
-          lastError: null,
-        })
-        .where(eq(upstreams.id, upstreamId));
-      await this.applyStatus(tx, row, 'active', 'key_rotated', null);
-      await this.audit.record(
-        {
-          module: 'model_access',
-          action: 'upstream.key_rotated',
-          actorType: 'admin',
-          actorId: adminId,
-          targetType: 'upstream',
-          targetId: upstreamId,
-          details: {
-            oldMask: formatMask(row.displayPrefix, row.displaySuffix),
-            newMask: formatMask(mask.prefix, mask.suffix),
-          },
+    const row = await this.lock(tx, upstreamId);
+    const now = this.clock.now();
+    const sealed = await this.crypto.seal(PLATFORM_KEY_OWNER, upstreamAad(upstreamId), apiKey, tx);
+    await tx.db
+      .update(upstreams)
+      .set({
+        secretCiphertext: sealed,
+        displayPrefix: mask.prefix,
+        displaySuffix: mask.suffix,
+        keyRotatedAt: now,
+        lastTestedAt: now,
+        updatedAt: now,
+        cooldownUntil: null,
+        consecutiveFailures: 0,
+        lastError: null,
+      })
+      .where(eq(upstreams.id, upstreamId));
+    await this.applyStatus(tx, row, 'active', 'key_rotated', null);
+    await this.audit.record(
+      {
+        module: 'model_access',
+        action: 'upstream.key_rotated',
+        actorType: 'admin',
+        actorId: adminId,
+        targetType: 'upstream',
+        targetId: upstreamId,
+        details: {
+          oldMask: formatMask(row.displayPrefix, row.displaySuffix),
+          newMask: formatMask(mask.prefix, mask.suffix),
         },
-        tx,
-      );
-      return this.getIn(tx, upstreamId);
-    });
+      },
+      tx,
+    );
+    return this.getIn(tx, upstreamId);
   }
 
   /** 管理员的真实模型测试已获得供应商输出用量；仅恢复测试所用账号的同一次额度隔离。 */
@@ -651,6 +699,7 @@ export class UpstreamService {
         and(
           eq(upstreams.baseUrl, FREE_GATEWAY_BASE),
           eq(upstreams.provider, 'freellmapi'),
+          isNull(upstreams.deletedAt),
           eq(upstreams.kind, 'openai_compatible'),
           eq(upstreams.enabled, true),
           eq(upstreams.status, 'active'),

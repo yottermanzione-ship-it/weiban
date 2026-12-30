@@ -17,6 +17,7 @@ import {
   freeTransport,
   FreeChatService,
   ModelGateway,
+  UpstreamService,
 } from '../src/modules/model-access/testing.js';
 import { BillingAdminService, PriceService } from '../src/modules/billing/testing.js';
 import { describeDb, resetTestDatabase } from './support/db.js';
@@ -184,6 +185,57 @@ describeDb('免费畅聊真实消息链路', () => {
       });
     } finally {
       spy.mockRestore();
+      await app.close();
+      await upstream.close();
+    }
+  }, 90000);
+  it('预检后改价及绑定末步失败整体回滚，不提前改变搜索凭据或价格', async () => {
+    await resetTestDatabase();
+    const { app, adminId, upstream } = await startFlowApp();
+    const prices = app.get(PriceService),
+      api = app.get(UpstreamService),
+      service = app.get(FreeChatService);
+    const original = freeTransport.upstreamRequest;
+    const old = 'freellmapi-' + newId(),
+      next = 'freellmapi-' + newId();
+    const same = (key: string) => api.withFreeSearchKey(async (value) => value === key);
+    const originalPrice = await prices.activeAdminTable();
+    const stub = vi
+      .spyOn(freeTransport, 'upstreamRequest')
+      .mockImplementation(async (base, path, init) => {
+        if (base !== 'https://free.weiban.internal/v1') return original(base, path, init);
+        return Response.json({ data: [] });
+      });
+    try {
+      const issue = vi
+        .spyOn(service.pool, 'configure')
+        .mockRejectedValueOnce(new Error('synthetic conflict'));
+      await expect(service.provision(adminId, old)).rejects.toThrow('synthetic conflict');
+      expect(await same(old)).toBeNull();
+      expect((await prices.activeAdminTable()).priceVersionId).toBe(originalPrice.priceVersionId);
+      await service.provision(adminId, old);
+      expect(await same(old)).toBe(true);
+      issue.mockRejectedValueOnce(new Error('synthetic collision'));
+      await expect(service.provision(adminId, next)).rejects.toThrow('synthetic collision');
+      expect(await same(old)).toBe(true);
+      const active = await prices.activeAdminTable();
+      stub.mockImplementationOnce(async () => {
+        const changed = await prices.createDraft(adminId, {
+          versionLabel: 'concurrent-publication',
+          note: null,
+          items: active.items.map((i) => ({ ...i, band: i.band ?? null })),
+        });
+        await prices.activate(adminId, changed.priceVersionId, null);
+        return Response.json({ data: [] });
+      });
+      await expect(service.provision(adminId, next)).rejects.toMatchObject({ code: 'conflict' });
+      expect(await same(old)).toBe(true);
+      expect((await prices.activeAdminTable()).versionLabel).toBe('concurrent-publication');
+      await service.provision(adminId, next);
+      expect(await same(next)).toBe(true);
+      issue.mockRestore();
+    } finally {
+      stub.mockRestore();
       await app.close();
       await upstream.close();
     }

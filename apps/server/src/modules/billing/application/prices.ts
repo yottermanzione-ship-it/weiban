@@ -137,11 +137,12 @@ export class PriceService {
   async createDraft(
     operatorUserId: string,
     input: { versionLabel: string; note: string | null; items: PriceItemInput[] },
+    transaction?: DbTx,
   ): Promise<AdminPriceVersion> {
     this.assertValid(input.items);
     const now = this.clock.now();
     const id = newId();
-    return this.database.transaction(async (tx) => {
+    const save = async (tx: DbTx) => {
       await tx.db.insert(priceVersions).values({
         id,
         versionLabel: input.versionLabel,
@@ -165,18 +166,20 @@ export class PriceService {
         tx,
       );
       return this.load(tx, id);
-    });
+    };
+    return transaction ? save(transaction) : this.database.transaction(save);
   }
 
   /** 仅追加平台专用零价项。保留全部旧价和档位，发布锁内复查基线及草稿。 */
-  async ensureBenefitPrice(actor: string) {
+  async ensureBenefitPrice(actor: string, tx: DbTx, expectedVersion: string | null) {
     const key = 'weiban/v1-free';
-    const active = await this.database.transaction(async (tx) => {
-      const version = await this.activeVersion(tx);
-      return version
-        ? { id: version.id, items: (await this.itemsOf(version.id, tx)).map(toRow) }
-        : null;
-    });
+    await tx.query(PRICE_PUBLISH_LOCK_SQL);
+    const version = await this.activeVersion(tx);
+    if ((version?.id ?? null) !== expectedVersion)
+      throw new AppError('conflict', '价目表刚刚变更，请重新核对');
+    const active = version
+      ? { id: version.id, items: (await this.itemsOf(version.id, tx)).map(toRow) }
+      : null;
     const prior = active?.items.filter((i) => i.modelKey === key) ?? [];
     const units = [
       'input_tokens_per_million',
@@ -199,15 +202,16 @@ export class PriceService {
       ...(active?.items ?? []),
       ...units.map((unit) => ({ unit, modelKey: key, priceMicros: 0, costMicros: 0, band: null })),
     ];
-    const draft = await this.createDraft(actor, {
-      versionLabel: 'V1 Free ' + newId().slice(-12),
-      note: '保留原价，新增普通单聊 V1 Free 的三项零价格',
-      items,
-    });
-    await this.activate(actor, draft.priceVersionId, null, {
-      versionId: active?.id ?? null,
-      items,
-    });
+    const draft = await this.createDraft(
+      actor,
+      {
+        versionLabel: 'V1 Free ' + newId().slice(-12),
+        note: '保留原价，新增普通单聊 V1 Free 的三项零价格',
+        items,
+      },
+      tx,
+    );
+    await this.activate(actor, draft.priceVersionId, null, tx);
   }
 
   async updateDraft(
@@ -256,7 +260,7 @@ export class PriceService {
     operatorUserId: string,
     priceVersionId: string,
     effectiveFrom: string | null,
-    expected?: { versionId: string | null; items: PriceItemInput[] },
+    transaction?: DbTx,
   ): Promise<AdminPriceVersion> {
     const now = this.clock.now();
     const from = effectiveFrom ? new Date(effectiveFrom) : now;
@@ -265,7 +269,7 @@ export class PriceService {
         details: { issues: [{ path: 'effectiveFrom', message: '不能晚于现在' }] },
       });
     }
-    return this.database.transaction(async (tx) => {
+    const publish = async (tx: DbTx) => {
       await tx.query(PRICE_PUBLISH_LOCK_SQL);
       const version = await this.lockVersion(tx, priceVersionId);
       if (version.status === 'active') return this.load(tx, priceVersionId);
@@ -274,17 +278,6 @@ export class PriceService {
       }
       const items = await this.itemsOf(priceVersionId, tx);
       if (items.length === 0) throw new AppError('bad_request', '价目表没有任何价格，不能发布');
-      if (expected) {
-        const current = await this.activeVersion(tx);
-        const signature = (item: PriceItemInput) =>
-          JSON.stringify([item.modelKey, item.unit, item.priceMicros, item.costMicros, item.band]);
-        if (
-          (current?.id ?? null) !== expected.versionId ||
-          items.length !== expected.items.length ||
-          items.some((item, i) => signature(toRow(item)) !== signature(expected.items[i]!))
-        )
-          throw new AppError('conflict', '价目表已有变更，请重新核对后再试');
-      }
       // 所有版本行按固定顺序加锁后再切换，避免两个发布同时进行
       await tx.query(`SELECT id FROM billing.price_versions WHERE status = 'active' FOR UPDATE`);
       await tx.db
@@ -307,7 +300,8 @@ export class PriceService {
         tx,
       );
       return this.load(tx, priceVersionId);
-    });
+    };
+    return transaction ? publish(transaction) : this.database.transaction(publish);
   }
 
   // ---------- 内部 ----------

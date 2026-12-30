@@ -75,7 +75,8 @@ LEFT JOIN billing.scan_receipts r ON o.user_id=m.user_id AND o.kind='membership'
   AND r.order_id=o.id AND r.status='matched' AND r.channel=o.channel AND r.amount_fen=o.amount_fen
 LEFT JOIN billing.free_chat_membership_decisions d ON d.entry_id=m.id
 CROSS JOIN LATERAL (
-  SELECT COALESCE(m.note,'') ~ '^(已收款|确认收款|已到账|确认到账|已付款|已支付|付款成功|收款成功|实收|实付)([[:space:]0-9.元¥￥]*)$' AS confirmed
+  -- 金额写在备注中的人工单需核对实收，不使用套餐标价代替。
+  SELECT btrim(COALESCE(m.note,'')) ~ '^(已收款|确认收款|已到账|确认到账|已付款|已支付|付款成功|收款成功)$' AS confirmed
 ) x
 WHERE m.price_fen>0 AND (r.id IS NOT NULL OR (o.id IS NULL AND COALESCE(m.note,'') !~*
   '(赠|退[款费]|退回|补偿|奖励|活动|福利|兑换|系统|迁移|测试|免[费单]|冲正|未付|未支|未到账|未收|没有付|没付|待付|待收|未结|取消|拒付|撤销|白送|礼物|送会员|^送|无偿|补发|支付失败|gift|test|refund)'))
@@ -95,7 +96,7 @@ JOIN billing.ledger_entries e ON e.account_id=a.id
 LEFT JOIN billing.free_chat_decisions d ON d.entry_id=e.id
 CROSS JOIN LATERAL (
    SELECT COALESCE(e.reason,'') ~* '(确认收款|充值到账|到账补单|实收|实付|支付成功|已收款|已到账|转账到账|^((微信|支付宝|手动|人工|扫码|用户|线下|积分|代客|代|后台)[[:space:]]*)*(充值|补单|补账|代充|收款|转账)[[:space:]0-9.元积分¥￥]*$)'
-     AND COALESCE(e.reason,'') !~* '(未|非|无|不|没|待|失败|错误|疑|否|取消|作废|重复|虚拟|活动|优惠券|撤销|异常|不足|扣款|核实|待核|会员)' AS confirmed
+     AND COALESCE(e.reason,'') !~* '([0-9０-９]|未|非|无|不|没|待|失败|错误|疑|否|取消|作废|重复|虚拟|活动|优惠券|撤销|异常|不足|扣款|核实|待核|会员|减免|欠款|垫付|取消|示例|样例)' AS confirmed
 ) x
 WHERE a.kind='user' AND a.user_id IS NOT NULL AND e.purpose IS NULL
   AND e.operator_user_id IS NOT NULL

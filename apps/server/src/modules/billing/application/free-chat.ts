@@ -62,8 +62,18 @@ export class FreeChatPool {
     return { settings, resetAt, used: r.attempts };
   }
 
-  ensureBenefitPrice(actor: string) {
-    return this.prices.ensureBenefitPrice(actor);
+  async bindingVersion() {
+    return this.db.transaction(async (tx) => (await this.prices.activeVersion(tx))?.id ?? null);
+  }
+  async ensureBenefitPrice(actor: string, tx: DbTx, version: string | null) {
+    const {
+      rows: [cfg],
+    } = await tx.query<{ model_keys: string[] }>(
+      'SELECT model_keys FROM billing.free_chat_config WHERE singleton FOR UPDATE',
+    );
+    if (!cfg || cfg.model_keys.some((key) => key !== 'weiban/v1-free'))
+      throw new AppError('conflict', '免费池配置已变更');
+    await this.prices.ensureBenefitPrice(actor, tx, version);
   }
 
   async zeroPriceKeys() {
@@ -76,11 +86,11 @@ export class FreeChatPool {
     return rows.map((r) => r.model_key);
   }
 
-  async configure(adminId: string, settings: FreeChatSettings) {
+  async configure(adminId: string, settings: FreeChatSettings, transaction?: DbTx) {
     const { enabled, dailyLimit, modelKeys } = FreeChatSettings.parse(settings);
     if (new Set(modelKeys).size !== modelKeys.length || (enabled && !modelKeys.length))
       throw new AppError('bad_request', '请选择不重复的免费模型');
-    await this.db.transaction(async (tx) => {
+    const save = async (tx: DbTx) => {
       await tx.query(
         'UPDATE billing.free_chat_config SET enabled=$1,daily_limit=$2,model_keys=$3 WHERE singleton',
         [enabled, dailyLimit, modelKeys],
@@ -96,7 +106,9 @@ export class FreeChatPool {
         },
         tx,
       );
-    });
+    };
+    if (transaction) await save(transaction);
+    else await this.db.transaction(save);
   }
 
   async hasPaid(userId: string, reader: Reader = this.db) {

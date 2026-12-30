@@ -50,41 +50,71 @@ export class FreeChatService {
           facts.deletedAt)
       )
         throw new AppError('conflict', '已有不同的同名模型，已保留原设置');
-      const upstream = old
-        ? await this.upstreams.rotateKey(actor, old.upstreamId, apiKey)
-        : await this.upstreams.create(actor, {
-            name: 'FreeLLMAPI · V1 Free',
-            kind: 'openai_compatible',
-            baseUrl: FREE_GATEWAY_BASE,
-            apiKey,
-            provider: 'freellmapi',
-            maxConcurrency: 4,
-            rpmLimit: 60,
+      const version = await this.pool.bindingVersion();
+      const saveKey = await this.upstreams.verifyFreeBinding(actor, apiKey);
+      return await this.catalog.withCatalogWrite(async (tx) => {
+        await this.pool.ensureBenefitPrice(actor, tx, version);
+        const { rows: configs } = await tx.query<{
+          upstream_id: string;
+          upstream_model_id: string;
+          deleted_at: Date | null;
+        }>(
+          'SELECT upstream_id,upstream_model_id,deleted_at FROM model_access.model_catalog WHERE model_key=$1 FOR UPDATE',
+          [FREE_MODEL_KEY],
+        );
+        if (
+          configs.some(
+            (row) =>
+              row.upstream_id !== old?.upstreamId ||
+              row.upstream_model_id !== FREE_GATEWAY_MODEL ||
+              row.deleted_at,
+          )
+        )
+          throw new AppError('conflict', '模型目录有变化，请刷新后再试');
+        const upstream = await saveKey(tx, old?.upstreamId);
+        await this.catalog.upsert(
+          actor,
+          FREE_MODEL_KEY,
+          {
             enabled: true,
-          });
-      if (upstream.status !== 'active')
-        throw new AppError('service_unavailable', '线路尚未就绪，请稍后再试');
-      await this.pool.ensureBenefitPrice(actor);
-      await this.catalog.upsert(actor, FREE_MODEL_KEY, {
-        enabled: true,
-        modelKey: FREE_MODEL_KEY,
-        displayName: 'V1 Free',
-        vendorName: '微伴',
-        upstreamId: upstream.upstreamId,
-        upstreamModelId: FREE_GATEWAY_MODEL,
-        capabilities: ['vision'],
-        scenarios: ['chat'],
-        systemMessageMode: 'single_system',
-        sortOrder: 0,
-        tags: [],
-        leaderboardRank: null,
-        defaultFor: [],
-        billingBounds: { format: 'billing-bounds-v1', text: FREE_TEXT_BOUNDS },
-      });
-      return await this.configure(actor, {
-        enabled: true,
-        dailyLimit: 0,
-        modelKeys: [FREE_MODEL_KEY],
+            modelKey: FREE_MODEL_KEY,
+            displayName: 'V1 Free',
+            vendorName: '微伴',
+            upstreamId: upstream.upstreamId,
+            upstreamModelId: FREE_GATEWAY_MODEL,
+            capabilities: ['vision'],
+            scenarios: ['chat'],
+            systemMessageMode: 'single_system',
+            sortOrder: 0,
+            tags: [],
+            leaderboardRank: null,
+            defaultFor: [],
+            billingBounds: { format: 'billing-bounds-v1', text: FREE_TEXT_BOUNDS },
+          },
+          tx,
+        );
+        const { rows: routes } = await tx.query<{
+          upstream_id: string;
+          upstream_model_id: string;
+          cost_rates: Record<string, number> | null;
+        }>(
+          'SELECT upstream_id,upstream_model_id,cost_rates FROM model_access.model_routes WHERE model_key=$1 AND enabled FOR SHARE',
+          [FREE_MODEL_KEY],
+        );
+        if (
+          routes.length !== 1 ||
+          routes[0]!.upstream_id !== upstream.upstreamId ||
+          routes[0]!.upstream_model_id !== FREE_GATEWAY_MODEL ||
+          Object.values(routes[0]!.cost_rates ?? {}).some((v) => v !== 0)
+        )
+          throw new AppError('conflict', '专用线路或采购成本有变化，原配置已保留');
+        await this.pool.configure(
+          actor,
+          { enabled: true, dailyLimit: 0, modelKeys: [FREE_MODEL_KEY] },
+          tx,
+        );
+        const saved = await this.pool.read(tx);
+        return { ...saved, eligible: [{ modelKey: FREE_MODEL_KEY, displayName: 'V1 Free' }] };
       });
     } finally {
       this.provisioning = false;

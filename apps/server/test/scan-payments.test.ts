@@ -716,7 +716,15 @@ describeDb('扫码支付：真实数据库、设备签名、并发与用户隔�
   });
   it('人工会员仅认明确收款，未付和赠送排除，缺证据只核对一次', async () => {
     const pool = app.get(FreeChatPool);
-    for (const note of ['赠送', '活动赠送一个月', '未付款', '赠送月卡', '已收款', null]) {
+    for (const note of [
+      '赠送',
+      '活动赠送一个月',
+      '未付款',
+      '赠送月卡',
+      '已收款',
+      '实收 1 元',
+      null,
+    ]) {
       const u = await user();
       const { order: m } = await app.get(MembershipOrderService).createOrder(adminId, {
         clientOrderId: randomUUID(),
@@ -726,7 +734,11 @@ describeDb('扫码支付：真实数据库、设备签名、并发与用户隔�
       });
       expect(await pool.hasPaid(u.id), note ?? '缺少收款依据').toBe(note === '已收款');
       const pending = (await pool.reviews()).items.find((i) => i.userId === u.id);
-      if (note === null) {
+      if (note === '实收 1 元') {
+        expect(pending?.entryId).toBe(m.orderId);
+        expect(await pool.review(adminId, m.orderId, 100)).toEqual({ eligible: false });
+        expect(await pool.hasPaid(u.id)).toBe(false);
+      } else if (note === null) {
         expect(pending?.entryId).toBe(m.orderId);
         expect(await pool.review(adminId, pending!.entryId, 500)).toEqual({ eligible: true });
         expect((await pool.reviews()).items.some((i) => i.userId === u.id)).toBe(false);
