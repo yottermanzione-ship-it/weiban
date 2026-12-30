@@ -43,7 +43,7 @@ test('未授权用户不能加载应用、接口和升级连接。页面不含�
   assert.equal((await fetch(base + '/__preview/entrance.css')).status, 200);
 });
 test('仅接受同源表单。会话只对测试域生效，过期和重复 Cookie 均失效', async (t) => {
-  const { check, pass, enter, tick } = await run(t);
+  const { base, check, pass, enter, tick } = await run(t);
   assert.equal((await enter(pass, 'https://app.weiban.online')).status, 403);
   const res = await enter(pass.slice(0, 4) + ' ' + pass.slice(4).toLowerCase());
   assert.equal(res.status, 303);
@@ -55,6 +55,12 @@ test('仅接受同源表单。会话只对测试域生效，过期和重复 Cook
   );
   assert.equal(header.includes(pass), false);
   const cookie = header.split(';')[0];
+  assert.equal(
+    (await fetch(base + '/check?limit=50&cursor=next', { headers: { cookie } })).status,
+    204,
+  );
+  assert.equal((await fetch(base + '/check?limit=50&cursor=next')).status, 403);
+  assert.equal((await fetch(base + '/check/other?limit=50', { headers: { cookie } })).status, 404);
   assert.equal((await check(cookie)).status, 204);
   assert.equal((await check(cookie + '; ' + cookie)).status, 403);
   assert.equal((await check(cookie + 'x')).status, 403);

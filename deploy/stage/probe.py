@@ -59,6 +59,8 @@ def probe(secret,public=False):
     data=json.loads(body)
     require(status==200 and data['environment']=='test' and data['mode']=='aliyun' and bool(data['signature']) and set(data)=={'environment','mode','signature'},'SMS config')
     require(fetch('/api/v1/me/phone',headers=verified)[0]==401,'access cookie must not grant a user session')
+    require(fetch('/api/v1/characters?limit=50',headers=verified)[0]==401,'query must reach API without user privileges')
+    require(fetch('/api/v1/characters?limit=50')[0]==403,'query must not bypass access')
     for path in ['/admin','/api/v1/admin/users','/api/v1/billing/scan/orders','/api/v1/channels','/sw.js']:
         require(fetch(path,headers=verified)[0]==404,'isolated test site')
     status,_,body=fetch('/build-info.json',headers=verified)

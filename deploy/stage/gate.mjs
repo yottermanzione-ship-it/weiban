@@ -54,7 +54,8 @@ function gate({ digest: password, key }, clock = seconds) {
           { 'content-type': 'text/html;charset=utf-8' },
         );
       try {
-        if (req.method === 'GET' && req.url === '/check') {
+        // Caddy 子请求保留查询串。仅匹配固定校验路径，不把分页或媒体签名当成路径的一部分。
+        if (req.method === 'GET' && req.url.split('?', 1)[0] === '/check') {
           if (valid(req.headers.cookie)) return reply(204);
           if (
             String(req.headers['x-forwarded-method'] || 'GET') === 'GET' &&
