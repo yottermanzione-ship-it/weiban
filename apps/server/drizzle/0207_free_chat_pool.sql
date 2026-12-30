@@ -41,6 +41,11 @@ CREATE TABLE billing.free_chat_decisions (
   confirmed_fen integer NOT NULL CHECK (confirmed_fen >= 0),
   reviewed_at timestamptz NOT NULL
 );
+CREATE TABLE billing.free_chat_membership_decisions (
+  entry_id uuid PRIMARY KEY REFERENCES billing.membership_orders(id) ON DELETE CASCADE,
+  confirmed_fen integer NOT NULL CHECK (confirmed_fen >= 0),
+  reviewed_at timestamptz NOT NULL
+);
 -- Source amounts are counted once. An expired membership remains a purchase.
 -- Unknown legacy manual credits can be confirmed separately from the immutable wallet ledger.
 CREATE VIEW billing.free_chat_payments AS
@@ -57,9 +62,23 @@ JOIN billing.ledger_entries e ON e.id=o.ledger_entry_id AND e.type='admin_grant'
 JOIN billing.accounts a ON a.id=e.account_id AND a.kind='user' AND a.user_id=o.user_id
 WHERE o.status='paid' AND o.kind='recharge' AND o.paid_at IS NOT NULL
 UNION ALL
-SELECT m.user_id, m.id, 'membership', m.price_fen, m.price_fen, m.created_at
+SELECT m.user_id, m.id,
+  CASE WHEN d.entry_id IS NOT NULL THEN 'reviewed_member'
+       WHEN r.id IS NOT NULL OR x.confirmed THEN 'membership' ELSE 'pending_member' END,
+  CASE WHEN d.entry_id IS NOT NULL THEN d.confirmed_fen
+       WHEN r.id IS NOT NULL OR x.confirmed THEN m.price_fen ELSE 0 END,
+  m.price_fen, m.created_at
 FROM billing.membership_orders m
-WHERE m.price_fen>0 AND COALESCE(m.note,'') !~* '(退款|退费|补偿|迁移|测试|赠送会员|赠送月卡|免费开通|冲正)'
+LEFT JOIN billing.scan_orders o ON o.id=m.client_order_id
+LEFT JOIN billing.scan_receipts r ON o.user_id=m.user_id AND o.kind='membership' AND o.membership_order_id=m.id
+  AND o.amount_fen=m.price_fen AND o.status='paid' AND o.paid_at IS NOT NULL
+  AND r.order_id=o.id AND r.status='matched' AND r.channel=o.channel AND r.amount_fen=o.amount_fen
+LEFT JOIN billing.free_chat_membership_decisions d ON d.entry_id=m.id
+CROSS JOIN LATERAL (
+  SELECT COALESCE(m.note,'') ~ '^(已收款|确认收款|已到账|确认到账|已付款|已支付|付款成功|收款成功|实收|实付)([[:space:]0-9.元¥￥]*)$' AS confirmed
+) x
+WHERE m.price_fen>0 AND (r.id IS NOT NULL OR (o.id IS NULL AND COALESCE(m.note,'') !~*
+  '(赠|退[款费]|退回|补偿|奖励|活动|福利|兑换|系统|迁移|测试|免[费单]|冲正|未付|未支|未到账|未收|没有付|没付|待付|待收|未结|取消|拒付|撤销|白送|礼物|送会员|^送|无偿|补发|支付失败|gift|test|refund)'))
 UNION ALL
 SELECT a.user_id, e.id,
   CASE WHEN e.type='admin_deduct' THEN 'refund'
@@ -79,9 +98,9 @@ CROSS JOIN LATERAL (
      AND COALESCE(e.reason,'') !~* '(未|非|无|不|没|待|失败|错误|疑|否|取消|作废|重复|虚拟|活动|优惠券|撤销|异常|不足|扣款|核实|待核|会员)' AS confirmed
 ) x
 WHERE a.kind='user' AND a.user_id IS NOT NULL AND e.purpose IS NULL
-  AND e.operator_user_id IS NOT NULL AND e.bonus_delta_micros=0
+  AND e.operator_user_id IS NOT NULL
   AND starts_with(e.idempotency_key,'admin:'||a.user_id::text||':')
-  AND ((e.type='admin_grant' AND e.amount_micros>=10000
+  AND ((e.type='admin_grant' AND e.bonus_delta_micros=0 AND e.amount_micros>=10000
         AND COALESCE(e.reason,'') !~* '(退[款费]|返还|退回|补偿|迁移|赠|福利|奖励|活动奖|系统|测试|误[发加充]|扣回|冲正|兑换码|礼物|签到|补贴|迁入|还原|回滚|恢复|赔付|bonus|refund|gift|test)')
     OR (e.type='admin_deduct' AND e.amount_micros<0
         AND COALESCE(e.reason,'') ~* '(退款|退费|撤销充值|充值冲正|原路退回|退回充值|退回实付|扣回充值|refund)'

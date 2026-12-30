@@ -33,6 +33,7 @@ import {
   RequireAuth,
   type AuthPrincipal,
 } from '../../../platform/index.js';
+import { FREE_MODEL_KEY } from '../domain/free-route.js';
 import { FreeChatService } from '../application/free-chat.js';
 import { CatalogService } from '../application/catalog.js';
 import { LeaderboardService } from '../application/leaderboard.js';
@@ -186,7 +187,11 @@ export class ModelController {
   ) {
     const { settings } = await this.freeChat.pool.read();
     const models = await hide(this.catalog.listModels(query.capability, query.scenario));
-    return { items: models.filter((m) => !settings.modelKeys.includes(m.modelKey)) };
+    return {
+      items: models.filter(
+        (m) => m.modelKey !== FREE_MODEL_KEY && !settings.modelKeys.includes(m.modelKey),
+      ),
+    };
   }
 
   @Get('selection')
@@ -357,6 +362,17 @@ export class ModelAdminController {
   ) {}
 
   // ---------- 3.22 场景推荐模型 / 平台内部模型 ----------
+
+  @Post('free-chat/provision')
+  @HttpCode(200)
+  @RequireAuth(A.provisionFreeChat.auth)
+  provision(
+    @CurrentPrincipal() me: AuthPrincipal,
+    @Body(new ContractPipe(schema(A.provisionFreeChat.body)))
+    body: Out<typeof A.provisionFreeChat.body>,
+  ) {
+    return this.freeChat.provision(me.userId, body.apiKey);
+  }
 
   @Get('free-chat/reviews')
   @RequireAuth(A.freeChatReviews.auth)

@@ -23,6 +23,7 @@ import {
   type DbTx,
   type Outbox,
 } from '../../../platform/index.js';
+import { FREE_MODEL_KEY } from '../domain/free-route.js';
 import { FreeChatPool } from '../../billing/index.js';
 import { hasAdultContent } from '../domain/rules.js';
 import { characterScenarioOverrides, scenarioSelections } from '../infra/db/schema.js';
@@ -342,6 +343,7 @@ export class ScenarioService {
       !f.entry ||
       !f.entry.enabled ||
       !f.entry.scenarios.includes(scenario) ||
+      modelKey === FREE_MODEL_KEY ||
       (await this.pool.read()).settings.modelKeys.includes(modelKey)
     )
       throw new AppError('model_unavailable', '这个模型不存在、已下架或不能用于这个场景', {

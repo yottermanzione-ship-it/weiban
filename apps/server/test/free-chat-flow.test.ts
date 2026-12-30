@@ -12,12 +12,182 @@ import {
   Wallet,
 } from '@weiban/contracts';
 import { newId } from '../src/platform/index.js';
-import { CatalogService } from '../src/modules/model-access/testing.js';
+import {
+  CatalogService,
+  freeTransport,
+  FreeChatService,
+  ModelGateway,
+} from '../src/modules/model-access/testing.js';
 import { BillingAdminService, PriceService } from '../src/modules/billing/testing.js';
 import { describeDb, resetTestDatabase } from './support/db.js';
 import { FLOW_DEVICE, FLOW_MODEL, startFlowApp } from './support/server-flow-fixture.js';
 
 describeDb('免费畅聊真实消息链路', () => {
+  it('管理端绑定保留全量价格、复用专用线路，普通用户无权配置。图文通过同一个匿名会话', async () => {
+    await resetTestDatabase();
+    const { app, adminToken, adminId, character, upstream } = await startFlowApp();
+    const key = 'freellmapi-' + newId();
+    const endpoint = '/api/v1/admin/model/free-chat/provision';
+    const requests: { session: string; body: Record<string, unknown> }[] = [];
+    const original = freeTransport.upstreamRequest;
+    const spy = vi
+      .spyOn(freeTransport, 'upstreamRequest')
+      .mockImplementation(async (base, path, init) => {
+        if (base !== 'https://free.weiban.internal/v1') return original(base, path, init);
+        expect(init.headers.Authorization).toBe('Bearer ' + key);
+        if (path === '/models') return Response.json({ data: [] });
+        expect(path).toBe('/chat/completions');
+        requests.push({ session: init.headers['X-Session-Id']!, body: JSON.parse(init.body!) });
+        return Response.json({
+          choices: [{ message: { content: '海边的天很蓝。' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 32, completion_tokens: 14 },
+        });
+      });
+    try {
+      const http = request(app.getHttpServer());
+      const prices = app.get(PriceService);
+      const old = (await prices.activeAdminTable()).items;
+      const pool = app.get(FreeChatService).pool;
+      await http.post(endpoint).send({ apiKey: key }).expect(401);
+      for (let i = 0; i < 2; i++) {
+        const reply = await http
+          .post(endpoint)
+          .set('Authorization', 'Bearer ' + adminToken)
+          .send({ apiKey: key });
+        expect(reply.status, JSON.stringify(reply.body).replaceAll(key, '(removed)')).toBe(200);
+        expect(JSON.stringify(reply.body)).not.toContain(key);
+        expect(reply.body.settings).toEqual({
+          enabled: true,
+          dailyLimit: 0,
+          modelKeys: ['weiban/v1-free'],
+        });
+      }
+      const now = (await prices.activeAdminTable()).items;
+      expect(now.filter((i) => i.modelKey !== 'weiban/v1-free')).toEqual(old);
+      const added = now.filter((i) => i.modelKey === 'weiban/v1-free');
+      expect(added).toHaveLength(3);
+      expect(added.every((i) => i.priceMicros === 0 && i.costMicros === 0)).toBe(true);
+      const facts = (await app.get(CatalogService).fact('weiban/v1-free')).entry!;
+      expect(facts).toMatchObject({
+        enabled: true,
+        displayName: 'V1 Free',
+        scenarios: ['chat'],
+        capabilities: ['vision'],
+        systemMessageMode: 'single_system',
+      });
+      const signed = AuthResponse.parse(
+        (
+          await http
+            .post('/api/v1/auth/register')
+            .send({
+              username: 'user_pool_flow',
+              password: 'good-password-541',
+              device: FLOW_DEVICE,
+            })
+            .expect(201)
+        ).body,
+      );
+      const userId = signed.user.userId;
+      await http
+        .post(endpoint)
+        .set('Authorization', 'Bearer ' + signed.session.token)
+        .send({ apiKey: key })
+        .expect(403);
+      await app.get(BillingAdminService).adjust(adminId, userId, {
+        direction: 'grant',
+        amountMicros: 5000000,
+        reason: '确认收款',
+        idempotencyKey: newId(),
+      });
+      await pool.choose(userId, true);
+      const gateway = app.get(ModelGateway);
+      const conversationId = newId();
+      for (const content of ['海边的天', '还记得吗']) {
+        const result = await gateway.generateText({
+          userId,
+          conversationId,
+          characterId: character.characterId,
+          freeChat: true,
+          meta: { conversationKind: 'direct' },
+          purpose: 'chat_reply',
+          modelRole: 'chat',
+          billingOwner: 'user',
+          idempotencyKey: newId(),
+          messages: [
+            { role: 'system', content: '日常聊天' },
+            { role: 'user', content },
+          ],
+          responseFormat: 'text',
+        });
+        expect(result).toMatchObject({
+          ok: true,
+          value: { chargedMicros: 0, modelKey: 'weiban/v1-free' },
+        });
+      }
+      expect(requests).toHaveLength(2);
+      const wide = await sharp({
+        create: { width: 2048, height: 1024, channels: 3, background: '#5a82af' },
+      })
+        .png()
+        .toBuffer();
+      const uploaded = MediaObject.parse(
+        (
+          await http
+            .post('/api/v1/media?purpose=chat_image')
+            .set('Authorization', 'Bearer ' + signed.session.token)
+            .attach('file', wide, 'wide.png')
+            .expect(201)
+        ).body,
+      );
+      const ref = { mediaId: uploaded.mediaId, ownerUserId: userId };
+      for (const split of [false, true]) {
+        const messages = Array.from({ length: split ? 4 : 1 }, () => ({
+          role: 'user' as const,
+          content: '看看这张',
+          images: split ? [ref] : [ref, ref, ref, ref],
+        }));
+        const result = await gateway.generateText({
+          userId,
+          conversationId,
+          characterId: character.characterId,
+          freeChat: true,
+          meta: { conversationKind: 'direct' },
+          purpose: 'chat_reply',
+          modelRole: 'chat',
+          billingOwner: 'user',
+          idempotencyKey: newId(),
+          messages: [{ role: 'system', content: '日常聊天' }, ...messages],
+          responseFormat: 'text',
+        });
+        expect(result).toMatchObject({ ok: true, value: { chargedMicros: 0 } });
+        const wire = requests.at(-1)!.body.messages as Array<{
+          content: string | Array<{ image_url?: { url: string } }>;
+        }>;
+        const images = wire.flatMap((m) =>
+          Array.isArray(m.content)
+            ? m.content.flatMap((part) => (part.image_url ? [part.image_url.url] : []))
+            : [],
+        );
+        expect(images).toHaveLength(4);
+        expect(
+          await sharp(Buffer.from(images[0]!.split(',')[1]!, 'base64')).metadata(),
+        ).toMatchObject({ format: 'jpeg', width: 1024, height: 512 });
+      }
+      expect(requests).toHaveLength(4);
+      expect(requests[0]!.session).toMatch(/^[a-f0-9]{64}$/u);
+      expect(requests[0]!.session).toBe(requests[1]!.session);
+      expect(requests[0]!.body).toMatchObject({
+        reasoning_effort: 'none',
+        model: 'auto:weiban-free',
+        max_tokens: 4096,
+        stream: true,
+      });
+    } finally {
+      spy.mockRestore();
+      await app.close();
+      await upstream.close();
+    }
+  }, 90000);
   it('未付费账号不可启用，充过积分后零余额也可发图，最后一次成功后停在免费模式', async () => {
     await resetTestDatabase();
     const { app, adminToken, adminId, character, upstream } = await startFlowApp();

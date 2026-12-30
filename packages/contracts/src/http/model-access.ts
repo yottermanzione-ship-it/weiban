@@ -453,6 +453,8 @@ export const FreeChatStatus = z.object({
 export type FreeChatStatus = z.infer<typeof FreeChatStatus>;
 export const FreeChatManualReview = z.object({
   entryId: Id,
+  username: z.string(),
+  note: z.string().max(200),
   userId: Id,
   recordedFen: z.number().int().positive(),
   creditedFen: z.number().int().nonnegative(),
@@ -1392,6 +1394,23 @@ export const GatewayLimits = z.object({
 export type GatewayLimits = z.infer<typeof GatewayLimits>;
 
 export const ModelAccessAdminEndpoints = {
+  provisionFreeChat: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/admin/model/free-chat/provision`,
+    auth: 'admin',
+    body: z
+      .object({
+        apiKey: z
+          .string()
+          .trim()
+          .min(20)
+          .max(500)
+          .regex(/^freellmapi-[a-zA-Z0-9._~-]+$/u),
+      })
+      .strict(),
+    response: FreeChatOverview,
+    summary: '验证并绑定内部聚合服务，配置三项零价格，保留原来的模型和价格',
+  }),
   freeChatReviews: defineEndpoint({
     method: 'GET',
     path: `${API_PREFIX}/admin/model/free-chat/reviews`,

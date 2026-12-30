@@ -1,3 +1,5 @@
+import { UpstreamService } from './upstreams.js';
+import { FREE_GATEWAY_BASE, FREE_GATEWAY_MODEL, FREE_TEXT_BOUNDS } from '../domain/free-route.js';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   CanonicalModelKey,
@@ -21,7 +23,73 @@ export class FreeChatService {
     @Inject(BillingBoundsService) private readonly bounds: BillingBoundsService,
     @Inject(UpstreamScheduler) private readonly scheduler: UpstreamScheduler,
     @Inject(MODEL_ACCESS_POLICY) private readonly policy: ModelPolicy,
+    @Inject(UpstreamService) private readonly upstreams: UpstreamService,
   ) {}
+
+  private provisioning = false;
+  async provision(actor: string, apiKey: string) {
+    if (this.provisioning) throw new AppError('conflict', '刚才的设置正在保存，请稍等');
+    this.provisioning = true;
+    try {
+      const previous = (await this.pool.read()).settings;
+      if (previous.modelKeys.some((k) => k !== FREE_MODEL_KEY))
+        throw new AppError('conflict', '已有其他免费模型配置，已保留原设置');
+      const matches = (await this.upstreams.list()).filter((u) => u.baseUrl === FREE_GATEWAY_BASE);
+      const old = matches[0];
+      if (
+        matches.length > 1 ||
+        (old && (old.kind !== 'openai_compatible' || old.provider !== 'freellmapi' || !old.enabled))
+      )
+        throw new AppError('conflict', '请先核对专用线路的停用状态和协议');
+      const facts = (await this.catalog.fact(FREE_MODEL_KEY)).entry;
+      if (
+        facts &&
+        (!old ||
+          facts.upstreamId !== old.upstreamId ||
+          facts.upstreamModelId !== FREE_GATEWAY_MODEL ||
+          facts.deletedAt)
+      )
+        throw new AppError('conflict', '已有不同的同名模型，已保留原设置');
+      const upstream = old
+        ? await this.upstreams.rotateKey(actor, old.upstreamId, apiKey)
+        : await this.upstreams.create(actor, {
+            name: 'FreeLLMAPI · V1 Free',
+            kind: 'openai_compatible',
+            baseUrl: FREE_GATEWAY_BASE,
+            apiKey,
+            provider: 'freellmapi',
+            maxConcurrency: 4,
+            rpmLimit: 60,
+            enabled: true,
+          });
+      if (upstream.status !== 'active')
+        throw new AppError('service_unavailable', '线路尚未就绪，请稍后再试');
+      await this.pool.ensureBenefitPrice(actor);
+      await this.catalog.upsert(actor, FREE_MODEL_KEY, {
+        enabled: true,
+        modelKey: FREE_MODEL_KEY,
+        displayName: 'V1 Free',
+        vendorName: '微伴',
+        upstreamId: upstream.upstreamId,
+        upstreamModelId: FREE_GATEWAY_MODEL,
+        capabilities: ['vision'],
+        scenarios: ['chat'],
+        systemMessageMode: 'single_system',
+        sortOrder: 0,
+        tags: [],
+        leaderboardRank: null,
+        defaultFor: [],
+        billingBounds: { format: 'billing-bounds-v1', text: FREE_TEXT_BOUNDS },
+      });
+      return await this.configure(actor, {
+        enabled: true,
+        dailyLimit: 0,
+        modelKeys: [FREE_MODEL_KEY],
+      });
+    } finally {
+      this.provisioning = false;
+    }
+  }
 
   async eligible(filter?: readonly string[]): Promise<FreeChatOverview['eligible']> {
     const keys = (await this.pool.zeroPriceKeys()).filter(

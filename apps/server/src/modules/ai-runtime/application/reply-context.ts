@@ -1155,7 +1155,7 @@ export class ReplyContext {
     const promptTokens = (messages: ReplySnapshot['messages']) =>
       voiceCall && !includeLiveHistory
         ? contextTokens([{ content: realtimeCallInstructions(messages) }])
-        : contextTokens(messages);
+        : contextTokens(messages, row.freeChat ? modelBudget?.modelKey : undefined);
     // 免费档只在 7 天窗口内摘要；窗口外不生成、不扣费。PRO+（summaryDays = null）保持全量。
     const summaryFloor = bounds.minimumFloor;
     const recoveryTrigger =

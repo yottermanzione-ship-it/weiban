@@ -66,3 +66,5 @@ export { ModelAdminService } from './application/models.js';
 
 export { ModelTestService } from './application/model-test.js';
 export { AdminTaskService } from './application/admin-tasks.js';
+
+export * as freeTransport from './infra/free-transport.js';

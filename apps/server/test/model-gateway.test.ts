@@ -473,6 +473,45 @@ function gatewaySuite(groupOnly: boolean, freeOnly = false) {
       });
       expect(await pool.hasPaid(who)).toBe(false);
       const ledger = app.get(Ledger);
+      for (const initial of [true, false]) {
+        const member = await commands.createAdmin(
+          'bonus_debit_' + Number(initial),
+          'correct horse battery',
+        );
+        const grant = () =>
+          app
+            .get(BillingAdminService)
+            .adjust(admin, member, {
+              direction: 'grant',
+              amountMicros: 5000000,
+              reason: '已收款',
+              idempotencyKey: newId(),
+            });
+        await commands.setRole('bonus_debit_' + Number(initial), 'user');
+        if (initial) await grant();
+        await db.transaction(async (tx) => {
+          const account = await ledger.lockUserAccount(tx, member);
+          await ledger.postEntry(tx, account, {
+            type: 'admin_grant',
+            purpose: 'signup_bonus',
+            bonusCredit: true,
+            operatorUserId: admin,
+            amountMicros: 1000000,
+            idempotencyKey: newId(),
+          });
+        });
+        if (!initial) await grant();
+        expect(await pool.hasPaid(member)).toBe(true);
+        await app
+          .get(BillingAdminService)
+          .adjust(admin, member, {
+            direction: 'deduct',
+            amountMicros: 5000000,
+            reason: '原路退款',
+            idempotencyKey: newId(),
+          });
+        expect(await pool.hasPaid(member)).toBe(false);
+      }
       let sequence = 0;
       for (const [purpose, bonus, allowed] of [
         ['signup_bonus', 10000, false],
@@ -691,8 +730,8 @@ function gatewaySuite(groupOnly: boolean, freeOnly = false) {
       for (const uid of [a, b]) {
         await db.query(
           `INSERT INTO billing.membership_orders
-        (id,user_id,client_order_id,plan_id,price_fen,list_price_fen,first_purchase,bonus_points,starts_at,ends_at,created_at)
-        VALUES($1,$2,$3,'month',500,500,false,0,'2024-01-01','2024-02-01','2024-01-01')`,
+        (id,user_id,client_order_id,plan_id,price_fen,list_price_fen,first_purchase,bonus_points,starts_at,ends_at,created_at,note)
+        VALUES($1,$2,$3,'month',500,500,false,0,'2024-01-01','2024-02-01','2024-01-01','已收款')`,
           [newId(), uid, newId()],
         );
         expect(await pool.hasPaid(uid)).toBe(true);

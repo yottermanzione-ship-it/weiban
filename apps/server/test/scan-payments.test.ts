@@ -705,12 +705,34 @@ describeDb('扫码支付：真实数据库、设备签名、并发与用户隔�
           expect((await service.report(input)).status).toBe('matched');
           await service.report(input);
           expect((await settings.offer(u.id)).firstPurchaseAvailableByPlan?.[planId]).toBe(false);
+          expect(await app.get(FreeChatPool).hasPaid(u.id)).toBe(true);
         }
       }
       expect((await settings.listOrders({ userId: u.id, limit: 10 })).items).toHaveLength(6);
       expect(Number((await q.account(u.id))?.bonus_balance_micros)).toBe(64000 * 10000);
     } finally {
       await settings.updateSettings(adminId, before);
+    }
+  });
+  it('人工会员仅认明确收款，未付和赠送排除，缺证据只核对一次', async () => {
+    const pool = app.get(FreeChatPool);
+    for (const note of ['赠送', '活动赠送一个月', '未付款', '赠送月卡', '已收款', null]) {
+      const u = await user();
+      const { order: m } = await app
+        .get(MembershipOrderService)
+        .createOrder(adminId, {
+          clientOrderId: randomUUID(),
+          userId: u.id,
+          planId: 'month',
+          ...(note === null ? {} : { note }),
+        });
+      expect(await pool.hasPaid(u.id), note ?? '缺少收款依据').toBe(note === '已收款');
+      const pending = (await pool.reviews()).items.find((i) => i.userId === u.id);
+      if (note === null) {
+        expect(pending?.entryId).toBe(m.orderId);
+        expect(await pool.review(adminId, pending!.entryId, 500)).toEqual({ eligible: true });
+        expect((await pool.reviews()).items.some((i) => i.userId === u.id)).toBe(false);
+      } else expect(pending).toBeUndefined();
     }
   });
   it('会员优惠被后台开通占用时不重复优惠，保留到账待核对', async () => {

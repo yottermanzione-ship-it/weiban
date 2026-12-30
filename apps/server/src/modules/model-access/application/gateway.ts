@@ -1,4 +1,6 @@
 /** 全系统调用上游的唯一出口：选型/闸门→占位→冻结→调用→保存结果→结算。 */
+import sharp from 'sharp';
+import { FREE_CHAT_IMAGE_EDGE } from '../domain/context-budget.js';
 import {
   FREE_GATEWAY_MODEL,
   FREE_MODEL_KEY,
@@ -690,7 +692,8 @@ export class ModelGateway implements ModelGatewayPort {
       output,
     );
     if (!budget) return null;
-    if (contextTokens(input.messages) <= budget.inputTokens) return input;
+    if (contextTokens(input.messages, input.freeChat ? modelKey : undefined) <= budget.inputTokens)
+      return input;
     if (input.purpose !== 'chat_reply' || !['chat', 'adult'].includes(input.modelRole)) return null;
     if (input.freeChat) return null; // 不用收费摘要模型压缩免费上下文
     const span = compactablePrefix(input.messages, Math.floor(budget.inputTokens * 0.4));
@@ -975,8 +978,14 @@ export class ModelGateway implements ModelGatewayPort {
           Number(routing.failedDomains.has(providerDomain(a.baseUrl))) -
           Number(routing.failedDomains.has(providerDomain(b.baseUrl))),
       );
-    const fittedInputTokens = contextTokens(input.messages);
-    const baseWire = await this.wireMessages(input);
+    const fittedInputTokens = contextTokens(
+      input.messages,
+      input.freeChat ? model.modelKey : undefined,
+    );
+    const baseWire = await this.wireMessages(
+      input,
+      !!input.freeChat && model.modelKey === FREE_MODEL_KEY,
+    );
     if (
       input.freeChat &&
       baseWire.some((m, i) => (m.images?.length ?? 0) !== (input.messages[i]?.images?.length ?? 0))
@@ -1741,7 +1750,10 @@ export class ModelGateway implements ModelGatewayPort {
    * 3.24：标出缓存断点（09 号 §6 的稳定开头）：开头的系统消息；有 meta.stablePrefixChars 时，
    * 稳定开头的最后一条整消息（开头每轮只追加，断点随之后移，上游按前缀找回上一轮写入的缓存）。
    */
-  private async wireMessages(input: GenerateTextInput): Promise<AdapterMessage[]> {
+  private async wireMessages(
+    input: GenerateTextInput,
+    resizeFreeImages = false,
+  ): Promise<AdapterMessage[]> {
     const out: AdapterMessage[] = [];
     const breakpoints = cacheBreakpointIndexes(input);
     for (const [index, m] of input.messages.entries()) {
@@ -1753,9 +1765,32 @@ export class ModelGateway implements ModelGatewayPort {
       const urls: string[] = [];
       for (const ref of m.images) {
         try {
+          if (
+            input.freeChat &&
+            (ref.ownerUserId !== input.userId ||
+              !(await this.media.canUse(input.userId, ref.mediaId, ['chat_image'])))
+          )
+            continue;
           const file = await this.media.readBytes(ref.mediaId);
           if (!file.mimeType.startsWith('image/') || file.bytes.length > 8_000_000) continue;
-          urls.push(`data:${file.mimeType};base64,${Buffer.from(file.bytes).toString('base64')}`);
+          if (resizeFreeImages) {
+            // 只缩放出站副本，单张顺序处理，禁止额外磁盘写入和超大解码。
+            const thumb = await sharp(file.bytes, { limitInputPixels: 32_000_000, pages: 1 })
+              .rotate()
+              .resize(FREE_CHAT_IMAGE_EDGE, FREE_CHAT_IMAGE_EDGE, {
+                fit: 'inside',
+                withoutEnlargement: true,
+              })
+              .flatten({ background: '#ffffff' })
+              .jpeg({ quality: 88, mozjpeg: false })
+              .toBuffer();
+            try {
+              urls.push('data:image/jpeg;base64,' + thumb.toString('base64'));
+            } finally {
+              thumb.fill(0);
+            }
+          } else
+            urls.push(`data:${file.mimeType};base64,${Buffer.from(file.bytes).toString('base64')}`);
         } catch {
           // 媒体已删除：当作没有这张图。
         }

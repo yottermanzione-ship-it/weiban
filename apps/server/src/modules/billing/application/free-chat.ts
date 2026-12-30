@@ -1,3 +1,6 @@
+import { IDENTITY_DIRECTORY_PORT } from '../../identity/index.js';
+import type { IdentityDirectoryPort } from '@weiban/contracts';
+import { PriceService } from './prices.js';
 import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { type ChatSourceRange, FreeChatSettings } from '@weiban/contracts';
@@ -37,6 +40,8 @@ export class FreeChatPool {
     @Inject(DATABASE) private readonly db: Database,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(AUDIT_LOG) private readonly audit: AuditLog,
+    @Inject(PriceService) private readonly prices: PriceService,
+    @Inject(IDENTITY_DIRECTORY_PORT) private readonly directory: IdentityDirectoryPort,
   ) {}
 
   async read(reader: Reader = this.db) {
@@ -55,6 +60,10 @@ export class FreeChatPool {
       modelKeys: r.model_keys,
     });
     return { settings, resetAt, used: r.attempts };
+  }
+
+  ensureBenefitPrice(actor: string) {
+    return this.prices.ensureBenefitPrice(actor);
   }
 
   async zeroPriceKeys() {
@@ -105,6 +114,7 @@ export class FreeChatPool {
   async reviews() {
     const { rows } = await this.db.query<{
       entry_id: string;
+      note: string;
       user_id: string;
       recorded_fen: string;
       credited_fen: string;
@@ -113,12 +123,20 @@ export class FreeChatPool {
        SELECT p.*, sum(paid_fen) OVER (PARTITION BY user_id) AS total
        FROM billing.free_chat_payments p
      )
-     SELECT source_id entry_id, user_id, recorded_fen, greatest(0,total) credited_fen, created_at
-       FROM candidates WHERE kind='pending' AND total<500
-       ORDER BY created_at,source_id LIMIT 200`);
+     SELECT source_id entry_id, c.user_id,recorded_fen,greatest(0,total) credited_fen,c.created_at,
+            left(CASE WHEN c.kind='pending_member' THEN '人工会员 · '||coalesce(m.note,'无备注') ELSE coalesce(e.reason,'') END,200) AS note
+       FROM candidates c LEFT JOIN billing.ledger_entries e ON e.id=c.source_id AND c.kind='pending'
+       LEFT JOIN billing.membership_orders m ON m.id=c.source_id AND c.kind='pending_member'
+       WHERE c.kind IN ('pending','pending_member') AND total<500
+       ORDER BY c.created_at,c.source_id LIMIT 200`);
+    const names = rows.length
+      ? await this.directory.getUsernames([...new Set(rows.map((r) => r.user_id))])
+      : {};
     return {
       items: rows.map((r) => ({
         entryId: r.entry_id,
+        note: r.note,
+        username: names[r.user_id] ?? '',
         userId: r.user_id,
         recordedFen: Number(r.recorded_fen),
         creditedFen: Number(r.credited_fen),
@@ -132,15 +150,18 @@ export class FreeChatPool {
     return this.db.transaction(async (tx) => {
       const {
         rows: [payment],
-      } = await tx.query<{ user_id: string; recorded_fen: string }>(
-        `SELECT p.user_id,p.recorded_fen FROM billing.free_chat_payments p
+      } = await tx.query<{ user_id: string; recorded_fen: string; kind: string }>(
+        `SELECT p.user_id,p.recorded_fen,p.kind FROM billing.free_chat_payments p
          JOIN billing.accounts a ON a.user_id=p.user_id AND a.kind='user'
-         WHERE p.source_id=$1 AND p.kind IN ('pending','reviewed') FOR UPDATE OF a`,
+         WHERE p.source_id=$1 AND p.kind IN ('pending','reviewed','pending_member','reviewed_member') FOR UPDATE OF a`,
         [entryId],
       );
       if (!payment) throw new AppError('not_found', '这条记录不需要核对');
+      const membership = payment.kind.endsWith('_member');
       const prior = await tx.query<{ confirmed_fen: number }>(
-        'SELECT confirmed_fen FROM billing.free_chat_decisions WHERE entry_id=$1',
+        membership
+          ? 'SELECT confirmed_fen FROM billing.free_chat_membership_decisions WHERE entry_id=$1'
+          : 'SELECT confirmed_fen FROM billing.free_chat_decisions WHERE entry_id=$1',
         [entryId],
       );
       if (prior.rows.length) {
@@ -153,11 +174,14 @@ export class FreeChatPool {
       if (
         !Number.isSafeInteger(confirmedFen) ||
         confirmedFen < 0 ||
-        (confirmedFen > recorded && !(confirmedFen === 500 && recorded >= 490 && recorded < 500))
+        (confirmedFen > recorded &&
+          !(!membership && confirmedFen === 500 && recorded >= 490 && recorded < 500))
       )
         throw new AppError('bad_request', '确认的金额不能超过实际补账金额，五元档差额除外');
       await tx.query(
-        'INSERT INTO billing.free_chat_decisions(entry_id,confirmed_fen,reviewed_at) VALUES ($1,$2,$3)',
+        membership
+          ? 'INSERT INTO billing.free_chat_membership_decisions(entry_id,confirmed_fen,reviewed_at) VALUES ($1,$2,$3)'
+          : 'INSERT INTO billing.free_chat_decisions(entry_id,confirmed_fen,reviewed_at) VALUES ($1,$2,$3)',
         [entryId, confirmedFen, this.clock.now()],
       );
       await this.audit.record(
@@ -166,7 +190,7 @@ export class FreeChatPool {
           action: 'free_chat.reconciled',
           actorType: 'admin',
           actorId: adminId,
-          targetType: 'ledger_entry',
+          targetType: membership ? 'membership_order' : 'ledger_entry',
           targetId: entryId,
           details: { confirmedFen, recordedFen: recorded },
         },

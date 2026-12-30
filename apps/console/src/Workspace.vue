@@ -49,6 +49,7 @@ import Editor from './Editor.vue';
 import Grid from './Grid.vue';
 import { bulk, rowKey, selectable, type BatchChoice } from './bulk';
 const Batch = defineAsyncComponent(() => import('./Batch.vue'));
+const PoolPanel = defineAsyncComponent(() => import('./PoolPanel.vue'));
 const ImportModels = defineAsyncComponent(() => import('./ImportModels.vue'));
 const PriceCheck = defineAsyncComponent(() => import('./PriceCheck.vue'));
 const compare = shallowRef<Row | null>(null);
@@ -75,7 +76,7 @@ const result = shallowRef<unknown>(null),
   exportError = ref(''),
   extra = shallowRef<Row>({});
 const selected = ref<string[]>([]),
-  pane = ref<'filter' | 'columns' | 'import' | ''>(''),
+  pane = ref<'filter' | 'columns' | 'import' | 'pool' | ''>(''),
   dialog = shallowRef<{
     mode: 'read' | 'edit' | 'listing';
     row: Row;
@@ -749,6 +750,14 @@ onBeforeUnmount(() => {
       </div>
       <div class="toolgroup">
         <button
+          class="btn"
+          v-if="!backend.sample && (id === 'listUpstreams' || id === 'listTopups')"
+          @click="pane = 'pool'"
+        >
+          <Glyph :name="id === 'listUpstreams' ? 'Server' : 'Coins'" />
+          {{ id === 'listUpstreams' ? 'V1 Free' : '免费资格核对' }}
+        </button>
+        <button
           v-if="id === 'listPriceVersions'"
           class="btn"
           :disabled="!rows.length"
@@ -1141,6 +1150,15 @@ onBeforeUnmount(() => {
       @dirty="emit('dirty', $event)"
     />
     <PriceCheck v-if="compare" :price="compare" @close="compare = null" />
+    <PoolPanel
+      v-if="pane === 'pool'"
+      :review="id === 'listTopups'"
+      @close="pane = ''"
+      @done="
+        pane = '';
+        done();
+      "
+    />
     <ImportModels
       v-if="pane === 'import'"
       @dirty="emit('dirty', $event)"
