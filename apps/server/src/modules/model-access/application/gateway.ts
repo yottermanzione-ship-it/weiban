@@ -1176,7 +1176,11 @@ export class ModelGateway implements ModelGatewayPort {
           try {
             answer = isFakeModel(route.upstreamModelId, this.config.nodeEnv === 'production')
               ? fakeAnswer(input, wire)
-              : await this.upstreams.withApiKey(route.upstreamId, async (apiKey) => {
+              : await (
+                  internal?.freeChatLease && isFreeRoute(route.baseUrl, route.upstreamModelId)
+                    ? this.upstreams.withFreeChatKey.bind(this.upstreams)
+                    : this.upstreams.withApiKey.bind(this.upstreams)
+                )(route.upstreamId, async (apiKey) => {
                   const modelRemaining = budgetMs - (performance.now() - wallStart);
                   const totalRemaining = routing
                     ? Math.max(0, routing.expires - performance.now())

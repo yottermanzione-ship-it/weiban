@@ -75,20 +75,25 @@ async function toggle() {
     if (valid()) status.value = result;
   });
 }
-function start(entryId: string, fen: number) {
+function start(entryId: string) {
   selected.value = entryId;
-  amount.value = money(fen);
+  amount.value = '';
   problem.value = '';
 }
-async function decide(entryId: string, recorded: number) {
+async function decide(entryId: string, recorded: number, recharge: boolean) {
   const value = amount.value.trim();
   if (!/^\d{1,7}(?:\.\d{1,2})?$/u.test(value)) {
     problem.value = '请填写金额，最多保留两位小数';
     return;
   }
   const confirmedFen = Math.round(Number(value) * 100);
-  if (confirmedFen > recorded && !(confirmedFen === 500 && recorded >= 490 && recorded < 500)) {
-    problem.value = '确认金额不能超过补账金额，五元档差额除外';
+  if (
+    confirmedFen > recorded &&
+    !(recharge && confirmedFen === 500 && recorded >= 490 && recorded < 500)
+  ) {
+    problem.value = recharge
+      ? '确认金额不能超过补账金额，五元档差额除外'
+      : '会员实收金额不能超过订单标价';
     return;
   }
   await action(async () => {
@@ -131,28 +136,40 @@ onBeforeUnmount(() => {
           </div>
           <p>{{ r.note || '无备注' }}</p>
           <div class="row">
-            <span>本次入账折合 ¥{{ money(r.recordedFen) }}</span>
+            <span
+              >{{ r.kind === 'membership' ? '会员订单标价' : '本次入账折合' }} ¥{{
+                money(r.recordedFen)
+              }}</span
+            >
             <button
               v-if="selected !== r.entryId"
               class="btn"
               :disabled="pending"
-              @click="start(r.entryId, r.recordedFen)"
+              @click="start(r.entryId)"
             >
               核对
             </button>
             <template v-else>
               <label
-                >计入金额（元）<input v-model="amount" inputmode="decimal" maxlength="10"
+                >计入金额（元）<input
+                  v-model="amount"
+                  inputmode="decimal"
+                  maxlength="10"
+                  placeholder="请填实收金额"
               /></label>
               <button
                 class="btn"
-                v-if="r.recordedFen >= 490 && r.recordedFen < 500"
+                v-if="r.kind === 'recharge' && r.recordedFen >= 490 && r.recordedFen < 500"
                 @click="amount = '5.00'"
               >
                 按五元档
               </button>
               <button class="btn" @click="amount = '0.00'">不计入</button>
-              <button class="primary" :disabled="pending" @click="decide(r.entryId, r.recordedFen)">
+              <button
+                class="primary"
+                :disabled="pending"
+                @click="decide(r.entryId, r.recordedFen, r.kind === 'recharge')"
+              >
                 确认这笔
               </button>
               <button class="btn" :disabled="pending" @click="selected = ''">取消</button>

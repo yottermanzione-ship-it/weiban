@@ -379,7 +379,7 @@ export class UpstreamService {
   /** v3.4：从账号拉取可用模型列表；失败 422 upstream_test_failed。 */
   async models(upstreamId: string): Promise<{ items: Array<{ id: string }> }> {
     const row = await this.get(upstreamId);
-    const result = await this.withApiKey(upstreamId, (apiKey) =>
+    const result = await this.openCurrentKey(row, (apiKey) =>
       fetchUpstreamModels({ kind: row.kind, baseUrl: row.baseUrl, apiKey }),
     );
     if (!result.ok) throw testFailed(result.reason);
@@ -567,9 +567,7 @@ export class UpstreamService {
   async test(adminId: string, upstreamId: string, quotaVerified = false): Promise<Upstream> {
     const startedAt = this.clock.nowMs();
     const row = await this.get(upstreamId);
-    const failure = await this.withApiKey(upstreamId, (apiKey) =>
-      this.runProbe(row.kind as Kind, row.baseUrl, apiKey),
-    );
+    const failure = await this.testCurrentKey(row);
     // 管理员刚测过：网关之前缓存的自检结论作废，下次遇到 401 / 403 重新自检。
     this.forgetKeyCheck(upstreamId);
     return this.database.transaction(async (tx) => {
@@ -687,7 +685,36 @@ export class UpstreamService {
    * fn 里不要记录密钥。上游不存在时抛 404。
    */
   async withApiKey<T>(upstreamId: string, fn: (apiKey: string) => Promise<T>): Promise<T> {
-    return this.openCurrentKey(await this.get(upstreamId), fn);
+    const row = await this.get(upstreamId);
+    if (isFreeGateway(row.baseUrl)) throw new AppError('forbidden', '专用线路不能交给通用模型');
+    return this.openCurrentKey(row, fn);
+  }
+
+  async withFreeChatKey<T>(upstreamId: string, fn: (apiKey: string) => Promise<T>): Promise<T> {
+    const row = await this.get(upstreamId);
+    if (
+      !isFreeGateway(row.baseUrl) ||
+      !row.enabled ||
+      row.status !== 'active' ||
+      row.provider !== 'freellmapi' ||
+      row.kind !== 'openai_compatible'
+    )
+      throw new AppError('forbidden', '免费线路暂不可用');
+    return this.openCurrentKey(row, fn);
+  }
+
+  async probeDedicated(upstreamId: string) {
+    const row = await this.get(upstreamId);
+    if (!isFreeGateway(row.baseUrl) || !row.enabled || row.kind !== 'openai_compatible')
+      throw new AppError('conflict', '专用线路已变更');
+    return this.openCurrentKey(row, (apiKey) =>
+      this.probe.test({ kind: 'openai_compatible', baseUrl: FREE_GATEWAY_BASE, apiKey }),
+    );
+  }
+  private async testCurrentKey(row: UpstreamRow) {
+    return this.openCurrentKey(row, (apiKey) =>
+      this.runProbe(row.kind as Kind, row.baseUrl, apiKey),
+    );
   }
 
   /** 仅明确配置的专用上游可为检索提供免费线路，永远不把深度求索的密钥交给聚合器。 */
@@ -811,10 +838,7 @@ export class UpstreamService {
     let result: UpstreamTestFailure | 'no_key' | 'ok';
     try {
       const row = await this.get(upstreamId);
-      result =
-        (await this.withApiKey(upstreamId, (apiKey) =>
-          this.runProbe(row.kind as Kind, row.baseUrl, apiKey),
-        )) ?? 'ok';
+      result = (await this.testCurrentKey(row)) ?? 'ok';
     } catch {
       result = 'no_key';
     }

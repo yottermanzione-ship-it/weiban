@@ -453,6 +453,7 @@ export const FreeChatStatus = z.object({
 export type FreeChatStatus = z.infer<typeof FreeChatStatus>;
 export const FreeChatManualReview = z.object({
   entryId: Id,
+  kind: z.enum(['recharge', 'membership']),
   username: z.string(),
   note: z.string().max(200),
   userId: Id,

@@ -127,6 +127,7 @@ export class FreeChatPool {
     const { rows } = await this.db.query<{
       entry_id: string;
       note: string;
+      kind: 'recharge' | 'membership';
       user_id: string;
       recorded_fen: string;
       credited_fen: string;
@@ -135,7 +136,7 @@ export class FreeChatPool {
        SELECT p.*, sum(paid_fen) OVER (PARTITION BY user_id) AS total
        FROM billing.free_chat_payments p
      )
-     SELECT source_id entry_id, c.user_id,recorded_fen,greatest(0,total) credited_fen,c.created_at,
+     SELECT source_id entry_id, CASE WHEN c.kind='pending_member' THEN 'membership' ELSE 'recharge' END AS kind,c.user_id,recorded_fen,greatest(0,total) credited_fen,c.created_at,
             left(CASE WHEN c.kind='pending_member' THEN '人工会员 · '||coalesce(m.note,'无备注') ELSE coalesce(e.reason,'') END,200) AS note
        FROM candidates c LEFT JOIN billing.ledger_entries e ON e.id=c.source_id AND c.kind='pending'
        LEFT JOIN billing.membership_orders m ON m.id=c.source_id AND c.kind='pending_member'
@@ -147,6 +148,7 @@ export class FreeChatPool {
     return {
       items: rows.map((r) => ({
         entryId: r.entry_id,
+        kind: r.kind,
         note: r.note,
         username: names[r.user_id] ?? '',
         userId: r.user_id,
