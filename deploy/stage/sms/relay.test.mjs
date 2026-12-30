@@ -76,7 +76,7 @@ test('官方 SDK 接口存在，不调用供应商', () => {
   assert.equal(typeof sdk.sendSmsVerifyCodeWithOptions, 'function');
   assert.equal(typeof sdk.checkSmsVerifyCodeWithOptions, 'function');
 });
-for (const purpose of ['login', 'bind']) {
+for (const purpose of ['login', 'bind', 'reset']) {
   test('只发一条，覆盖旧码，按用途核验并拒绝重放 ' + purpose, async (t) => {
     const { calls, post, file, verify } = await server(t);
     const data = call(purpose),
@@ -92,7 +92,7 @@ for (const purpose of ['login', 'bind']) {
     assert.equal(p.schemeName, 'wb-test-' + purpose);
     assert.equal(p.interval, 60);
     assert.equal(p.validTime, 300);
-    assert.equal(p.templateCode, purpose === 'login' ? '100001' : '100004');
+    assert.equal(p.templateCode, { login: '100001', bind: '100004', reset: '100003' }[purpose]);
     assert.deepEqual(JSON.parse(p.templateParam), { code: '##code##', min: '5' });
     assert.equal(p.duplicatePolicy, 1);
     assert.equal(p.codeLength, 6);

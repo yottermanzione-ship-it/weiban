@@ -197,6 +197,7 @@ export const PhoneAccess = z.object({
   signature: z.string().max(40).nullable(),
   /** 旧服务端未返回时不展示手机号注册。 */
   registration: z.boolean().optional(),
+  passwordReset: z.boolean().optional(),
 });
 export type PhoneAccess = z.infer<typeof PhoneAccess>;
 export const PhoneChallenge = z.object({
@@ -219,6 +220,21 @@ const phoneCheck = z
     code: z.string().regex(/^[0-9]{6}$/),
   })
   .strict();
+
+const passwordTicket = z.object({
+  ticket: z.string().regex(/^[a-f0-9]{64}$/),
+  validSeconds: z.number().int().positive(),
+});
+const changePassword = z
+  .object({
+    phone: PhoneNumberCN,
+    challengeId: Id,
+    ticket: passwordTicket.shape.ticket,
+    password: Password,
+    confirmation: Password,
+  })
+  .strict();
+const passwordNumber = z.object({ phone: PhoneNumberCN }).strict();
 
 // ---------- 接口 ----------
 
@@ -260,6 +276,54 @@ export const IdentityEndpoints = {
     body: z.object({ password: LoginPassword }).strict(),
     response: PhoneBinding,
     summary: '确认本人密码后解除手机登录，不影响微伴号与原资料',
+  }),
+  requestPasswordCode: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/auth/phone/password/code`,
+    auth: 'none',
+    body: passwordNumber,
+    response: PhoneChallenge,
+    summary: '向已绑定手机号发送找回密码验证码',
+  }),
+  verifyPasswordCode: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/auth/phone/password/verify`,
+    auth: 'none',
+    body: phoneCheck,
+    response: passwordTicket,
+    summary: '核验找回密码验证码，换取短时一次性凭证',
+  }),
+  resetPhonePassword: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/auth/phone/password/reset`,
+    auth: 'none',
+    body: changePassword,
+    response: NoContent,
+    summary: '找回普通账号密码并退出所有设备',
+  }),
+  requestChangeCode: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/me/phone/password/code`,
+    auth: 'user',
+    body: passwordNumber,
+    response: PhoneChallenge,
+    summary: '向当前账号绑定号码发送修改密码验证码',
+  }),
+  verifyChangeCode: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/me/phone/password/verify`,
+    auth: 'user',
+    body: phoneCheck,
+    response: passwordTicket,
+    summary: '验证当前会话的改密短信并返回短时一次性凭证',
+  }),
+  changePhonePassword: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/me/phone/password/reset`,
+    auth: 'user',
+    body: changePassword,
+    response: NoContent,
+    summary: '修改当前账号密码并退出所有设备',
   }),
   requestRegistrationCode: defineEndpoint({
     method: 'POST',

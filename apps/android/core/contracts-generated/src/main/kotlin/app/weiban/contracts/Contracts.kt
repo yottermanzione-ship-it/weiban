@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.18. Regenerate: pnpm android:generate
+// Contract 9.19. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.18"
+const val CONTRACT_VERSION: String = "9.19"
 
 @Serializable
 data class AccountAlias(
@@ -6958,8 +6958,22 @@ data class IdentityEndpointsRequestLoginCodeBody(
 )
 
 @Serializable
+data class IdentityEndpointsRequestPasswordCodeBody(
+    @SerialName("phone") val `phone`: PhoneNumberCN,
+)
+
+@Serializable
 data class IdentityEndpointsRequestRegistrationCodeBody(
     @SerialName("phone") val `phone`: PhoneNumberCN,
+)
+
+@Serializable
+data class IdentityEndpointsResetPhonePasswordBody(
+    @SerialName("phone") val `phone`: PhoneNumberCN,
+    @SerialName("challengeId") val `challengeId`: Id,
+    @SerialName("ticket") val `ticket`: String,
+    @SerialName("password") val `password`: Password,
+    @SerialName("confirmation") val `confirmation`: Password,
 )
 
 @Serializable
@@ -6975,6 +6989,12 @@ data class IdentityEndpointsUnbindPhoneBody(
 @Serializable
 data class IdentityEndpointsUpdateAliasBody(
     @SerialName("username") val `username`: Username,
+)
+
+@Serializable
+data class IdentityEndpointsVerifyPasswordCodeResponse(
+    @SerialName("ticket") val `ticket`: String,
+    @SerialName("validSeconds") val `validSeconds`: Long,
 )
 
 @Serializable
@@ -9148,6 +9168,7 @@ data class PhoneAccess(
     @SerialName("mode") val `mode`: String,
     @SerialName("signature") val `signature`: String?,
     @SerialName("registration") val `registration`: Boolean? = null,
+    @SerialName("passwordReset") val `passwordReset`: Boolean? = null,
 )
 
 @Serializable

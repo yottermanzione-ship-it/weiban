@@ -49,7 +49,7 @@ function acceptRequest(authorization, config, call, check) {
     timingSafeEqual(input, expected) &&
     call &&
     call.environment === 'test' &&
-    ['bind', 'login'].includes(call.purpose) &&
+    ['bind', 'login', 'reset'].includes(call.purpose) &&
     call.phone === config.allowed &&
     typeof call.id === 'string' &&
     ID.test(call.id) &&
@@ -68,7 +68,7 @@ function limiter(file) {
         !row ||
         !Number.isSafeInteger(row.time) ||
         !ID.test(row.id) ||
-        !['login', 'bind'].includes(row.purpose) ||
+        !['login', 'bind', 'reset'].includes(row.purpose) ||
         !Number.isInteger(row.attempts) ||
         row.attempts < 0 ||
         row.attempts > 5 ||
@@ -165,7 +165,8 @@ async function provider(sdk, settings, call, check) {
         new lib.SendSmsVerifyCodeRequest({
           ...args,
           signName: settings.signature,
-          templateCode: call.purpose === 'bind' ? '100004' : '100001',
+          templateCode:
+            call.purpose === 'bind' ? '100004' : call.purpose === 'reset' ? '100003' : '100001',
           templateParam: JSON.stringify({ code: '##code##', min: '5' }),
           validTime: 300,
           interval: 60,

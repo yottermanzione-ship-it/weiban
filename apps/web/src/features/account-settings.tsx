@@ -1,3 +1,4 @@
+import { ChangePasswordRow } from './phone-password.js';
 import { PhoneSettingsRow } from './phone-auth.js';
 import { AliasRow } from './profile-edit.js';
 import { HistoryRecoveryRow } from './history-recovery.js';
@@ -60,11 +61,7 @@ export function AccountSecurityPage() {
         <PhoneSettingsRow />
       </MenuGroup>
       <MenuGroup>
-        <MenuRow
-          label="修改密码"
-          value="暂未开放"
-          onClick={() => showToast('暂未开放', 2000, 'info')}
-        />
+        <ChangePasswordRow />
       </MenuGroup>
       <GroupHeader>登录设备</GroupHeader>
       {sessions.loading && !sessions.data && (

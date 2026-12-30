@@ -155,6 +155,10 @@ const EditCustomCharacterPage = lazyRoute(
   'EditCustomCharacterPage',
 );
 
+const ChangePasswordPage = lazyRoute(
+  () => import('../features/phone-password.js'),
+  'ChangePasswordPage',
+);
 const PhoneSettingsPage = lazyRoute(() => import('../features/phone-auth.js'), 'PhoneSettingsPage');
 const AccountSecurityPage = lazyRoute(
   () => import('../features/account-settings.js'),
@@ -300,7 +304,7 @@ const ownHeader = [
   // 含「某场景用哪个模型」子页：它自己也挂了 NavBar，漏登记会出现两条返回箭头
   /^\/characters\/[^/]+\/model(\/[^/]+)?$/,
   // 旧版界面（06-old-ui-spec）改用 NavBar 的页面
-  /^\/settings\/(security|phone|privacy|general|ai-stickers|notifications|chat|backgrounds)$/,
+  /^\/settings\/(security|phone|password|privacy|general|ai-stickers|notifications|chat|backgrounds)$/,
   /^\/services\/proactive$/,
   /^\/services\/ecology$/,
   // 10-25：好感度总览自带 NavBar；漏登记时通用顶栏会再画一条返回箭头（截图的「两个 <」）
@@ -542,6 +546,7 @@ function Shell() {
                       element={<EditCustomCharacterPage />}
                     />
                     <Route path="/settings/security" element={<AccountSecurityPage />} />
+                    <Route path="/settings/password" element={<ChangePasswordPage />} />
                     <Route path="/settings/phone" element={<PhoneSettingsPage />} />
                     <Route path="/settings/privacy" element={<PrivacySettingsPage />} />
                     <Route path="/settings/general" element={<GeneralSettingsPage />} />

@@ -64,6 +64,7 @@ describe('短信授权环境', () => {
       environment: 'test',
       signature: '演练',
       registration: true,
+      passwordReset: true,
     });
     expect(service.limit).toBe(10);
     expect(channel({ ...cfg, budgetFen: 24 }).limit).toBe(4);

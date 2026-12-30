@@ -19,6 +19,9 @@
 .wb-phone-form .wx-auth-note + .wx-auth-note {
   margin-top: var(--wb-space-2);
 }
+.wb-phone-form .wb-password-pair .wx-auth-field > span {
+  width: 5em;
+}
 .wb-phone-alternatives {
   display: flex;
   flex-wrap: wrap;

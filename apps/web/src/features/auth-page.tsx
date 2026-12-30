@@ -19,6 +19,7 @@ import { runtimeLogs } from '../data/runtime-logs.js';
 import { authFailureMessage, authFailureReason, type AuthFailureStage } from './auth-errors.js';
 import { OldIcon } from './old-icons.js';
 import { useRemote } from '../data/use-remote.js';
+import { PhonePassword } from './phone-password.js';
 import { PhoneLoginPage } from './phone-auth.js';
 import { CheckCircle, showComingSoon } from './shell-kit.js';
 import { showToast } from './toast.js';
@@ -26,6 +27,7 @@ import { showToast } from './toast.js';
 export function AuthPage() {
   const [welcome, setWelcome] = useState(true);
   const [phone, setPhone] = useState(false);
+  const [recovery, setRecovery] = useState(false);
   const phoneStatus = useRemote(IdentityEndpoints.phoneAccess, { networkOnly: true }, !welcome);
   const [register, setRegister] = useState(false);
   const [error, setError] = useState('');
@@ -70,6 +72,16 @@ export function AuthPage() {
       setPending(false);
     }
   }
+  if (recovery && phoneStatus.data?.passwordReset)
+    return (
+      <PhonePassword
+        access={phoneStatus.data}
+        back={() => {
+          setRecovery(false);
+          switchMode(false);
+        }}
+      />
+    );
   if (phone && phoneStatus.data && phoneStatus.data.mode !== 'off')
     return (
       <PhoneLoginPage
@@ -210,9 +222,16 @@ export function AuthPage() {
           <p className="wx-auth-foot action-note">
             <button
               type="button"
-              onClick={() =>
-                showToast('微伴号密码暂不支持自助找回，请联系管理员重置', 3000, 'info')
-              }
+              disabled={pending || phoneStatus.loading}
+              onClick={() => {
+                if (phoneStatus.data?.passwordReset && phoneStatus.data.mode !== 'off') {
+                  form.current?.reset();
+                  setError('');
+                  setRecovery(true);
+                  return;
+                }
+                showToast('请联系管理员重置密码', 3000, 'info');
+              }}
             >
               找回密码
             </button>

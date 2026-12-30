@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import type { AuthResponse, DeviceInfo, PhoneBinding, PhoneChallenge } from '@weiban/contracts';
 import {
@@ -86,6 +87,17 @@ export class PhoneLoginService {
     );
     return result.rows[0];
   }
+  async issuePassword(phone: string, ip: string, actor?: AuthPrincipal) {
+    if (actor) this.user(actor);
+    return this.issue({
+      id: newId(),
+      phone,
+      purpose: 'reset',
+      mac: this.channel.number(phone),
+      ipMac: this.channel.mac('ip', ip),
+      ...(actor ? { actor } : {}),
+    });
+  }
   async issueRegistration(phone: string, ip: string) {
     return this.issue({
       id: newId(),
@@ -121,7 +133,10 @@ export class PhoneLoginService {
   private async issue(req: Issue): Promise<PhoneChallenge> {
     const { id, purpose, phone, mac, actor } = req;
     const authorized = await this.db.transaction(async (tx) => {
-      if (actor && (await this.actorHash(tx, actor)) !== req.passwordHash) throw changed();
+      if (actor) {
+        const hash = await this.actorHash(tx, actor);
+        if (purpose === 'bind' && hash !== req.passwordHash) throw changed();
+      }
       // 单独的短锁仅覆盖登记与额度检查。发送与核验一律不占用数据库事务。
       await lockIssues(tx);
       const now = this.clock.now();
@@ -145,13 +160,17 @@ export class PhoneLoginService {
       if (budget.rows[0]?.blocked !== false) throw over();
       if (
         actor &&
+        purpose === 'bind' &&
         (await tx.query('SELECT 1 FROM identity.phone_bindings WHERE user_id=$1', [actor.userId]))
           .rowCount
       )
         throw changed();
-      const existing = purpose === 'login' ? await this.target(tx, mac) : undefined;
+      const existing =
+        purpose === 'login' || purpose === 'reset' ? await this.target(tx, mac) : undefined;
+      if (purpose === 'reset' && actor && existing?.user_id !== actor.userId)
+        throw new AppError('bad_request', '请填写当前账号已绑定的手机号');
       // 只有显式注册才允许陌生号码收码。注册时先验证本人，不能用发码接口查询注册状态。
-      if (purpose === 'login' && !existing) return false;
+      if ((purpose === 'login' || purpose === 'reset') && !existing) return false;
       const bindingId =
         purpose === 'register'
           ? (
@@ -161,15 +180,32 @@ export class PhoneLoginService {
               )
             ).rows[0]?.id
           : existing?.id;
-      const stamp = actor
-        ? this.channel.mac('bind', id, mac, actor.userId, actor.sessionId, req.passwordHash!)
-        : purpose === 'register'
-          ? this.channel.mac('register', id, mac, bindingId ?? '')
-          : this.channel.mac('login', id, mac, existing?.id ?? '', existing?.password_hash ?? '');
+      const stamp =
+        purpose === 'reset' && existing
+          ? this.channel.mac(
+              'reset',
+              id,
+              mac,
+              existing.id,
+              existing.password_hash,
+              actor?.sessionId ?? '',
+            )
+          : actor
+            ? this.channel.mac('bind', id, mac, actor.userId, actor.sessionId, req.passwordHash!)
+            : purpose === 'register'
+              ? this.channel.mac('register', id, mac, bindingId ?? '')
+              : this.channel.mac(
+                  'login',
+                  id,
+                  mac,
+                  existing?.id ?? '',
+                  existing?.password_hash ?? '',
+                );
       // 登录和注册共用短信模板。发新码后即使原请求已在等云端核验，旧码也不能再生效。
       await tx.query(
         `UPDATE identity.phone_challenges SET closed=true,ready=false,state_mac=''
-        WHERE (purpose='bind')=($1::text='bind') AND (number_mac=$2 OR ($3::uuid IS NOT NULL AND user_id=$3))`,
+        WHERE (purpose=$1 OR (purpose IN ('login','register') AND $1 IN ('login','register')))
+         AND (number_mac=$2 OR ($3::uuid IS NOT NULL AND user_id=$3))`,
         [purpose, mac, actor?.userId ?? null],
       );
       await tx.query(
@@ -206,11 +242,23 @@ export class PhoneLoginService {
     };
   }
   private async verify(req: Challenge, purpose: PhonePurpose, actor?: AuthPrincipal) {
-    if ((purpose === 'bind') !== !!actor) throw badCode();
+    if (purpose !== 'reset' && (purpose === 'bind') !== !!actor) throw badCode();
     if (actor) this.user(actor);
     const { phone, id, code } = req,
       mac = this.channel.number(phone);
-    if (actor) {
+    if (actor && purpose === 'reset') {
+      await this.db.transaction(async (tx) => {
+        const hash = await this.actorHash(tx, actor);
+        const target = await this.target(tx, mac);
+        if (!target || target.user_id !== actor.userId) throw changed();
+        const check = await tx.query(
+          "SELECT 1 FROM identity.phone_challenges WHERE id=$1 AND user_id=$2 AND purpose='reset' AND state_mac=$3 AND NOT closed AND ready",
+          [id, actor.userId, this.channel.mac('reset', id, mac, target.id, hash, actor.sessionId)],
+        );
+        if (!check.rowCount) throw badCode();
+      });
+    }
+    if (actor && purpose === 'bind') {
       // 同一账号的另一台设备也不能试码或消耗当前会话的绑定凭证。
       const current = await this.db.query<{ state_mac: string; password_hash: string }>(
         "SELECT c.state_mac,u.password_hash FROM identity.phone_challenges c JOIN identity.users u ON u.id=c.user_id WHERE c.id=$1 AND c.number_mac=$2 AND c.user_id=$3 AND c.purpose='bind' AND NOT c.closed AND c.ready AND c.expires_at>$4",
@@ -314,6 +362,105 @@ export class PhoneLoginService {
       return this.attach(tx, req, 'bind', actor.userId, mac, stamp);
     });
   }
+  async verifyPassword(req: Challenge, actor?: AuthPrincipal) {
+    const { mac, stamp, bindingId } = await this.verify(req, 'reset', actor);
+    const ticket = randomBytes(32).toString('hex');
+    const validSeconds = 300;
+    await this.db.transaction(async (tx) => {
+      const target = await this.target(tx, mac);
+      if (
+        !target ||
+        target.id !== bindingId ||
+        (actor && target.user_id !== actor.userId) ||
+        stamp !==
+          this.channel.mac(
+            'reset',
+            req.id,
+            mac,
+            target.id,
+            target.password_hash,
+            actor?.sessionId ?? '',
+          )
+      )
+        throw changed();
+      const ticketStamp = this.channel.mac('password-ticket', req.id, stamp, ticket);
+      const now = this.clock.now();
+      const result = await tx.query(
+        `UPDATE identity.phone_challenges SET state_mac=$1,ready=false,checking=false,expires_at=$2
+        WHERE id=$3 AND purpose='reset' AND state_mac=$4 AND binding_id=$5 AND ready AND closed AND checking AND expires_at>$6`,
+        [ticketStamp, new Date(+now + validSeconds * 1000), req.id, stamp, target.id, now],
+      );
+      if (!result.rowCount) throw badCode();
+    });
+    return { ticket, validSeconds };
+  }
+
+  async updatePassword(
+    body: {
+      phone: string;
+      challengeId: string;
+      ticket: string;
+      password: string;
+      confirmation: string;
+    },
+    actor?: AuthPrincipal,
+  ) {
+    if (actor) this.user(actor);
+    if (body.password !== body.confirmation)
+      throw new AppError('bad_request', '两次输入的密码不一致');
+    if (body.password.includes(body.phone))
+      throw new AppError('password_too_weak', '密码不能包含手机号');
+    const mac = this.channel.number(body.phone);
+    return this.db.transaction(async (tx) => {
+      const target = await this.target(tx, mac);
+      if (!target || (actor && target.user_id !== actor.userId)) throw badCode();
+      // 账号 → 绑定 → 短期证明。先用不可猜测的凭证过滤，再锁定并复核，拒绝并发换绑和重放。
+      const proof = this.channel.mac(
+        'reset',
+        body.challengeId,
+        mac,
+        target.id,
+        target.password_hash,
+        actor?.sessionId ?? '',
+      );
+      const stamp = this.channel.mac('password-ticket', body.challengeId, proof, body.ticket);
+      const params = [body.challengeId, mac, stamp, target.id, actor?.userId ?? null];
+      const condition = `id=$1 AND number_mac=$2 AND state_mac=$3 AND binding_id=$4 AND user_id IS NOT DISTINCT FROM $5::uuid
+        AND purpose='reset' AND closed AND NOT ready AND NOT checking AND expires_at>$6`;
+      if (
+        !(
+          await tx.query('SELECT 1 FROM identity.phone_challenges WHERE ' + condition, [
+            ...params,
+            this.clock.now(),
+          ])
+        ).rowCount
+      )
+        throw badCode();
+      if (actor) await this.actorHash(tx, actor);
+      else await tx.query('SELECT id FROM identity.users WHERE id=$1 FOR UPDATE', [target.user_id]);
+      const current = await this.target(tx, mac);
+      if (
+        !current ||
+        current.id !== target.id ||
+        current.user_id !== target.user_id ||
+        current.password_hash !== target.password_hash
+      )
+        throw changed();
+      await lockIssues(tx);
+      const result = await tx.query(
+        "UPDATE identity.phone_challenges SET state_mac='' WHERE " + condition,
+        [...params, this.clock.now()],
+      );
+      if (!result.rowCount) throw badCode();
+      await this.accounts.replaceVerifiedPassword(
+        tx,
+        target.user_id,
+        body.password,
+        target.password_hash,
+      );
+    });
+  }
+
   async unbind(actor: AuthPrincipal, password: string, ip: string): Promise<PhoneBinding> {
     this.user(actor);
     const proof = await this.accounts.confirmPhonePassword(actor.userId, password, ip);

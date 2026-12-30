@@ -9,6 +9,13 @@ import {
 } from '../../../platform/index.js';
 import { PhoneLoginService } from '../application/phone-login.js';
 
+interface PasswordChange {
+  phone: string;
+  challengeId: string;
+  ticket: string;
+  password: string;
+  confirmation: string;
+}
 interface Proof {
   phone: string;
   challengeId: string;
@@ -61,6 +68,68 @@ export class PhoneController {
     @Body(new ContractPipe(E.unbindPhone.body!)) body: { password: string },
   ) {
     return this.service.unbind(user, body.password, ip(req));
+  }
+  @Post('auth/phone/password/code')
+  @HttpCode(200)
+  @RequireAuth('none')
+  @Header('Cache-Control', 'no-store')
+  sendPassword(
+    @Req() req: Request,
+    @Body(new ContractPipe(E.requestPasswordCode.body!)) body: { phone: string },
+  ) {
+    return this.service.issuePassword(body.phone, ip(req));
+  }
+  @Post('auth/phone/password/verify')
+  @HttpCode(200)
+  @RequireAuth('none')
+  @Header('Cache-Control', 'no-store')
+  verifyPassword(@Body(new ContractPipe(E.verifyPasswordCode.body!)) body: Proof) {
+    return this.service.verifyPassword({
+      id: body.challengeId,
+      code: body.code,
+      phone: body.phone,
+    });
+  }
+  @Post('auth/phone/password/reset')
+  @HttpCode(204)
+  @RequireAuth('none')
+  @Header('Cache-Control', 'no-store')
+  resetPassword(@Body(new ContractPipe(E.resetPhonePassword.body!)) body: PasswordChange) {
+    return this.service.updatePassword(body);
+  }
+  @Post('me/phone/password/code')
+  @HttpCode(200)
+  @RequireAuth('user')
+  @Header('Cache-Control', 'no-store')
+  sendChange(
+    @CurrentPrincipal() actor: AuthPrincipal,
+    @Req() req: Request,
+    @Body(new ContractPipe(E.requestChangeCode.body!)) body: { phone: string },
+  ) {
+    return this.service.issuePassword(body.phone, ip(req), actor);
+  }
+  @Post('me/phone/password/verify')
+  @HttpCode(200)
+  @RequireAuth('user')
+  @Header('Cache-Control', 'no-store')
+  verifyChange(
+    @CurrentPrincipal() actor: AuthPrincipal,
+    @Body(new ContractPipe(E.verifyChangeCode.body!)) body: Proof,
+  ) {
+    return this.service.verifyPassword(
+      { id: body.challengeId, code: body.code, phone: body.phone },
+      actor,
+    );
+  }
+  @Post('me/phone/password/reset')
+  @HttpCode(204)
+  @RequireAuth('user')
+  @Header('Cache-Control', 'no-store')
+  changePassword(
+    @CurrentPrincipal() actor: AuthPrincipal,
+    @Body(new ContractPipe(E.changePhonePassword.body!)) body: PasswordChange,
+  ) {
+    return this.service.updatePassword(body, actor);
   }
   @Post('auth/phone/register/code')
   @HttpCode(200)

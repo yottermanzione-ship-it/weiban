@@ -24,7 +24,7 @@ import {
   type Outbox,
 } from '../../../platform/index.js';
 import { passwordWeakness, throttleKey, isValidTimeZone } from '../domain/rules.js';
-import { profiles, users, loginAliases } from '../infra/db/schema.js';
+import { profiles, users, loginAliases, loginThrottle } from '../infra/db/schema.js';
 import { LoginThrottle } from '../infra/login-throttle.js';
 import { PasswordHasher } from '../infra/password-hasher.js';
 import { invalidTimeZone, SettingsService } from './settings.js';
@@ -259,6 +259,43 @@ export class AccountService {
       throw new AppError('invalid_credentials', '微伴号密码错误', { status: 403 });
     }
     return user.passwordHash;
+  }
+
+  async replaceVerifiedPassword(tx: DbTx, userId: string, password: string, previousHash: string) {
+    const [user] = await tx.db.select().from(users).where(eq(users.id, userId)).for('update');
+    if (
+      !user ||
+      user.status !== 'active' ||
+      user.bannedAt ||
+      user.role !== 'user' ||
+      user.passwordHash !== previousHash
+    )
+      throw new AppError('conflict', '账号已变化，请重新验证');
+    const weak = passwordWeakness(password, user.username);
+    if (weak) throw new AppError('password_too_weak', weak);
+    if (await this.hasher.verify(user.passwordHash, password))
+      throw new AppError('password_too_weak', '新密码不能与原密码相同');
+    const passwordHash = await this.hasher.hash(password);
+    await tx.db
+      .update(users)
+      .set({ passwordHash, updatedAt: this.clock.now() })
+      .where(eq(users.id, userId));
+    await invalidatePhoneProofs(tx, userId);
+    await this.sessions.revokeAll(tx, userId, 'revoked');
+    await tx.db
+      .delete(loginThrottle)
+      .where(eq(loginThrottle.key, throttleKey('username', user.username)));
+    await this.audit.record(
+      {
+        module: 'identity',
+        action: 'password.reset',
+        actorType: 'user',
+        actorId: userId,
+        targetType: 'user',
+        targetId: userId,
+      },
+      tx,
+    );
   }
 
   // ---------- 退出 ----------

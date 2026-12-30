@@ -134,6 +134,7 @@ describeDb('手机登录和账号绑定（回环演练）', () => {
       environment: 'test',
       signature: null,
       registration: true,
+      passwordReset: true,
     });
     expect(status.headers['cache-control']).toContain('no-store');
     await post('me/phone/code', { phone, password }).expect(401);
@@ -476,6 +477,125 @@ describeDb('手机登录和账号绑定（回环演练）', () => {
     await post(signUp, body).expect(400);
     clock.advance(61000);
     await post(signUp, await registration(body.phone)).expect(201);
+  });
+  const passwordRoute = 'me/phone/password/',
+    recoveryRoute = 'auth/phone/password/';
+  async function passwordProof(phone: string, token?: string) {
+    const route = token ? passwordRoute : recoveryRoute;
+    const result = await post(route + 'code', { phone }, token).expect(200);
+    expect(result.headers['cache-control']).toContain('no-store');
+    const { challengeId, demoCode: code } = PhoneChallenge.parse(result.body);
+    expect(code).toMatch(/^\d{6}$/);
+    return { phone, challengeId, code: code! };
+  }
+  async function ticketFor(phone: string, token?: string) {
+    const proof = await passwordProof(phone, token);
+    const verified = await post(
+      (token ? passwordRoute : recoveryRoute) + 'verify',
+      proof,
+      token,
+    ).expect(200);
+    expect(verified.body.ticket).toMatch(/^[a-f0-9]{64}$/);
+    expect(verified.headers['cache-control']).toContain('no-store');
+    secrets.add(verified.body.ticket);
+    return {
+      phone,
+      challengeId: proof.challengeId,
+      ticket: verified.body.ticket,
+      password: 'Change-OK-test-72',
+      confirmation: 'Change-OK-test-72',
+    };
+  }
+  it('修改密码先验证本会话绑定手机，凭证只用一次，两次密码相同才提交并注销所有旧会话', async () => {
+    clock.advance(86400001);
+    const phone = '19900005101';
+    const owner = AuthResponse.parse(
+      (await post(signUp, await registration(phone)).expect(201)).body,
+    );
+    const token = owner.session.token;
+    const login = async (pw: string) =>
+      post('auth/login', { username: owner.user.username, password: pw, device });
+    const other = AuthResponse.parse((await login(password)).body).session.token;
+    clock.advance(61000);
+    await post(passwordRoute + 'code', { phone: '19900005102' }, token).expect(400);
+    await post(passwordRoute + 'code', { phone }).expect(401);
+    const proof = await passwordProof(phone, token);
+    await post(passwordRoute + 'verify', proof, other).expect(400);
+    await post(recoveryRoute + 'verify', proof).expect(400);
+    await post('me/phone/bind', proof, token).expect(400);
+    await post('auth/phone/login', { ...proof, device }).expect(400);
+    const verify = await post(passwordRoute + 'verify', proof, token).expect(200);
+    await post(passwordRoute + 'verify', proof, token).expect(400);
+    const { ticket } = verify.body;
+    secrets.add(ticket);
+    const fields = {
+      phone,
+      ticket,
+      challengeId: proof.challengeId,
+      password: 'Better-A-laptop-79',
+      confirmation: 'Better-A-laptop-79',
+    };
+    secrets.add(fields.password);
+    await post(recoveryRoute + 'reset', fields).expect(400);
+    await post(passwordRoute + 'reset', fields, other).expect(400);
+    await post(passwordRoute + 'reset', { ...fields, confirmation: 'x-not-same' }, token).expect(
+      400,
+    );
+    await post(
+      passwordRoute + 'reset',
+      { ...fields, password, confirmation: password },
+      token,
+    ).expect(422);
+    const outcomes = await Promise.all([
+      post(passwordRoute + 'reset', fields, token),
+      post(passwordRoute + 'reset', fields, token),
+    ]);
+    expect(outcomes.filter((r) => r.status === 204)).toHaveLength(1);
+    for (const old of [other, token])
+      await request(base)
+        .get('/api/v1/me')
+        .set('Authorization', 'Bearer ' + old)
+        .expect(401);
+    expect((await login(password)).status).toBe(401);
+    const current = AuthResponse.parse((await login(fields.password)).body);
+    expect(current.user.userId).toBe(owner.user.userId);
+    await post(passwordRoute + 'reset', fields, current.session.token).expect(400);
+    await request(base)
+      .get('/api/v1/me/phone')
+      .set('Authorization', 'Bearer ' + current.session.token)
+      .expect(200, { maskedPhone: '199****5101' });
+  });
+  it('找回密码不会给陌生号发码，过期、更换绑定、重放和跨用途均失败', async () => {
+    clock.advance(86400001);
+    const phone = '19900005103';
+    const empty = await post(recoveryRoute + 'code', { phone }).expect(200);
+    expect(empty.body.demoCode).toBeUndefined();
+    const owner = AuthResponse.parse(
+      (await post(signUp, await registration(phone)).expect(201)).body,
+    );
+    const token = owner.session.token;
+    clock.advance(61000);
+    const expired = await ticketFor(phone);
+    clock.advance(300001);
+    await post(recoveryRoute + 'reset', expired).expect(400);
+    const stale = await ticketFor(phone);
+    await post('me/phone/unbind', { password }, token).expect(200);
+    await post(recoveryRoute + 'reset', stale).expect(400);
+    clock.advance(61000);
+    const bind = await issue(phone, token);
+    await post('me/phone/bind', bind, token).expect(200);
+    await post(recoveryRoute + 'reset', stale).expect(400);
+    clock.advance(61000);
+    const valid = await ticketFor(phone);
+    await post(passwordRoute + 'reset', valid, token).expect(400);
+    await post(recoveryRoute + 'reset', valid).expect(204);
+    await post(recoveryRoute + 'reset', valid).expect(400);
+    const login = await post('auth/login', {
+      username: owner.user.username,
+      password: valid.password,
+      device,
+    }).expect(200);
+    expect(AuthResponse.parse(login.body).user.userId).toBe(owner.user.userId);
   });
   it('服务端拒绝额外参数、明文号码不写进数据库或日志', async () => {
     await post('auth/phone/code', { phone: '19900000004', environment: 'live' }).expect(400);

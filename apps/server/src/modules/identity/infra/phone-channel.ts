@@ -20,7 +20,7 @@ const shape = z
   })
   .strict();
 type Settings = z.infer<typeof shape>;
-export type PhonePurpose = 'bind' | 'login' | 'register';
+export type PhonePurpose = 'bind' | 'login' | 'register' | 'reset';
 type Call = { purpose: PhonePurpose; phone: string; id: string };
 const failed = () =>
   new AppError('service_unavailable', '短信服务暂不可用，请稍后再试或使用微伴号登录');
@@ -65,7 +65,7 @@ export class PhoneChannel {
       environment: this.cfg?.environment ?? 'live',
       mode: this.cfg?.mode ?? 'off',
       signature: this.cfg?.signature ?? null,
-      ...(this.cfg ? { registration: true } : {}),
+      ...(this.cfg ? { registration: true, passwordReset: true } : {}),
     };
   }
   get limit() {
