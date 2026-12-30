@@ -466,7 +466,23 @@ export class AnnualLetterService implements OnModuleInit {
       });
     }
 
-    const eligibilityReason = prepared.modelConfigured ? 'ok' : 'model_not_configured';
+    if (!prepared.modelConfigured) {
+      return AnnualLetterStateResponse.parse({
+        characterId,
+        targetYear: window.targetYear,
+        timeZone: window.timeZone,
+        windowOpen: true,
+        status: 'unavailable',
+        eligibilityReason: 'model_not_configured',
+        showInChatPrompt: false,
+        invitation: null,
+        currentLetter: null,
+        failure: null,
+        pastLetters,
+        cost: prepared.cost,
+      });
+    }
+    const eligibilityReason = 'ok';
 
     // 失败或上次生成异常超时：提供清晰失败说明；达到本年度尝试上限时禁止继续重试。
     if (
@@ -589,6 +605,18 @@ export class AnnualLetterService implements OnModuleInit {
       throw new AppError('service_unavailable', '年度来信写作服务尚未就绪');
     }
 
+    // 不能相信先前页面上的邀请。预约次数之前，重新用当前平台配置检查可写性。
+    const prepared = await this.writer.prepareInvitation({
+      userId,
+      characterId,
+      year: window.targetYear,
+      timeZone: window.timeZone,
+      windowStartIso: window.windowStart.toISOString(),
+      windowEndIso: window.windowEnd.toISOString(),
+    });
+    if (!prepared?.modelConfigured || !prepared.hasGroundedHistory || !prepared.invitation)
+      return this.getState(userId, characterId);
+
     // 第一段事务：咨询锁串行化并做幂等/终态/上限检查后占位 generating。
     const claim = await this.db.transaction(async (tx) => {
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
@@ -704,7 +732,7 @@ export class AnnualLetterService implements OnModuleInit {
     }
 
     // 事务外调用写作器（调用模型网关时绝不占用数据库锁）。
-    const idempotencyKey = `annual-letter:${userId}:${characterId}:${window.targetYear}:v${claim.attempt}`;
+    const idempotencyKey = `annual-letter:${userId}:${characterId}:${window.targetYear}:v${claim.attempt}:${claim.letterId}:${claim.version}`;
     let written: Awaited<ReturnType<AnnualLetterWriterPort['writeAnnualLetter']>>;
     try {
       written = await this.writer.writeAnnualLetter({
@@ -830,6 +858,30 @@ export class AnnualLetterService implements OnModuleInit {
         if ((res.rowCount ?? 0) > 0) {
           await this.notifyChanged(tx, userId, characterId, claim.letterId);
         }
+      });
+    } else if (written.error === 'not_configured' || written.error === 'insufficient_balance') {
+      // 预检后平台撤下配置或拒绝预算时，没有发出模型请求，释放本次名额。
+      // 仅撤销仍属于该请求的占位，保留前两次真实失败的去重键和拒收状态。
+      const failure = mapWriteErrorToFailure(written.error);
+      await this.db.transaction(async (tx) => {
+        const res = await tx.query(
+          `UPDATE recap.annual_letters SET status='failed', attempt_count=attempt_count-1,
+           request_keys=array_remove(request_keys,request_key),failure_code=$6,failure_message=$7,
+           updated_at=$8,version=version+1
+           WHERE id=$1 AND status='generating' AND attempt_count=$2 AND contact_epoch=$3
+             AND version=$4 AND started_at=$5`,
+          [
+            claim.letterId,
+            claim.attempt,
+            claim.contactEpoch,
+            claim.version,
+            claim.startedAt,
+            failure.code,
+            failure.message,
+            finishedAt,
+          ],
+        );
+        if (res.rowCount) await this.notifyChanged(tx, userId, characterId, claim.letterId);
       });
     } else if (written.error === 'insufficient_history') {
       if (claim.attempt === 1) {

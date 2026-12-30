@@ -267,6 +267,12 @@ export interface ModelGatewayPort {
  * 必须带 characterId 与 conversationId，照常经私密资格检查，否则 bad_request / policy_denied。其余 modelRole 一律按平台内部模型。
  */
 export interface ModelGatewayPlatformPort {
+  /** 只读检查平台写作线路。缺少此能力必须隐藏邀请，不尝试调用用户模型。 */
+  canWriteAnnualLetter?(
+    userId: string,
+    characterId: string,
+    maxOutputTokens: number,
+  ): Promise<boolean>;
   generatePlatformText(
     input: Omit<GenerateTextInput, 'billingOwner' | 'safetyPriority' | 'purpose'> & {
       /** 3.19：moments = 官方角色公共朋友圈；2026-12：annual_letter = 年度来信（面向注册满一月以上全体用户，平台承担不扣积分，次数受限）。 */
