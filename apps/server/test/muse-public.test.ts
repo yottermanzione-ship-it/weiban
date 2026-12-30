@@ -359,6 +359,9 @@ describeDb('公开动态 · 独立直同步与普通候选隔离，北京日期�
     expect(new Set(receipts.map((r) => r.updateId)).size).toBe(1);
     expect(receipts.filter((r) => !r.replayed)).toHaveLength(1);
     const { updateId } = receipts[0]!;
+    const dossier = await read.personaHighlights!(viewer.id, characterId);
+    expect(dossier.items.some((x) => x.updateId === updateId)).toBe(true);
+    expect((await read.personaHighlights!(stranger.id, characterId)).items).toEqual([]);
     expect((await pending()).some((x) => x.updateId === updateId)).toBe(false);
     const view = await list();
     expect(view.items.find((x) => x.updateId === updateId)).toMatchObject({
@@ -406,6 +409,9 @@ describeDb('公开动态 · 独立直同步与普通候选隔离，北京日期�
     };
     const updated = MuseSyncReceipt.parse((await post(sync, key, v2).expect(200)).body);
     expect(updated.updateId).not.toBe(updateId);
+    const changed = (await read.personaHighlights!(viewer.id, characterId)).items;
+    expect(changed.map((x) => x.updateId)).toContain(updated.updateId);
+    expect(changed.map((x) => x.updateId)).not.toContain(updateId);
     expect(await read.highlightsCurrent!(characterId, view.asOfDate, [updateId])).toBe(false);
     expect(await read.publishable!(characterId, updateId)).toBe(false);
     expect((await list()).items.find((x) => x.updateId === updated.updateId)?.content).toBe(
@@ -425,6 +431,9 @@ describeDb('公开动态 · 独立直同步与普通候选隔离，北京日期�
     };
     const withdrawn = MuseSyncReceipt.parse((await post(sync, key, cancel).expect(200)).body);
     expect(withdrawn.status).toBe('withdrawn');
+    expect(
+      (await read.personaHighlights!(viewer.id, characterId)).items.map((x) => x.updateId),
+    ).not.toContain(updated.updateId);
     expect((await post(sync, key, cancel).expect(200)).body.replayed).toBe(true);
     for (const late of [v1, v2, { ...v2, revision: 4 }, { ...v1, entryId: randomUUID() }])
       await post(sync, key, late).expect(409);
@@ -566,6 +575,36 @@ describeDb('公开动态 · 独立直同步与普通候选隔离，北京日期�
     await expect(fresh().deliver(retract)).resolves.toMatchObject({ status: 'withdrawn' });
     await expect(fresh().deliver(input)).rejects.toMatchObject({ status: 409 });
     expect((await list()).items.map((x) => x.updateId)).not.toContain(target.updateId);
+  });
+  it('公开作品和奖项在人设中独立保留，旧作品可用书名找回，普通微博不能顶掉它们', async () => {
+    const { key } = await keys().create('sync-works', SCOPE_MUSE_PUBLIC_SYNC, admin.id);
+    const old = {
+      ...baseChange(),
+      kind: 'new_work',
+      authority: 'publisher',
+      content: '电影《旧时光》正式上映。',
+      startDate: '2025-03-01',
+    };
+    await post(sync, key, old).expect(200);
+    for (let i = 0; i < 7; i++)
+      await post(sync, key, {
+        ...baseChange(),
+        kind: 'new_work',
+        authority: 'publisher',
+        content: '第' + (i + 1) + '部短片公开。',
+        startDate: '2026-11-0' + (i + 1),
+      }).expect(200);
+    expect((await list()).items.map((x) => x.content)).not.toContain(old.content);
+    const dossier = await read.personaHighlights!(viewer.id, characterId, '《旧时光》');
+    expect(dossier.items.map((x) => x.content)).toContain(old.content);
+    expect(dossier.queryOnlyIds).toEqual([
+      dossier.items.find((x) => x.content === old.content)!.updateId,
+    ]);
+    expect(dossier.items.filter((x) => x.kind === 'new_work')).toHaveLength(6);
+    expect(dossier.items.some((x) => x.kind === 'award')).toBe(true);
+    expect(
+      await read.listEffective(characterId, dossier.asOfDate, { weiboOnly: true }),
+    ).toHaveLength(0);
   });
   it('同步不能覆盖后台撤回，用户查询与同步只读到仍符合资格的公开角色', async () => {
     const { key } = await keys().create('sync-withdraw', SCOPE_MUSE_PUBLIC_SYNC, admin.id);

@@ -9,7 +9,7 @@
  * 搜索和投稿候选只创建 pending。授权直同步见 muse-public-sync.ts。
  */
 import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
-import { and, asc, desc, eq, gt, gte, inArray, lt, lte, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, lt, lte, ne, or, sql, type SQL } from 'drizzle-orm';
 import {
   Id,
   type Tx,
@@ -118,7 +118,7 @@ export class PublicUpdateService implements PublicUpdateReadPort, OnModuleInit {
   async listEffective(
     characterId: string,
     asOfDate: string,
-    opts: { limit?: number; pastDays?: number } = {},
+    opts: { limit?: number; pastDays?: number; weiboOnly?: boolean } = {},
   ): Promise<EffectivePublicUpdate[]> {
     if (!Id.safeParse(characterId).success || !isDate(asOfDate)) return [];
     const limit = Math.min(Math.max(opts.limit ?? 10, 1), 50);
@@ -131,6 +131,7 @@ export class PublicUpdateService implements PublicUpdateReadPort, OnModuleInit {
           eq(publicUpdates.characterId, characterId),
           eq(publicUpdates.status, 'effective'),
           lte(publicUpdates.effectiveDate, asOfDate),
+          opts.weiboOnly ? eq(publicUpdates.source, 'weibo_sync') : undefined,
           or(
             sql`${publicUpdates.source} <> 'muse'`,
             sql`exists (select 1 from ${characters} where ${characters.id}=${publicUpdates.characterId} and ${publishedCelebrity()})`,
@@ -306,6 +307,100 @@ export class PublicUpdateService implements PublicUpdateReadPort, OnModuleInit {
       );
     const rows = transaction ? await select.for('share') : await select;
     return rows.length === ids.length;
+  }
+
+  /** 按角色关联已生效的公开事实，不把可变资料写回原始角色卡、用户设定或私人记忆。
+   * 各类独立取最近几条，单条 SQL 同一快照。作品和获奖即使移出页面展示窗口也能记得。
+   */
+  async personaHighlights(
+    userId: string,
+    characterId: string,
+    title?: string,
+  ): Promise<PublicHighlights & { queryOnlyIds?: string[] }> {
+    const asOfDate = beijingDay(this.clock.now());
+    if (
+      !Id.safeParse(characterId).success ||
+      !(await this.contactAccess.hasContact(userId, characterId))
+    )
+      return { asOfDate, items: [] };
+    const pick = (kind: PublicHighlight['kind'] | 'named', future: boolean) =>
+      this.database.db
+        .select({
+          queryOnly: sql<boolean>`${kind === 'named'}::boolean`,
+          updateId: publicUpdates.id,
+          kind: publicUpdates.kind,
+          content: publicUpdates.content,
+          startDate: publicUpdates.startDate,
+          endDate: publicUpdates.endDate,
+          sourceUrl: publicUpdates.sourceUrl,
+        })
+        .from(publicUpdates)
+        .innerJoin(characters, eq(publicUpdates.characterId, characters.id))
+        .where(
+          and(
+            publishedCelebrity(),
+            eq(publicUpdates.characterId, characterId),
+            eq(publicUpdates.status, 'effective'),
+            lte(publicUpdates.effectiveDate, asOfDate),
+            inArray(publicUpdates.source, ['muse', 'manual', 'auto_search']),
+            kind === 'named'
+              ? and(
+                  inArray(publicUpdates.kind, ['new_work', 'award', 'event']),
+                  sql`strpos(${publicUpdates.content}, ${title}) > 0`,
+                )
+              : eq(publicUpdates.kind, kind),
+            kind === 'named'
+              ? undefined
+              : future
+                ? and(
+                    gt(publicUpdates.startDate, asOfDate),
+                    lte(publicUpdates.startDate, addDays(asOfDate, 90)),
+                  )
+                : and(
+                    lte(publicUpdates.startDate, asOfDate),
+                    kind === 'event'
+                      ? gte(
+                          sql<string>`coalesce(${publicUpdates.endDate},${publicUpdates.startDate})`,
+                          addDays(asOfDate, -45),
+                        )
+                      : undefined,
+                  ),
+            or(ne(publicUpdates.kind, 'award'), lte(publicUpdates.startDate, asOfDate)),
+          ),
+        )
+        .orderBy(
+          (future ? asc : desc)(publicUpdates.startDate),
+          desc(publicUpdates.effectiveDate),
+          desc(publicUpdates.id),
+        )
+        .limit(5);
+    const current = pick('new_work', false)
+      .unionAll(pick('award', false))
+      .unionAll(pick('event', false))
+      .unionAll(pick('event', true))
+      .unionAll(pick('new_work', true));
+    const rows = await (title && /^《[^《》\p{Cc}\p{Cf}]{1,60}》$/u.test(title)
+      ? current.unionAll(pick('named', false))
+      : current);
+    const items = new Map<string, PublicHighlight>();
+    const queries = new Set<string>();
+    const regular = new Set<string>();
+    for (const { queryOnly, ...row } of rows) {
+      (queryOnly ? queries : regular).add(row.updateId);
+      if (items.has(row.updateId) || !allowedHighlight(row)) continue;
+      items.set(row.updateId, {
+        ...row,
+        kind: row.kind as PublicHighlight['kind'],
+        phase: activityPhase(row.startDate, row.endDate, asOfDate),
+      });
+    }
+    // 书名检索补出的老活动只用于本轮，不把去年的分享会变成角色最近的活动。
+    const queryOnlyIds = [...queries].filter((id) => items.has(id) && !regular.has(id));
+    return {
+      asOfDate,
+      items: [...items.values()],
+      ...(queryOnlyIds.length ? { queryOnlyIds } : {}),
+    };
   }
 
   /** 作品和活动分别取数。大量微博或远期预告不能挤掉最近的作品。 */

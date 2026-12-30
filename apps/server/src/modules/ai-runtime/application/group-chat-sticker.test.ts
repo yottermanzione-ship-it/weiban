@@ -148,8 +148,74 @@ function harness(history: Message[], reply: string, inputTokens = 100_000) {
     });
   const prompt = () => generate.mock.calls[0]?.[0].messages.at(-1)?.content ?? '';
   const requests = () => generate.mock.calls.map(([request]) => request);
-  return { speak, posted, prompt, requests, generate, checkpoint, warn };
+  return { service, speak, posted, prompt, requests, generate, checkpoint, warn };
 }
+
+describe('群聊中的公开人设按实际使用的资料校验', () => {
+  const refs = { day: '2026-12-30', ids: ['work-1'] };
+  it('同一次发言生成中发生撤回，落消息事务中丢弃旧稿', async () => {
+    const trigger = msg('user', text('恭喜呀'), 'user-p');
+    const h = harness([trigger], '谢谢你！');
+    const transaction = { session: 'simulated-write' };
+    const current = vi.fn(
+      async (_id: string, _sources: typeof refs, tx?: unknown) => tx !== transaction,
+    );
+    const build = vi.fn(async () => ({
+      scope: 'normal',
+      prefix: '人设补充·我的作品和近况',
+      recall: '',
+      activitySources: refs,
+    }));
+    Object.assign(h.service, {
+      brain: { build, activityCurrent: current },
+      db: { transaction: async (f: (tx: unknown) => Promise<unknown>) => f(transaction) },
+    });
+    const answer = await h.speak(trigger.seq, { reason: 'mentioned' });
+    expect(build).toHaveBeenCalledWith(
+      'user',
+      speaker.characterId,
+      'normal',
+      expect.any(String),
+      expect.objectContaining({ publicTopic: '恭喜呀' }),
+    );
+    expect(h.generate).toHaveBeenCalledOnce();
+    expect(current).toHaveBeenCalledWith(speaker.characterId, refs, transaction);
+    expect(h.posted).toHaveLength(0);
+    expect(answer).toBeNull();
+    expect(h.requests()[0]).not.toHaveProperty('activitySources');
+  });
+  it('重试使用原始事件编号，新版不能为旧内容放行', async () => {
+    const h = harness([], '旧版内容');
+    const current = vi.fn(async (_id: string, sources: typeof refs) => sources.ids.includes('new'));
+    Object.assign(h.service, {
+      brain: {
+        build: async () => ({
+          scope: 'normal',
+          prefix: '新版',
+          recall: '',
+          activitySources: { ...refs, ids: ['new'] },
+        }),
+        activityCurrent: current,
+      },
+      replies: {
+        checkpoint: h.checkpoint,
+        open: async (_row: unknown, part: string) =>
+          part === 'input'
+            ? {
+                modelRole: 'chat',
+                idempotencyKey: 'original',
+                messages: [{ role: 'system', content: '旧稿' }],
+                activitySources: refs,
+              }
+            : null,
+      },
+    });
+    await h.speak(1, { durable: { retryEpoch: 1 } });
+    expect(current).toHaveBeenCalledWith(speaker.characterId, refs);
+    expect(h.generate).not.toHaveBeenCalled();
+    expect(h.posted).toHaveLength(0);
+  });
+});
 
 const META_SAMPLES = [
   '我们需要回答群聊。需要判断角色。没有指定是谁。',

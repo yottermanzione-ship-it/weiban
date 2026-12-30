@@ -26,6 +26,12 @@ export interface PublicUpdateReadPort {
   publishable?(characterId: string, updateId: string, transaction?: Tx): Promise<boolean>;
   /** 用户私聊和资料页共用，只有自己的好友，忽略未确认的资料。 */
   highlights?(userId: string, characterId: string): Promise<PublicHighlights>;
+  /** 角色人设的公开补充。与短期展示列表分开，保留最近作品和获奖，也能按明确提及的作品取回旧条目。 */
+  personaHighlights?(
+    userId: string,
+    characterId: string,
+    title?: string,
+  ): Promise<PublicHighlights & { queryOnlyIds?: string[] }>;
   highlightsCurrent?(
     characterId: string,
     asOfDate: string,
@@ -39,6 +45,6 @@ export interface PublicUpdateReadPort {
   listEffective(
     characterId: string,
     asOfDate: string,
-    opts?: { limit?: number; pastDays?: number },
+    opts?: { limit?: number; pastDays?: number; weiboOnly?: boolean },
   ): Promise<EffectivePublicUpdate[]>;
 }

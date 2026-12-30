@@ -490,6 +490,7 @@ export class SocialService implements OnModuleInit {
     timeZone: string;
     greeting: boolean;
     skipPublic?: boolean;
+    weiboOnly?: boolean;
   }): Promise<string[]> {
     const { userId, characterId } = input;
     const out: string[] = [];
@@ -557,7 +558,11 @@ export class SocialService implements OnModuleInit {
     const updates = input.skipPublic
       ? []
       : ((await this.publicUpdates
-          ?.listEffective(characterId, publicDate, { limit: 3, pastDays: 30 })
+          ?.listEffective(characterId, publicDate, {
+            limit: 3,
+            pastDays: 30,
+            weiboOnly: input.weiboOnly,
+          })
           .catch(() => [])) ?? []);
     if (updates.length)
       out.push(
