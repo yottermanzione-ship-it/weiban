@@ -71,11 +71,18 @@ export function FamiliarityGuide({
         ))}
       </ol>
       {rules && (
-        <p className="hint">
-          每条有效消息 +{rules.messagePoints} 点，每天和每位好友最多得 {rules.dailyCap} 点。至少{' '}
-          {rules.minChars} 个字，间隔 {rules.intervalSeconds}{' '}
-          秒，连续重复的内容不计分。朋友圈互动也能加分。
-        </p>
+        <div className="hint growth-rules">
+          <p>
+            <span className="phrase">每条有效消息 +{rules.messagePoints} 点，</span>
+            <span className="phrase">每位好友每天上限 {rules.dailyCap} 点。</span>
+          </p>
+          <p>
+            <span className="phrase">每条至少 {rules.minChars} 个字，</span>
+            <span className="phrase">计分间隔 {rules.intervalSeconds} 秒。</span>
+            <span className="phrase">连续重复的内容不计分。</span>
+          </p>
+          <p>在朋友圈互动也能增加好感度。</p>
+        </div>
       )}
       {!overview && rules && info.totalPoints < rules.thresholds[info.level - 1]! && (
         <p className="hint">升级规则调整后，已经达到的阶段会保留。</p>

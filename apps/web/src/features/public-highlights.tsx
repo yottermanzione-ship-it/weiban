@@ -3,6 +3,27 @@ import type { PublicHighlights } from '@weiban/contracts';
 const kind = { new_work: '作品', event: '公开活动', award: '获奖' };
 const phase = { upcoming: '预告', today: '今天', ongoing: '进行中', past: '已结束' };
 
+/** 能放下一整个书名时在书名前换行。超长标题仍可按容器宽度自然折行。 */
+function HighlightCopy({ text }: { text: string }) {
+  return (
+    <p>
+      {text
+        .split(
+          /((?:电视剧|电影|短片|话剧|单曲|专辑|节目|歌曲)?《[^《》\n]+》[，。！？、]?|(?:正式上线|正式播出|正式上映|正式发布|将举办|线上(?:创作)?分享会|发布会|创作分享会|见面会|演唱会|音乐节|获(?:得)?[\p{Script=Han}]{1,11}?奖|获奖|首映)[，。！？、]?)/u,
+        )
+        .map((part, i) =>
+          i % 2 ? (
+            <span key={i} className="phrase">
+              {part}
+            </span>
+          ) : (
+            part
+          ),
+        )}
+    </p>
+  );
+}
+
 export function PublicActivityList({
   data,
   onAsk,
@@ -41,14 +62,17 @@ export function PublicActivityList({
               <span>
                 {label} · {state}
               </span>
-              <time dateTime={item.startDate}>
-                {item.startDate.replaceAll('-', '.')}
-                {item.endDate && item.endDate !== item.startDate
-                  ? ' – ' + item.endDate.replaceAll('-', '.')
-                  : ''}
-              </time>
+              <span className="highlight-days">
+                <time dateTime={item.startDate}>{item.startDate.replaceAll('-', '.')}</time>
+                {item.endDate && item.endDate !== item.startDate && (
+                  <span className="phrase">
+                    {' '}
+                    至 <time dateTime={item.endDate}>{item.endDate.replaceAll('-', '.')}</time>
+                  </span>
+                )}
+              </span>
             </div>
-            <p>{item.content}</p>
+            <HighlightCopy text={item.content} />
             <div className="timeline-highlight-actions">
               {item.sourceUrl.startsWith('https://') && (
                 <a href={item.sourceUrl} target="_blank" rel="noreferrer noopener">

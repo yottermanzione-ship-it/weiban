@@ -72,13 +72,26 @@ async function fetchPage(
   legacy: boolean,
 ): Promise<{ items: Item[]; nextCursor: string | null; legacy: boolean }> {
   if (!legacy) {
+    const query = { params: { characterId }, query: { limit: 20, cursor } };
     try {
       const page = await api.call(TimelineEndpoints.listTimeline, {
-        params: { characterId },
-        query: { limit: 20, cursor },
+        ...query,
+        skipOfflineFallback: true,
       });
       return { items: page.items.map(fromEntry), nextCursor: page.nextCursor, legacy: false };
     } catch (e) {
+      // 离线时仍可看日常，但不能用历史缓存复活已经改期、撤回的公告。
+      if (e instanceof ApiFailure && ['network_error', 'no_response', 'timeout'].includes(e.code)) {
+        const cached = await api
+          .cached(TimelineEndpoints.listTimeline, query)
+          .catch(() => undefined);
+        if (cached)
+          return {
+            items: cached.items.filter((item) => item.source !== 'public_update').map(fromEntry),
+            nextCursor: cached.nextCursor,
+            legacy: false,
+          };
+      }
       if (!(e instanceof ApiFailure && e.status === 404) || cursor) throw e;
     }
   }
@@ -168,23 +181,30 @@ function TimelineEcologyNotice({
   conversationId?: string | null;
 }) {
   const character = settings.characters.find((item) => item.characterId === characterId);
-  let message: string;
+  let message: string[];
   let to = '/services/ecology';
-  if (!settings.eligible) message = '自动生成日常需要 PRO+ 会员。';
-  else if (!settings.enabled) message = '角色生态尚未开启，TA 的日常暂不会自动生成。';
+  if (!settings.eligible) message = ['自动生成日常需要\u00a0', 'PRO+ 会员。'];
+  else if (!settings.enabled) message = ['角色生态尚未开启，', '暂不自动生成日常。'];
   else if (settings.pausedReason === 'insufficient_balance')
-    message = '积分不足，TA 的日常已暂停自动生成。';
+    message = ['积分不足，', '日常已暂停生成。'];
   else if (character?.enabled === false) {
-    message = 'TA 未参与角色生态，日常暂不会自动生成。';
+    message = ['TA 未参与角色生态，', '暂不自动生成日常。'];
     if (conversationId) to = `/chat/${conversationId}/settings`;
   } else return null;
   return (
-    <p className="inline-tip">
-      {message}{' '}
-      <Link className="phrase" to={to}>
-        查看生态设置
-      </Link>
-    </p>
+    <section className="inline-tip timeline-daily-note" aria-label="TA 的日常">
+      <div>
+        <strong>TA 的日常</strong>
+        <Link to={to}>查看生态设置</Link>
+      </div>
+      <p>
+        {message.map((phrase) => (
+          <span className="phrase" key={phrase}>
+            {phrase}
+          </span>
+        ))}
+      </p>
+    </section>
   );
 }
 
@@ -217,6 +237,8 @@ export function TimelinePage() {
   const [removeError, setRemoveError] = useState('');
   const sentinel = useRef<HTMLDivElement>(null);
   const busy = useRef(false);
+  const publicRevision = useRef(0);
+  const shownHighlights = useRef(new Set<string>());
   const done = cursor === null;
   const load = useCallback(async () => {
     if (busy.current || cursor === null) return;
@@ -224,9 +246,25 @@ export function TimelinePage() {
     setLoading(true);
     setError('');
     try {
-      const page = await fetchPage(characterId, cursor, legacy);
+      let version = publicRevision.current;
+      let page = await fetchPage(characterId, cursor, legacy);
       if (currentOwner.current !== ownerKey) return;
-      setItems((previous) => [...previous, ...page.items]);
+      // 回前台重读过官宣时，仍在路上的旧时间线可能带着已改期的另一份副本。
+      // 同一页最多重读一次。若再次失效，只保留普通日常，绝不循环重试。
+      if (
+        version !== publicRevision.current &&
+        page.items.some((i) => i.source === 'public_update')
+      ) {
+        version = publicRevision.current;
+        page = await fetchPage(characterId, cursor, legacy);
+        if (currentOwner.current !== ownerKey) return;
+      }
+      const additions = page.items.filter(
+        (i) =>
+          i.source !== 'public_update' ||
+          (version === publicRevision.current && !shownHighlights.current.has(i.id)),
+      );
+      setItems((previous) => [...previous, ...additions]);
       setCursor(page.nextCursor);
       setLegacy(page.legacy);
     } catch (e) {
@@ -241,6 +279,8 @@ export function TimelinePage() {
   }, [characterId, cursor, legacy, ownerKey]);
   useEffect(() => {
     busy.current = false;
+    publicRevision.current++;
+    shownHighlights.current.clear();
     setItems([]);
     setCursor(undefined);
     setLegacy(false);
@@ -284,12 +324,34 @@ export function TimelinePage() {
     !!contact,
     'focus',
   );
+  // 部分手机从后台切回时只触发可见性变化。恢复时也获取最新官宣与撤回。
+  const refreshHighlights = highlights.refresh;
+  useEffect(() => {
+    if (!contact) return;
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        publicRevision.current++;
+        refreshHighlights();
+      }
+    };
+    // useRemote 已在 focus 时刷新上方的作品列表，此处只标记旧时间线。
+    const onFocus = () => {
+      publicRevision.current++;
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [contact, refreshHighlights]);
   const recent = highlights.error ? undefined : highlights.data;
   const pinned = new Set(recent?.items?.map((r) => r.updateId));
   // 同一条公开活动可能也在首屏时间线中。重新核对到撤回时，不露出旧时间线副本。
   useEffect(() => {
     if (!recent?.items?.length) return;
-    const ids = new Set(recent.items.map((x) => x.updateId));
+    const ids = shownHighlights.current;
+    for (const item of recent.items) ids.add(item.updateId);
     setItems((previous) =>
       previous.some((i) => i.source === 'public_update' && ids.has(i.id))
         ? previous.filter((i) => i.source !== 'public_update' || !ids.has(i.id))

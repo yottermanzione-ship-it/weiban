@@ -622,11 +622,12 @@ main:has(> .adoption-guide) {
 }
 .pet-full-card .hint {
   margin: 0;
-  line-height: 1.5;
+  line-height: 1.55;
+  text-wrap: balance;
 }
 .pet-full-card > .tonal.full {
   margin-top: var(--wb-space-2);
-  min-height: var(--wb-size-touch-target);
+  min-height: 44px;
   width: 100%;
   border-radius: var(--wb-radius-md);
 }
@@ -653,6 +654,7 @@ main:has(> .adoption-guide) {
   color: var(--wb-color-text-secondary);
   font-size: var(--wb-font-size-footnote);
   line-height: 1.55;
+  text-wrap: balance;
 }
 .pet-send-away-sheet .panel.rows.pet-send-away-list {
   margin: 0;

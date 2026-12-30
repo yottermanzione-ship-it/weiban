@@ -208,11 +208,27 @@
 .personal-album .plaza-tabs [data-tab='moments'] {
   --tab-ink-height: 1.01;
 }
-/* 角色广场「微伴角色 / 自定义角色」共含「角色」二字：取消缩小选中项与非对称纵向缩放，
- * 让两种选中状态、浅深字重及窄屏大字下实际 MiSans 光学字号与上下对齐完全一致。 */
-.role-plaza-hub .role-plaza-tabs > button[role='tab'] .tab-label,
-.role-plaza-hub .role-plaza-tabs > button[role='tab'][aria-selected='true'] .tab-label {
+/* 两边的“角色”使用同一套 MiSans 字形。选中只沿水平方向补墨，不切字库或缩放字高。 */
+.role-plaza-hub .role-plaza-tabs > button[role='tab'] .tab-label {
+  font-weight: var(--wb-font-weight-medium);
   transform: none;
+}
+.role-plaza-hub .role-plaza-tabs > button[aria-selected='true'] .tab-label {
+  text-shadow: 0.022em 0 currentColor;
+}
+/* “微伴”的笔画更集中、重心靠上。只把前两个字的笔画纵向展开、下移约半像素。
+ * 两种选中状态使用同一补偿。末尾共用的“角色”、行盒和点击范围均不移动。 */
+.role-plaza-tabs .plaza-wordmark {
+  display: inline-block;
+  letter-spacing: 0.05em;
+  transform: translateY(0.03em) scaleY(1.05);
+}
+@media (forced-colors: active) {
+  .role-plaza-hub .role-plaza-tabs > button[aria-selected='true'] .tab-label {
+    color: Highlight;
+    font-weight: var(--wb-font-weight-semibold);
+    text-shadow: none;
+  }
 }
 .model-directory .text-tabs [data-tab='scenario'],
 .model-ranking .text-tabs [data-tab='popular'],

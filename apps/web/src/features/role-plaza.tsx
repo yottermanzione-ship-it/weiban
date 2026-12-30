@@ -169,13 +169,16 @@ export function RolePlazaHubPage() {
               type="button"
               role="tab"
               id="role-plaza-tab-official"
+              aria-label="微伴角色"
               aria-selected={tab === 'official'}
               aria-controls={officialMounted ? 'role-plaza-panel-official' : undefined}
               tabIndex={tab === 'official' ? 0 : -1}
               onClick={() => choose('official')}
             >
               <span className="role-plaza-tab-label">
-                <span className="tab-label">微伴角色</span>
+                <span className="tab-label">
+                  <span className="plaza-wordmark">微伴</span>角色
+                </span>
               </span>
             </button>
             <button

@@ -512,7 +512,13 @@ export function MomentCard({
             {actors.name(post.author)}
           </Link>
         </strong>
-        {post.text && <p className={`moment-text ${full ? '' : 'clamp-6'}`}>{post.text}</p>}
+        {post.text && (
+          <p
+            className={`moment-text ${full ? '' : 'clamp-6'}${post.text.length <= 60 && !post.text.includes('\n') ? ' moment-short-copy' : ''}`}
+          >
+            {post.text}
+          </p>
+        )}
         {post.images.length > 0 && (
           <MomentPhotos
             images={post.images}

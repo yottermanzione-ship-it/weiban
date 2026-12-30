@@ -162,11 +162,15 @@ function SendAwayConfirmDialog({
     <AlertDialog
       title={`送养 ${pet.name}？`}
       message={
-        <p className="hint">
-          送养后会腾出 1 个在养名额，{pet.name}
-          会移到「回忆」里，成长记录和相册都会保留，但不能再接回来。之后可以和 {who}{' '}
-          或其他好友领养新宠物。
-        </p>
+        <div className="dialog-copy centered">
+          <p>
+            <span className="phrase">送养后不能再接回来，</span>
+            <span className="phrase">会腾出 1 个在养名额。</span>
+          </p>
+          <p>
+            你和 {who} 一起养宠的记录和照片<span className="phrase">会留在「回忆」里。</span>
+          </p>
+        </div>
       }
       confirmLabel="确认送养"
       pending={pending}
@@ -235,12 +239,9 @@ function SendAwayPickerFlow({
     );
   }
   return (
-    <Sheet title="选择要送养的宠物" closeLabel="取消" closeDisabled={pending} onClose={onClose}>
+    <Sheet title="选择宠物" closeLabel="取消" closeDisabled={pending} onClose={onClose}>
       <div className="pet-send-away-sheet">
-        <p className="pet-send-away-note">
-          同时最多在养 {PET_LIMITS.activeTotal}{' '}
-          只宠物。送养其中一只会立即腾出名额，成长记录和相册都会保留在「回忆」里，但送养后无法接回。
-        </p>
+        <p className="pet-send-away-note">送养后无法接回，成长记录和相册会保留在「回忆」里。</p>
         {error && (
           <p role="alert" className="notice-bar">
             {error}
@@ -372,11 +373,9 @@ export function PetsPage() {
             {full ? (
               <section className="pet-full-card" aria-label="在养名额已满">
                 <p className="pet-full-title">已养满 {PET_LIMITS.activeTotal} 只宠物</p>
-                <p className="hint">
-                  想腾出位置领养新宠物，可以先送养其中一只。送养后会移入「回忆」，成长记录和相册都会保留，但无法接回。
-                </p>
+                <p className="hint">送养一只就能继续领养。送养后无法接回，成长记录和相册会保留。</p>
                 <button type="button" className="tonal full" onClick={() => setSendAwayOpen(true)}>
-                  选择一只送养腾位置
+                  选择要送养的宠物
                 </button>
               </section>
             ) : (
@@ -671,15 +670,11 @@ function AdoptForm() {
         <div className="skeleton-row" role="status" />
       ) : full ? (
         <div className="pet-full-card" role="status">
-          <p className="pet-full-title">
-            已养满 {PET_LIMITS.activeTotal} 只在养宠物，暂时无法继续领养
-          </p>
-          <p className="hint">
-            送养其中一只即可腾出名额，成长记录和相册会保留在「回忆」里，但送养后无法接回。
-          </p>
+          <p className="pet-full-title">已养满 {PET_LIMITS.activeTotal} 只宠物</p>
+          <p className="hint">送养一只就能继续领养。送养后无法接回，成长记录和相册会保留。</p>
           <div className="pet-full-actions">
             <button type="button" className="tonal" onClick={() => setSendAwayOpen(true)}>
-              去选一只送养
+              选择要送养的宠物
             </button>
             <Link className="text-button" to="/services/pets">
               查看我的宠物

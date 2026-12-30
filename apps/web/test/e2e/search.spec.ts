@@ -100,10 +100,21 @@ test('断网只显示一次提示，底栏保持可操作，重置说明可滚�
   const first = page.getByRole('dialog', { name: '重置角色？' });
   const cancel = first.getByRole('button', { name: '取消' });
   const next = first.getByRole('button', { name: '继续' });
+  const preserve = first.getByRole('checkbox', { name: '保留自定义人设' });
   await expect(cancel).toBeFocused();
   await expect(first.getByText('清除的内容无法恢复')).toBeInViewport({ ratio: 0.98 });
   await expect(next).toBeInViewport({ ratio: 0.98 });
+  // 新增保留人设后，按 DOM 顺序反向先到复选框，再从头绕回末尾；双向都不能离开弹窗。
   await page.keyboard.press('Shift+Tab');
+  await expect(preserve).toBeFocused();
+  await expect(preserve).not.toBeChecked();
+  await page.keyboard.press('Shift+Tab');
+  await expect(next).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(preserve).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press('Tab');
   await expect(next).toBeFocused();
   await first.locator('.dialog-body').evaluate((e) => {
     e.scrollTop = e.scrollHeight;

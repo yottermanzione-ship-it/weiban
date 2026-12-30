@@ -10,7 +10,7 @@ import { CharacterAvatar } from './character-avatar.js';
 import { OldIcon } from './old-icons.js';
 import { StatusTag } from './role-plaza.js';
 import { markNewFriendsSeen, useNewFriendsDot } from './tab-badges.js';
-import { NavBar, MenuGroup, MenuRow, GroupHeader, LongPressMenu } from './shell-kit.js';
+import { NavBar, MenuGroup, MenuRow, LongPressMenu } from './shell-kit.js';
 import { SwipeRow } from './swipe-row.js';
 import { showToast } from './toast.js';
 
@@ -60,7 +60,7 @@ function RoleRequestsSection() {
           chevron={false}
           right={<OldIcon name="wechat/search" size={21} className="ink-muted" />}
           label="搜索角色"
-          subtitle="搜名字、绰号都可以；搜不到可以申请制作"
+          subtitle="搜名字或绰号，找不到可申请制作"
         />
         {requests.loading && !requests.data && (
           <MenuRow label="正在读取申请…" chevron={false} disabled />
@@ -156,7 +156,6 @@ export function NewFriendsPage() {
     <main>
       <NavBar title="新的朋友" fallback="/contacts" />
       <RoleRequestsSection />
-      <GroupHeader>新的朋友</GroupHeader>
       {error && (
         <p role="alert" className="notice-bar">
           {error}
@@ -234,7 +233,7 @@ export function NewFriendsPage() {
                             <small>
                               {item.kind === 'card_recommendation' && ref
                                 ? `${nameOf(ref)} 推荐`
-                                : '来自 角色广场'}
+                                : '来自角色广场'}
                             </small>
                           </span>
                         </Link>

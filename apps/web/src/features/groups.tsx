@@ -514,7 +514,12 @@ export function GroupSettingsPage() {
           />
           <SwitchRow
             label="角色自主聊天"
-            subtitle="开启后，你不在时群里的角色也会偶尔聊几句，按用量消耗积分"
+            subtitle={
+              <>
+                <span className="phrase">你不在时角色也能聊天，</span>
+                <span className="phrase">按用量扣积分</span>
+              </>
+            }
             checked={switchValues.selfChatEnabled ?? companion.data.selfChatEnabled}
             disabled={!!switchBusy.selfChatEnabled}
             onChange={(selfChatEnabled) => {
@@ -617,15 +622,26 @@ export function GroupSettingsPage() {
             },
           ]}
         >
-          <p>开启后，你不在群里时，群里的角色也会自己发起几句闲聊。</p>
-          <p>角色自主发言及后台判断都会按实际用量消耗你的积分，余额不足时会自动暂停。</p>
-          <p>你可以随时回到群聊信息页关闭此开关。</p>
+          <div className="dialog-copy centered">
+            <p>
+              <span className="phrase">你不在群里时，</span>
+              <span className="phrase">角色也能互相聊天。</span>
+            </p>
+            <p>
+              <span className="phrase">后台判断和发言</span>
+              <span className="phrase">都会按用量消耗你的积分。</span>
+            </p>
+            <p>
+              <span className="phrase">积分不足时自动暂停，</span>
+              <span className="phrase">也可随时关闭。</span>
+            </p>
+          </div>
         </Dialog>
       )}
       {confirm === 'clear' && (
         <AlertDialog
           title="清空这个群的聊天记录？"
-          message="清空后不能恢复。"
+          message={<p className="dialog-copy">清空后不能恢复。</p>}
           confirmLabel="清空聊天记录"
           pending={pending}
           onCancel={() => setConfirm(null)}
@@ -641,7 +657,12 @@ export function GroupSettingsPage() {
       {confirm === 'dissolve' && (
         <AlertDialog
           title="删除并退出群聊？"
-          message="这个群会解散，聊天记录也会删除，不能恢复。"
+          message={
+            <div className="dialog-copy centered">
+              <p>群聊会解散，聊天记录将删除。</p>
+              <p>删除后无法恢复。</p>
+            </div>
+          }
           confirmLabel="删除并退出"
           pending={pending}
           onCancel={() => setConfirm(null)}

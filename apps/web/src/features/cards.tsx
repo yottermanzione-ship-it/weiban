@@ -541,18 +541,22 @@ export function FamiliarityOverviewPage() {
               <CharacterAvatar id={info.characterId} size={40} />
               <span className="overview-name">
                 {name(info.characterId)}
-                <small className="hint">
+                <small className="hint familiarity-current">
                   <span className="phrase">
-                    {moons[info.level - 1]} {stageNameOf(info)}
+                    <span
+                      aria-hidden
+                      style={{ color: `var(--wb-color-familiarity-l${info.level})` }}
+                    >
+                      {moons[info.level - 1]}
+                    </span>{' '}
+                    {stageNameOf(info)}
                   </span>
-                  {' · '}
-                  <span className="phrase">{info.totalPoints} 点</span>
-                  {' · '}
-                  <span>{familiarityProgressText(info)}</span>
+                  <span className="phrase tabular">{info.totalPoints} 点</span>
                 </small>
                 <span className="meter" aria-hidden>
                   <span style={{ transform: `scaleX(${progress})` }} />
                 </span>
+                <small className="hint familiarity-next">{familiarityProgressText(info)}</small>
               </span>
               <CaretRight />
             </Link>
@@ -770,10 +774,10 @@ function MomentsTimeline({ cards, onOpen }: { cards: GrowthCard[]; onOpen(cardId
       {list.map((card) => (
         <li key={card.cardId}>
           <time dateTime={card.obtainedOn}>{shortDate(card.obtainedOn)}</time>
-          <button type="button" className="text-button" onClick={() => onOpen(card.cardId)}>
+          <button type="button" className="moment-keepsake" onClick={() => onOpen(card.cardId)}>
             <strong>{keepsakeName(card)}</strong>
+            {card.line && <small className="hint">{card.line}</small>}
           </button>
-          {card.line && <small className="hint">{card.line}</small>}
         </li>
       ))}
     </ol>

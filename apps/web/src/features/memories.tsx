@@ -172,21 +172,21 @@ function MemoryList({ characterId }: { characterId: string }) {
                       onClick={() => open(entry)}
                     >
                       <span className="memory-entry-content">{entry.content}</span>
-                      <small>
-                        {entry.status === 'past' ? '过去' : '现在'} ·{' '}
-                        {entry.createdBy === 'user_manual'
-                          ? '你告诉 TA 的'
-                          : entry.origin === 'group'
-                            ? '来自群聊'
-                            : entry.origin === 'call'
-                              ? '来自电话'
-                              : entry.origin === 'system'
-                                ? '来自互动'
-                                : '来自私聊'}{' '}
-                        · {entry.createdAt.slice(0, 10)}
-                      </small>
-                      <small>
-                        {entry.scope === 'adult' ? '来自私密模式' : '来自日常'} · 此角色的记忆
+                      <small className="memory-meta">
+                        <span>
+                          {entry.status === 'past' ? '过去' : '现在'} ·{' '}
+                          {entry.createdBy === 'user_manual'
+                            ? '你告诉 TA 的'
+                            : entry.origin === 'group'
+                              ? '来自群聊'
+                              : entry.origin === 'call'
+                                ? '来自电话'
+                                : entry.origin === 'system'
+                                  ? '来自互动'
+                                  : '来自私聊'}
+                        </span>
+                        <span>{entry.scope === 'adult' ? '私密模式' : '日常'}</span>
+                        <time dateTime={entry.createdAt}>{entry.createdAt.slice(0, 10)}</time>
                       </small>
                     </button>
                   ))}
@@ -256,10 +256,11 @@ function MemoryList({ characterId }: { characterId: string }) {
         <AlertDialog
           title="删除这条记忆？"
           message={
-            <>
-              <p>TA 会忘记这条，旧消息不会再被用来记下它。</p>
+            <div className="dialog-copy centered">
+              <p>TA 会忘记这件事。</p>
+              <p>旧消息不会让 TA 再次记起。</p>
               {error && <p role="alert">{error}</p>}
-            </>
+            </div>
           }
           confirmLabel="删除记忆"
           pending={busy}

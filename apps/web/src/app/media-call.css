@@ -515,8 +515,8 @@ button.danger {
 
 /* 专属音色复用设置列表的边距、字号和操作色。 */
 .private-voice {
-  padding: var(--wb-space-2) var(--wb-space-4) var(--wb-space-3);
-  margin-bottom: var(--wb-space-2);
+  padding: var(--wb-space-2) var(--wb-space-5) var(--wb-space-4);
+  margin-block: var(--wb-space-3);
 }
 .private-voice-line {
   display: flex;
@@ -529,9 +529,10 @@ button.danger {
 .private-voice p,
 .private-voice-preview label {
   margin: 0;
-  font-size: 0.875em;
+  font-size: var(--wb-font-size-callout);
   line-height: 1.5;
   color: var(--wb-color-text-secondary);
+  text-wrap: pretty;
 }
 .private-voice .text-button {
   min-height: 44px;
@@ -551,21 +552,61 @@ button.danger {
 .private-voice-preview audio {
   display: block;
   width: 100%;
-  margin: var(--wb-space-2) 0;
+  margin: var(--wb-space-3) 0;
 }
-.private-voice-preview label {
-  display: flex;
-  gap: var(--wb-space-2);
+.private-voice-preview .voice-consent {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--wb-space-3);
   align-items: flex-start;
-  padding: var(--wb-space-2) 0;
+  padding: var(--wb-space-2) 0 var(--wb-space-4);
   color: var(--wb-color-text-primary);
+  cursor: pointer;
 }
-.private-voice-preview input {
-  flex: none;
-  margin: 2px 0 0;
-  width: 20px;
-  height: 20px;
-  accent-color: var(--wb-color-brand-primary);
+.private-voice-preview .voice-consent input.select-box {
+  margin-top: max(0px, calc(0.75em - 12px));
+}
+.voice-consent-copy,
+.voice-options .voice-usage {
+  display: grid;
+  gap: var(--wb-space-2);
+}
+.voice-options .voice-usage p {
+  margin: 0;
+  line-height: 1.55;
+  text-wrap: balance;
+}
+.voice-consent-copy > span,
+.private-voice > p {
+  text-wrap: balance;
+}
+.voice-replace-note {
+  display: block;
+  margin-top: var(--wb-space-1);
+}
+.private-voice .text-button {
+  white-space: nowrap;
+}
+.private-voice .voice-save-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--wb-space-3);
+}
+.voice-save-actions .text-button {
+  border-radius: var(--wb-radius-md);
+  text-align: center;
+  color: var(--wb-color-text-primary);
+  background: var(--ui-fill-1);
+  font-size: var(--wb-font-size-body);
+}
+.voice-save-actions .text-button:last-child {
+  background: var(--ui-button-primary-bg);
+  color: var(--ui-button-primary-text);
+}
+.voice-save-actions .text-button:disabled {
+  opacity: 1;
+  background: var(--ui-button-disabled-bg);
+  color: var(--ui-button-disabled-text);
 }
 
 /* 音色（VoiceToneRow） */

@@ -257,7 +257,7 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
             />
             <SwitchRow
               label="动作旁白"
-              subtitle="私聊时偶尔写一个小动作，语音不读旁白"
+              subtitle="私聊中偶尔描写动作，语音不读旁白"
               checked={switchValues.actionNarration ?? data.actionNarration ?? false}
               disabled={!!switchBusy.actionNarration}
               onChange={(actionNarration) =>
@@ -474,7 +474,12 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
       {confirmation === 'clear' && (
         <AlertDialog
           title="清空聊天记录？"
-          message="只清空聊天记录显示，TA 的记忆和养成数据会保留。清空后不能恢复。"
+          message={
+            <div className="dialog-copy centered">
+              <p>记忆和养成数据会保留。</p>
+              <p>聊天记录清空后无法恢复。</p>
+            </div>
+          }
           confirmLabel="清空聊天记录"
           pending={pending}
           onCancel={() => setConfirmation(null)}
@@ -498,42 +503,70 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
           }
           message={
             confirmation === 'remove' ? (
-              '角色和聊天将从列表移除，30 天内重新添加可恢复，30 天后自动彻底删除。'
+              <div className="dialog-copy centered">
+                <p>将移除好友和聊天记录。</p>
+                <p>
+                  <span className="phrase">30 天内重新添加可恢复，</span>
+                  <span className="phrase">之后将永久删除。</span>
+                </p>
+              </div>
             ) : confirmation === 'reset' ? (
-              <div className="reset-scope">
-                <p>好友关系会保留，不用重新申请。</p>
+              <div className="dialog-copy reset-scope">
                 <label className="restart-choice">
                   <input
+                    className="select-box"
                     type="checkbox"
                     checked={keepPersona}
                     onChange={(e) => setKeepPersona(e.currentTarget.checked)}
                   />
-                  保留自定义人设，只清聊天和好感度
+                  <span>保留自定义人设</span>
                 </label>
-                {keepPersona ? (
-                  <p>
-                    保留补充设定、聊天偏好、专属音色、记忆、卡片、宠物和朋友圈。TA
-                    仍会记得已保存的事，也不会退出群聊。
-                  </p>
-                ) : (
-                  <>
-                    <p>
-                      将清除聊天记录、记忆、好感度、专属音色、卡片、宠物及养成数据，包括你上传的宠物相册图片。
-                    </p>
-                    <p>
-                      私人朋友圈的动态和互动会被删除。微博同步的公开动态会保留，评论和点赞会清空。
-                    </p>
-                    <p>
-                      未送达的慢信会作废，生态开关需要重新打开。TA
-                      会退出你们共同的群聊，之后需要重新邀请。
-                    </p>
-                  </>
-                )}
+                <div className="reset-summary" aria-live="polite">
+                  {keepPersona ? (
+                    <>
+                      <p>只清空私聊，好感度归零。</p>
+                      <p>
+                        <span className="phrase">保留记忆和专属音色，</span>
+                        <span className="phrase">补充设定和聊天偏好不变。</span>
+                      </p>
+                      <p>
+                        <span className="phrase">好友、群聊、朋友圈、</span>
+                        <span className="phrase">卡片和宠物都不受影响。</span>
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <p>保留好友，清空以下内容</p>
+                      <ul>
+                        <li>私聊记录、记忆和好感度</li>
+                        <li>补充设定、备注和称呼</li>
+                        <li>自定义头像、欢迎语</li>
+                        <li>专属音色、卡片和宠物</li>
+                        <li>宠物相册和养成数据</li>
+                        <li>私人动态、点赞和评论</li>
+                      </ul>
+                      <p>
+                        <span className="phrase">微博同步的动态会保留。</span>
+                        <span className="phrase">未送达的慢信会作废。</span>
+                      </p>
+                      <p>
+                        <span className="phrase">TA 会退出共同群聊，</span>
+                        <span className="phrase">角色生态需重新开启。</span>
+                      </p>
+                    </>
+                  )}
+                </div>
               </div>
             ) : keepPersona ? (
-              '只删除与 TA 的私聊记录，好感度归零。保留自定义人设和已保存的记忆。'
+              <div className="dialog-copy centered">
+                <p>只清空私聊，好感度归零。</p>
+                <p>保留自定义人设和记忆。</p>
+              </div>
             ) : (
-              '好友关系会保留，可以直接继续聊天。'
+              <div className="dialog-copy centered">
+                <p>将清空人设和互动记录。</p>
+                <p>你们仍是好友。</p>
+              </div>
             )
           }
           warning={
@@ -542,8 +575,8 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
               : confirmation === 'reset'
                 ? '清除的内容无法恢复'
                 : keepPersona
-                  ? '清除的聊天和好感度无法恢复'
-                  : '重置后全部互动内容无法恢复'
+                  ? '聊天和好感度无法恢复'
+                  : '重置后无法恢复'
           }
           confirmLabel={
             confirmation === 'remove' ? '删除好友' : confirmation === 'reset' ? '继续' : '重置角色'

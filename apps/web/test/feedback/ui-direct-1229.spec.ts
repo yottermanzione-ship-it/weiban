@@ -21,6 +21,45 @@ async function centerOf(locator: Locator) {
   return { x: rect!.x + rect!.width / 2, y: rect!.y + rect!.height / 2, rect: rect! };
 }
 
+// 行盒对齐仍可能一边看着矮。直接在浏览器截图中比较文字相对背景的可见笔画。
+async function tabInk(page: Page, width: number) {
+  const data = await page.screenshot({
+    clip: { x: 0, y: 0, width, height: 56 },
+    scale: 'css',
+    animations: 'disabled',
+  });
+  return page.evaluate(async (encoded) => {
+    const image = await createImageBitmap(
+      new Blob([Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0))], { type: 'image/png' }),
+    );
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(image, 0, 0);
+    image.close();
+    const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    const bg = pixels[4 * (5 * canvas.width + 5) + 1]!;
+    return Array.from(document.querySelectorAll('.role-plaza-tabs .tab-label'), (label) => {
+      const box = label.getBoundingClientRect();
+      let total = 0,
+        moment = 0,
+        square = 0;
+      for (let y = 0; y < canvas.height; y++) {
+        for (let x = Math.round(box.left); x < Math.round(box.right); x++) {
+          const ink = Math.abs(pixels[4 * (y * canvas.width + x) + 1]! - bg);
+          if (ink < 16) continue;
+          total += ink;
+          moment += ink * (y + 0.5);
+          square += ink * (y + 0.5) ** 2;
+        }
+      }
+      const center = moment / total;
+      return { center, spread: Math.sqrt(square / total - center ** 2) };
+    });
+  }, data.toString('base64'));
+}
+
 test.describe('需求 1：角色广场双页签光学字号与对齐（不破坏其他页签）', () => {
   for (const scenario of [
     { label: '浅色标准 390px', width: 390, height: 760, scheme: 'light', scale: '1' },
@@ -55,7 +94,25 @@ test.describe('需求 1：角色广场双页签光学字号与对齐（不破坏
           const cusBtn = document.querySelector('#role-plaza-tab-custom') as HTMLElement;
           const offRect = off.getBoundingClientRect();
           const cusRect = cus.getBoundingClientRect();
+          const tail = (label: HTMLElement) => {
+            const text = label.lastChild!;
+            const range = document.createRange();
+            range.setStart(text, text.textContent!.length - 2);
+            range.setEnd(text, text.textContent!.length);
+            const box = range.getBoundingClientRect();
+            return [
+              range.toString(),
+              box.top,
+              box.bottom,
+              getComputedStyle(label).fontWeight,
+              getComputedStyle(label).fontSize,
+              getComputedStyle(label).fontFamily,
+            ];
+          };
           return {
+            officialTail: tail(off),
+            customTail: tail(cus),
+            shadow: [off, cus].map((x) => getComputedStyle(x).textShadow !== 'none'),
             offTransform: getComputedStyle(off).transform,
             cusTransform: getComputedStyle(cus).transform,
             offSize: parseFloat(getComputedStyle(offBtn).fontSize),
@@ -68,12 +125,21 @@ test.describe('需求 1：角色广场双页签光学字号与对齐（不破坏
           };
         });
         expect(metrics.offTransform).toBe('none');
+        expect(metrics.officialTail[0]).toBe('角色');
+        expect(metrics.officialTail).toEqual(metrics.customTail);
+        expect(metrics.shadow).toEqual([tab === official, tab === custom]);
         expect(metrics.cusTransform).toBe('none');
         expect(metrics.offSize).toBeCloseTo(metrics.cusSize, 2);
         expect(metrics.dTop).toBeLessThan(0.2);
         expect(metrics.dBottom).toBeLessThan(0.2);
         expect(metrics.dHeight).toBeLessThan(0.2);
         expect(metrics.overflow).toBe(false);
+        const ink = await tabInk(page, scenario.width);
+        expect(ink).toHaveLength(2);
+        expect(Math.abs(ink[0]!.center - ink[1]!.center)).toBeLessThan(0.5);
+        const ratio = ink[0]!.spread / ink[1]!.spread;
+        expect(ratio).toBeGreaterThan(0.94);
+        expect(ratio).toBeLessThan(1.06);
       }
     });
   }
@@ -332,9 +398,9 @@ test.describe('需求 4：满 3 只宠物后直接去选送养腾位置，保留
   test('宠物总览满额展示入口，选送养经不可逆二次确认后腾出名额并保留回忆', async ({ page }) => {
     await page.goto(fixture('/services/pets'));
     await expect(page.getByText('已养满 3 只宠物')).toBeVisible();
-    await page.getByRole('button', { name: '选择一只送养腾位置' }).click();
+    await page.getByRole('button', { name: '选择要送养的宠物' }).click();
 
-    const picker = page.getByRole('dialog', { name: '选择要送养的宠物' });
+    const picker = page.getByRole('dialog', { name: '选择宠物' });
     await expect(picker).toBeVisible();
     await picker.getByRole('button', { name: /团子/ }).click();
 
@@ -347,11 +413,11 @@ test.describe('需求 4：满 3 只宠物后直接去选送养腾位置，保留
     // 先取消 -> 不发送送养请求，回到选宠物面板
     await confirm.getByRole('button', { name: '取消', exact: true }).click();
     expect((await fixtureCalls(page)).some((c) => c.path.includes('send-away'))).toBe(false);
-    await expect(page.getByRole('dialog', { name: '选择要送养的宠物' })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: '选择宠物' })).toBeVisible();
 
     // 确认送养 -> 释放名额，移入回忆，领养入口恢复
     await page
-      .getByRole('dialog', { name: '选择要送养的宠物' })
+      .getByRole('dialog', { name: '选择宠物' })
       .getByRole('button', { name: /团子/ })
       .click();
     await page.getByRole('button', { name: '确认送养', exact: true }).click();
@@ -363,10 +429,10 @@ test.describe('需求 4：满 3 只宠物后直接去选送养腾位置，保留
 
   test('领养页满额可直接去选送养，送养后留在领养页并保留目标好友选择', async ({ page }) => {
     await page.goto(fixture(`/pets/adopt?characterId=${CHAR_4}`));
-    await expect(page.getByText('已养满 3 只在养宠物')).toBeVisible();
-    await page.getByRole('button', { name: '去选一只送养' }).click();
+    await expect(page.getByText('已养满 3 只宠物')).toBeVisible();
+    await page.getByRole('button', { name: '选择要送养的宠物' }).click();
     await page
-      .getByRole('dialog', { name: '选择要送养的宠物' })
+      .getByRole('dialog', { name: '选择宠物' })
       .getByRole('button', { name: /年糕/ })
       .click();
     await page.getByRole('button', { name: '确认送养', exact: true }).click();

@@ -175,7 +175,7 @@ export function EcologyCharacterRow({
     <>
       <SwitchRow
         label="TA 参与角色生态"
-        subtitle="按你开启的项目主动互动，可能消耗积分"
+        subtitle="主动互动可能消耗积分"
         checked={value ?? row.enabled}
         disabled={busy}
         onChange={async (enabled) => {
@@ -199,12 +199,17 @@ export function EcologyCharacterRow({
         <>
           <SwitchRow
             label="TA 的日常"
-            subtitle="允许生成日常和私人动态，按用量消耗积分"
+            subtitle={
+              <>
+                <span className="phrase">生成日常和私人动态，</span>
+                <span className="phrase">按用量扣积分</span>
+              </>
+            }
             checked={dailyLife}
             disabled={busy || saving}
             onChange={onDailyLife}
           />
-          <MenuRow label="私人朋友圈" value={reason} to="/services/ecology" />
+          <MenuRow label="私人朋友圈" subtitle={reason} to="/services/ecology" />
         </>
       )}
     </>

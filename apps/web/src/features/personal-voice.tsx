@@ -202,11 +202,18 @@ export function PersonalVoicePanel({
       />
       {sample ? (
         <p>
-          已保存 {(sample.durationMs / 1000).toFixed(1)} 秒 · {Math.ceil(sample.sizeBytes / 1024)}{' '}
-          KB。更换前请先删除。
+          <span className="phrase">已保存 {(sample.durationMs / 1000).toFixed(1)} 秒</span>
+          {' · '}
+          <span className="phrase">{Math.ceil(sample.sizeBytes / 1024)} KB</span>
+          <span className="voice-replace-note">更换前请先删除现有音色。</span>
         </p>
       ) : (
-        <p>给 TA 留一段 3 到 20 秒的清晰人声。只对你和 TA 生效，每个角色可存一条。</p>
+        !candidate && (
+          <p>
+            <span className="phrase">录音需清晰，时长 3 到 20 秒。</span>
+            <span className="phrase">每个角色限一条，仅自己可用。</span>
+          </p>
+        )
       )}
       {status.state === 'unavailable' && <p role="status">MiMo 音色复刻暂不可用。</p>}
       {status.state === 'choose_model' && (
@@ -236,23 +243,34 @@ export function PersonalVoicePanel({
       )}
       {!sample && candidate && (
         <div className="private-voice-preview">
-          <p>先听一下 · {candidate.seconds.toFixed(1)} 秒，尚未上传</p>
+          <p className="voice-preview-duration">
+            本机试听 · <span className="phrase">{candidate.seconds.toFixed(1)} 秒，尚未上传</span>
+          </p>
           {url && (
             <audio controls preload="none" src={url} onPlay={stop} aria-label="试听本机录音" />
           )}
-          <label>
+          <label className="voice-consent">
             <input
               type="checkbox"
+              className="select-box"
               disabled={busy}
               checked={consent}
               onChange={(e) => setConsent(e.target.checked)}
             />
-            <span>
-              这是我成年后的录音，或我已获得录音中成年人的明确授权。我同意加密保存，选用后在合成语音消息时将样本发送给小米
-              MiMo。
+            <span className="voice-consent-copy">
+              <span>
+                <span className="phrase">这是我成年后的录音，</span>
+                <span className="phrase">或录音中的成年人</span>
+                <span className="phrase">已明确授权我使用。</span>
+              </span>
+              <span>
+                <span className="phrase">我同意加密保存录音。</span>
+                <span className="phrase">选用该音色合成语音时，</span>
+                <span className="phrase">录音会发给小米 MiMo。</span>
+              </span>
             </span>
           </label>
-          <div className="private-voice-line">
+          <div className="private-voice-line voice-save-actions">
             <button className="text-button" type="button" disabled={busy} onClick={clear}>
               取消
             </button>
@@ -275,7 +293,12 @@ export function PersonalVoicePanel({
       {confirm && (
         <AlertDialog
           title="删除专属音色？"
-          message="删除后不能恢复。如正在使用，TA 会恢复默认音色。已发出的语音会保留。"
+          message={
+            <div className="dialog-copy">
+              <p>录音删除后无法恢复，已发出的语音仍会保留。</p>
+              {selected && <p>TA 将恢复默认音色。</p>}
+            </div>
+          }
           confirmLabel="删除音色"
           pending={stage === 'deleting'}
           onCancel={() => setConfirm(null)}

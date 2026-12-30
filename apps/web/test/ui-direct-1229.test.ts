@@ -48,9 +48,20 @@ describe('角色广场双页签样式限定范围', () => {
     const css = readFileSync(resolve(WEB_SRC, 'app/reading.css'), 'utf8');
     expect(css).not.toContain('#role-plaza-tab-official .tab-label');
     expect(css).not.toContain('#role-plaza-tab-custom .tab-label');
-    expect(css).toContain(
-      ".role-plaza-hub .role-plaza-tabs > button[role='tab'] .tab-label,\n.role-plaza-hub .role-plaza-tabs > button[role='tab'][aria-selected='true'] .tab-label {\n  transform: none;\n}",
-    );
+    // 检查限定范围内真正起作用的声明，不依赖换行、缩进或选择器是否合并。
+    const tabRule = (selector: string) => {
+      const prefix = '.role-plaza-hub .role-plaza-tabs > button' + selector + ' .tab-label';
+      const body = css.slice(css.indexOf(prefix) + prefix.length).split('}')[0];
+      expect(css).toContain(prefix);
+      return body;
+    };
+    const both = tabRule("[role='tab']");
+    const selected = tabRule("[aria-selected='true']");
+    expect(both).toMatch(/transform:\s*none\s*;/);
+    expect(both).toMatch(/font-weight:\s*var\(--wb-font-weight-medium\)/);
+    expect(selected).toMatch(/text-shadow:\s*[.\d]+em\s+0\s+currentColor/);
+    expect(selected).not.toMatch(/transform:|font-size:|font-weight:/);
+    expect(css).toContain('.role-plaza-tabs .plaza-wordmark');
     // 其他页签的原有补偿未受破坏
     expect(css).toContain(".sticker-store-tabs [data-tab='more']");
     expect(css).toContain(".sticker-store-tabs [data-tab='featured']");

@@ -123,9 +123,7 @@ function VoicePicker({ characterId }: { characterId: string }) {
           >
             {/* 与下面各行的试听按钮同宽占位，名字和对号上下对齐（10-21 G2） */}
             <span className="voice-play-slot" aria-hidden />
-            <span className="voice-name">
-              默认 <span className="tag">默认</span>
-            </span>
+            <span className="voice-name">默认音色</span>
             <CheckSlot checked={current === null} />
           </button>
           {voices.data.items
@@ -160,11 +158,17 @@ function VoicePicker({ characterId }: { characterId: string }) {
             ))}
         </div>
       )}
-      <p className="hint">
-        试听和保存录音不消耗积分。专属音色只用于语音消息，通话使用角色原有音色。
-        <br />
-        合成语音按所选模型计费。请选用与语音模型兼容的音色，系统不会自动切换模型。
-      </p>
+      <div className="hint voice-usage">
+        <p>
+          <span className="phrase">试听和保存录音免费。</span>
+          <span className="phrase">合成语音按所选模型计费。</span>
+        </p>
+        <p>
+          <span className="phrase">专属音色仅用于语音消息。</span>
+          <span className="phrase">通话沿用原音色，</span>
+          <span className="phrase">系统不会自动切换模型。</span>
+        </p>
+      </div>
     </main>
   );
 }

@@ -591,8 +591,8 @@ const posts: MomentsPost[] = [
     createdAt: NOW,
   },
 ];
-const news = [
-  ['event', 'upcoming', '2027-01-02', '电影《雨中的信》将在发行方账号举行线上创作分享会。'],
+const notices = [
+  ['event', 'upcoming', '2027-01-02', '电影《雨中的信》将举办线上创作分享会。'],
   ['new_work', 'past', '2026-12-25', '短片《穿过冬日的风》正式上线。'],
   ['event', 'past', '2026-12-20', '冬日创作谈公开直播。'],
   ['award', 'past', '2026-12-16', '《栀子》获得青年单元短片奖。'],
@@ -605,6 +605,31 @@ const news = [
   updateId: '0199f0a0-0000-7000-8000-00000000870' + i,
   sourceUrl: 'https://events.example.org/synthetic/' + i,
 }));
+// 仅用合成数据演示同一场活动发布、改期和撤回时，重新读取如何改变用户看到的内容。
+function newsAt(stage: string | null) {
+  if (stage === 'withdrawn') return notices.slice(1);
+  if (stage === 'moved')
+    return notices.map((item, i) =>
+      i
+        ? item
+        : {
+            ...item,
+            updateId: '0199f0a0-0000-7000-8000-000000008709',
+            startDate: '2027-01-09',
+            content: '电影《雨中的信》线上分享会改到一月九日。',
+          },
+    );
+  return notices;
+}
+let news = newsAt(params.get('demoUpdate'));
+if (window.parent !== window)
+  window.addEventListener('message', (event) => {
+    if (event.source !== window.parent || event.data?.type !== 'demo-public-update') return;
+    const stage = event.data?.stage;
+    if (!['scheduled', 'moved', 'withdrawn'].includes(stage)) return;
+    news = newsAt(stage);
+    window.dispatchEvent(new Event('focus'));
+  });
 Object.assign(api, {
   restore: async () => session,
   session: () => session,
