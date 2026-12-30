@@ -1,24 +1,25 @@
 /**
- * 年度回忆服务（10-25 会员 v6，PRO+ 权益）。
+ * 年度回忆服务（10-25 起；2026-12-28 规则更正：面向注册满一个自然月以上的全部用户，不限会员、不消耗积分）。
  *
  * 时间与幂等：
- * - 每年 12 月 31 日 22:00（北京时间，`recap.year_end`）生成一次，统计窗口 [当年 1/1 00:00, 12/31 22:00)；
- *   窗口截止就是生成时刻，不宣称包含最后一秒。
+ * - 按每个用户的个人时区在当地年终完整结算（当地次年 1 月 1 日 00:00 之后才生成落盘，绝不在 12 月 31 日提前冻结），
+ *   完整包含 12 月 31 日最后两小时（22:00–24:00），且绝不带入次年消息；
+ * - 主任务（`recap.year_end`）在北京时间 1 月 1 日分区间处理，最后一轮覆盖西十二区的跨年时刻。
+ *   补跑任务（`recap.year_end_retry`）在 1 月 2–7 日 03:15 检查遗漏，同样遵守当地年终门槛。
  * - 幂等靠 `recap.year_recaps` 的 (user_id, year) 唯一键 + `ON CONFLICT DO NOTHING`：任务重试、多实例、
- *   重启补跑都只会有一份；只有真正插入成功的那一次才推送 / 发实时更新。
- * - 补跑（`recap.year_end_retry`，1 月 1–7 日 03:15）沿用同一截止时刻，并且要求会员记录在截止前就已存在
- *   （`membership.updatedAt <= 截止时刻`），所以「新年才开通 PRO+」的用户不会被凭空补发上一年。
- *   这是用现有会员记录做的最小判定，没有新建订阅史；局限：若用户恰好在截止后、补跑前续费，也会被跳过
- *   （只影响生成失败后需要补跑的极少数用户）。
+ *   跨时区多轮扫描与重启补跑都只会有一份；只有真正插入成功的那一次才推送 / 发实时更新。
  *
- * 权限：
- * - 生成时要求当前是 PRO+（`IdentityMembershipReadPort.isProPlus` 语义的同一个端口取 getMembership().tier）。
- * - 读取不再检查会员：报告已经生成但用户当晚离线、之后会员到期，也仍由本人收下（错过一次就永久看不到
- *   不是产品想要的结果）。只认 `user_id = 本人` 且按用户 DEK 解密，跨用户读不出来。
+ * 权限与窗口：
+ * - 服务端权威按真实注册时间（`IdentityRegistrationReadPort.getRegisteredAt`）与个人时区，
+ *   以用户当地年终时刻（次年 1 月 1 日 00:00）为基准判定严格大于一个自然月（跨月月底截到月底，刚好满月仍不满足）；
+ *   不检查会员档位，普通非会员与 0 积分账号均可用，且补跑不会因延迟放大资格。
+ * - 每用户统计窗口按个人时区取 `[max(当年 1-1 00:00, 注册时刻), 次年 1-1 00:00)`，
+ *   绝不含注册前消息，也不含次年消息。
+ * - 读取不再检查注册或会员：已生成的报告本人随时可收下；只认 `user_id = 本人` 且按用户 DEK 解密，跨用户读不出来。
  * - 没有手动生成接口；读取是只读的，不可能通过改客户端日期提前看到（服务端只认自己写过的行）。
  *
  * 隐私：整份载荷（统计 + 文案）按用户 DEK 信封加密，明文只在内存里；统计只来自 chat 的聚合端口
- * （数字 / 日期 / 角色 id），不读消息正文，因此私密内容不会混进年度回忆，也不会外发给任何模型。
+ * （数字 / 日期 / 角色 id），不读消息正文，因此私密内容不会混进年度回忆，也不会外发给任何模型或扣除积分。
  */
 import { Inject, Injectable, Optional, type OnModuleInit } from '@nestjs/common';
 import {
@@ -27,7 +28,8 @@ import {
   type ChatRecapAggregates,
   type ChatRecapReadPort,
   type CharacterNameReadPort,
-  type IdentityMembershipReadPort,
+  type IdentityReadPort,
+  type IdentityRegistrationReadPort,
   type PushPort,
   type RecapStats,
   type SyncPort,
@@ -52,20 +54,24 @@ import {
 } from '../../../platform/index.js';
 import { CHAT_RECAP_READ_PORT } from '../../chat/index.js';
 import { CHARACTER_NAME_READ_PORT } from '../../characters/index.js';
-import { IDENTITY_MEMBERSHIP_READ_PORT } from '../../identity/index.js';
+import { IDENTITY_READ_PORT, IDENTITY_REGISTRATION_READ_PORT } from '../../identity/index.js';
 import { PUSH_PORT } from '../../push/index.js';
 import { SYNC_PORT } from '../../realtime/index.js';
 import {
+  earliestRecapSettlementUtc,
+  isRegisteredOverOneCalendarMonth,
   longestStreak,
   pickLatestNight,
+  recapCandidateScanWindow,
   recapCaveat,
   recapCutoffNote,
-  recapLocalYear,
   recapLines,
-  recapWindow,
+  recapSettlementTargetYear,
+  resolveUserRecapWindow,
   toNightMessage,
   type RecapWindow,
 } from '../domain/recap-rules.js';
+import { AnnualLetterService } from './annual-letter.service.js';
 
 export const RECAP_YEAR_END_JOB = 'recap.year_end';
 export const RECAP_YEAR_END_RETRY_JOB = 'recap.year_end_retry';
@@ -103,12 +109,14 @@ export class RecapService implements OnModuleInit, UserDataOwner {
     @Inject(JOB_QUEUE) private readonly jobs: JobQueue,
     @Inject(USER_DATA_REGISTRY) private readonly registry: UserDataRegistry,
     @Inject(CHAT_RECAP_READ_PORT) private readonly chat: ChatRecapReadPort,
-    @Inject(IDENTITY_MEMBERSHIP_READ_PORT)
-    private readonly membership: IdentityMembershipReadPort,
+    @Inject(IDENTITY_READ_PORT) private readonly identity: IdentityReadPort,
+    @Inject(IDENTITY_REGISTRATION_READ_PORT)
+    private readonly registration: IdentityRegistrationReadPort,
     @Inject(CHARACTER_NAME_READ_PORT) private readonly names: CharacterNameReadPort,
     @Inject(LOGGER) logger: Logger,
     @Optional() @Inject(PUSH_PORT) private readonly push?: PushPort,
     @Optional() @Inject(SYNC_PORT) private readonly sync?: SyncPort,
+    @Optional() @Inject(AnnualLetterService) private readonly annualLetters?: AnnualLetterService,
   ) {
     this.logger = logger;
   }
@@ -117,88 +125,117 @@ export class RecapService implements OnModuleInit, UserDataOwner {
     this.registry.register(this);
     await this.jobs.work(RECAP_YEAR_END_JOB, () => this.runYearEnd(false));
     await this.jobs.work(RECAP_YEAR_END_RETRY_JOB, () => this.runYearEnd(true));
-    await this.jobs.schedule(RECAP_YEAR_END_JOB, '0 22 31 12 *', { tz: 'Asia/Shanghai' });
-    // 补跑：1 月 1–7 日 03:15，只补上一年、只补截止前就是 PRO+ 且真的漏掉的人。
-    await this.jobs.schedule(RECAP_YEAR_END_RETRY_JOB, '15 3 1-7 1 *', { tz: 'Asia/Shanghai' });
+    // 北京零点结算本地用户，随后分批覆盖晚于北京跨年的时区。20 点时 UTC−12 也已跨年。
+    await this.jobs.schedule(RECAP_YEAR_END_JOB, '0 0,3,6,9,12,15,18,20 1 1 *', {
+      tz: 'Asia/Shanghai',
+    });
+    await this.jobs.schedule(RECAP_YEAR_END_RETRY_JOB, '15 3 2-7 1 *', { tz: 'Asia/Shanghai' });
   }
 
-  /** 主任务：当年 12-31 22:00 生成本年度；补跑任务：1 月上旬补上一年。 */
+  /** 主任务与补跑任务统一按当前北京时间归属的目标年度执行（1 月结算上一年，12-31 结算当年）。 */
   private async runYearEnd(retry: boolean): Promise<void> {
     const now = this.clock.now();
-    const year = retry ? recapLocalYear(now) - 1 : recapLocalYear(now);
+    const year = recapSettlementTargetYear(now);
     await this.generate(year, { retry });
   }
 
   /**
-   * 生成某一年度的报告。可在任务重试 / 补跑里重复调用：唯一键保证每用户每年一份，
-   * 已存在的用户直接跳过（不重复推送）。
+   * 按用户个人时区完整结算某一年度的报告。可在跨时区轮询 / 任务重试 / 补跑里安全重复调用：
+   * - 任何用户只要当地尚未进入 (year+1)-01-01 00:00，一律跳过绝不提前冻结；
+   * - 唯一键保证每用户每年一份，已存在的用户直接跳过（不重复推送）。
    */
   async generate(
     year: number,
     options: { retry: boolean } = { retry: false },
   ): Promise<{ year: number; candidates: number; generated: number; skipped: number }> {
-    const window = recapWindow(year);
     const now = this.clock.now();
-    if (now.getTime() < window.end.getTime())
+    // 全球最早进入次年 00:00（UTC+14）之前，无人完成该年度，直接返回。
+    if (now.getTime() < earliestRecapSettlementUtc(year).getTime())
       return { year, candidates: 0, generated: 0, skipped: 0 };
+    const scanWindow = recapCandidateScanWindow(year, now);
     let afterUserId: string | undefined;
     let candidates = 0;
     let generated = 0;
     let skipped = 0;
     for (;;) {
       const page = await this.chat.recapCandidates({
-        fromIso: window.start.toISOString(),
-        toIso: window.end.toISOString(),
+        fromIso: scanWindow.start.toISOString(),
+        toIso: scanWindow.end.toISOString(),
         ...(afterUserId ? { afterUserId } : {}),
         limit: CANDIDATE_PAGE,
       });
       if (!page.userIds.length) break;
       candidates += page.userIds.length;
+      // Skip completed accounts before reading profiles, aggregating chats or encrypting.
+      // The unique constraint below still protects against a concurrent sweep.
+      const { rows: existing } = await this.db.query<{ user_id: string }>(
+        `SELECT user_id::text AS user_id FROM recap.year_recaps
+          WHERE year = $1::int AND user_id = ANY($2::uuid[])`,
+        [year, page.userIds],
+      );
+      const done = new Set(existing.map(({ user_id }) => user_id));
       for (const userId of page.userIds) {
+        if (done.has(userId)) {
+          skipped++;
+          continue;
+        }
         try {
-          if (await this.generateOne(userId, year, window, options.retry)) generated += 1;
+          if (await this.generateOne(userId, year, now)) generated += 1;
           else skipped += 1;
         } catch (error) {
           // 单个用户失败不影响整批；任务重试时会因为唯一键跳过已生成的用户。
           skipped += 1;
-          this.logger.warn({ err: error, year }, '年度回忆：单个用户生成失败');
+          this.logger.warn(
+            { err: error, year, retry: options.retry },
+            '年度回忆：单个用户生成失败',
+          );
         }
       }
       afterUserId = page.userIds[page.userIds.length - 1]!;
       if (page.userIds.length < CANDIDATE_PAGE) break;
     }
-    this.logger.info({ year, candidates, generated, skipped }, '年度回忆生成完成');
+    this.logger.info(
+      { year, retry: options.retry, candidates, generated, skipped },
+      '年度回忆生成完成',
+    );
     return { year, candidates, generated, skipped };
   }
 
-  /** 某个用户那一年的一份；返回 false 表示没生成（不是 PRO+ / 补跑不满足资格 / 没有数据 / 已存在）。 */
-  private async generateOne(
-    userId: string,
-    year: number,
-    window: RecapWindow,
-    retry: boolean,
-  ): Promise<boolean> {
-    const member = await this.membership.getMembership(userId);
-    if (member.tier !== 'pro_plus') return false;
-    if (retry) {
-      // 补跑只补给「截止前就已是 PRO+」的人：会员记录必须早于截止时刻。
-      if (!member.updatedAt || Date.parse(member.updatedAt) > window.end.getTime()) return false;
+  /** 某个用户那一年的一份；返回 false 表示暂不生成（当地未跨年 / 注册未超一个自然月 / 窗口为空 / 无数据 / 已存在）。 */
+  private async generateOne(userId: string, year: number, now: Date): Promise<boolean> {
+    const registeredAtIso = await this.registration.getRegisteredAt(userId);
+    if (!registeredAtIso) return false;
+    const profile = await this.identity.getProfile(userId);
+    const userWindow = resolveUserRecapWindow(year, profile?.timeZone, registeredAtIso, now);
+    // 严格等用户当地进入次年 1 月 1 日 00:00 后再完整结算，绝不提前冻结而遗漏 12-31 最后两小时。
+    if (!userWindow.readyToSettle) return false;
+    // 以用户当地年终时刻（次年 1-1 00:00）判定注册严格大于一个自然月，保证主任务与补跑口径一致、不受轮询延迟影响。
+    if (
+      !isRegisteredOverOneCalendarMonth(
+        registeredAtIso,
+        userWindow.nextYearStart,
+        userWindow.timeZone,
+      )
+    ) {
+      return false;
     }
+    if (userWindow.end.getTime() <= userWindow.start.getTime()) return false;
     const aggregates = await this.chat.recapAggregates(userId, {
-      fromIso: window.start.toISOString(),
-      toIso: window.end.toISOString(),
+      fromIso: userWindow.start.toISOString(),
+      toIso: userWindow.end.toISOString(),
+      timeZone: userWindow.timeZone,
     });
     if (aggregates.totalMessages <= 0) return false;
-    const payload = await this.buildPayload(userId, year, window, aggregates);
+    const payload = await this.buildPayload(userId, year, userWindow, aggregates);
     const sealed = await this.crypto.seal(userId, this.aad(year), JSON.stringify(payload));
-    const now = this.clock.now();
+    const generatedAt = this.clock.now();
     const { rows } = await this.db.query<{ id: string }>(
       `INSERT INTO recap.year_recaps
          (id, user_id, year, payload_ciphertext, generated_at, version)
        VALUES ($1::uuid, $2::uuid, $3::int, $4::bytea, $5::timestamptz, 1)
        ON CONFLICT (user_id, year) DO NOTHING
        RETURNING id::text AS id`,
-      [newId(), userId, year, sealed, now],
+      [newId(), userId, year, sealed, generatedAt],
     );
     if (!rows.length) return false;
     await this.notify(userId, year);
@@ -241,7 +278,11 @@ export class RecapService implements OnModuleInit, UserDataOwner {
       year,
       windowStart: window.start.toISOString(),
       windowEnd: window.end.toISOString(),
-      cutoffNote: recapCutoffNote(year),
+      cutoffNote: recapCutoffNote(year, {
+        windowStart: window.start,
+        windowEnd: window.end,
+        timeZone: window.timeZone,
+      }),
       lines: recapLines({
         stats,
         topNames,
@@ -366,7 +407,8 @@ export class RecapService implements OnModuleInit, UserDataOwner {
     const result = await this.db.query('DELETE FROM recap.year_recaps WHERE user_id = $1::uuid', [
       userId,
     ]);
-    return result.rowCount ?? 0;
+    const lettersDeleted = this.annualLetters ? await this.annualLetters.purgeUser(userId) : 0;
+    return (result.rowCount ?? 0) + lettersDeleted;
   }
 
   async countUserData(userId: string): Promise<number> {
@@ -375,7 +417,8 @@ export class RecapService implements OnModuleInit, UserDataOwner {
       'SELECT count(*)::int AS n FROM recap.year_recaps WHERE user_id = $1::uuid',
       [userId],
     );
-    return rows[0]?.n ?? 0;
+    const lettersCount = this.annualLetters ? await this.annualLetters.countUserData(userId) : 0;
+    return (rows[0]?.n ?? 0) + lettersCount;
   }
 
   /** 信封加密的附加认证数据：绑定年度，换年度或换用户都解不开。 */

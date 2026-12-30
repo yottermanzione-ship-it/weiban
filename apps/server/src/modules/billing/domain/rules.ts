@@ -73,6 +73,7 @@ export const PURPOSE_CATEGORY: Record<ModelPurpose, SpendCategory> = {
   admin_upstream_test: 'admin',
   small_v: 'safety',
   search_candidates: 'safety',
+  annual_letter: 'background',
 };
 
 /** 3.8：服务费流水（BillingServiceFeePort.settle）的 purpose。 */

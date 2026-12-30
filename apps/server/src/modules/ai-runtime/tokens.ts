@@ -20,3 +20,5 @@ export const AI_CARD_LINE_WRITER = Symbol('weiban.ai-runtime.card-line-writer');
 export const AI_PLAZA_PUBLISH_CHECK = Symbol('weiban.ai-runtime.plaza-publish-check');
 /** T-096 服务器内部：用户活跃时段（P-06），app.module 绑定为 play 的 PLAY_ACTIVE_HOURS（T-093 慢信送达时间）。 */
 export const AI_ACTIVE_HOURS = Symbol('weiban.ai-runtime.active-hours');
+/** 2026-12：年度来信写作器（AnnualLetterWriterPort），app.module 绑定为 recap 的 RECAP_ANNUAL_LETTER_WRITER。 */
+export const AI_ANNUAL_LETTER_WRITER = Symbol('weiban.ai-runtime.annual-letter-writer');

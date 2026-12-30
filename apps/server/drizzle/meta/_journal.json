@@ -1304,6 +1304,13 @@
       "when": 1798678800000,
       "tag": "0204_dialogue_actions",
       "breakpoints": true
+    },
+    {
+      "idx": 205,
+      "version": "7",
+      "when": 1798682400000,
+      "tag": "0205_recap_annual_letters",
+      "breakpoints": true
     }
   ]
 }

@@ -1,5 +1,6 @@
 import { isImeEnter } from './ime.js';
 import { EcologySignatureLine, MurmursRow } from './murmurs.js';
+import { AnnualLetterSettingsRow } from './annual-letter.js';
 import { SearchField } from './search-field.js';
 import { WebCharacterSearch } from './web-character-search.js';
 import { SiteSearchResults, SiteSuggestions } from './site-search.js';
@@ -904,6 +905,7 @@ export function CharacterPage({
           />
           {contact?.conversationId && <RecentRow characterId={characterId} />}
           <MenuRow to={`/characters/${characterId}/memories`} label="我们的记忆" />
+          <AnnualLetterSettingsRow characterId={characterId} />
           {contact?.conversationId && <MurmursRow characterId={characterId} />}
         </MenuGroup>
       )}

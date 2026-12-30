@@ -75,8 +75,10 @@ import {
   AI_CARD_LINE_WRITER,
   AI_PLAZA_PUBLISH_CHECK,
   AI_ACTIVE_HOURS,
+  AI_ANNUAL_LETTER_WRITER,
 } from './tokens.js';
 import { ActiveHoursService } from './application/active-hours.js';
+import { AnnualLetterAiService } from './application/annual-letter-ai.js';
 import { PlayAiService } from './application/play-ai.js';
 import { PlayContinuityStore } from './application/play-continuity.js';
 import { QuirkService } from './application/quirk-service.js';
@@ -206,6 +208,8 @@ import {
     QuirkService,
     ActiveHoursService,
     { provide: AI_ACTIVE_HOURS, useExisting: ActiveHoursService },
+    AnnualLetterAiService,
+    { provide: AI_ANNUAL_LETTER_WRITER, useExisting: AnnualLetterAiService },
     AiRuntimeLifecycle,
   ],
   exports: [
@@ -218,6 +222,7 @@ import {
     AI_CARD_LINE_WRITER,
     AI_PLAZA_PUBLISH_CHECK,
     AI_ACTIVE_HOURS,
+    AI_ANNUAL_LETTER_WRITER,
   ],
   controllers: [
     ReplyDeliveryController,

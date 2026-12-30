@@ -14,3 +14,4 @@ export * from './proactive.js';
 export * from './social.js';
 export * from './public-updates.js';
 export * from './client-logs.js';
+export * from './annual-letter.js';

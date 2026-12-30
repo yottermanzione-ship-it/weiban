@@ -1,16 +1,17 @@
 /**
- * 年度回忆的纯规则（10-25 会员 v6）：时间窗口、夜间口径、连续天数、确定性文案。
- * 这里不读时钟、不碰数据库、不调用模型——同样的输入永远得到同样的输出，方便用假 Clock 测跨年与夜间跨日。
+ * 年度回忆的纯规则（10-25 起；2026-12-28 规则更正：面向注册满一月以上全体用户、按个人时区完整覆盖全年）。
+ * 这里不读时钟、不碰数据库、不调用模型——同样的输入永远得到同样的输出，方便用假 Clock 测跨年与跨时区最后一晚。
  *
  * 口径（与契约 http/recap.ts 的说明一致）：
- * - 窗口：每年 1 月 1 日 00:00 至 12 月 31 日 22:00（北京时间），含头不含尾。不宣称包含最后一秒。
+ * - 窗口：按用户个人时区完整覆盖 [max(当年 1 月 1 日 00:00, 真实注册时刻), 次年 1 月 1 日 00:00)，含头不含尾；
+ *   绝不在 12 月 31 日 22:00 提前冻结，完整包含 12 月 31 日最后两小时（22:00–24:00），且绝不含注册前与次年消息。
  * - 夜间：22:00–次日 06:00。比较「哪一晚聊得更晚」用夜间时间轴（22:00 = 0，次日 03:15 = 315），
- *   凌晨的消息在比较时算前一晚，但展示仍用真实发送日期与时刻（不会把 23:59 当成比 03:15 更晚）。
- * - 连续天数只按北京日期算，不把首尾时间差说成「聊了几个小时」。
+ *   凌晨的消息在比较时算前一晚，但展示仍用真实发送日期与时刻（不会把 23:59 当成比 03:15 更晚）；
+ *   12 月 31 日 22:00–23:59 计入当年，次年 1 月 1 日 00:00 起归入次年、不带入本年度。
+ * - 连续天数按用户当地日期算，不把首尾时间差说成「聊了几个小时」。
  * - 没有任何数据支撑的句子不生成；不编造陪伴时长 / 熬夜。
  */
 import {
-  RECAP_CUTOFF_HOUR,
   RECAP_NIGHT_END_HOUR,
   RECAP_NIGHT_START_HOUR,
   type ChatRecapNightCandidate,
@@ -21,26 +22,99 @@ import {
   PLATFORM_TIME_ZONE,
   daysBetween,
   localDate,
+  localParts,
+  safeTimeZone,
   startOfLocalDay,
 } from '../../../platform/index.js';
+import {
+  isRegisteredOverOneCalendarMonth,
+  oneCalendarMonthAfter,
+  resolveAnnualBounds,
+} from './annual-eligibility.js';
+
+export { isRegisteredOverOneCalendarMonth, oneCalendarMonthAfter, resolveAnnualBounds };
 
 export const RECAP_TIME_ZONE = PLATFORM_TIME_ZONE;
-const HOUR_MS = 3_600_000;
 /** 22:00 之后到次日 06:00 之前，凌晨按「22:00 起算的第几小时」补到时间轴上。 */
 const HOURS_AFTER_MIDNIGHT = 24 - RECAP_NIGHT_START_HOUR;
 
 export interface RecapWindow {
   /** 含。 */
   start: Date;
-  /** 不含；同时也是统计截止时刻（12-31 22:00）。 */
+  /** 不含；完整年度结算时为当地次年 1 月 1 日 00:00。 */
   end: Date;
+  /** 可选个人时区（默认 Asia/Shanghai）。 */
+  timeZone?: string;
 }
 
-/** 年度统计窗口：1 月 1 日 00:00 至 12 月 31 日 22:00（北京时间）。 */
-export function recapWindow(year: number): RecapWindow {
-  const start = startOfLocalDay(`${year}-01-01`, RECAP_TIME_ZONE);
-  const december31 = startOfLocalDay(`${year}-12-31`, RECAP_TIME_ZONE);
-  return { start, end: new Date(december31.getTime() + RECAP_CUTOFF_HOUR * HOUR_MS) };
+/** 完整自然年窗口：当年 1 月 1 日 00:00 至次年 1 月 1 日 00:00（含 12-31 22:00–24:00，不含次年消息）。 */
+export function recapWindow(year: number, rawTimeZone: string = RECAP_TIME_ZONE): RecapWindow {
+  const timeZone = safeTimeZone(rawTimeZone);
+  const start = startOfLocalDay(`${year}-01-01`, timeZone);
+  const end = startOfLocalDay(`${year + 1}-01-01`, timeZone);
+  return { start, end, timeZone };
+}
+
+/** 全球最早进入次年 1 月 1 日 00:00 的 UTC 时刻（UTC+14，即当年 12-31 10:00:00Z）。 */
+export function earliestRecapSettlementUtc(year: number): Date {
+  return new Date(Date.UTC(year, 11, 31, 10, 0, 0));
+}
+
+/** 全球最晚进入次年 1 月 1 日 00:00 的 UTC 时刻（UTC-12，即次年 01-01 12:00:00Z）。 */
+export function latestRecapSettlementUtc(year: number): Date {
+  return new Date(Date.UTC(year + 1, 0, 1, 12, 0, 0));
+}
+
+/**
+ * 候选用户外层粗筛范围：左界放宽到 UTC+14 的当年 1 月 1 日 00:00（前一年 12-31 10:00Z），
+ * 右界取 min(当前时刻, UTC-12 的次年 1 月 1 日 00:00)，单个用户的精确起止与是否可结算由 resolveUserRecapWindow 严格裁定。
+ */
+export function recapCandidateScanWindow(year: number, now: Date): RecapWindow {
+  return {
+    start: new Date(Date.UTC(year - 1, 11, 31, 10, 0, 0)),
+    end: new Date(Math.min(now.getTime(), latestRecapSettlementUtc(year).getTime())),
+  };
+}
+
+/**
+ * 定时任务当前应结算的目标年度：
+ * - 12 月 31 日（北京时间，供东九～东十四区率先跨年）：当年；
+ * - 1 月（北京时间 1 月 1–7 日结算与补跑）：上一年。
+ */
+export function recapSettlementTargetYear(now: Date): number {
+  const p = localParts(now, RECAP_TIME_ZONE);
+  return p.month === 1 ? p.year - 1 : p.year;
+}
+
+/**
+ * 单个用户的精确年度回忆窗口（按个人时区与真实注册时刻）：
+ * - 只有当 now >= 当地次年 1 月 1 日 00:00（readyToSettle = true）时才允许结算，绝不提前冻结；
+ * - 下界取「当年 1 月 1 日 00:00」和「真实注册时刻」的较晚者，绝不含注册前消息；
+ * - 上界取「当前触发时刻」和「当地次年 1 月 1 日 00:00」的较早者（结算时即为当地次年 1 月 1 日 00:00），
+ *   完整包含 12 月 31 日最后两小时且绝不混入次年消息。
+ */
+export function resolveUserRecapWindow(
+  year: number,
+  rawTimeZone: string | null | undefined,
+  registeredAt: Date | string | null | undefined,
+  now: Date,
+): RecapWindow & {
+  timeZone: string;
+  nextYearStart: Date;
+  readyToSettle: boolean;
+  clampedToRegistration: boolean;
+  clampedToYearEnd: boolean;
+} {
+  const bounds = resolveAnnualBounds({ year, rawTimeZone, registeredAt, triggerAt: now });
+  return {
+    start: bounds.windowStart,
+    end: bounds.windowEnd,
+    timeZone: bounds.timeZone,
+    nextYearStart: bounds.nextYearStart,
+    readyToSettle: now.getTime() >= bounds.nextYearStart.getTime(),
+    clampedToRegistration: bounds.clampedToRegistration,
+    clampedToYearEnd: bounds.clampedToYearEnd,
+  };
 }
 
 /** 某个时刻在北京时间属于哪一年（生成任务按它决定年度）。 */
@@ -115,11 +189,37 @@ export function formatRecapDate(date: string): string {
   return `${Number(match[2])} 月 ${Number(match[3])} 日`;
 }
 
-/** 页面顶部的口径 / 截止说明。 */
-export function recapCutoffNote(year: number): string {
-  const cutoff = String(RECAP_CUTOFF_HOUR).padStart(2, '0');
+const pad2 = (n: number) => String(n).padStart(2, '0');
+
+function formatRecapLocalMinute(instant: Date, timeZone: string): string {
+  const p = localParts(instant, timeZone);
+  return `${p.year}-${pad2(p.month)}-${pad2(p.day)} ${pad2(p.hour)}:${pad2(p.minute)}`;
+}
+
+/** 页面顶部的口径 / 范围说明（按用户个人时区完整覆盖至当年 12 月 31 日 24:00）。 */
+export function recapCutoffNote(
+  year: number,
+  options?: { windowStart?: Date; windowEnd?: Date; timeZone?: string },
+): string {
+  const tz = safeTimeZone(options?.timeZone ?? RECAP_TIME_ZONE);
+  const yearStart = startOfLocalDay(`${year}-01-01`, tz);
+  const yearEnd = startOfLocalDay(`${year + 1}-01-01`, tz);
+  const start = options?.windowStart ?? yearStart;
+  const end = options?.windowEnd ?? yearEnd;
+  const startClamped = start.getTime() > yearStart.getTime();
+  const endClamped = end.getTime() >= yearEnd.getTime();
+  const tzLabel = tz === RECAP_TIME_ZONE ? '北京时间' : tz;
+  const startText = startClamped ? formatRecapLocalMinute(start, tz) : `${year}-01-01 00:00`;
+  const endText = endClamped ? `${year}-12-31 24:00` : formatRecapLocalMinute(end, tz);
+  const tail = endClamped
+    ? startClamped
+      ? '不含注册前与次年消息'
+      : '不含次年消息'
+    : startClamped
+      ? '不含注册前与截止后的消息'
+      : '不含截止后的消息';
   return (
-    `统计范围：${year}-01-01 00:00 至 ${year}-12-31 ${cutoff}:00（北京时间），不含 ${cutoff}:00 之后的消息。` +
+    `统计范围：${startText} 至 ${endText}（${tzLabel}），${tail}。` +
     '只统计普通聊天里你此刻还能看到的记录：不含私密模式、系统提示、已撤回 / 已删除 / 已清空的消息。'
   );
 }

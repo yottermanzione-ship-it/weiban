@@ -284,13 +284,15 @@ export interface ChatRecapWindow {
   /** 含头不含尾（UTC ISO）。 */
   fromIso: string;
   toIso: string;
+  /** 可选用户个人时区（默认 Asia/Shanghai），用于按当地日期、月份与夜间区间统计。 */
+  timeZone?: string;
 }
 
 /** 夜间候选：按夜间时间轴排序，交给调用方决定「最深的一晚」。 */
 export interface ChatRecapNightCandidate {
-  /** 真实发送日期（北京日期）。 */
+  /** 用户当地的真实发送日期。 */
   date: string;
-  /** 真实发送时刻 HH:mm（北京时间）。 */
+  /** 用户当地的真实发送时刻 HH:mm。 */
   time: string;
   /** 夜间时间轴上的分钟数：22:00 = 0，23:59 = 119，次日 00:00 = 120，次日 03:15 = 315。 */
   nightOffsetMinutes: number;
@@ -314,7 +316,7 @@ export interface ChatRecapAggregates {
   /** 夜间候选（最多 10 条，已按夜间时间轴降序）；没有夜间消息时为空数组。 */
   nightCandidates: ChatRecapNightCandidate[];
   nightCount: number;
-  /** 有「你」发言的北京日期（YYYY-MM-DD，升序，最多 366 个）。 */
+  /** 有「你」发言的当地日期（YYYY-MM-DD，升序，最多 366 个）。 */
   activeDates: string[];
   /** 其中从旧版迁移来的消息条数（旧站 created_at 可能是 UTC；缺真实时间的记录不能当精确日期）。 */
   migratedMessages: number;
@@ -327,6 +329,74 @@ export interface ChatRecapReadPort {
   ): Promise<{ userIds: string[] }>;
   /** 某个用户在窗口内的可见消息聚合。 */
   recapAggregates(userId: string, window: ChatRecapWindow): Promise<ChatRecapAggregates>;
+  /**
+   * 年度来信（2026-12）用的私聊可见分层采样：仅返回同一用户同一角色普通私聊内、
+   * 此刻仍可见（排除私密、已撤回、已删除/隐藏、已清空、记忆删除屏障之前、health/quirk_draft、试聊、系统消息）
+   * 且按全年早/中/晚三段均匀分层取样的片段。
+   */
+  annualLetterEvidence?(
+    userId: string,
+    characterId: string,
+    input: ChatAnnualLetterEvidenceInput,
+  ): Promise<ChatAnnualLetterEvidence>;
+  /**
+   * 年度来信（2026-12）证据复核：给定一批候选 messageIds，按与 annualLetterEvidence 完全相同的可见性
+   * 与本年度/清空线/屏蔽屏障/隐藏/撤回/范围规则核验，仅返回此刻仍然可见的消息 ID 与序号。
+   * 调用方必须保守处理（查询失败或缺少记录即视作失效，不得放行）。
+   */
+  verifyAnnualLetterMessages?(
+    userId: string,
+    characterId: string,
+    input: ChatAnnualLetterVerifyInput,
+  ): Promise<ChatAnnualLetterVerifyResult>;
+}
+
+export interface ChatAnnualLetterVerifyInput {
+  conversationId: string;
+  fromIso: string;
+  toIso: string;
+  minSeqExclusive?: number;
+  messageIds: readonly string[];
+}
+
+export interface ChatAnnualLetterVerifyResult {
+  conversationId: string | null;
+  visible: Array<{ messageId: string; seq: number }>;
+}
+
+export interface ChatAnnualLetterEvidenceInput {
+  fromIso: string;
+  toIso: string;
+  timeZone: string;
+  /** 记忆删除屏障序号：只采样 seq > minSeqExclusive 的消息，防止已删记忆源消息回流。 */
+  minSeqExclusive?: number;
+  /** 最多采样的消息条数（默认 48，跨不同时段分层取样）。 */
+  maxFragments?: number;
+  /** 仅返回统计摘要、不解密正文（用于只读邀请检查，零额外开销）。 */
+  summaryOnly?: boolean;
+}
+
+export interface ChatAnnualLetterFragment {
+  messageId: string;
+  seq: number;
+  senderKind: 'user' | 'character';
+  /** 用户当地日期 YYYY-MM-DD。 */
+  localDate: string;
+  /** 用户当地月份 YYYY-MM。 */
+  localMonth: string;
+  /** 已按内容类型整理的可读文本（截断到合理长度）。 */
+  text: string;
+}
+
+export interface ChatAnnualLetterEvidence {
+  conversationId: string | null;
+  totalMessages: number;
+  userMessages: number;
+  activeDays: number;
+  firstDate: string | null;
+  lastDate: string | null;
+  activeMonths: string[];
+  fragments: ChatAnnualLetterFragment[];
 }
 
 /** 提供方 chat；组合根把 WS 与 HTTP 连接到同一用户发送处理器。 */

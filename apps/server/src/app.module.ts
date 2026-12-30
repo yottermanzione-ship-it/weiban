@@ -29,6 +29,7 @@ import {
   AI_IMPORT_ANALYZER,
   AI_PLAZA_PUBLISH_CHECK,
   AI_ACTIVE_HOURS,
+  AI_ANNUAL_LETTER_WRITER,
   AI_PERSONA_UPDATE_SUMMARIZER,
   AI_CARD_LINE_WRITER,
 } from './modules/ai-runtime/index.js';
@@ -120,7 +121,7 @@ import {
 import { SupportModule } from './modules/support/index.js';
 import { ClientLogsModule } from './modules/client-logs/index.js';
 import { ChannelsModule } from './modules/channels/index.js';
-import { RecapModule } from './modules/recap/index.js';
+import { RecapModule, RECAP_ANNUAL_LETTER_WRITER } from './modules/recap/index.js';
 import {
   PlazaModule,
   PLAZA_CHARACTER_SEARCH,
@@ -206,8 +207,16 @@ class ModelAccessCompositionModule {}
     { provide: PLAZA_PUBLISH_CHECK, useExisting: AI_PLAZA_PUBLISH_CHECK },
     // T-096：play 慢信送达时间用 P-06 学到的活跃小时（T-093 交接遗留）。
     { provide: PLAY_ACTIVE_HOURS, useExisting: AI_ACTIVE_HOURS },
+    // 2026-12：recap 年度来信写作器由 ai-runtime 实现，recap 不反向 import ai-runtime。
+    { provide: RECAP_ANNUAL_LETTER_WRITER, useExisting: AI_ANNUAL_LETTER_WRITER },
   ],
-  exports: [CALL_AGENT_PORT, IMPORTER_ANALYZER, PLAZA_PUBLISH_CHECK, PLAY_ACTIVE_HOURS],
+  exports: [
+    CALL_AGENT_PORT,
+    IMPORTER_ANALYZER,
+    PLAZA_PUBLISH_CHECK,
+    PLAY_ACTIVE_HOURS,
+    RECAP_ANNUAL_LETTER_WRITER,
+  ],
 })
 class CallAgentCompositionModule {}
 

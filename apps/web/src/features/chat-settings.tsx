@@ -22,6 +22,7 @@ import { useCallEntry } from './call.js';
 import { VoiceRow } from './voices.js';
 import { PlazaPublishRow } from './plaza.js';
 import { EcologyCharacterRow } from './murmurs.js';
+import { AnnualLetterSettingsRow } from './annual-letter.js';
 import { OldIcon } from './old-icons.js';
 import { petWithPath } from './miniapps.js';
 import {
@@ -313,6 +314,9 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
                 })
               }
             />
+            {conversation.type === 'direct' && contact?.status === 'active' && (
+              <AnnualLetterSettingsRow characterId={characterId} />
+            )}
             {conversation.type === 'direct' && contact?.status === 'active' && (
               <MenuRow to={petWithPath(characterId)} label="宠物" />
             )}

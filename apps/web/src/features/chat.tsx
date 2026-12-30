@@ -51,6 +51,7 @@ import { CharacterAvatar } from './character-avatar.js';
 import { UserAvatar } from './user-avatar.js';
 import { useMediaUrl } from './avatar-cache.js';
 import { WhileAwayCard, useWhileAway } from './while-away.js';
+import { AnnualLetterChatBanner } from './annual-letter.js';
 import {
   CallRecordBubble,
   ImageBubble,
@@ -1923,6 +1924,7 @@ function ConversationView({
           }}
         />
       )}
+      {role && !group && activeRole && <AnnualLetterChatBanner characterId={role.refId} />}
       <div className="wx-chat-body" onClick={() => panel !== 'none' && setPanel('none')}>
         {backgroundUrl && (
           <div className="wx-chat-bg" aria-hidden>

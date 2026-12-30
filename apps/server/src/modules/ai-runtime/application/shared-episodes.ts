@@ -42,6 +42,7 @@ const Archived = z
       id: z.string(),
       at: z.string(),
       text: z.string().max(120),
+      withCharacterIds: z.array(z.string()).max(10).optional(),
       sourceIds: z.array(z.string()).max(100).default([]),
     }),
   )
@@ -679,6 +680,7 @@ export class SharedEpisodesService implements OnModuleInit {
               id: row.id,
               at: row.occurred_at.toISOString(),
               text: payload.text,
+              withCharacterIds: payload.withCharacterIds,
               sourceIds: payload.sourceIds,
             });
           await tx.query(

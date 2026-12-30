@@ -8,7 +8,7 @@ import { RecapService } from '../application/recap.service.js';
  * - GET  /me/recap/pending      服务器已经生成、我还没看过的那一份（只读，不触发生成）
  * - POST /me/recap/pending/seen 确认看过（幂等），之后不再自动弹出
  *
- * 没有「按年份查询 / 生成 / 列表」路由：年度回忆由服务端在 12-31 22:00 自己生成，
+ * 没有「按年份查询 / 生成 / 列表」路由：年度回忆由服务端按用户个人时区在当地年终（次年 1-1 00:00 后）自己生成，
  * 客户端改日期也提前拿不到；不做常驻入口。
  */
 @Controller('api/v1')

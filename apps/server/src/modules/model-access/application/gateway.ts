@@ -161,6 +161,7 @@ const DEFAULT_TOKENS: Partial<Record<GenerateTextInput['purpose'], number>> = {
   behavior_planning: 150,
   vision: 1000,
   import_analysis: 6000,
+  annual_letter: 2000,
 };
 /**
  * 调用方没传温度时的默认值（docs/refactor/03 第 2.2 B 节，沿用旧版）：
@@ -172,6 +173,7 @@ const DEFAULT_TEMPERATURE: Partial<Record<GenerateTextInput['purpose'], number>>
   safety_followup: 0.9,
   simulation: 0.8,
   moments: 0.8,
+  annual_letter: 0.75,
   memory: 0.2,
   import_analysis: 0.2,
   behavior_planning: 0,
@@ -221,6 +223,8 @@ export class ModelGateway implements ModelGatewayPort {
       search_candidates: 500,
       // 3.19：官方角色公共朋友圈（每角色每天一份，所有用户共用，平台承担）。
       moments: 200,
+      // 2026-12：年度来信（面向注册满一个自然月以上的全体账号，每角色每年限 1 封、失败次数受限，平台承担不扣用户积分）。
+      annual_letter: 2000,
     } as const;
     if (!(input.purpose in caps)) return { ok: false, error: 'bad_request' };
     const cap = caps[input.purpose];
@@ -1620,10 +1624,16 @@ export class ModelGateway implements ModelGatewayPort {
       (i.billingOwner !== 'platform' ||
         i.purpose.startsWith('admin_') ||
         (trustedPlatform &&
-          ['safety_check', 'safety_followup', 'search_candidates', 'moments'].includes(
-            i.purpose,
-          ))) &&
-      (!['safety_check', 'safety_followup', 'search_candidates'].includes(i.purpose) ||
+          [
+            'safety_check',
+            'safety_followup',
+            'search_candidates',
+            'moments',
+            'annual_letter',
+          ].includes(i.purpose))) &&
+      (!['safety_check', 'safety_followup', 'search_candidates', 'annual_letter'].includes(
+        i.purpose,
+      ) ||
         trustedPlatform)
     );
   }

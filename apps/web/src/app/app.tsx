@@ -22,6 +22,7 @@ import { EcologyInsufficientNotice } from '../features/ecology-insufficient-noti
 import { OnboardingGuidePage, OnboardingGuideProvider } from '../features/onboarding-guide.js';
 import { PermissionsOnboarding } from '../features/permissions-onboarding.js';
 import { RecapAutoShow } from '../features/recap.js';
+import { AnnualLetterPage } from '../features/annual-letter.js';
 import { MiniAppFrame, MiniAppsHomePage, miniAppFor } from '../features/miniapps.js';
 import { ReleaseCenter, useAnnouncementUnread } from '../features/release-center.js';
 import { aiStickerSettingsPath } from '../features/ai-sticker-notice.js';
@@ -290,7 +291,7 @@ const ownHeader = [
   /^\/(sticker-store|support)(\/|$)/,
   /^\/me\/status$/,
   /^\/settings\/plugins$/,
-  /^\/characters\/[^/]+\/(timeline|anniversaries|moments|relations|voice|cards|supplement|memories|murmurs|persona)\/?$/,
+  /^\/characters\/[^/]+\/(timeline|anniversaries|annual-letter|moments|relations|voice|cards|supplement|memories|murmurs|persona)\/?$/,
   /^\/(imports|pets|plaza|play|roles|role-requests)(\/|$)/,
   /^\/settings\/delete-account$/,
   /^\/(share|search)(\/|$)/,
@@ -604,6 +605,10 @@ function Shell() {
                     <Route
                       path="/characters/:characterId/anniversaries"
                       element={<AnniversariesPage />}
+                    />
+                    <Route
+                      path="/characters/:characterId/annual-letter"
+                      element={<AnnualLetterPage />}
                     />
                     <Route path="/sticker-store" element={<StickerStorePage />} />
                     <Route path="/sticker-store/mine" element={<StickerStorePage />} />

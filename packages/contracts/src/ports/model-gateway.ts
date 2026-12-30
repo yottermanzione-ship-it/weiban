@@ -35,6 +35,7 @@ export const ModelPurpose = z.enum([
   'behavior_planning', // v1.1：行为规划决策层（PRD PLAN-03）；是否计入后台预算看 countAsBackground
   'small_v',
   'search_candidates',
+  'annual_letter',
 ]);
 export type ModelPurpose = z.infer<typeof ModelPurpose>;
 
@@ -268,8 +269,9 @@ export interface ModelGatewayPort {
 export interface ModelGatewayPlatformPort {
   generatePlatformText(
     input: Omit<GenerateTextInput, 'billingOwner' | 'safetyPriority' | 'purpose'> & {
-      /** 3.19：moments = 官方角色公共朋友圈（每角色每天一份、所有用户共用，平台承担，16 号 §4）。 */
-      purpose: 'safety_check' | 'safety_followup' | 'search_candidates' | 'moments';
+      /** 3.19：moments = 官方角色公共朋友圈；2026-12：annual_letter = 年度来信（面向注册满一月以上全体用户，平台承担不扣积分，次数受限）。 */
+      purpose:
+        'safety_check' | 'safety_followup' | 'search_candidates' | 'moments' | 'annual_letter';
     },
   ): Promise<PortResult<GenerateTextOutput, GenerateError>>;
 }
