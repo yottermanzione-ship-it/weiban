@@ -161,21 +161,21 @@ export class PhoneLoginService {
     if (req.actor || this.channel.access().mode !== 'aliyun') return this.issueReserved(req);
     await this.publicAttempt(req);
     if (req.purpose === 'register') return this.issueReserved(req);
-    const started = performance.now();
-    try {
-      return await this.issueReserved(req);
-    } catch (e) {
-      if (
-        !(e instanceof AppError) ||
-        !['service_unavailable', 'rate_limited', 'conflict'].includes(e.code)
-      )
-        throw e;
-      return { challengeId: req.id, expiresInSeconds: lifetime, resendAfterSeconds: wait };
-    } finally {
-      // Pad the ordinary no-send and short-rejection paths outside the transaction.
-      const rest = 1200 - (performance.now() - started);
-      if (rest > 0) await waitFor(rest);
-    }
+    // Never await the SMS provider on a public lookup. Requests have already
+    // passed the common throttle. The provider call is bounded and cannot retry.
+    // Keep the same short response window for both paths, including rejection.
+    const delivery = this.issueReserved(req).then(
+      () => undefined,
+      () => undefined,
+    );
+    this.pendingDeliveries.add(delivery);
+    void delivery.finally(() => this.pendingDeliveries.delete(delivery));
+    await waitFor(250);
+    return { challengeId: req.id, expiresInSeconds: lifetime, resendAfterSeconds: wait };
+  }
+  private readonly pendingDeliveries = new Set<Promise<void>>();
+  async onModuleDestroy() {
+    await Promise.allSettled(this.pendingDeliveries);
   }
   private async issueReserved(req: Issue): Promise<PhoneChallenge> {
     const { id, purpose, phone, mac, actor } = req;
