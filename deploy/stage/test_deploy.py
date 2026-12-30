@@ -40,6 +40,21 @@ class PreviewChecks(unittest.TestCase):
             with self.subTest(field=list(patch)),self.assertRaises(ValueError):
                 provision({**self.inputs,**patch})
 
+    def test_private_networks_and_explicit_targets(self):
+        src=pathlib.Path(__file__).parent
+        compose=(src/'compose.yaml').read_text(encoding='utf-8')
+        proxy=(src/'Caddyfile').read_text(encoding='utf-8')
+        self.assertNotIn('weiban-bj-prod',compose)
+        self.assertNotIn('external: true',compose)
+        self.assertNotIn('ports:',compose)
+        self.assertNotIn(' app:3000',proxy)
+        self.assertIn('weiban-preview-api:3000',proxy)
+        self.assertIn('weiban-preview-door:9081',proxy)
+        self.assertIn('aliases: [weiban-preview-api]',compose)
+        self.assertIn('aliases: [weiban-preview-edge]',compose)
+        self.assertIn('front: { internal: true }',compose)
+        self.assertLess(proxy.index('forward_auth'),proxy.index('reverse_proxy @backend'))
+
     def test_paths(self):
         for p in ['web/index.html','dist/main.js','tools/sms/relay.mjs','drizzle/meta/_journal.json']:
             self.assertTrue(safe_name(p))

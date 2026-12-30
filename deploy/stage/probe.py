@@ -2,6 +2,8 @@
 import http.client
 import json
 import ssl
+import ipaddress
+import subprocess
 import sys
 import urllib.parse
 
@@ -13,11 +15,24 @@ def require(value,reason):
 
 def probe(secret,public=False):
     host='test.weiban.online'
+    assert_target = None
+    if not public:
+        def inspect(name):
+            return json.loads(subprocess.check_output(['docker','inspect','-f','{{json .NetworkSettings.Networks}}',name],timeout=10))
+        edge=inspect('weiban-preprod-edge-1')
+        require(set(edge)=={'weiban-preprod_internal','weiban-preprod_guard','weiban-preprod_front'},'preview-only networks')
+        api=inspect('weiban-preprod-app-1')
+        require(set(api)=={'weiban-preprod_internal','weiban-preprod_phone','weiban-preprod_data'},'API isolation')
+        expected=api['weiban-preprod_internal']['IPAddress']
+        lookup=subprocess.check_output(['docker','exec','weiban-preprod-edge-1','getent','hosts','weiban-preview-api'],timeout=8,text=True)
+        require({line.split()[0] for line in lookup.splitlines()}=={expected},'preview API target')
+        assert_target=edge['weiban-preprod_front']['IPAddress']
+        require(ipaddress.IPv4Address(assert_target).is_private and ipaddress.IPv4Address(expected).is_private,'private service IP')
     def fetch(path,method='GET',headers=None,body=None):
         if public:
             conn=http.client.HTTPSConnection(host,timeout=12,context=ssl.create_default_context())
         else:
-            conn=http.client.HTTPConnection('127.0.0.1',23641,timeout=12)
+            conn=http.client.HTTPConnection(assert_target,8080,timeout=12)
         try:
             conn.request(method,path,body,{'Host':host,**(headers or {})})
             res=conn.getresponse()
@@ -31,7 +46,7 @@ def probe(secret,public=False):
     require(fetch('/__preview/entrance.css')[0]==200,'entrance style')
     for path in ['/health','/api/v1/auth/phone/status','/api/v1/me/phone','/assets/test.js','/build-info.json']:
         require(fetch(path)[0]==403,'access isolation')
-    require(fetch('/api/v1/auth/phone/code',method='POST',body=b'{}')[0]==403,'unauthorized client')
+    require(fetch('/api/v1/auth/phone/status',method='POST',body=b'{}')[0]==403,'unauthorized client')
     status,headers,_=fetch('/__preview/enter','POST',{'Origin':'https://'+host,'Content-Type':'application/x-www-form-urlencoded'},urllib.parse.urlencode({'pass':secret}))
     require(status==303 and headers.get('Location')=='/','enter')
     cookie=headers['Set-Cookie']

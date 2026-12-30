@@ -17,17 +17,17 @@
   }
   route {
     @door path /__preview/enter /__preview/entrance.css
-    reverse_proxy @door gate:9081 {
+    reverse_proxy @door weiban-preview-door:9081 {
       header_up -Authorization
     }
-    forward_auth gate:9081 {
+    forward_auth weiban-preview-door:9081 {
       uri /check
       header_up -Authorization
     }
     @off path /admin /admin/* /api/v1/admin /api/v1/admin/* /api/v1/billing/scan /api/v1/billing/scan/* /api/v1/billing/opc /api/v1/billing/opc/* /api/v1/push /api/v1/push/* /api/v1/channels /api/v1/channels/* /download-assets/* /sw.js
     respond @off 404
     @backend path /api/* /health
-    reverse_proxy @backend app:3000 {
+    reverse_proxy @backend weiban-preview-api:3000 {
       header_up -Cookie
       header_up X-Forwarded-For {http.request.header.X-WB-Test-IP}
       header_up X-Forwarded-Proto https

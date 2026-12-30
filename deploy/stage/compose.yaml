@@ -102,7 +102,11 @@ services:
         target: /app/.data/media
         bind: { create_host_path: false }
     tmpfs: ['/tmp:rw,noexec,nosuid,size=24m,uid=1000,gid=1000']
-    networks: [data, internal, phone]
+    networks:
+      data:
+      internal:
+        aliases: [weiban-preview-api]
+      phone:
   sms:
     <<: *small
     image: ${WB_APP_IMAGE:?}
@@ -121,6 +125,7 @@ services:
           "require('http').get('http://127.0.0.1:9080/ready',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))",
         ]
       interval: 2m
+      start_period: 15s
       timeout: 5s
       retries: 2
     volumes:
@@ -140,11 +145,24 @@ services:
     cpus: 0.12
     working_dir: /door
     command: ['node', '--max-old-space-size=24', 'gate.mjs']
-    healthcheck: { disable: true }
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "require('http').get('http://127.0.0.1:9081/check',r=>process.exit(r.statusCode===403?0:1)).on('error',()=>process.exit(1))",
+        ]
+      start_period: 12s
+      interval: 2m
+      timeout: 6s
+      retries: 2
     volumes:
       - ./sealed/gate:/run/sealed:ro
       - ./data/releases/${WB_BUILD:?}/tools/door:/door:ro
-    networks: [guard]
+    networks:
+      guard:
+        aliases: [weiban-preview-door]
   edge:
     <<: *small
     image: ${WB_EDGE_IMAGE:?}
@@ -165,7 +183,22 @@ services:
         '/config:rw,noexec,nosuid,size=1m,uid=1000,gid=1000',
         '/data:rw,noexec,nosuid,size=1m,uid=1000,gid=1000',
       ]
-    ports: ['127.0.0.1:23641:8080']
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'wget',
+          '-q',
+          '-O',
+          '/dev/null',
+          '--header',
+          'Host: test.weiban.online',
+          'http://127.0.0.1:8080/__preview/entrance.css',
+        ]
+      start_period: 15s
+      interval: 45s
+      timeout: 6s
+      retries: 2
     depends_on: [app, gate]
     networks:
       internal:
@@ -178,6 +211,5 @@ networks:
   guard: { internal: true }
   phone: { internal: true }
   outbound: {}
-  front:
-    external: true
-    name: weiban-bj-prod_edge
+  # This bridge contains just the preview edge and, only after approval, the public ingress.
+  front: { internal: true }
