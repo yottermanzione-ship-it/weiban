@@ -20,6 +20,7 @@ const entries = computed(() =>
   Object.entries(entity(props.data)).filter(
     ([k, v]) =>
       v !== undefined &&
+      !(k === 'sourceUrl' && typeof v === 'string' && v.startsWith('urn:uuid:')) &&
       !secret(k) &&
       !props.omit?.includes(k) &&
       !['noticeText', 'authorizationHeader', 'accessToken', 'refreshToken'].includes(k),

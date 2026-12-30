@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.15. Regenerate: pnpm android:generate
+// Contract 9.17. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.15"
+const val CONTRACT_VERSION: String = "9.17"
 
 @Serializable
 data class AccountAlias(
@@ -8608,7 +8608,7 @@ data class MuseSyncEntry(
     @SerialName("startDate") val `startDate`: LocalDate,
     @SerialName("endDate") val `endDate`: LocalDate?,
     @SerialName("authority") val `authority`: String,
-    @SerialName("sourceUrl") val `sourceUrl`: String,
+    @SerialName("sourceUrl") val `sourceUrl`: String? = null,
 )
 
 @Serializable

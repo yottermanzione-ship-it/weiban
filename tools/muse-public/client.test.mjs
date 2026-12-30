@@ -304,3 +304,64 @@ test('撤回回执丢失时核对撤回版本和依据；回查失联保持未�
   );
   assert.equal((await verify(withdrawn)).status, 'withdrawn');
 });
+
+test('没有网址的首发正文生成稳定编号，同日不同内容互不覆盖', async () => {
+  const input = { ...change };
+  delete input.sourceUrl;
+  delete input.entryId;
+  delete input.revision;
+  const sent = [];
+  const push = (content) =>
+    createClient(
+      key,
+      async (_, opts) => {
+        const data = JSON.parse(opts.body);
+        assert.equal(Object.hasOwn(data, 'sourceUrl'), false);
+        sent.push(data);
+        return Response.json({ ...receipt, entryId: data.entryId });
+      },
+      skip,
+    ).deliver({ ...input, content });
+  await push(input.content);
+  await push(input.content);
+  await push('同日另一场线上分享会。');
+  assert.match(sent[0].entryId, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(sent[1], sent[0]);
+  assert.notEqual(sent[0].entryId, sent[2].entryId);
+});
+test('无网址更正和撤回在回执丢失时核对同一次提交，保留旧稿兼容', async () => {
+  const patch = { ...change, revision: 2, content: '线上交流会延期。' };
+  delete patch.sourceUrl;
+  const cancel = {
+    operation: 'withdraw',
+    characterId,
+    characterName: change.characterName,
+    entryId,
+    revision: 3,
+    authority: change.authority,
+  };
+  for (const data of [patch, cancel]) {
+    const row = {
+      ...patch,
+      updateId,
+      revision: data.revision,
+      status: data.operation === 'withdraw' ? 'withdrawn' : 'effective',
+    };
+    let count = 0;
+    const sync = () =>
+      createClient(
+        key,
+        async (_, opts) => {
+          if (opts.method === 'GET') return Response.json({ items: [row], nextCursor: null });
+          count++;
+          assert.deepEqual(JSON.parse(opts.body), data);
+          throw Error('lost');
+        },
+        skip,
+      ).deliver(data);
+    assert.equal((await sync()).confirmedBy, 'entries');
+    assert.equal(count, 3);
+    row.sourceUrl = change.sourceUrl;
+    await assert.rejects(sync(), /unknown_outcome_read_entries/);
+  }
+});
