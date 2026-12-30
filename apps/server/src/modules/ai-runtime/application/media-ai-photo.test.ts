@@ -133,7 +133,25 @@ describe('planExtras：模型写了 [照片] 才发提示里给的那张', () =>
     const result = await s.service.planExtras(extras(texts(10)));
     expect(types(result)).toEqual(['text', 'image']);
     expect(result?.[1]).toMatchObject({ type: 'image', mediaId: 'photo-1', sizeBytes: 1234 });
-    expect(s.photoContent).toHaveBeenCalledWith('user', 'character', 'photo-1');
+    expect(s.photoContent).toHaveBeenCalledExactlyOnceWith(
+      'user',
+      'character',
+      'photo-1',
+      undefined,
+    );
+  });
+
+  it('按当前话题选的随包照片在发送前复核原来的场景', async () => {
+    const s = setup();
+    const photo = { ...offer, scene: 'sunset' };
+    const result = await s.service.planExtras(extras(texts(10), { photo }));
+    expect(types(result)).toEqual(['text', 'image']);
+    expect(s.photoContent).toHaveBeenCalledExactlyOnceWith(
+      'user',
+      'character',
+      'photo-1',
+      'sunset',
+    );
   });
 
   it('没有标记（photo 为空）、没有素材服务、复核不通过：都不发', async () => {
