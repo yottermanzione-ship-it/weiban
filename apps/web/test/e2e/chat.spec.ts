@@ -414,7 +414,10 @@ test('六阶段相处弹层：第六级成长进度和六个徽记在亮暗色�
   });
   await openChat(page);
   await page.getByRole('link', { name: '聊天信息', exact: true }).click();
-  await page.getByRole('link', { name: /测试陪伴角色/ }).click();
+  await page
+    .locator('.direct-settings .member-panel')
+    .getByRole('link', { name: /测试陪伴角色$/ })
+    .click();
   await page.getByRole('button', { name: /第.*天.*伴侣/ }).click();
   const sheet = page.getByRole('dialog', { name: '和 TA 的相处', exact: true });
   await expect(sheet).toBeVisible();

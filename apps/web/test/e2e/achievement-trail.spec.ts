@@ -169,5 +169,11 @@ test('纪念卡保留条件和日期，点开卡面、原图失败回退和时�
     .toBeGreaterThan(0);
   await dialog.getByRole('button', { name: '关闭' }).click();
   await page.getByRole('tab', { name: '我们的瞬间' }).click();
-  await expect(page.getByRole('button', { name: '初寄春风', exact: true })).toBeVisible();
+  const memory = page
+    .getByRole('list', { name: '我们的瞬间' })
+    .getByRole('button', { name: '初寄春风 还有许多新的清晨。', exact: true });
+  await expect(memory).toBeVisible();
+  await memory.click();
+  await expect(dialog).toBeVisible();
+  await expect(image).toHaveAttribute('src', /19-paper-plane/);
 });
