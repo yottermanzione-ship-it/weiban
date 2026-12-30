@@ -1407,7 +1407,11 @@ export class ProactiveSchedulerService {
       plan.characterId,
       'normal',
       recentNormalOnly.map((m) => m.content).join('\n'),
-      { conversationStyle: !care, deferDate: !care },
+      {
+        conversationStyle: !care,
+        deferDate: !care,
+        publicTopic: !care && conversation.contentScope === 'normal' ? '' : undefined,
+      },
     );
     const privateBrain = adult
       ? await this.brain.build(
@@ -1746,6 +1750,11 @@ ${careNote}`
         if ((await this.accounts.getAccountStatus(ctx.userId, tx)) !== 'active') return null;
         const current = await this.contacts.getActiveContactEpoch(ctx.userId, plan.characterId, tx);
         if (current?.version !== epoch.version) return null;
+        if (
+          normalBrain.activitySources &&
+          !(await this.brain.activityCurrent(plan.characterId, normalBrain.activitySources, tx))
+        )
+          return null;
         if (plan.sourceRef.startsWith('birthday:')) {
           const profile = await this.identity.getProfile(ctx.userId, tx);
           const now = this.clock.now();

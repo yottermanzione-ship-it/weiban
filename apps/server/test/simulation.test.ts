@@ -8,6 +8,7 @@ import type {
   IdentityAccountStatusPort,
   IdentityReadPort,
   ModelGatewayPort,
+  PublicUpdateReadPort,
 } from '@weiban/contracts';
 import {
   Database,
@@ -45,6 +46,7 @@ describeDb('T-051 推演真实PG：迁移、预算、幂等、活跃与迟到注
     getPendingGreeting: async () => null,
   };
   const generate = vi.fn<ModelGatewayPort['generateText']>();
+  const publicFacts = vi.fn<PublicUpdateReadPort['listEffective']>();
   const role = {
     profile: { characterId, name: '日常测试演员', kind: 'preset' },
     card: null,
@@ -100,6 +102,8 @@ describeDb('T-051 推演真实PG：迁移、预算、幂等、活跃与迟到注
       contacts,
       characters,
       policy,
+      undefined,
+      { listEffective: publicFacts },
     );
   });
   afterAll(async () => {
@@ -113,6 +117,7 @@ describeDb('T-051 推演真实PG：迁移、预算、幂等、活跃与迟到注
     epoch = 'relationship-1';
     clock.set('2026-10-09T10:00:00Z');
     generate.mockReset().mockResolvedValue(result());
+    publicFacts.mockReset().mockResolvedValue([]);
     getRole.mockReset().mockResolvedValue(role);
     jobs.send = vi.fn().mockResolvedValue(newId());
     await db.transaction((tx) => service.markActive(tx, userId, characterId));
@@ -167,6 +172,28 @@ describeDb('T-051 推演真实PG：迁移、预算、幂等、活跃与迟到注
     expect(text).toContain('毛笔字');
     expect(text).toContain(characterId);
     expect(request.messages[0]?.role).toBe('system');
+  });
+
+  it('已公布的未来活动只作预告，不声称人工审核或真人已参加，也不将链接传给模型', async () => {
+    publicFacts.mockResolvedValueOnce([
+      {
+        updateId: newId(),
+        characterId,
+        kind: 'event',
+        phase: 'recent',
+        startDate: '2026-10-21',
+        endDate: null,
+        effectiveDate: '2026-10-08',
+        content: '舞台剧《远行》主创交流会。',
+        sourceUrl: 'https://example.org/synthetic-secret-test',
+      },
+    ]);
+    await service.simulateCharacter(userId, characterId);
+    const text = generate.mock.calls[0]![0].messages.map((x) => x.content).join('\n');
+    expect(text).toContain('预告，尚未发生');
+    expect(text).toContain('舞台剧《远行》主创交流会');
+    expect(text).not.toContain('管理员审核过');
+    expect(text).not.toContain('example.org');
   });
 
   it('角色资料缺失时不调用模型，也不写入无主语日常', async () => {

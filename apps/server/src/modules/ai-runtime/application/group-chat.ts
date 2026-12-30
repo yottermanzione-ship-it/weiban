@@ -35,6 +35,7 @@ import { AdultBoundaryService } from './adult-boundary.js';
 import { AI_CHARACTER_READ } from './supplemented-character-read.js';
 import { BrainContextService, brainMessages, brainTail } from './brain.js';
 import { GROUP_MEMORY_BOUNDARY } from '../domain/brain.js';
+import type { ActivitySources } from '../domain/role-activity.js';
 import { QuietStateService } from './quiet-state.js';
 import { and, desc, eq, gte, ne, or, isNotNull } from 'drizzle-orm';
 import {
@@ -1092,8 +1093,12 @@ export class GroupChatService {
       'normal',
     );
     const adult = false;
+    const trigger = history.find((m) => m.seq === input.triggerSeq && m.senderKind === 'user');
+    const groupUserText =
+      input.purpose === 'chat_reply' && trigger ? readableMessageText(trigger, captions) : '';
     const brain = await this.brain.build(input.userId, speaker.characterId, 'normal', transcript, {
       scenarioPrompt: presetPrompt ?? undefined,
+      publicTopic: groupUserText,
     });
     if (!brain) return null;
     const task =
@@ -1106,9 +1111,6 @@ export class GroupChatService {
             : '你看到群里的新消息，自然地插一句。';
     // T-20261103g：群聊发言也能配表情包（复用私聊 #47 的做法：模型写「[表情:…]」，服务端按情绪挑图）。
     // 群聊防刷屏：同一轮（触发消息之后）最多 1 个角色带表情；这个角色自己每 10 条最多 3 个、不连发。
-    const trigger = history.find((m) => m.seq === input.triggerSeq && m.senderKind === 'user');
-    const groupUserText =
-      input.purpose === 'chat_reply' && trigger ? readableMessageText(trigger, captions) : '';
     const stickerRules = {
       chat: { userId: input.userId, conversationId: conversation.conversationId },
       proactive: input.purpose === 'proactive',
@@ -1214,9 +1216,17 @@ export class GroupChatService {
         promptTemplateVersion: 'brain-v4-stable-history:group',
       },
     };
+    let activitySources = brain.activitySources;
     if (input.durable) {
-      const frozen = await this.replies.open<GenerateTextInput>(input.durable, 'input');
-      if (frozen) request = frozen;
+      const frozen = await this.replies.open<
+        GenerateTextInput & { activitySources?: ActivitySources }
+      >(input.durable, 'input');
+      if (frozen) {
+        // 续跑只能核对冻结请求实际引用的版本，不能把刚查到的新版本套给旧回复。
+        const { activitySources: originalSources, ...originalRequest } = frozen;
+        request = originalRequest;
+        activitySources = originalSources;
+      }
       if (request.modelRole === 'adult' || request.meta?.scenarioMode === 'adult') return null;
       request = {
         ...request,
@@ -1224,7 +1234,11 @@ export class GroupChatService {
       };
       if (
         !(await this.replies.checkpoint(input.durable, {
-          input: { ...request, idempotencyKey: `ai:${input.idempotencyKey}` },
+          input: {
+            ...request,
+            idempotencyKey: `ai:${input.idempotencyKey}`,
+            ...(activitySources ? { activitySources } : {}),
+          },
         }))
       )
         return null;
@@ -1238,6 +1252,11 @@ export class GroupChatService {
         requiresDeliveryReceipt: true,
       };
     }
+    if (
+      activitySources &&
+      !(await this.brain.activityCurrent(speaker.characterId, activitySources))
+    )
+      return null;
     let cached = input.durable
       ? await this.replies.open<{
           text: string;
@@ -1501,7 +1520,7 @@ export class GroupChatService {
           )
             break;
         }
-        const posted = await this.writer.postMessage({
+        const delivery: Parameters<ChatParticipantPort['postMessage']>[0] = {
           conversationId: conversation.conversationId,
           senderParticipantId: speaker.participantId,
           content,
@@ -1533,8 +1552,17 @@ export class GroupChatService {
                   ),
               }
             : {}),
-        });
-        if (!posted.ok) {
+        };
+        // 同一事务核实事实和落消息。模型请求与输入等待期间不持锁。
+        const sources = activitySources;
+        const posted = sources
+          ? await this.db.transaction(async (tx) => {
+              if (!(await this.brain.activityCurrent(speaker.characterId, sources, tx)))
+                return null;
+              return this.writer.postMessage(delivery, tx);
+            })
+          : await this.writer.postMessage(delivery);
+        if (!posted?.ok) {
           if (index === 0) return null;
           break;
         }

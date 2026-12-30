@@ -204,9 +204,38 @@ export const publicUpdates = charactersSchema.table(
     index('public_updates_status_idx').on(t.status, t.createdAt),
     index('public_updates_character_idx').on(t.characterId, t.status, t.startDate),
     index('public_updates_source_key_idx').on(t.characterId, t.sourceKey),
+    uniqueIndex('public_updates_muse_key_idx')
+      .on(t.characterId, t.sourceKey)
+      .where(sql`${t.source}='muse'`),
     uniqueIndex('public_updates_weibo_key_idx')
       .on(t.characterId, t.sourceKey)
       .where(sql`${t.source}='weibo_sync'`),
+  ],
+);
+
+/** 仅记录 Muse 直同步版本，普通候选、微博或后台稿没有这份归属记录。 */
+export const musePublicRevisions = charactersSchema.table(
+  'muse_public_revisions',
+  {
+    characterId: uuid('character_id')
+      .notNull()
+      .references(() => characters.id, { onDelete: 'cascade' }),
+    entryId: uuid('entry_id').notNull(),
+    revision: integer('revision').notNull(),
+    updateId: uuid('update_id')
+      .notNull()
+      .references(() => publicUpdates.id, { onDelete: 'cascade' }),
+    operation: text('operation').notNull(),
+    authority: text('authority').notNull(),
+    sourceUrl: text('source_url').notNull(),
+    sourceKey: text('source_key').notNull(),
+    digest: text('digest').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.characterId, t.entryId, t.revision] }),
+    index('muse_public_revisions_source_idx').on(t.characterId, t.sourceKey),
+    index('muse_public_revisions_update_idx').on(t.updateId),
   ],
 );
 

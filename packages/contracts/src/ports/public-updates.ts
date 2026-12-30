@@ -5,7 +5,8 @@
  * - 候选搜索使用契约 3.0 的 ModelGatewayMediaPort.webSearch（prd-answers.md 第 7 节的 WebSearchProvider），
  *   purpose = admin_public_update_search、billingOwner = platform。
  */
-import type { PublicUpdateKind } from '../http/public-updates.js';
+import type { Tx } from './common.js';
+import type { PublicUpdateKind, PublicHighlights } from '../http/public-updates.js';
 
 export interface EffectivePublicUpdate {
   updateId: string;
@@ -21,6 +22,22 @@ export interface EffectivePublicUpdate {
 }
 
 export interface PublicUpdateReadPort {
+  /** 临发圈时锁定该来源并核对有效状态，旧草稿本身不构成授权。 */
+  publishable?(characterId: string, updateId: string, transaction?: Tx): Promise<boolean>;
+  /** 用户私聊和资料页共用，只有自己的好友，忽略未确认的资料。 */
+  highlights?(userId: string, characterId: string): Promise<PublicHighlights>;
+  /** 角色人设的公开补充。与短期展示列表分开，保留最近作品和获奖，也能按明确提及的作品取回旧条目。 */
+  personaHighlights?(
+    userId: string,
+    characterId: string,
+    title?: string,
+  ): Promise<PublicHighlights & { queryOnlyIds?: string[] }>;
+  highlightsCurrent?(
+    characterId: string,
+    asOfDate: string,
+    ids: string[],
+    tx?: Tx,
+  ): Promise<boolean>;
   /**
    * 某角色在 asOfDate（YYYY-MM-DD）已生效的公开动态，按开始日期倒序。
    * pastDays：结束超过这么多天的「经历」不再返回（默认 90）。
@@ -28,6 +45,6 @@ export interface PublicUpdateReadPort {
   listEffective(
     characterId: string,
     asOfDate: string,
-    opts?: { limit?: number; pastDays?: number },
+    opts?: { limit?: number; pastDays?: number; weiboOnly?: boolean },
   ): Promise<EffectivePublicUpdate[]>;
 }

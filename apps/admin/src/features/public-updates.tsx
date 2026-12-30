@@ -197,7 +197,9 @@ export function PublicUpdatesPage() {
           ? '自动搜索'
           : row.source === 'weibo_sync'
             ? '微博同步（来源待人工核实）'
-            : '手动录入',
+            : row.source === 'muse'
+              ? 'Muse 公开资料'
+              : '手动录入',
     },
     {
       title: '操作',
@@ -325,6 +327,7 @@ export function PublicUpdatesPage() {
                 options={[
                   { value: 'auto_search', label: '自动搜索' },
                   { value: 'weibo_sync', label: '微博同步' },
+                  { value: 'muse', label: 'Muse 公开资料' },
                   { value: 'manual', label: '手动录入' },
                 ]}
               />
