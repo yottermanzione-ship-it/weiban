@@ -146,7 +146,10 @@ export function brainPrefix(input: BrainInput): PromptSection[] {
     { title: '记忆', text: input.stableMemory },
     { title: '最近一起经历的', text: input.episodes ?? '' },
     // 放在稳定前缀尾部。作品变动时，人设主体、说话习惯和记忆仍可复用。
-    ...(scope === 'normal' && input.policy.isRealPerson && input.publicPersona && !input.compact
+    ...(scope === 'normal' &&
+    (input.policy.isRealPerson || input.legacyCard) &&
+    input.publicPersona &&
+    !input.compact
       ? [{ title: '人设补充·我的作品和近况', text: input.publicPersona }]
       : []),
     { title: '', text: `${todayLine(input.now, input.timeZone)}（精确时间见场景补充）` },

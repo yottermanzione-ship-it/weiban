@@ -37,7 +37,7 @@ import { CHAT_ADMIN_PORT, CHAT_READ_PORT } from '../../chat/index.js';
 import { CONTACTS_READ_PORT } from '../../contacts/index.js';
 import { CHARACTER_TRIAL_READ_PORT, PUBLIC_UPDATE_READ_PORT } from '../../characters/index.js';
 import { activityIntent } from '../domain/role-activity.js';
-import { publicPersona } from './public-persona.js';
+import { legacyPublicRole, publicPersona } from './public-persona.js';
 import { healthPrivate } from '../domain/memory.js';
 import { IDENTITY_READ_PORT, IDENTITY_USER_STATUS_PORT } from '../../identity/index.js';
 import { userStatusLine } from '../domain/user-status.js';
@@ -718,8 +718,9 @@ export class ReplyContext {
           })
         : { prompt: null, healthUsed: false };
     // 公开补充跟随角色卡，不依赖用户是否开启长期记忆、生态或说了关键词。
+    const publicRole = policy.isRealPerson || legacyPublicRole(role);
     const activity =
-      policy.isRealPerson &&
+      publicRole &&
       conversation.contentScope === 'normal' &&
       !inCare &&
       risk === 'none' &&
@@ -830,14 +831,14 @@ export class ReplyContext {
             characterId: row.characterId,
             userText,
             timeZone: profile.timeZone,
-            weiboOnly: policy.isRealPerson,
+            weiboOnly: publicRole,
             skipPublic:
               privateScope ||
               risk !== 'none' ||
               inCare ||
               healthHint.healthUsed ||
               healthPrivate(userText) ||
-              (policy.isRealPerson && activityIntent(userText) !== 'none'),
+              (publicRole && activityIntent(userText) !== 'none'),
             greeting: row.kind === 'greeting',
           })
           .catch(() => [] as string[]);

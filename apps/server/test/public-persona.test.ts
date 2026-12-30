@@ -353,6 +353,66 @@ describeDb('公开人设 · 真角色卡、通讯录、Muse HTTP、聊天计划�
     expect(old.messages[0]!.content).toContain('喜欢写钢笔字');
     expect(old.messages[0]!.content).toContain(release.content);
     expect(old.messages[0]!.content).toContain(award.content);
+  });
+  it('旧版官方明星卡保留人工聊天资格，仍可同步，仅正常对话读到作品', async () => {
+    const facts = {
+      basis: 'fictional',
+      realPersonKind: null,
+      ageSetting: 'adult',
+      childAppearance: false,
+      childFeaturesDetected: false,
+    };
+    await db.query(
+      "UPDATE characters.characters SET eligibility_override=$2,category_id='original' WHERE id=$1",
+      [characterId, JSON.stringify(facts)],
+    );
+    const roster = async () =>
+      JSON.stringify(
+        (
+          await request(url)
+            .get('/api/v1/admin/muse-public/roster')
+            .set('Authorization', 'Bearer ' + key)
+            .expect(200)
+        ).body,
+      );
+    expect(await roster()).not.toContain(characterId);
+    expect((await call(a, '你好')).activitySources).toBeUndefined();
+    await db.query("UPDATE characters.characters SET category_id='celebrity' WHERE id=$1", [
+      characterId,
+    ]);
+    expect(await roster()).toContain(characterId);
+    const extra = {
+      ...release,
+      content: '新片《岛上的灯》上映。',
+      startDate: '2026-12-30',
+      sourceUrl: 'https://film.example.org/public?id=5',
+      entryId: newId(),
+    };
+    await sync(extra);
+    const runtime = await app.get(CharacterService).getForRuntime(a.userId, characterId);
+    expect(runtime!.classification.basis).toBe('fictional');
+    const current = await normal(a, '恭喜呀！');
+    expect(current.policy.isRealPerson).toBe(false);
+    expect(current.messages[0]!.content).toContain(extra.content);
+    expect(
+      current.messages
+        .map((x) => x.content)
+        .join('\n')
+        .split(extra.content),
+    ).toHaveLength(2);
+    expect((await call(a, '最近在忙什么')).messages[0]!.content).toContain(extra.content);
+    const brain = app.get(BrainContextService);
+    const group = await brain.build(a.userId, characterId, 'normal', '早安', {
+      publicTopic: '早安',
+    });
+    expect(group!.prefix).toContain(extra.content);
+    const sensitive = await call(a, '住哪个酒店？');
+    expect(sensitive.activitySources).toBeUndefined();
+    const hidden = await brain.build(a.userId, characterId, 'adult', '早安', {
+      publicTopic: '早安',
+    });
+    expect(hidden?.activitySources).toBeUndefined();
+    expect(hidden?.prefix ?? '').not.toContain(extra.content);
     await db.query('UPDATE characters.characters SET ever_private_person=true WHERE id=$1', [
       characterId,
     ]);

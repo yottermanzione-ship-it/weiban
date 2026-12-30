@@ -260,10 +260,11 @@ export function createClient(key, transport = fetch, pause = wait) {
         url.password ||
         url.port ||
         url.hash ||
-        [...url.searchParams.keys()].some((k) =>
-          /token|secret|session|password|signature|api[_-]?key|authorization|access[_-]?key/i.test(
-            k,
-          ),
+        [...url.searchParams].some(
+          ([name, value]) =>
+            !/^(?:id|uid|mid|aid|bvid|av|vid|v|cid|sid_article|nid|rid|article[_-]?id|content[_-]?id|post[_-]?id|news[_-]?id|event[_-]?id|item[_-]?id|video[_-]?id|album[_-]?id|show[_-]?id|work[_-]?id|doc[_-]?id|__biz|idx|sn|chksm|page|lang|locale|from|spm|refer|ref_src|utm_(?:source|medium|campaign|content|term))$/iu.test(
+              name,
+            ) || !/^[\p{L}\p{N}_.~+=-]{1,180}$/u.test(value),
         )
       )
         throw new SyncFailure('invalid_source');

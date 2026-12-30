@@ -53,6 +53,7 @@ import { IDENTITY_DIRECTORY_PORT } from '../../identity/index.js';
 import type { WebSearchProvider } from '../../model-access/index.js';
 import {
   characters,
+  eligibilityChanges,
   musePublicRevisions,
   publicUpdateSettings,
   publicUpdates,
@@ -81,11 +82,24 @@ export const rosterName = sql<string>`CASE WHEN ${characters.legacyCard} IS NOT 
 export const publishedCelebrity = () =>
   and(
     eq(characters.kind, 'preset'),
+    sql`${characters.ownerId} IS NULL`,
     eq(characters.status, 'published'),
     eq(characters.basis, 'real_person'),
     eq(characters.realPersonKind, 'celebrity'),
     eq(characters.everPrivatePerson, false),
-    sql`(${characters.eligibilityOverride} IS NULL OR (${characters.eligibilityOverride}->>'realPersonKind'='celebrity' AND ${characters.eligibilityOverride}->>'basis'='real_person'))`,
+    // 人工标注单独记历史。清除标注也不能把曾为私人角色的资料交给第三方。
+    sql`NOT EXISTS (
+      SELECT 1 FROM ${eligibilityChanges}
+      WHERE ${eligibilityChanges.characterId} = ${characters.id}
+      AND (${eligibilityChanges.beforeOverride}->>'realPersonKind'='private_person'
+        OR ${eligibilityChanges.afterOverride}->>'realPersonKind'='private_person')
+    )`,
+    // 迁入的官方明星卡按原始公众身份和明星分区识别。聊天资格人工标注保持原样。
+    sql`(${characters.eligibilityOverride} IS NULL
+      OR (${characters.eligibilityOverride}->>'realPersonKind'='celebrity' AND ${characters.eligibilityOverride}->>'basis'='real_person')
+      OR (${characters.legacyCard} IS NOT NULL AND ${characters.categoryId} = 'celebrity'
+          AND ${characters.eligibilityOverride}->>'basis'='fictional'
+          AND ${characters.eligibilityOverride}->'realPersonKind'='null'::jsonb))`,
     sql`(${characters.legacyCard} IS NOT NULL OR (${characters.publishedCiphertext} IS NOT NULL AND ${characters.revision}=${characters.publishedRevision}))`,
     sql`length(${rosterName}) BETWEEN 1 AND 80`,
   );

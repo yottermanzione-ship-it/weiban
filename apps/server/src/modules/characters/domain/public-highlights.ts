@@ -29,9 +29,13 @@ export function approvedSource(url: string) {
       /(?:^|\.)(?:local|internal|localhost|invalid|lan|home|corp)$/i.test(h)
     )
       return false;
-    for (const k of u.searchParams.keys())
+    // 仅保留可识别的公开文章定位参数。未知参数、临时签名和嵌套链接不下发。
+    for (const [name, value] of u.searchParams)
       if (
-        /token|secret|session|password|signature|api[_-]?key|authorization|access[_-]?key/i.test(k)
+        !/^(?:id|uid|mid|aid|bvid|av|vid|v|cid|sid_article|nid|rid|article[_-]?id|content[_-]?id|post[_-]?id|news[_-]?id|event[_-]?id|item[_-]?id|video[_-]?id|album[_-]?id|show[_-]?id|work[_-]?id|doc[_-]?id|__biz|idx|sn|chksm|page|lang|locale|from|spm|refer|ref_src|utm_(?:source|medium|campaign|content|term))$/iu.test(
+          name,
+        ) ||
+        !/^[\p{L}\p{N}_.~+=-]{1,180}$/u.test(value)
       )
         return false;
     return true;

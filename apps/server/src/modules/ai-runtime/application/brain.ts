@@ -6,7 +6,7 @@ import type {
   PublicUpdateReadPort,
   Tx,
 } from '@weiban/contracts';
-import { publicPersona } from './public-persona.js';
+import { legacyPublicRole, publicPersona } from './public-persona.js';
 import type { ActivitySources } from '../domain/role-activity.js';
 import { highRisk } from '../domain/reply-rules.js';
 import { CLOCK, type Clock } from '../../../platform/index.js';
@@ -141,7 +141,7 @@ export class BrainContextService {
       opts.publicTopic !== undefined &&
       scope === 'normal' &&
       !opts.compact &&
-      policy.isRealPerson &&
+      (policy.isRealPerson || legacyPublicRole(role)) &&
       role.profile.characterId === characterId &&
       !healthPrivate(opts.publicTopic) &&
       highRisk(opts.publicTopic) === 'none'
