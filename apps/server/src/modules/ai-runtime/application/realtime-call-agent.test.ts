@@ -579,6 +579,35 @@ describe('通话入口按场景路由到实时模型', () => {
     expect(t.signals).toContainEqual({ kind: 'end', outcome: 'failed' });
     await t.session.close({ durationSec: 0, outcome: 'failed' });
   });
+  it('首段已播放，刷新取新材料期间原帖撤回时丢弃旧指令产生的第二段语音', async () => {
+    vi.useFakeTimers();
+    let visible = true;
+    const prior = { day: '2026-12-30', ids: ['old'] };
+    const activityCurrent = vi.fn(async () => visible);
+    const buildCall = vi.fn(async () => {
+      visible = false;
+      return { epoch: 'e1', policy: POLICY, messages: [{ role: 'system', content: '新材料' }] };
+    });
+    const t = setup({
+      context: { buildCall, activityCurrent } as unknown as ReplyContext,
+      initial: '开场时仍然可见',
+      prior,
+    });
+    t.push({ kind: 'response_started' });
+    t.push({ kind: 'audio', chunk: new Uint8Array([1]) });
+    await flush();
+    expect(t.audio.map((x) => x[0])).toEqual([1]);
+    t.push({ kind: 'user_transcript', text: '最近怎么样？' });
+    t.push({ kind: 'audio', chunk: new Uint8Array([2]) });
+    t.push({ kind: 'response_done', interrupted: false });
+    await flush();
+    expect(buildCall).toHaveBeenCalledTimes(1);
+    expect(t.audio.map((x) => x[0])).toEqual([1]);
+    expect(t.calls.interrupts).toBe(1);
+    expect(t.calls.instructions.at(-1)).toContain('公开资料已失效');
+    expect(t.signals).toContainEqual({ kind: 'end', outcome: 'failed' });
+    await t.session.close({ durationSec: 0, outcome: 'failed' });
+  });
   it('语音已连接但来源在接通前失效时关闭未开口的上游', async () => {
     const fake = fakeRealtime();
     const s = await service({

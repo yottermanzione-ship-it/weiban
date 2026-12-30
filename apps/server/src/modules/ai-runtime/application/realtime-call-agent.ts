@@ -267,6 +267,12 @@ export class RealtimeAgentSession implements CallAgentSession {
       this.dropOutdatedContext();
       return;
     }
+    // 新快照可能已不含刷新过程中撤回的条目。声音仍由旧指令生成，
+    // 在交还事件循环、接收第二段声音之前，再核验当前上游真实持有的来源。
+    if (this.installedSources?.activitySources || this.installedSources?.weiboSources) {
+      if (!(await this.checkInstalledSources())) return;
+      if (this.closed || this.ending || this.refreshVersion !== version) return;
+    }
     // 若有在播回应，待播放完成再次核验，不能直接下发排队前的快照。
     if (this.responseActive) {
       this.queuedContext = { snapshot, version };
