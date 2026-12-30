@@ -36,6 +36,7 @@ const userIdList = z
 export const EnvSchema = z.object({
   /** 可选推送凭据文件；不配置时通道明确不可用，不生成虚假生产密钥。 */
   PUSH_CREDENTIALS_FILE: z.string().min(1).optional(),
+  PHONE_LOGIN_FILE: z.string().min(1).optional(),
   MEDIA_STORAGE: z.enum(['disk', 's3']).default('disk'),
   MEDIA_DISK_ROOT: z.string().min(1).default('.data/media'),
   MEDIA_PUBLIC_BASE_URL: z
@@ -181,6 +182,7 @@ export interface WeiboChannelConfig {
 }
 
 export interface AppConfig {
+  readonly phoneLoginFile?: string | null;
   readonly imagePublicSearchEnabled?: boolean;
   readonly characterPublicPictureSearchEnabled?: boolean;
   readonly push: { readonly credentialsFile: string | null };
@@ -281,6 +283,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   }
   return {
     push: { credentialsFile: e.PUSH_CREDENTIALS_FILE ?? null },
+    phoneLoginFile: e.PHONE_LOGIN_FILE ?? null,
     media: {
       driver: e.MEDIA_STORAGE,
       diskRoot: e.MEDIA_DISK_ROOT,

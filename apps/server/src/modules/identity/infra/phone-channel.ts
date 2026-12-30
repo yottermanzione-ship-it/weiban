@@ -1,0 +1,120 @@
+import { readFileSync } from 'node:fs';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { Inject, Injectable } from '@nestjs/common';
+import { z } from 'zod';
+import type { PhoneAccess } from '@weiban/contracts';
+import { APP_CONFIG, AppError, ConfigError, type AppConfig } from '../../../platform/index.js';
+
+const key = z.string().regex(/^[0-9a-f]{64}$/);
+const shape = z
+  .object({
+    environment: z.enum(['test', 'live']),
+    mode: z.enum(['demo', 'aliyun']),
+    indexKey: key,
+    relayToken: key.optional(),
+    signature: z.string().trim().min(1).max(40).optional(),
+    allowedPhoneMac: key.optional(),
+    dailyLimit: z.number().int().min(1).max(5000),
+  })
+  .strict();
+type Settings = z.infer<typeof shape>;
+export type PhonePurpose = 'bind' | 'login';
+type Call = { purpose: PhonePurpose; phone: string; id: string };
+const failed = () =>
+  new AppError('service_unavailable', '短信服务暂不可用，请稍后再试或使用微伴号登录');
+
+function settings(config: AppConfig): Settings | null {
+  if (!config.phoneLoginFile) return null;
+  try {
+    const input = shape.parse(JSON.parse(readFileSync(config.phoneLoginFile, 'utf8')));
+    const url = new URL(config.media.publicBaseUrl);
+    const local =
+      ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) && config.nodeEnv !== 'production';
+    if (input.environment === 'test') {
+      if (!local && url.origin !== 'https://test.weiban.online') throw Error();
+      if (input.dailyLimit > 20) throw Error();
+      if (input.mode === 'aliyun' && !input.allowedPhoneMac) throw Error();
+      if (input.mode === 'demo' && !local) throw Error();
+    } else if (url.origin !== 'https://app.weiban.online' || input.mode !== 'aliyun') throw Error();
+    if (
+      input.mode === 'aliyun' &&
+      (!input.relayToken || !input.signature || input.relayToken === input.indexKey)
+    )
+      throw Error();
+    return input;
+  } catch {
+    throw new ConfigError(['PHONE_LOGIN_FILE：手机号登录配置无效或与运行环境不符']);
+  }
+}
+@Injectable()
+export class PhoneChannel {
+  private readonly cfg: Settings | null;
+  constructor(@Inject(APP_CONFIG) config: AppConfig) {
+    this.cfg = settings(config);
+  }
+  access(): PhoneAccess {
+    return {
+      environment: this.cfg?.environment ?? 'live',
+      mode: this.cfg?.mode ?? 'off',
+      signature: this.cfg?.signature ?? null,
+    };
+  }
+  get limit() {
+    return this.cfg?.dailyLimit ?? 0;
+  }
+  mac(...parts: string[]) {
+    if (!this.cfg) throw failed();
+    return createHmac('sha256', Buffer.from(this.cfg.indexKey, 'hex'))
+      .update(JSON.stringify([this.cfg.environment, this.cfg.mode, ...parts]))
+      .digest('hex');
+  }
+  number(phone: string) {
+    const id = this.mac('phone', phone);
+    if (this.cfg?.allowedPhoneMac && id !== this.cfg.allowedPhoneMac)
+      throw new AppError('forbidden', '测试服只允许已授权的测试手机号');
+    return id;
+  }
+  private demo(call: Call) {
+    return String(
+      Number.parseInt(this.mac('demo', call.purpose, call.id, call.phone).slice(0, 10), 16) %
+        1000000,
+    ).padStart(6, '0');
+  }
+  async send(call: Call) {
+    if (this.cfg?.mode === 'demo') return this.demo(call);
+    await this.relay(call);
+    return undefined;
+  }
+  async check(call: Call, code: string) {
+    if (this.cfg?.mode === 'demo')
+      return (
+        /^[0-9]{6}$/.test(code) && timingSafeEqual(Buffer.from(this.demo(call)), Buffer.from(code))
+      );
+    return this.relay(call, code);
+  }
+  private async relay(call: Call, code?: string) {
+    const cfg = this.cfg;
+    if (cfg?.mode !== 'aliyun' || !cfg.relayToken) throw failed();
+    // 固定内网网关，业务进程不接触云账号密钥。超时不自动重发。
+    try {
+      const res = await fetch('http://sms:9080/' + (code ? 'check' : 'send'), {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + cfg.relayToken, 'content-type': 'application/json' },
+        body: JSON.stringify({ ...call, environment: cfg.environment, ...(code ? { code } : {}) }),
+        signal: AbortSignal.timeout(9000),
+        redirect: 'error',
+      });
+      if (res.status === 429) throw new AppError('rate_limited', '验证码请求过多，请稍后再试');
+      if (!res.ok || res.status !== 200) throw failed();
+      const result = z
+        .object({ accepted: z.boolean() })
+        .strict()
+        .parse(await res.json());
+      if (!code && !result.accepted) throw failed();
+      return result.accepted;
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw failed();
+    }
+  }
+}

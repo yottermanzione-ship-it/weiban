@@ -1,3 +1,4 @@
+import { isPreviewSite } from '../data/preview-site.js';
 import { linkedAbort } from '@weiban/client-core';
 
 export interface WebBuild {
@@ -112,7 +113,7 @@ export async function checkForWaitingWebUpdate(): Promise<boolean> {
 }
 
 async function prepareWorker() {
-  if (!('serviceWorker' in navigator)) return null;
+  if (isPreviewSite || !('serviceWorker' in navigator)) return null;
   const registration = await deadline(
     navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }),
     '新版下载没有完成，请稍后重试',

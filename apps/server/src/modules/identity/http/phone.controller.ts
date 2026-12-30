@@ -1,0 +1,85 @@
+import { Body, Controller, Get, Header, HttpCode, Inject, Post, Req } from '@nestjs/common';
+import { IdentityEndpoints as E, type DeviceInfo } from '@weiban/contracts';
+import type { Request } from 'express';
+import {
+  ContractPipe,
+  CurrentPrincipal,
+  RequireAuth,
+  type AuthPrincipal,
+} from '../../../platform/index.js';
+import { PhoneLoginService } from '../application/phone-login.js';
+
+interface Proof {
+  phone: string;
+  challengeId: string;
+  code: string;
+}
+const ip = (req: Request) => req.ip ?? req.socket.remoteAddress ?? 'unknown';
+@Controller('api/v1')
+export class PhoneController {
+  constructor(@Inject(PhoneLoginService) private readonly service: PhoneLoginService) {}
+  @Get('auth/phone/status')
+  @RequireAuth('none')
+  @Header('Cache-Control', 'no-store')
+  status() {
+    return this.service.access();
+  }
+  @Get('me/phone')
+  @RequireAuth('user')
+  @Header('Cache-Control', 'no-store')
+  binding(@CurrentPrincipal() user: AuthPrincipal) {
+    return this.service.binding(user);
+  }
+  @Post('me/phone/code')
+  @HttpCode(200)
+  @RequireAuth('user')
+  @Header('Cache-Control', 'no-store')
+  issueBind(
+    @CurrentPrincipal() user: AuthPrincipal,
+    @Req() req: Request,
+    @Body(new ContractPipe(E.requestBindCode.body!)) body: { phone: string; password: string },
+  ) {
+    return this.service.issueBinding(user, body.phone, body.password, ip(req));
+  }
+  @Post('me/phone/bind')
+  @HttpCode(200)
+  @RequireAuth('user')
+  @Header('Cache-Control', 'no-store')
+  bind(
+    @CurrentPrincipal() user: AuthPrincipal,
+    @Body(new ContractPipe(E.bindPhone.body!)) body: Proof,
+  ) {
+    return this.service.bind(user, { phone: body.phone, code: body.code, id: body.challengeId });
+  }
+  @Post('me/phone/unbind')
+  @HttpCode(200)
+  @RequireAuth('user')
+  @Header('Cache-Control', 'no-store')
+  unbind(
+    @CurrentPrincipal() user: AuthPrincipal,
+    @Req() req: Request,
+    @Body(new ContractPipe(E.unbindPhone.body!)) body: { password: string },
+  ) {
+    return this.service.unbind(user, body.password, ip(req));
+  }
+  @Post('auth/phone/code')
+  @HttpCode(200)
+  @RequireAuth('none')
+  @Header('Cache-Control', 'no-store')
+  issueLogin(
+    @Req() req: Request,
+    @Body(new ContractPipe(E.requestLoginCode.body!)) body: { phone: string },
+  ) {
+    return this.service.issueLogin(body.phone, ip(req));
+  }
+  @Post('auth/phone/login')
+  @HttpCode(200)
+  @RequireAuth('none')
+  @Header('Cache-Control', 'no-store')
+  login(@Body(new ContractPipe(E.loginWithPhone.body!)) body: Proof & { device: DeviceInfo }) {
+    return this.service.login(
+      { phone: body.phone, code: body.code, id: body.challengeId },
+      body.device,
+    );
+  }
+}

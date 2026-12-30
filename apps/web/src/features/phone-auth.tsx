@@ -1,0 +1,342 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  IdentityEndpoints as E,
+  PhoneNumberCN,
+  type PhoneAccess,
+  type PhoneChallenge,
+} from '@weiban/contracts';
+import { api, localStore } from '../data/client.js';
+import { currentDevice } from '../data/device-info.js';
+import { useWhiteSurface } from '../data/display-prefs.js';
+import { friendlyError, useRemote } from '../data/use-remote.js';
+import { useAuth } from '../app/auth.js';
+import { authFailureMessage, type AuthFailureStage } from './auth-errors.js';
+import { MenuRow, BackArrow, useBack } from './shell-kit.js';
+import { OldIcon } from './old-icons.js';
+import { showToast } from './toast.js';
+import './phone-auth.css';
+
+// 同一页内切换登录方式时只保留时限，不保存手机号或验证码。
+let nextTestSend = 0;
+export function PhoneSettingsRow() {
+  const status = useRemote(E.phoneAccess, { networkOnly: true });
+  const enabled = !!status.data && status.data.mode !== 'off';
+  const binding = useRemote(E.phoneBinding, { networkOnly: true }, enabled);
+  if (!enabled) return null;
+  return (
+    <MenuRow
+      label="手机号"
+      value={
+        binding.data?.maskedPhone ??
+        (binding.loading ? '读取中…' : binding.error ? '查看' : '未绑定')
+      }
+      to="/settings/phone"
+    />
+  );
+}
+
+export function PhoneSettingsPage() {
+  const status = useRemote(E.phoneAccess, { networkOnly: true });
+  const access = status.data;
+  const binding = useRemote(
+    E.phoneBinding,
+    { networkOnly: true },
+    !!access && access.mode !== 'off',
+  );
+  const back = useBack('/settings/security');
+  useWhiteSurface();
+  return (
+    <main className="auth-page wx-auth wb-phone-settings">
+      <div className="wx-auth-top">
+        <button type="button" className="nav-bar-back" aria-label="返回" onClick={back}>
+          <BackArrow />
+        </button>
+      </div>
+      {status.error || binding.error ? (
+        <p role="alert" className="notice-bar">
+          {status.error || binding.error}{' '}
+          <button
+            className="text-button"
+            onClick={() => {
+              status.refresh();
+              binding.refresh();
+            }}
+          >
+            重试
+          </button>
+        </p>
+      ) : access?.mode === 'off' ? (
+        <p className="empty">手机号登录暂未开放</p>
+      ) : access && binding.data ? (
+        <PhoneForm
+          key={api.ownerKey() + '|' + (binding.data.maskedPhone ?? '')}
+          access={access}
+          masked={binding.data.maskedPhone}
+        />
+      ) : (
+        <p className="empty" role="status">
+          正在读取手机号…
+        </p>
+      )}
+    </main>
+  );
+}
+
+export function PhoneLoginPage({ access, back }: { access: PhoneAccess; back: () => void }) {
+  return (
+    <main className="auth-page wx-auth">
+      <div className="wx-auth-top">
+        <button className="nav-bar-icon" type="button" aria-label="返回" onClick={back}>
+          <OldIcon name="wechat/close" size={24} />
+        </button>
+      </div>
+      <PhoneForm access={access} back={back} />
+    </main>
+  );
+}
+function PhoneForm({
+  access,
+  masked,
+  back,
+}: {
+  access: PhoneAccess;
+  masked?: string | null;
+  back?: () => void;
+}) {
+  const login = !!back;
+  const unlink = !!masked;
+  const navigate = useNavigate();
+  const auth = useAuth();
+  const owner = api.ownerKey();
+  const [phone, setPhone] = useState('');
+  const [password, setPassword] = useState('');
+  const [code, setCode] = useState('');
+  const [proof, setProof] = useState<PhoneChallenge | null>(null);
+  const [retryAt, setRetryAt] = useState(() => (access.environment === 'test' ? nextTestSend : 0));
+  const [now, setNow] = useState(Date.now);
+  const [busy, setBusy] = useState<'send' | 'verify' | null>(null);
+  const [error, setError] = useState('');
+  const inFlight = useRef(false);
+  const mounted = useRef(false);
+  const codeInput = useRef<HTMLInputElement>(null);
+  const remaining = Math.max(0, Math.ceil((retryAt - now) / 1000));
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!retryAt || retryAt <= Date.now()) return;
+    const timer = setInterval(() => {
+      setNow(Date.now());
+      if (retryAt <= Date.now()) clearInterval(timer);
+    }, 500);
+    const onVisible = () => setNow(Date.now());
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [retryAt]);
+  const active = () => mounted.current && api.ownerKey() === owner;
+  const ready = PhoneNumberCN.safeParse(phone).success && (login || password.length > 0);
+  async function send() {
+    if (!ready || !active() || unlink || inFlight.current || retryAt > Date.now()) return;
+    inFlight.current = true;
+    setBusy('send');
+    setError('');
+    setCode('');
+    setProof(null);
+    try {
+      const result = login
+        ? await api.call(E.requestLoginCode, { body: { phone } })
+        : await api.call(E.requestBindCode, { body: { phone, password } });
+      if (!active()) return;
+      const receivedAt = Date.now();
+      setNow(receivedAt);
+      const deadline = receivedAt + result.resendAfterSeconds * 1000;
+      if (access.environment === 'test') nextTestSend = deadline;
+      setRetryAt(deadline);
+      setProof(result);
+      codeInput.current?.focus();
+    } catch (e) {
+      if (active()) setError(friendlyError(e));
+    } finally {
+      inFlight.current = false;
+      if (active()) setBusy(null);
+    }
+  }
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (inFlight.current || !active() || (unlink ? !password : !proof || code.length !== 6)) return;
+    inFlight.current = true;
+    setBusy('verify');
+    setError('');
+    let stage: AuthFailureStage = 'storage_check';
+    try {
+      if (unlink) await api.call(E.unbindPhone, { body: { password } });
+      else if (proof) {
+        const body = { challengeId: proof.challengeId, phone, code };
+        if (login) {
+          await localStore.ensureWritable();
+          stage = 'device';
+          const device = await currentDevice();
+          if (!active()) return;
+          stage = 'request';
+          const result = await api.call(E.loginWithPhone, { body: { ...body, device } });
+          if (!active()) return;
+          stage = 'session_save';
+          await auth.accept(result);
+          navigate(result.user.profileCompleted ? '/chat' : '/profile', { replace: true });
+          return;
+        }
+        await api.call(E.bindPhone, { body });
+      }
+      if (!active()) return;
+      showToast(unlink ? '已解除绑定' : '手机号已绑定', 2000, 'success');
+      navigate('/settings/security', { replace: true });
+    } catch (e) {
+      if (active()) setError(login ? authFailureMessage(e, stage) : friendlyError(e));
+    } finally {
+      inFlight.current = false;
+      if (mounted.current) setBusy(null);
+    }
+  }
+  return (
+    <>
+      <h1 className="wx-auth-title">
+        {login ? '手机号登录' : unlink ? '已绑定手机号' : '绑定手机号'}
+      </h1>
+      <form className="wx-auth-form wb-phone-form" onSubmit={(event) => void submit(event)}>
+        <div className="wx-auth-fields">
+          {unlink ? (
+            <div className="wx-auth-field">
+              <span>手机号</span>
+              {masked}
+            </div>
+          ) : (
+            <label className="wx-auth-field">
+              <span>手机号</span>
+              <input
+                type="tel"
+                autoComplete="tel-national"
+                placeholder="填写中国大陆手机号"
+                inputMode="numeric"
+                maxLength={18}
+                value={phone}
+                readOnly={!!busy}
+                onChange={(e) => {
+                  const next = e.target.value
+                    .replace(/[\s-]/g, '')
+                    .replace(/^\+86/, '')
+                    .replace(/[^0-9]/g, '')
+                    .slice(0, 11);
+                  if (phone !== next) {
+                    setProof(null);
+                    setCode('');
+                    setError('');
+                    setPhone(next);
+                  }
+                }}
+              />
+            </label>
+          )}
+          {!login && (
+            <label className="wx-auth-field">
+              <span>密码</span>
+              <input
+                type="password"
+                autoComplete="current-password"
+                maxLength={128}
+                placeholder="微伴号密码"
+                value={password}
+                readOnly={!!busy}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  setError('');
+                }}
+              />
+            </label>
+          )}
+          {!unlink && (
+            <div className="wx-auth-field wb-code-line">
+              <label htmlFor="wb-phone-code">验证码</label>
+              <input
+                id="wb-phone-code"
+                ref={codeInput}
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                placeholder="6 位"
+                maxLength={6}
+                readOnly={busy === 'verify'}
+                value={code}
+                onChange={(e) => {
+                  setCode(e.target.value.replace(/[^0-9]/g, ''));
+                  setError('');
+                }}
+              />
+              <button
+                type="button"
+                className="wb-code-send"
+                disabled={!ready || !!busy || remaining > 0}
+                onClick={() => void send()}
+              >
+                {busy === 'send'
+                  ? '正在发送…'
+                  : remaining > 0
+                    ? remaining + ' 秒后重发'
+                    : proof
+                      ? '重新发送'
+                      : '发送验证码'}
+              </button>
+            </div>
+          )}
+        </div>
+        <p className="wx-auth-note" role="status">
+          {unlink
+            ? '解绑后只能使用微伴号和密码登录。聊天记录和好友会保留。'
+            : proof
+              ? access.mode === 'demo'
+                ? '本机演练码 ' + proof.demoCode
+                : '验证码已发送' +
+                  (access.signature ? '，短信签名为【' + access.signature + '】' : '') +
+                  '。5 分钟内有效。'
+              : login
+                ? '首次使用请先用微伴号登录，在「我 → 设置 → 账号与安全」绑定手机号。'
+                : '验证通过后，就能用短信登录这个微伴号。'}
+        </p>
+        {access.environment === 'test' && (
+          <p className="wx-auth-note">仅用于测试服，不影响正式服账号。</p>
+        )}
+        {login && (
+          <button type="button" className="wx-auth-link" disabled={!!busy} onClick={back}>
+            用微伴号登录
+          </button>
+        )}
+        {error && (
+          <p className="wx-auth-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="action-footer">
+          <button
+            type="submit"
+            className={'primary wx-auth-submit' + (unlink ? ' wb-phone-unlink' : '')}
+            disabled={!!busy || (unlink ? !password : !proof || code.length !== 6)}
+          >
+            {busy === 'verify'
+              ? '请稍候…'
+              : login
+                ? '同意并登录'
+                : unlink
+                  ? '解除绑定'
+                  : '确认绑定'}
+          </button>
+        </div>
+      </form>
+    </>
+  );
+}

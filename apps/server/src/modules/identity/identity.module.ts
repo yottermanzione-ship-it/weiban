@@ -1,3 +1,6 @@
+import { PhoneChannel } from './infra/phone-channel.js';
+import { PhoneLoginService } from './application/phone-login.js';
+import { PhoneController } from './http/phone.controller.js';
 import { MembershipService } from './application/membership.js';
 import { MembershipController } from './http/membership.controller.js';
 import { AdminUsersService } from './application/admin-users.js';
@@ -52,6 +55,7 @@ import { UserStatusController } from './http/user-status.controller.js';
 @Module({
   imports: [MediaModule],
   controllers: [
+    PhoneController,
     IdentityController,
     IdentityAdminController,
     AnnouncementController,
@@ -72,6 +76,8 @@ import { UserStatusController } from './http/user-status.controller.js';
     AdminApiKeyBootstrap,
     SettingsService,
     AccountService,
+    PhoneChannel,
+    PhoneLoginService,
     AdminUsersService,
     { provide: IDENTITY_ADMIN_DIRECTORY_PORT, useExisting: AdminUsersService },
     InviteService,

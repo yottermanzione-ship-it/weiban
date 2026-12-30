@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.14. Regenerate: pnpm android:generate
+// Contract 9.15. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.14"
+const val CONTRACT_VERSION: String = "9.15"
 
 @Serializable
 data class AccountAlias(
@@ -6905,6 +6905,13 @@ data class IdentityAdminEndpointsRetryDeletionParams(
 )
 
 @Serializable
+data class IdentityEndpointsBindPhoneBody(
+    @SerialName("challengeId") val `challengeId`: Id,
+    @SerialName("phone") val `phone`: PhoneNumberCN,
+    @SerialName("code") val `code`: String,
+)
+
+@Serializable
 data class IdentityEndpointsDeleteAccountBody(
     @SerialName("password") val `password`: LoginPassword,
     @EncodeDefault
@@ -6923,8 +6930,32 @@ data class IdentityEndpointsListSessionsResponse(
 )
 
 @Serializable
+data class IdentityEndpointsLoginWithPhoneBody(
+    @SerialName("challengeId") val `challengeId`: Id,
+    @SerialName("phone") val `phone`: PhoneNumberCN,
+    @SerialName("code") val `code`: String,
+    @SerialName("device") val `device`: DeviceInfoInput,
+)
+
+@Serializable
+data class IdentityEndpointsRequestBindCodeBody(
+    @SerialName("phone") val `phone`: PhoneNumberCN,
+    @SerialName("password") val `password`: LoginPassword,
+)
+
+@Serializable
+data class IdentityEndpointsRequestLoginCodeBody(
+    @SerialName("phone") val `phone`: PhoneNumberCN,
+)
+
+@Serializable
 data class IdentityEndpointsRevokeSessionParams(
     @SerialName("sessionId") val `sessionId`: Id,
+)
+
+@Serializable
+data class IdentityEndpointsUnbindPhoneBody(
+    @SerialName("password") val `password`: LoginPassword,
 )
 
 @Serializable
@@ -9096,6 +9127,28 @@ data class PetTimelineEntry(
     @SerialName("at") val `at`: Timestamp,
     @SerialName("detail") val `detail`: Map<String, String>,
 )
+
+@Serializable
+data class PhoneAccess(
+    @SerialName("environment") val `environment`: String,
+    @SerialName("mode") val `mode`: String,
+    @SerialName("signature") val `signature`: String?,
+)
+
+@Serializable
+data class PhoneBinding(
+    @SerialName("maskedPhone") val `maskedPhone`: String?,
+)
+
+@Serializable
+data class PhoneChallenge(
+    @SerialName("challengeId") val `challengeId`: Id,
+    @SerialName("expiresInSeconds") val `expiresInSeconds`: Long,
+    @SerialName("resendAfterSeconds") val `resendAfterSeconds`: Long,
+    @SerialName("demoCode") val `demoCode`: String? = null,
+)
+
+typealias PhoneNumberCN = String
 
 @Serializable
 data class PlannerAdminEndpointsGetConfigResponse(

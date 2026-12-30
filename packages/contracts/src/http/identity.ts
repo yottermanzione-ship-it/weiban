@@ -223,21 +223,21 @@ const phoneCheck = z
 export const IdentityEndpoints = {
   phoneAccess: defineEndpoint({
     method: 'GET',
-    path: API_PREFIX + '/auth/phone/status',
+    path: `${API_PREFIX}/auth/phone/status`,
     auth: 'none',
     response: PhoneAccess,
     summary: '查看短信登录可用状态，无密钥或个人资料',
   }),
   phoneBinding: defineEndpoint({
     method: 'GET',
-    path: API_PREFIX + '/me/phone',
+    path: `${API_PREFIX}/me/phone`,
     auth: 'user',
     response: PhoneBinding,
     summary: '读取当前账号的脱敏手机号',
   }),
   requestBindCode: defineEndpoint({
     method: 'POST',
-    path: API_PREFIX + '/me/phone/code',
+    path: `${API_PREFIX}/me/phone/code`,
     auth: 'user',
     body: z.object({ phone: PhoneNumberCN, password: LoginPassword }).strict(),
     response: PhoneChallenge,
@@ -245,7 +245,7 @@ export const IdentityEndpoints = {
   }),
   bindPhone: defineEndpoint({
     method: 'POST',
-    path: API_PREFIX + '/me/phone/bind',
+    path: `${API_PREFIX}/me/phone/bind`,
     auth: 'user',
     body: phoneCheck,
     response: PhoneBinding,
@@ -253,7 +253,7 @@ export const IdentityEndpoints = {
   }),
   unbindPhone: defineEndpoint({
     method: 'POST',
-    path: API_PREFIX + '/me/phone/unbind',
+    path: `${API_PREFIX}/me/phone/unbind`,
     auth: 'user',
     body: z.object({ password: LoginPassword }).strict(),
     response: PhoneBinding,
@@ -261,7 +261,7 @@ export const IdentityEndpoints = {
   }),
   requestLoginCode: defineEndpoint({
     method: 'POST',
-    path: API_PREFIX + '/auth/phone/code',
+    path: `${API_PREFIX}/auth/phone/code`,
     auth: 'none',
     body: z.object({ phone: PhoneNumberCN }).strict(),
     response: PhoneChallenge,
@@ -269,7 +269,7 @@ export const IdentityEndpoints = {
   }),
   loginWithPhone: defineEndpoint({
     method: 'POST',
-    path: API_PREFIX + '/auth/phone/login',
+    path: `${API_PREFIX}/auth/phone/login`,
     auth: 'none',
     body: phoneCheck.extend({ device: DeviceInfo }),
     response: AuthResponse,

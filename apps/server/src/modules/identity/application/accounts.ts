@@ -208,6 +208,28 @@ export class AccountService {
     });
   }
 
+  /** 手机登录只复用普通应用会话，授权证明在同一事务中由电话服务消费。 */
+  async issuePhoneSession(tx: DbTx, userId: string, device: DeviceInfo): Promise<AuthResponse> {
+    if (!isValidTimeZone(device.timeZone)) throw invalidTimeZone('device.timeZone');
+    const [user] = await tx.db.select().from(users).where(eq(users.id, userId)).for('update');
+    if (!user || user.status !== 'active' || user.role !== 'user' || user.bannedAt)
+      throw new AppError('invalid_credentials', '无法使用手机号登录，请使用微伴号');
+    return this.authResponse(tx, user, await this.sessions.create(tx, userId, 'app', device));
+  }
+  async confirmPhonePassword(userId: string, password: string, ip: string) {
+    const [user] = await this.database.db.select().from(users).where(eq(users.id, userId));
+    if (!user || user.status !== 'active' || user.bannedAt || user.role !== 'user')
+      throw new AppError('forbidden', '当前账号不能绑定手机号');
+    const keys = [throttleKey('username', user.username), throttleKey('ip', ip)];
+    if (await this.throttle.isLocked(keys))
+      throw new AppError('account_locked', '尝试次数过多，请稍后再试');
+    if (!(await this.hasher.verify(user.passwordHash, password))) {
+      await this.throttle.recordFailure(keys);
+      throw new AppError('invalid_credentials', '微伴号密码错误', { status: 403 });
+    }
+    return user.passwordHash;
+  }
+
   // ---------- 退出 ----------
 
   async logout(userId: string, sessionId: string): Promise<void> {
@@ -296,6 +318,11 @@ export class AccountService {
           ? new AppError('unauthenticated', '登录已失效')
           : new AppError('not_found', '账号不存在或已在注销中');
       await this.sessions.revokeAll(tx, userId, 'account_deleting');
+      await tx.query(
+        'DELETE FROM identity.phone_challenges WHERE user_id=$1 OR binding_id IN (SELECT id FROM identity.phone_bindings WHERE user_id=$1)',
+        [userId],
+      );
+      await tx.query('DELETE FROM identity.phone_bindings WHERE user_id=$1', [userId]);
       await this.crypto.destroyKey(userId, tx);
       await this.outbox.publish(tx, 'identity.user_deletion_requested', 'identity', {
         userId,

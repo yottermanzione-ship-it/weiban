@@ -1,3 +1,4 @@
+import { PhoneSettingsRow } from './phone-auth.js';
 import { AliasRow } from './profile-edit.js';
 import { HistoryRecoveryRow } from './history-recovery.js';
 import { MicrophoneSettingsRow } from './microphone-settings.js';
@@ -56,6 +57,7 @@ export function AccountSecurityPage() {
       <NavBar title="账号与安全" fallback="/settings" />
       <MenuGroup>
         <AliasRow />
+        <PhoneSettingsRow />
       </MenuGroup>
       <MenuGroup>
         <MenuRow
