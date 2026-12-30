@@ -66,7 +66,7 @@ export const TimelineEntrySource = z.enum([
   'daily_event', // 推演日常事件
   'moments_post', // 角色发的朋友圈
   'character_interaction', // 和其他角色的互动（共同事件、互评）
-  'public_update', // 管理员审核生效的公开动态
+  'public_update', // 已生效的公开动态，含受限 Muse 直同步
   'shared_episode', // 本人与角色共同经历，可删除并同步忘记
 ]);
 

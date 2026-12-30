@@ -213,6 +213,32 @@ export const publicUpdates = charactersSchema.table(
   ],
 );
 
+/** 仅记录 Muse 直同步版本，普通候选、微博或后台稿没有这份归属记录。 */
+export const musePublicRevisions = charactersSchema.table(
+  'muse_public_revisions',
+  {
+    characterId: uuid('character_id')
+      .notNull()
+      .references(() => characters.id, { onDelete: 'cascade' }),
+    entryId: uuid('entry_id').notNull(),
+    revision: integer('revision').notNull(),
+    updateId: uuid('update_id')
+      .notNull()
+      .references(() => publicUpdates.id, { onDelete: 'cascade' }),
+    operation: text('operation').notNull(),
+    authority: text('authority').notNull(),
+    sourceUrl: text('source_url').notNull(),
+    sourceKey: text('source_key').notNull(),
+    digest: text('digest').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.characterId, t.entryId, t.revision] }),
+    index('muse_public_revisions_source_idx').on(t.characterId, t.sourceKey),
+    index('muse_public_revisions_update_idx').on(t.updateId),
+  ],
+);
+
 /** 公开动态自动候选设置（单行，id = 'default'）。 */
 export const publicUpdateSettings = charactersSchema.table('public_update_settings', {
   id: text('id').primaryKey(),

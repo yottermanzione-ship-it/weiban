@@ -8569,6 +8569,45 @@ data class MusePublicBatchInput(
     @SerialName("items") val `items`: List<MusePublicBatchInputItemsItem>,
 )
 
+typealias MuseSyncChange = JsonElement
+
+typealias MuseSyncChangeInput = JsonElement
+
+@Serializable
+data class MuseSyncEndpointsEntriesQuery(
+    @SerialName("characterId") val `characterId`: Id,
+    @SerialName("cursor") val `cursor`: Id? = null,
+)
+
+@Serializable
+data class MuseSyncEndpointsEntriesResponse(
+    @SerialName("items") val `items`: List<MuseSyncEntry>,
+    @SerialName("nextCursor") val `nextCursor`: Id?,
+)
+
+@Serializable
+data class MuseSyncEntry(
+    @SerialName("entryId") val `entryId`: Id,
+    @SerialName("revision") val `revision`: Long,
+    @SerialName("updateId") val `updateId`: Id,
+    @SerialName("status") val `status`: String,
+    @SerialName("kind") val `kind`: PublicHighlightKind,
+    @SerialName("content") val `content`: String,
+    @SerialName("startDate") val `startDate`: LocalDate,
+    @SerialName("endDate") val `endDate`: LocalDate?,
+    @SerialName("authority") val `authority`: String,
+    @SerialName("sourceUrl") val `sourceUrl`: String,
+)
+
+@Serializable
+data class MuseSyncReceipt(
+    @SerialName("entryId") val `entryId`: Id,
+    @SerialName("revision") val `revision`: Long,
+    @SerialName("updateId") val `updateId`: Id,
+    @SerialName("status") val `status`: String,
+    @SerialName("replayed") val `replayed`: Boolean,
+)
+
 @Serializable
 data class MuseWeiboAdminEndpointsGetParams(
     @SerialName("receiptId") val `receiptId`: Id,

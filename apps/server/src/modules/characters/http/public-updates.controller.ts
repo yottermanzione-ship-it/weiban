@@ -16,7 +16,11 @@ import {
   Put,
   Query,
 } from '@nestjs/common';
-import { PublicUpdateAdminEndpoints as E, CharacterHighlightEndpoints } from '@weiban/contracts';
+import {
+  PublicUpdateAdminEndpoints as E,
+  CharacterHighlightEndpoints,
+  MuseSyncEndpoints as M,
+} from '@weiban/contracts';
 import type { z } from 'zod';
 import {
   ContractPipe,
@@ -24,9 +28,11 @@ import {
   RequireAuth,
   RequireScope,
   SCOPE_MUSE_PUBLIC_SUBMIT,
+  SCOPE_MUSE_PUBLIC_SYNC,
   type AuthPrincipal,
 } from '../../../platform/index.js';
 import { PublicUpdateService } from '../application/public-updates.js';
+import { MusePublicSync } from '../application/muse-public-sync.js';
 
 type Out<S extends z.ZodType | undefined> = z.output<NonNullable<S>>;
 
@@ -52,14 +58,38 @@ export class CharacterHighlightsController {
 
 @Controller('api/v1/admin')
 export class PublicUpdateAdminController {
-  constructor(@Inject(PublicUpdateService) private readonly service: PublicUpdateService) {}
+  constructor(
+    @Inject(PublicUpdateService) private readonly service: PublicUpdateService,
+    @Inject(MusePublicSync) private readonly sync: MusePublicSync,
+  ) {}
 
   @Get('muse-public/roster')
   @Header('Cache-Control', 'no-store')
   @RequireAuth(E.museRoster.auth)
-  @RequireScope(SCOPE_MUSE_PUBLIC_SUBMIT)
+  @RequireScope(SCOPE_MUSE_PUBLIC_SUBMIT, SCOPE_MUSE_PUBLIC_SYNC)
   roster(@Query(new ContractPipe(schema(E.museRoster.query))) q: Out<typeof E.museRoster.query>) {
     return this.service.museRoster(q.cursor);
+  }
+  @Get('muse-public/entries')
+  @Header('Cache-Control', 'no-store')
+  @RequireAuth(M.entries.auth)
+  @RequireScope(SCOPE_MUSE_PUBLIC_SYNC)
+  entries(
+    @CurrentPrincipal() me: AuthPrincipal,
+    @Query(new ContractPipe(schema(M.entries.query))) query: Out<typeof M.entries.query>,
+  ) {
+    return this.sync.entries(me, query);
+  }
+  @Post('muse-public/sync')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @RequireAuth(M.sync.auth)
+  @RequireScope(SCOPE_MUSE_PUBLIC_SYNC)
+  publish(
+    @CurrentPrincipal() me: AuthPrincipal,
+    @Body(new ContractPipe(schema(M.sync.body))) body: Out<typeof M.sync.body>,
+  ) {
+    return this.sync.apply(me, body);
   }
   @Post('muse-public/candidates')
   @HttpCode(202)

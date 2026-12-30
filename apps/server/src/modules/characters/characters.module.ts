@@ -7,6 +7,7 @@ import { MODEL_GATEWAY_PORT, WEB_SEARCH_PROVIDER } from '../model-access/index.j
 import { IdentityModule } from '../identity/index.js';
 import { RealtimeModule } from '../realtime/index.js';
 import { PublicUpdateService } from './application/public-updates.js';
+import { MusePublicSync } from './application/muse-public-sync.js';
 import {
   PublicUpdateAdminController,
   CharacterHighlightsController,
@@ -95,6 +96,7 @@ import {
     ScenarioModeService,
     { provide: SCENARIO_MODE_READ_PORT, useExisting: ScenarioModeService },
     PublicUpdateService,
+    MusePublicSync,
     CharacterRelationService,
     CharacterWorkLinkService,
     { provide: CHARACTER_WORK_LINK_READ_PORT, useExisting: CharacterWorkLinkService },

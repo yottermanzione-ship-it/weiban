@@ -6,7 +6,7 @@
  *   draft ─submit→ pending ─approve→ effective ─withdraw→ withdrawn
  *                     └─reject→ rejected
  * 状态迁移用「带旧状态条件的 UPDATE」完成，并发的两次审核只有一次成功，另一次返回 conflict。
- * 自动候选永远以 pending 创建，永不自动生效（hard-boundaries.md SAFE-02）。
+ * 搜索和投稿候选只创建 pending。授权直同步见 muse-public-sync.ts。
  */
 import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
 import { and, asc, desc, eq, gt, gte, inArray, lt, lte, or, sql, type SQL } from 'drizzle-orm';
@@ -51,7 +51,12 @@ import {
 } from '../domain/public-highlights.js';
 import { IDENTITY_DIRECTORY_PORT } from '../../identity/index.js';
 import type { WebSearchProvider } from '../../model-access/index.js';
-import { characters, publicUpdateSettings, publicUpdates } from '../infra/db/schema.js';
+import {
+  characters,
+  musePublicRevisions,
+  publicUpdateSettings,
+  publicUpdates,
+} from '../infra/db/schema.js';
 import {
   CHARACTER_CONTACT_ACCESS,
   PUBLIC_UPDATE_WEB_SEARCH,
@@ -70,10 +75,10 @@ const SETTINGS_ID = 'default';
 
 type Row = typeof publicUpdates.$inferSelect;
 // 旧卡只读已发布的显示名。新卡资料正在改稿时 name 指向草稿，跳过该版，不把未发布姓名交给编辑工具。
-const rosterName = sql<string>`CASE WHEN ${characters.legacyCard} IS NOT NULL
+export const rosterName = sql<string>`CASE WHEN ${characters.legacyCard} IS NOT NULL
  THEN coalesce(nullif(${characters.legacyCard}->>'display_name',''),nullif(${characters.legacyCard}->>'nickname',''))
  ELSE ${characters.name} END`;
-const publishedCelebrity = () =>
+export const publishedCelebrity = () =>
   and(
     eq(characters.kind, 'preset'),
     eq(characters.status, 'published'),
@@ -210,6 +215,18 @@ export class PublicUpdateService implements PublicUpdateReadPort, OnModuleInit {
         );
       let created = 0;
       for (const item of batch.items) {
+        const sourceKey = museCandidateKey(item);
+        const [synced] = await tx.db
+          .select({ id: musePublicRevisions.entryId })
+          .from(musePublicRevisions)
+          .where(
+            and(
+              eq(musePublicRevisions.characterId, role.id),
+              eq(musePublicRevisions.sourceKey, sourceKey),
+            ),
+          )
+          .limit(1);
+        if (synced) continue;
         const inserted = await tx.db
           .insert(publicUpdates)
           .values({
@@ -218,7 +235,7 @@ export class PublicUpdateService implements PublicUpdateReadPort, OnModuleInit {
             characterId: role.id,
             source: 'muse',
             status: 'pending',
-            sourceKey: museCandidateKey(item),
+            sourceKey,
             createdBy: adminId,
             createdAt: now,
             updatedAt: now,
@@ -350,6 +367,16 @@ export class PublicUpdateService implements PublicUpdateReadPort, OnModuleInit {
     const items = groups.flat();
     if (items.length && !(await this.contactAccess.hasContact(userId, characterId)))
       throw new AppError('not_found', '好友不存在');
+    // 分组查询可能跨过改期、撤稿或下架的提交点，不能在同一页返回新旧两个版本。
+    if (
+      items.length &&
+      !(await this.highlightsCurrent(
+        characterId,
+        asOfDate,
+        items.map((r) => r.updateId),
+      ))
+    )
+      return { asOfDate, items: [] };
     return { asOfDate, items };
   }
 

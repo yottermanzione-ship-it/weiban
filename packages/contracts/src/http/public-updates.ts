@@ -2,7 +2,7 @@
  * 公开动态管理接口（D-L3-02，PRD SIM-03、ADM-03）。
  *
  * 公开动态 = 真人角色现实中的公开信息（新作品、演唱会和活动行程、获奖等）。
- * 来源两种：管理员手动录入（manual）；系统联网搜索生成的候选（auto_search）。
+ * 手动录入、系统搜索候选、微博和 Muse 已核实的公开资料。
  * 只有 status = effective 的动态才会被 AI 运行时读到（hard-boundaries.md SAFE-02 系统层保证）。
  *
  * 状态机：
@@ -10,7 +10,7 @@
  *                        │
  *                        └──reject──▶ rejected
  *   - 手动录入可直接以 draft / pending / effective 创建（管理员本人录入即视为已审核）。
- *   - 自动候选一律以 pending 创建，永不自动生效。
+ *   - 搜索与旧投稿只创建 pending。独立的 Muse 同步权限仅能直接维护自己发布的条目。
  *   - draft、pending 可编辑；approve 时可带修改内容（「修改后通过」）。
  *   - 只有 draft、rejected 可物理删除；effective 只能撤回（撤回后角色不再提起，已发消息不追删）。
  *
@@ -147,6 +147,63 @@ export const MusePublicBatch = z.strictObject({
     .max(12),
 });
 export type MusePublicBatch = z.infer<typeof MusePublicBatch>;
+
+/** Muse 每条官宣单独同步。编号跨改期不变，重试原样发送，撤回不可被旧请求复活。 */
+const syncIdentity = {
+  characterId: Id,
+  characterName: z.string().trim().min(1).max(80),
+  entryId: Id,
+  revision: z.number().int().positive().max(2147483647),
+  authority: z.enum(['artist', 'studio', 'organizer', 'publisher', 'award_body']),
+  sourceUrl: z.string().trim().url().startsWith('https://').max(1200),
+};
+export const MuseSyncChange = z.discriminatedUnion('operation', [
+  z.strictObject({
+    ...syncIdentity,
+    operation: z.literal('publish'),
+    kind: PublicHighlightKind,
+    content: z.string().trim().min(2).max(180),
+    startDate: LocalDate,
+    endDate: LocalDate.nullable().default(null),
+  }),
+  z.strictObject({ ...syncIdentity, operation: z.literal('withdraw') }),
+]);
+export type MuseSyncChange = z.infer<typeof MuseSyncChange>;
+export const MuseSyncReceipt = z.object({
+  entryId: Id,
+  revision: syncIdentity.revision,
+  updateId: Id,
+  status: z.enum(['effective', 'withdrawn']),
+  replayed: z.boolean(),
+});
+export type MuseSyncReceipt = z.infer<typeof MuseSyncReceipt>;
+export const MuseSyncEntry = MuseSyncReceipt.omit({ replayed: true }).extend({
+  kind: PublicHighlightKind,
+  content: z.string().max(180),
+  startDate: LocalDate,
+  endDate: LocalDate.nullable(),
+  authority: syncIdentity.authority,
+  sourceUrl: syncIdentity.sourceUrl,
+});
+export type MuseSyncEntry = z.infer<typeof MuseSyncEntry>;
+export const MuseSyncEndpoints = {
+  entries: defineEndpoint({
+    method: 'GET',
+    path: `${API_PREFIX}/admin/muse-public/entries`,
+    auth: 'admin',
+    query: z.strictObject({ characterId: Id, cursor: Id.optional() }),
+    response: z.object({ items: z.array(MuseSyncEntry), nextCursor: Id.nullable() }),
+    summary: '供 Muse 核对同一公众角色的同步编号及版本，含已撤回记录，不含私有信息或后台备注',
+  }),
+  sync: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/admin/muse-public/sync`,
+    auth: 'admin',
+    body: MuseSyncChange,
+    response: MuseSyncReceipt,
+    summary: 'Muse 核实来源后发布、更正或撤回自己的公开作品、获奖和公开活动，无需人工审批',
+  }),
+};
 export const PublicHighlight = z.object({
   updateId: Id,
   kind: PublicHighlightKind,
@@ -166,7 +223,7 @@ export const CharacterHighlightEndpoints = {
     auth: 'user',
     params: characterParams,
     response: PublicHighlights,
-    summary: '好友的近期作品、获奖与公开活动，仅含审核生效的资料，按北京时间区分预告与过去',
+    summary: '好友的近期作品、获奖与公开活动，仅含已生效的资料，按北京时间区分预告与过去',
   }),
 } as const;
 

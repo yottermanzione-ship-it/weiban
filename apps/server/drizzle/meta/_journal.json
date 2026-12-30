@@ -1269,6 +1269,13 @@
       "when": 1798556600000,
       "tag": "0198_muse_public_candidates",
       "breakpoints": true
+    },
+    {
+      "idx": 199,
+      "version": "7",
+      "when": 1798660800000,
+      "tag": "0199_muse_public_sync",
+      "breakpoints": true
     }
   ]
 }
