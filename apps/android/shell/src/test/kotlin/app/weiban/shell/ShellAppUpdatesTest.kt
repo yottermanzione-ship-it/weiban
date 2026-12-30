@@ -38,8 +38,10 @@ class ShellAppUpdatesTest {
     @Test
     fun acceptsOnlyOfficialHttpsPackageFiles() {
         val path = "/download-assets/weiban-3.0.0-129-abcd.apk"
-        assertTrue(ShellPolicy.appUpdate("https://app.weiban.online$path"))
-        assertTrue(ShellPolicy.appUpdate("https://weiban.online$path"))
+        val allowUpdates = !(BuildConfig.DEBUG && BuildConfig.PREVIEW_SITE)
+        assertEquals(allowUpdates, ShellPolicy.appUpdate("https://app.weiban.online$path"))
+        assertEquals(allowUpdates, ShellPolicy.appUpdate("https://weiban.online$path"))
+        assertFalse(ShellPolicy.appUpdate("https://test.weiban.online$path"))
         for (url in listOf(
             "http://weiban.online$path",
             "https://weiban.online.example$path",
