@@ -36,8 +36,9 @@ import {
 import { CHAT_ADMIN_PORT, CHAT_READ_PORT } from '../../chat/index.js';
 import { CONTACTS_READ_PORT } from '../../contacts/index.js';
 import { CHARACTER_TRIAL_READ_PORT, PUBLIC_UPDATE_READ_PORT } from '../../characters/index.js';
-import { activityIntent } from '../domain/role-activity.js';
 import { legacyPublicRole, publicPersona } from './public-persona.js';
+import { PublicWeiboService } from './public-weibo.js';
+import { WEIBO_QUERY_MAX_ITEMS } from '../domain/role-weibo.js';
 import { healthPrivate } from '../domain/memory.js';
 import { IDENTITY_READ_PORT, IDENTITY_USER_STATUS_PORT } from '../../identity/index.js';
 import { userStatusLine } from '../domain/user-status.js';
@@ -241,6 +242,9 @@ export const ReplySnapshot = z.object({
   activitySources: z
     .object({ day: z.iso.date(), ids: z.array(z.uuid()).min(1).max(10) })
     .optional(),
+  weiboSources: z
+    .object({ day: z.iso.date(), ids: z.array(z.uuid()).min(1).max(WEIBO_QUERY_MAX_ITEMS) })
+    .optional(),
   /**
    * T-20261103j：这次回复针对的用户消息序号（本轮：上一条角色消息之后的用户消息）。
    * 回复因上游安全策略拦截（content_rejected）失败时登记为「不再发给模型」；上线前存下的旧快照没有，按触发消息一条算。
@@ -307,6 +311,7 @@ export class ReplyContext {
     /** H3：图片描述存档。 */
     @Optional() @Inject(ImageCaptionStore) readonly captions?: ImageCaptionStore,
     @Optional() @Inject(PUBLIC_UPDATE_READ_PORT) readonly activities?: PublicUpdateReadPort,
+    @Optional() @Inject(PublicWeiboService) readonly publicWeibo?: PublicWeiboService,
   ) {}
   async buildCall(input: CallContextInput): Promise<ReplySnapshot | null> {
     return this.build(
@@ -718,19 +723,29 @@ export class ReplyContext {
           })
         : { prompt: null, healthUsed: false };
     // 公开补充跟随角色卡，不依赖用户是否开启长期记忆、生态或说了关键词。
-    const publicRole = policy.isRealPerson || legacyPublicRole(role);
-    const activity =
-      publicRole &&
+    const callCare =
+      voiceCall &&
+      callTurns.some((turn) => turn.role === 'user' && highRisk(turn.content) === 'high');
+    const safeForPublic =
       conversation.contentScope === 'normal' &&
       !inCare &&
+      !callCare &&
       risk === 'none' &&
       !healthHint.healthUsed &&
       !healthPrivate(userText) &&
-      role.profile.characterId === row.characterId
+      role.profile.characterId === row.characterId;
+    const publicRole = policy.isRealPerson || legacyPublicRole(role);
+    const activity =
+      publicRole && safeForPublic
         ? await publicPersona(this.activities, row.userId, role, userText)
+        : undefined;
+    const weibo =
+      safeForPublic && role.profile.kind === 'preset'
+        ? await this.publicWeibo?.forChat(row.userId, role, userText).catch(() => undefined)
         : undefined;
     const { head, context: brainContext } = brainPromptParts({
       publicPersona: activity?.profile,
+      publicWeibo: weibo?.profile,
       name: role.profile.name,
       card,
       legacyCard: legacy,
@@ -831,14 +846,7 @@ export class ReplyContext {
             characterId: row.characterId,
             userText,
             timeZone: profile.timeZone,
-            weiboOnly: publicRole,
-            skipPublic:
-              privateScope ||
-              risk !== 'none' ||
-              inCare ||
-              healthHint.healthUsed ||
-              healthPrivate(userText) ||
-              (publicRole && activityIntent(userText) !== 'none'),
+            skipPublic: true,
             greeting: row.kind === 'greeting',
           })
           .catch(() => [] as string[]);
@@ -996,6 +1004,7 @@ export class ReplyContext {
       ...brainContext,
       { title: '刚刚一起经历的', text: episodes.recent },
       { title: '公开作品和活动', text: activity?.turn ?? '' },
+      { title: '近期微博引用', text: weibo?.turn ?? '' },
       { title: '相关经历', text: episodes.relevant },
       {
         title: '私聊场景',
@@ -1324,6 +1333,7 @@ export class ReplyContext {
       repeatedOpening,
       photoOffer: photo?.offer ?? null,
       ...(activity?.sources ? { activitySources: activity.sources } : {}),
+      ...(weibo?.sources ? { weiboSources: weibo.sources } : {}),
       turnUserSeqs: turnUserSeqs(history),
     });
   }
@@ -1486,12 +1496,24 @@ export class ReplyContext {
     }
     return { messages: pages.reverse().flat(), unreadThrough };
   }
-  async activityCurrent(row: Pick<ReplyPlan, 'characterId'>, snapshot: ReplySnapshot, tx?: Tx) {
+  async activityCurrent(
+    row: Pick<ReplyPlan, 'userId' | 'characterId'>,
+    snapshot: ReplySnapshot,
+    tx?: Tx,
+  ) {
     const refs = snapshot.activitySources;
-    if (!refs) return true;
-    return (
-      (await this.activities?.highlightsCurrent?.(row.characterId, refs.day, refs.ids, tx)) === true
-    );
+    if (
+      refs &&
+      (await this.activities?.highlightsCurrent?.(row.characterId, refs.day, refs.ids, tx)) !== true
+    )
+      return false;
+    const weibo = snapshot.weiboSources;
+    if (
+      weibo &&
+      (await this.publicWeibo?.isCurrent(row.userId, row.characterId, weibo, tx)) !== true
+    )
+      return false;
+    return true;
   }
   async currentEpoch(
     row: ReplyPlan,

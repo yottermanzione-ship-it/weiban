@@ -358,6 +358,8 @@ describe('通话入口按场景路由到实时模型', () => {
     route: unknown;
     adult?: boolean;
     open?: ReturnType<typeof vi.fn>;
+    weiboSources?: { day: string; ids: string[] };
+    activityCurrent?: ReturnType<typeof vi.fn>;
   }) {
     const asr = vi.fn(async () => ({ ok: false, error: 'not_configured' }));
     const open = opts.open ?? vi.fn(async () => ({ ok: true, value: fakeRealtime().rt }));
@@ -367,10 +369,12 @@ describe('通话入口按场景路由到实时模型', () => {
         {
           provide: ReplyContext,
           useValue: {
+            activityCurrent: opts.activityCurrent,
             buildCall: async () => ({
               scope: 'normal',
               epoch: 'contact-epoch',
               policy: POLICY,
+              ...(opts.weiboSources ? { weiboSources: opts.weiboSources } : {}),
               messages: [
                 { role: 'system', content: '共享角色前缀；本轮记忆' },
                 { role: 'user', content: '晚上好' },
@@ -506,5 +510,40 @@ describe('通话入口按场景路由到实时模型', () => {
     expect(none.opened).toEqual({ ok: false, error: 'service_disabled' });
     expect(none.open).not.toHaveBeenCalled();
     await none.module.close();
+  });
+
+  it('实时通话开场前微博来源失效时拒绝建立实时会话，回合刷新失效时不更新指令', async () => {
+    const withdrawn = await service({
+      route: { kind: 'realtime', modelKey: 'qwen/rt' },
+      weiboSources: { day: '2026-12-30', ids: ['weibo-1'] },
+      activityCurrent: vi.fn(async () => false),
+    });
+    try {
+      expect(withdrawn.opened).toEqual({ ok: false, error: 'not_available' });
+      expect(withdrawn.open).not.toHaveBeenCalled();
+    } finally {
+      await withdrawn.module.close();
+    }
+
+    vi.useFakeTimers();
+    const buildCall = vi.fn(async () => ({
+      epoch: 'e1',
+      policy: POLICY,
+      weiboSources: { day: '2026-12-30', ids: ['weibo-1'] },
+      messages: [{ role: 'system', content: '过期的微博提示' }],
+    }));
+    const activityCurrent = vi.fn(async () => false);
+    const t = setup({
+      context: { buildCall, activityCurrent } as unknown as ReplyContext,
+    });
+    t.push({ kind: 'response_started' });
+    t.push({ kind: 'user_transcript', text: '你最近微博发了什么' });
+    t.push({ kind: 'audio', chunk: new Uint8Array([1, 2]) });
+    t.push({ kind: 'assistant_text', text: '我刚看了看。', final: true });
+    t.push({ kind: 'response_done', interrupted: false });
+    await flush();
+    expect(activityCurrent).toHaveBeenCalledTimes(1);
+    expect(t.calls.instructions).toHaveLength(0);
+    await t.session.close({ durationSec: 10, outcome: 'completed' });
   });
 });

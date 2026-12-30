@@ -1755,6 +1755,16 @@ ${careNote}`
           !(await this.brain.activityCurrent(plan.characterId, normalBrain.activitySources, tx))
         )
           return null;
+        if (
+          normalBrain.weiboSources &&
+          !(await this.brain.weiboCurrent(
+            ctx.userId,
+            plan.characterId,
+            normalBrain.weiboSources,
+            tx,
+          ))
+        )
+          return null;
         if (plan.sourceRef.startsWith('birthday:')) {
           const profile = await this.identity.getProfile(ctx.userId, tx);
           const now = this.clock.now();

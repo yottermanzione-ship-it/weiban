@@ -60,6 +60,8 @@ export interface BrainInput {
   constantKnowledge: string;
   /** 角色共用、随官宣修订的人设补充，和个人设定及聊天记忆分开。 */
   publicPersona?: string;
+  /** 本人近期已由 Muse 同步到朋友圈且当前用户可见的公开微博摘录，和作品/奖项分开。 */
+  publicWeibo?: string;
   supplement: string;
   selfReports: string;
   stableMemory: string;
@@ -151,6 +153,9 @@ export function brainPrefix(input: BrainInput): PromptSection[] {
     input.publicPersona &&
     !input.compact
       ? [{ title: '人设补充·我的作品和近况', text: input.publicPersona }]
+      : []),
+    ...(scope === 'normal' && input.publicWeibo && !input.compact
+      ? [{ title: '人设补充·我最近同步到朋友圈的微博', text: input.publicWeibo }]
       : []),
     { title: '', text: `${todayLine(input.now, input.timeZone)}（精确时间见场景补充）` },
   ];

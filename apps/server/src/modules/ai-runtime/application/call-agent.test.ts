@@ -48,7 +48,12 @@ function completeSpeech(audio: AsyncIterable<Uint8Array>, abort = vi.fn()): Stre
 async function openControlledSession(
   blockReply = false,
   customVoiceId?: string,
-  opts: { adult?: boolean; userSays?: string; activityCurrent?: () => Promise<boolean> } = {},
+  opts: {
+    adult?: boolean;
+    userSays?: string;
+    activityCurrent?: () => Promise<boolean>;
+    weiboOnly?: boolean;
+  } = {},
 ) {
   let releaseReply: (() => void) | undefined;
   const reply = vi.fn(async (_input: GenerateTextInput) => {
@@ -127,9 +132,14 @@ async function openControlledSession(
           buildCall: async (input: { turns: Array<{ role: string; content: string }> }) => ({
             scope: opts.adult ? 'adult' : 'normal',
             epoch: 'contact-epoch',
-            activitySources: opts.activityCurrent
-              ? { day: '2026-12-30', ids: ['activity1'] }
-              : undefined,
+            activitySources:
+              opts.activityCurrent && !opts.weiboOnly
+                ? { day: '2026-12-30', ids: ['activity1'] }
+                : undefined,
+            weiboSources:
+              opts.activityCurrent && opts.weiboOnly
+                ? { day: '2026-12-30', ids: ['weibo1'] }
+                : undefined,
             messages: [
               { role: 'system', content: '共享角色前缀：用户周末喜欢爬山' },
               ...input.turns,
@@ -254,6 +264,31 @@ it('通话模型生成时撤回公开活动，旧句不交给语音合成也不�
   let current = true;
   const check = vi.fn(async () => current);
   const call = await openControlledSession(true, undefined, { activityCurrent: check });
+  try {
+    expect(call.reply).toHaveBeenCalledTimes(1);
+    expect(call.speech).not.toHaveBeenCalled();
+    current = false;
+    call.releaseReply();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(call.speech).toHaveBeenCalledTimes(1);
+    expect(call.speech.mock.calls[0]?.[0].text).toBe('喂，听得到吗？');
+    expect(call.reply).toHaveBeenCalledTimes(1);
+  } finally {
+    call.releaseReply();
+    await call.session.close({ durationSec: 0, outcome: 'ended' });
+    await call.collected;
+    await call.module.close();
+  }
+});
+
+it('通话模型生成时仅附带微博来源且中途撤回，旧句不交给语音合成也不再调用模型', async () => {
+  let current = true;
+  const check = vi.fn(async () => current);
+  const call = await openControlledSession(true, undefined, {
+    activityCurrent: check,
+    weiboOnly: true,
+  });
   try {
     expect(call.reply).toHaveBeenCalledTimes(1);
     expect(call.speech).not.toHaveBeenCalled();

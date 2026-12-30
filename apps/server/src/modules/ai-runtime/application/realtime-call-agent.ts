@@ -210,6 +210,12 @@ export class RealtimeAgentSession implements CallAgentSession {
       this.requestEnd('failed');
       return;
     }
+    if (
+      (snapshot.activitySources || snapshot.weiboSources) &&
+      this.deps.context.activityCurrent &&
+      !(await this.deps.context.activityCurrent(this.info, snapshot).catch(() => false))
+    )
+      return;
     this.info.policy = snapshot.policy;
     this.info.healthUsed ||= snapshot.healthUsed;
     this.careActive ||= snapshot.highRisk || snapshot.careActive;

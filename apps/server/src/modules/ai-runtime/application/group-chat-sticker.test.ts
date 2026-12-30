@@ -215,6 +215,65 @@ describe('群聊中的公开人设按实际使用的资料校验', () => {
     expect(h.generate).not.toHaveBeenCalled();
     expect(h.posted).toHaveLength(0);
   });
+  it('同一次发言生成中微博被撤回，落消息事务中丢弃旧稿且不把微博来源传给模型网关', async () => {
+    const trigger = msg('user', text('你最近微博发了什么'), 'user-p');
+    const h = harness([trigger], '我刚发了一条排练日常。');
+    const transaction = { session: 'simulated-weibo-write' };
+    const weiboCurrent = vi.fn(
+      async (_userId: string, _characterId: string, _sources: typeof refs, tx?: unknown) =>
+        tx !== transaction,
+    );
+    const build = vi.fn(async () => ({
+      scope: 'normal',
+      prefix: '人设补充·我最近同步到朋友圈的微博',
+      recall: '',
+      weiboSources: refs,
+    }));
+    Object.assign(h.service, {
+      brain: { build, weiboCurrent },
+      db: { transaction: async (f: (tx: unknown) => Promise<unknown>) => f(transaction) },
+    });
+    const answer = await h.speak(trigger.seq, { reason: 'mentioned' });
+    expect(h.generate).toHaveBeenCalledOnce();
+    expect(weiboCurrent).toHaveBeenCalledWith('user', speaker.characterId, refs, transaction);
+    expect(h.posted).toHaveLength(0);
+    expect(answer).toBeNull();
+    expect(h.requests()[0]).not.toHaveProperty('weiboSources');
+  });
+  it('群聊重试按冻结的原始微博来源复核，新版微博不能为旧稿放行', async () => {
+    const h = harness([], '旧微博内容');
+    const weiboCurrent = vi.fn(
+      async (_userId: string, _characterId: string, sources: typeof refs) =>
+        sources.ids.includes('new-weibo'),
+    );
+    Object.assign(h.service, {
+      brain: {
+        build: async () => ({
+          scope: 'normal',
+          prefix: '新版微博',
+          recall: '',
+          weiboSources: { ...refs, ids: ['new-weibo'] },
+        }),
+        weiboCurrent,
+      },
+      replies: {
+        checkpoint: h.checkpoint,
+        open: async (_row: unknown, part: string) =>
+          part === 'input'
+            ? {
+                modelRole: 'chat',
+                idempotencyKey: 'original-weibo',
+                messages: [{ role: 'system', content: '旧微博稿' }],
+                weiboSources: refs,
+              }
+            : null,
+      },
+    });
+    await h.speak(1, { durable: { retryEpoch: 1 } });
+    expect(weiboCurrent).toHaveBeenCalledWith('user', speaker.characterId, refs);
+    expect(h.generate).not.toHaveBeenCalled();
+    expect(h.posted).toHaveLength(0);
+  });
 });
 
 const META_SAMPLES = [

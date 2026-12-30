@@ -149,7 +149,10 @@ export class ReplyEngine {
       await this.store.cancel(id);
       return;
     }
-    if (snapshot.activitySources && !(await this.context.activityCurrent(row, snapshot))) {
+    if (
+      (snapshot.activitySources || snapshot.weiboSources) &&
+      !(await this.context.activityCurrent(row, snapshot))
+    ) {
       await this.store.cancel(id, 'source_unavailable');
       return;
     }
@@ -996,7 +999,7 @@ export class ReplyEngine {
         )
           return;
         if (
-          result.snapshot.activitySources &&
+          (result.snapshot.activitySources || result.snapshot.weiboSources) &&
           !(await this.context.activityCurrent(row, result.snapshot, tx))
         ) {
           await this.store.cancel(pending.id, 'source_unavailable', tx, purpose);

@@ -36,6 +36,16 @@ export interface MomentsReadPort {
     characterId: string,
     since: string,
   ): Promise<MomentsPost[]>;
+  /**
+   * 核验候选公开动态 ID 中，当前用户朋友圈里确实可见、由该角色原文转发的 sourceId 集合。
+   * 同步核验账号正常且角色在活跃通讯录中；传入 tx 时加共享锁。
+   */
+  listVisibleForwardedPublicSourceIds?(
+    ownerUserId: string,
+    characterId: string,
+    sourceIds: readonly string[],
+    tx?: Tx,
+  ): Promise<string[]>;
 }
 
 export interface MomentsLinkInput {

@@ -133,7 +133,9 @@ export class SharedEpisodesService implements OnModuleInit {
       eventType: 'moments.post_created',
       handle: async (event, tx) => {
         const p = event.payload;
-        if (p.authorKind !== 'character' || !p.authorCharacterId) return;
+        // 公开微博原文转发（Muse 同步与历史 H4）不写入共享经历：避免用同步日冒充原帖时间、
+        // 绕过撤回保护与不可信引用过滤；由 PublicWeiboService 统一按原帖时间与可见性读取。
+        if (p.authorKind !== 'character' || !p.authorCharacterId || p.museWeibo) return;
         // kernel.md「事务与端口」：先拿本模块锁，再读动态与联系人；record 重入同一把锁。
         if (!(await this.store.lock(tx, p.ownerUserId))) return;
         const post = p.authorCharacterId
@@ -144,7 +146,7 @@ export class SharedEpisodesService implements OnModuleInit {
               tx,
             )
           : null;
-        if (p.authorKind === 'character' && p.authorCharacterId && post)
+        if (p.authorKind === 'character' && p.authorCharacterId && post && !post.forwardedPublic)
           await this.record(tx, {
             userId: p.ownerUserId,
             characterId: p.authorCharacterId,

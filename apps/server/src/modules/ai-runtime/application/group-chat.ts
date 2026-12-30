@@ -36,6 +36,7 @@ import { AI_CHARACTER_READ } from './supplemented-character-read.js';
 import { BrainContextService, brainMessages, brainTail } from './brain.js';
 import { GROUP_MEMORY_BOUNDARY } from '../domain/brain.js';
 import type { ActivitySources } from '../domain/role-activity.js';
+import type { WeiboSources } from '../domain/role-weibo.js';
 import { QuietStateService } from './quiet-state.js';
 import { and, desc, eq, gte, ne, or, isNotNull } from 'drizzle-orm';
 import {
@@ -1217,15 +1218,21 @@ export class GroupChatService {
       },
     };
     let activitySources = brain.activitySources;
+    let weiboSources = brain.weiboSources;
     if (input.durable) {
       const frozen = await this.replies.open<
-        GenerateTextInput & { activitySources?: ActivitySources }
+        GenerateTextInput & { activitySources?: ActivitySources; weiboSources?: WeiboSources }
       >(input.durable, 'input');
       if (frozen) {
         // 续跑只能核对冻结请求实际引用的版本，不能把刚查到的新版本套给旧回复。
-        const { activitySources: originalSources, ...originalRequest } = frozen;
+        const {
+          activitySources: originalSources,
+          weiboSources: originalWeibo,
+          ...originalRequest
+        } = frozen;
         request = originalRequest;
         activitySources = originalSources;
+        weiboSources = originalWeibo;
       }
       if (request.modelRole === 'adult' || request.meta?.scenarioMode === 'adult') return null;
       request = {
@@ -1238,6 +1245,7 @@ export class GroupChatService {
             ...request,
             idempotencyKey: `ai:${input.idempotencyKey}`,
             ...(activitySources ? { activitySources } : {}),
+            ...(weiboSources ? { weiboSources } : {}),
           },
         }))
       )
@@ -1253,8 +1261,10 @@ export class GroupChatService {
       };
     }
     if (
-      activitySources &&
-      !(await this.brain.activityCurrent(speaker.characterId, activitySources))
+      (activitySources &&
+        !(await this.brain.activityCurrent(speaker.characterId, activitySources))) ||
+      (weiboSources &&
+        !(await this.brain.weiboCurrent(input.userId, speaker.characterId, weiboSources)))
     )
       return null;
     let cached = input.durable
@@ -1555,13 +1565,23 @@ export class GroupChatService {
         };
         // 同一事务核实事实和落消息。模型请求与输入等待期间不持锁。
         const sources = activitySources;
-        const posted = sources
-          ? await this.db.transaction(async (tx) => {
-              if (!(await this.brain.activityCurrent(speaker.characterId, sources, tx)))
-                return null;
-              return this.writer.postMessage(delivery, tx);
-            })
-          : await this.writer.postMessage(delivery);
+        const weibo = weiboSources;
+        const posted =
+          sources || weibo
+            ? await this.db.transaction(async (tx) => {
+                if (
+                  sources &&
+                  !(await this.brain.activityCurrent(speaker.characterId, sources, tx))
+                )
+                  return null;
+                if (
+                  weibo &&
+                  !(await this.brain.weiboCurrent(input.userId, speaker.characterId, weibo, tx))
+                )
+                  return null;
+                return this.writer.postMessage(delivery, tx);
+              })
+            : await this.writer.postMessage(delivery);
         if (!posted?.ok) {
           if (index === 0) return null;
           break;
