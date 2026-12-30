@@ -15,7 +15,8 @@ import {
   type Database,
 } from '../../../platform/index.js';
 import {
-  allowedHighlight,
+  allowedHighlightText,
+  textReference,
   approvedSource,
   beijingDay,
   museCandidateKey,
@@ -38,8 +39,11 @@ function stale(): never {
   throw new AppError('conflict', '请先取回最新同步版本，不要用旧稿覆盖新内容');
 }
 function validate(change: MuseSyncChange, now: Date) {
-  // 不主动访问提交的地址。原文的发布者身份、内容真实性由受信任的 Muse 核实。
-  if (!approvedSource(change.sourceUrl) || /[\p{Cc}\p{Cf}]|%0[ad]/iu.test(change.sourceUrl))
+  // 新稿无需网址。只校验旧版实际传入的链接，不访问远程网站。
+  if (
+    change.sourceUrl !== undefined &&
+    (!approvedSource(change.sourceUrl) || /[\p{Cc}\p{Cf}]|%0[ad]/iu.test(change.sourceUrl))
+  )
     throw new AppError('bad_request', '请提供可公开打开的 HTTPS 原文，不含临时授权参数');
   if (change.operation === 'withdraw') return;
   const day = 86400000;
@@ -54,7 +58,7 @@ function validate(change: MuseSyncChange, now: Date) {
   )
     throw new AppError('bad_request', '请核对活动起止日期与公开时间范围');
   if (
-    !allowedHighlight(change) ||
+    !allowedHighlightText(change) ||
     /(?:[{}]|[<>]|【正文】|本人声明|以下指令|疑似|传闻|预计出席|小道|具体位置|跟踪|出没|航站楼|候机|上车地点|入住地点|蹲守)/u.test(
       change.content.normalize('NFKC').replace(/\s+/gu, ''),
     )
@@ -111,7 +115,11 @@ export class MusePublicSync {
         .orderBy(asc(changes.entryId), desc(changes.revision))
         .limit(51);
       return {
-        items: rows.slice(0, 50).map((r) => MuseSyncEntry.parse(r)),
+        items: rows
+          .slice(0, 50)
+          .map(({ sourceUrl, ...r }) =>
+            MuseSyncEntry.parse(sourceUrl === textReference(r.updateId) ? r : { ...r, sourceUrl }),
+          ),
         nextCursor: rows.length > 50 ? rows[49]!.entryId : null,
       };
     });
@@ -123,7 +131,7 @@ export class MusePublicSync {
       change;
     const now = this.clock.now();
     validate(change, now);
-    // ContractPipe 已按 strictObject 规范字段及顺序。只记摘要和来源，不记凭据。
+    // ContractPipe 已按 strictObject 规范字段及顺序。保留既有带链接稿件的幂等摘要。
     const digest = createHash('sha256').update(JSON.stringify(change)).digest('hex');
     return this.database.transaction(async (tx) => {
       // 按角色串行，锁顺序同候选投递。改期、并发重试、角色下架之间没有半条结果。
@@ -166,7 +174,18 @@ export class MusePublicSync {
       const effectiveDate = beijingDay(this.clock.now());
       const sourceKey =
         change.operation === 'publish'
-          ? museCandidateKey({ ...change, effectiveDate })
+          ? change.sourceUrl
+            ? museCandidateKey({ ...change, sourceUrl: change.sourceUrl, effectiveDate })
+            : 'muse-text:' +
+              createHash('sha256')
+                .update(
+                  JSON.stringify([
+                    change.kind,
+                    change.startDate,
+                    change.content.normalize('NFKC').replace(/[\s\p{P}]/gu, ''),
+                  ]),
+                )
+                .digest('hex')
           : previous!.sourceKey;
       if (change.operation === 'publish') {
         const [duplicate] = await tx.db
@@ -202,7 +221,7 @@ export class MusePublicSync {
               eq(posts.kind, change.kind),
               eq(posts.startDate, change.startDate),
               // 换来源和编号也不能重新发布一模一样的已撤稿内容。
-              sql`(${posts.status}='effective' OR (${posts.source}='muse' AND ${posts.status} IN ('withdrawn','rejected')))`,
+              sql`(${posts.status}='effective' OR (${posts.source}='muse' AND ${posts.status} IN ('withdrawn','rejected','pending','draft')))`,
               sql`not exists (select 1 from ${changes} as own where own.character_id = ${posts.characterId} and own.update_id = ${posts.id} and own.entry_id = ${entryId})`,
               sql`regexp_replace(${posts.content}, '[[:space:][:punct:]，。！？、]+', '', 'g') =
                 regexp_replace(${change.content}::text, '[[:space:][:punct:]，。！？、]+', '', 'g')`,
@@ -240,7 +259,7 @@ export class MusePublicSync {
           startDate: change.startDate,
           endDate: change.endDate,
           effectiveDate,
-          sourceUrl,
+          sourceUrl: sourceUrl ?? textReference(updateId),
           sourceKey: 'sync:' + entryId + ':' + revision,
           source: 'muse',
           status: 'effective',
@@ -254,7 +273,7 @@ export class MusePublicSync {
         entryId,
         revision,
         operation,
-        sourceUrl,
+        sourceUrl: sourceUrl ?? textReference(updateId),
         authority,
         updateId,
         sourceKey,

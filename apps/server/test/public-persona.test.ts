@@ -271,8 +271,9 @@ describeDb('公开人设 · 真角色卡、通讯录、Muse HTTP、聊天计划�
   });
   it('非会员随口一句能在实际模型请求的人设中看到近期作品、得奖和预告，正文不重复，不把链接送出', async () => {
     const before = await app.get(CharacterService).getForRuntime(a.userId, characterId);
-    await sync(release);
-    await sync(award);
+    // 新版工具只交事实。保留活动的旧版 HTTPS 链接，验证混合历史也能进入人设。
+    await sync({ ...release, sourceUrl: undefined });
+    await sync({ ...award, sourceUrl: undefined });
     await sync(update);
     const message = await send(a, '恭喜呀！');
     await dispatch();
@@ -297,6 +298,7 @@ describeDb('公开人设 · 真角色卡、通讯录、Muse HTTP、聊天计划�
       expect(prefix).toContain(event.content);
       expect(all.split(event.content)).toHaveLength(2);
       expect(all).not.toContain(event.sourceUrl);
+      expect(all).not.toContain('urn:uuid:');
     }
     const after = await app.get(CharacterService).getForRuntime(a.userId, characterId);
     expect(after!.personaVersion).toBe(before!.personaVersion);

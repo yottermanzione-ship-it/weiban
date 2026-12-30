@@ -43,14 +43,33 @@ export function approvedSource(url: string) {
     return false;
   }
 }
-export function allowedHighlight(input: { kind: string; content: string; sourceUrl: string }) {
+// 已发布的无链接条目以自身的标准 UUID URI 标识，兼容旧版必填 URI 列和读取契约。
+// 该标识仅在服务端生成，无 HTTP 跳转，不允许投递人自行填写。
+export function textReference(updateId: string) {
+  return 'urn:uuid:' + updateId;
+}
+export function allowedHighlightText(input: { kind: string; content: string }) {
   const text = input.content.normalize('NFKC');
   return (
     PublicHighlightKind.safeParse(input.kind).success &&
     !control.test(text) &&
     !privateDetail.test(text.replace(/\s+/gu, '')) &&
-    !privateDetail.test(text) &&
-    approvedSource(input.sourceUrl)
+    !privateDetail.test(text)
+  );
+}
+export function allowedHighlight(input: {
+  kind: string;
+  content: string;
+  sourceUrl: string;
+  updateId?: string;
+  directText?: boolean;
+}) {
+  return (
+    allowedHighlightText(input) &&
+    (approvedSource(input.sourceUrl) ||
+      (input.directText === true &&
+        !!input.updateId &&
+        input.sourceUrl === textReference(input.updateId)))
   );
 }
 
