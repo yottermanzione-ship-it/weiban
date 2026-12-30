@@ -87,6 +87,7 @@ function setup(
   opts: {
     direction?: 'outgoing' | 'incoming';
     depleted?: boolean;
+    initial?: string;
     reason?: string;
     context?: ReplyContext;
   } = {},
@@ -116,7 +117,7 @@ function setup(
       direction: opts.direction ?? 'outgoing',
       policy: POLICY,
       callReason: opts.reason ?? null,
-      instructions: '基础指令',
+      instructions: opts.initial ?? '基础指令',
     },
     fake.rt,
   );
@@ -512,7 +513,7 @@ describe('通话入口按场景路由到实时模型', () => {
     await none.module.close();
   });
 
-  it('实时通话开场前微博来源失效时拒绝建立实时会话，回合刷新失效时不更新指令', async () => {
+  it('实时通话开场前微博来源失效时拒绝建立会话，回合刷新失效时撤下旧指令并结束', async () => {
     const withdrawn = await service({
       route: { kind: 'realtime', modelKey: 'qwen/rt' },
       weiboSources: { day: '2026-12-30', ids: ['weibo-1'] },
@@ -535,6 +536,7 @@ describe('通话入口按场景路由到实时模型', () => {
     const activityCurrent = vi.fn(async () => false);
     const t = setup({
       context: { buildCall, activityCurrent } as unknown as ReplyContext,
+      initial: '包含已撤回的微博',
     });
     t.push({ kind: 'response_started' });
     t.push({ kind: 'user_transcript', text: '你最近微博发了什么' });
@@ -543,7 +545,36 @@ describe('通话入口按场景路由到实时模型', () => {
     t.push({ kind: 'response_done', interrupted: false });
     await flush();
     expect(activityCurrent).toHaveBeenCalledTimes(1);
+    expect(t.calls.instructions.at(-1)).toContain('公开资料已失效');
+    expect(t.calls.instructions.at(-1)).not.toContain('已撤回的微博');
+    expect(t.signals).toContainEqual({ kind: 'end', outcome: 'failed' });
+    await t.session.close({ durationSec: 0, outcome: 'failed' });
+  });
+  it('排队中的微博在回应结束前被撤回时再次核验，不重放失效材料', async () => {
+    vi.useFakeTimers();
+    const buildCall = vi.fn(async () => ({
+      epoch: 'e1',
+      policy: POLICY,
+      careActive: true,
+      healthUsed: true,
+      weiboSources: { day: '2026-12-30', ids: ['one'] },
+      messages: [{ role: 'system', content: '待撤回材料' }],
+    }));
+    const activityCurrent = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const t = setup({
+      context: { buildCall, activityCurrent } as unknown as ReplyContext,
+      initial: '旧材料',
+    });
+    t.push({ kind: 'response_started' });
+    t.push({ kind: 'user_transcript', text: '昨天聊了什么' });
+    await flush();
     expect(t.calls.instructions).toHaveLength(0);
+    t.push({ kind: 'response_done', interrupted: false });
+    await flush();
+    expect(activityCurrent).toHaveBeenCalledTimes(2);
+    expect(t.calls.instructions.at(-1)).not.toMatch(/待撤回材料|旧材料/);
+    expect(t.calls.instructions.at(-1)).toContain('安全关怀');
+    expect(t.signals).toContainEqual({ kind: 'end', outcome: 'failed' });
     await t.session.close({ durationSec: 10, outcome: 'completed' });
   });
 });

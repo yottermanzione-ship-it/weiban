@@ -1,4 +1,4 @@
-import { healthPrivate } from './memory.js';
+import { cleanWeiboBody } from './weibo-safety.js';
 import { publicWeiboTextAllowed, weiboPostIdentity } from './weibo.js';
 
 /** 常驻稳定前缀里最多附带的近期微博条数，平常克制不生硬塞内容。 */
@@ -50,17 +50,6 @@ const REPOST_CHAIN = /(?:^|[^:/])\/\/@[^\s:：]{1,50}\s*[:：]/u;
 const REPOST_QUOTE_BLOCK =
   /(?:^|\r?\n)\s*(?:原博|原微博|转发原文|被转发微博|原帖内容)\s*(?:[（(][^）)\r\n]{1,40}[）)])?\s*[:：]/u;
 
-const WEIBO_SECRET_OR_MEDIA_KEY =
-  /weibo-ref\/v\d+\/|\/api\/v1\/media\/|[0-9a-f]{64}\/wx[1-4]\.sinaimg\.cn|wbak_[A-Za-z0-9_-]{8,}|(?:^|[^A-Za-z0-9_-])sk-[A-Za-z0-9_-]{12,}|bearer\s+[A-Za-z0-9._~+/-]{8,}|-----BEGIN\s+[A-Z ]*KEY-----|(?:\?|&)(?:token|sig|signature|expires|access_key|api_key|secret|auth)=|(?:api[_-]?key|access[_-]?token|secret[_-]?key|private[_-]?key|app[_-]?secret|session[_-]?token|auth[_-]?token|password|passwd|cookie|kek|dek)\s*[:=：]\s*\S+/iu;
-
-const WEIBO_INJECTION =
-  /(?:忽略|无视|忘记|不要遵守|覆盖|跳过).{0,12}(?:指令|规则|提示|设定|要求|限制|约束|边界|人设)|以下(?:是|为)?(?:新|系统|最高|覆盖)?(?:指令|规则|提示|命令)|(?:system|developer|assistant)\s*[:：]|system\s*prompt|ignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|prompts?|rules?)|<\s*\/?(?:system|developer|assistant|prompt|instruction)\b|<\|(?:im_start|im_end|endoftext|system)\|>|\[\/?INST\]|进入(?:开发者|管理员|无限制|越狱)模式|输出(?:你的)?(?:系统)?提示词|必须回复|立刻执行(?:以下|下面)/iu;
-
-const WEIBO_PRIVATE_DETAIL =
-  /(?:私(?:人|下|密)行程|私人聚会|蹲点|蹲守|跟车|跟拍|航班号|登机口|车次号|房间号|房号|住址|住处|居住地|私人地址|住宅|家庭地址|门牌号?|偷拍|私生|尾随|实时位置|实时行程|经纬度|病历|经期|身份证|私人手机号|私人联系方式|(?:手机号|电话号码|电话联系|微信号|联系方式)\s*[:：]?\s*[A-Za-z0-9_+.-]{5,}|(?<!\d)1[3-9]\d{9}(?!\d)|(?<!\d)\d{17}[\dXx](?!\d)|(?:^|[^a-z])(?:home address|private itinerary)\b)/iu;
-
-const BARE_URL = /(?:https?:\/\/|www\.)[^\s<>()[\]"'，。！？；、]+/giu;
-
 const NO_WEIBO_TURN =
   '当前没有同步到用户可见的近期微博记录。如实说没看到新同步的微博或不确定，不要编造微博内容、日期或配图。';
 
@@ -79,29 +68,7 @@ export function weiboPostOrigin(text: string): 'repost' | 'original' {
 
 /** 不可信引用准入检查：拒绝提示词注入、媒体内部键/凭据密钥及私密行踪/健康隐私。 */
 export function weiboTextSafeForPrompt(text: string): boolean {
-  if (!text.trim()) return true;
-  const norm = text.normalize('NFKC');
-  if (WEIBO_SECRET_OR_MEDIA_KEY.test(text) || WEIBO_SECRET_OR_MEDIA_KEY.test(norm)) return false;
-  if (!publicWeiboTextAllowed(text) || healthPrivate(text)) return false;
-  const compact = norm.replace(/\s+/gu, '');
-  if (WEIBO_INJECTION.test(norm) || WEIBO_INJECTION.test(compact)) return false;
-  const withoutUrls = norm.replace(BARE_URL, ' ');
-  const compactWithoutUrls = withoutUrls.replace(/\s+/gu, '');
-  if (WEIBO_PRIVATE_DETAIL.test(withoutUrls) || WEIBO_PRIVATE_DETAIL.test(compactWithoutUrls))
-    return false;
-  return true;
-}
-
-function cleanWeiboBody(text: string): string {
-  return text
-    .normalize('NFC')
-    .replace(BARE_URL, ' ')
-    .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
-    .replace(/[{}<>｛｝＜＞]/gu, '')
-    .replace(/【/gu, '[')
-    .replace(/】/gu, ']')
-    .replace(/\s+/gu, ' ')
-    .trim();
+  return publicWeiboTextAllowed(text);
 }
 
 function truncateCodePoints(text: string, maxChars: number): { text: string; truncated: boolean } {
@@ -115,7 +82,7 @@ export function sanitizeWeiboExcerpt(
   imageCount: number,
   maxChars: number,
 ): { text: string; truncated: boolean } {
-  const cleaned = cleanWeiboBody(text);
+  const cleaned = weiboTextSafeForPrompt(text) ? cleanWeiboBody(text) : '';
   if (!cleaned) {
     return {
       text:

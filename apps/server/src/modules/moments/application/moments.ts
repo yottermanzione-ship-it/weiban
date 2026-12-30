@@ -646,7 +646,12 @@ export class MomentsService implements MomentsReadPort, MomentsCharacterPort, On
     const validIds = [...new Set(sourceIds.filter((id) => Id.safeParse(id).success))].slice(0, 50);
     if (!validIds.length) return [];
     const tx = transaction ? asDbTx(transaction) : undefined;
-    if (!(await this.contacts.getActiveContact(ownerUserId, characterId, transaction))) return [];
+    const contact = await this.contacts.getActiveContact(ownerUserId, characterId, transaction);
+    if (!contact) return [];
+    // 恢复原关系和普通重置都保留 addedAt。重新认识会获得新时间。
+    // 用实际写入这一份朋友圈的时间比对，不能使用原微博的发布日期。
+    const addedAt = new Date(contact.addedAt);
+    if (!Number.isFinite(addedAt.getTime())) return [];
     const runner = tx?.db ?? this.db.db;
     const query = runner
       .select({ sourceId: posts.sourceId })
@@ -658,6 +663,7 @@ export class MomentsService implements MomentsReadPort, MomentsCharacterPort, On
           eq(posts.authorCharacterId, characterId),
           eq(posts.forwardedPublic, true),
           eq(posts.sourceKind, 'public_update'),
+          gt(posts.createdAt, addedAt),
           inArray(posts.sourceId, validIds),
         ),
       );
