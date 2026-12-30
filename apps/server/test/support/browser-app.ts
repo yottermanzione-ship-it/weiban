@@ -114,6 +114,8 @@ let layoutUser = '';
 let stickerQuoteUser = '';
 const isolatedChatAccounts = new Set([
   'browser_chat_album',
+  'browser_chat_free',
+  'browser_chat_free_unpaid',
   'browser_chat_camera',
   'browser_chat_batch',
   'browser_chat_voices',
@@ -331,10 +333,11 @@ for (const [name, balance] of [
     ].includes(name)
   )
     await app.get(SettingsService).updateProfile(user, { nickname: '其他用户' });
+  if (name === 'browser_chat_free_unpaid') continue;
   await app.get(BillingAdminService).adjust(admin, user, {
     direction: 'grant',
     amountMicros: balance,
-    reason: '浏览器测试赠送',
+    reason: name === 'browser_chat_free' ? '浏览器测试人工充值' : '浏览器测试赠送',
     idempotencyKey: newId(),
   });
 }

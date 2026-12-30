@@ -1,0 +1,110 @@
+import { Inject, Injectable } from '@nestjs/common';
+import {
+  CanonicalModelKey,
+  type FreeChatOverview,
+  type FreeChatSettings,
+  type FreeChatStatus,
+} from '@weiban/contracts';
+import { AppError } from '../../../platform/index.js';
+import { FreeChatPool } from '../../billing/index.js';
+import { CatalogService } from './catalog.js';
+import { BillingBoundsService } from './billing-bounds.js';
+import { UpstreamScheduler } from './scheduler.js';
+
+@Injectable()
+export class FreeChatService {
+  constructor(
+    @Inject(FreeChatPool) readonly pool: FreeChatPool,
+    @Inject(CatalogService) private readonly catalog: CatalogService,
+    @Inject(BillingBoundsService) private readonly bounds: BillingBoundsService,
+    @Inject(UpstreamScheduler) private readonly scheduler: UpstreamScheduler,
+  ) {}
+
+  async eligible(filter?: readonly string[]): Promise<FreeChatOverview['eligible']> {
+    const keys = (await this.pool.zeroPriceKeys()).filter(
+      (k) => CanonicalModelKey.safeParse(k).success && (!filter || filter.includes(k)),
+    );
+    const [facts, routes] = await Promise.all([
+      this.catalog.facts(keys),
+      this.catalog.routes(keys),
+    ]);
+    const items = await Promise.all(
+      keys.map(async (modelKey) => {
+        const f = facts.get(modelKey);
+        const entry = f?.entry;
+        if (
+          !entry?.enabled ||
+          entry.deletedAt ||
+          f?.upstreamStatus !== 'active' ||
+          !entry.scenarios.includes('chat') ||
+          !entry.capabilities.includes('vision') ||
+          entry.capabilities.includes('adult_content')
+        )
+          return null;
+        const enabled = routes.get(modelKey)?.filter((r) => r.enabled) ?? [];
+        if (
+          !enabled.length ||
+          enabled.some((r) => Object.values(r.costRates ?? {}).some((v) => v !== 0))
+        )
+          return null;
+        const candidates = await this.scheduler.plan(modelKey, null);
+        const verified = await this.bounds.text(modelKey, candidates, 1, null, 0);
+        if (!verified?.routes.length) return null;
+        return { modelKey, displayName: entry.displayName };
+      }),
+    );
+    return items.filter((v) => v !== null);
+  }
+
+  async overview(): Promise<FreeChatOverview> {
+    const [base, eligible] = await Promise.all([this.pool.read(), this.eligible()]);
+    return { ...base, eligible };
+  }
+  async configure(adminId: string, value: FreeChatSettings) {
+    // 暂停时允许保留已失效的旧键，不能趁暂停把普通收费模型划进免费池。
+    const retained = value.enabled ? [] : (await this.pool.read()).settings.modelKeys;
+    const check = value.modelKeys.filter((k) => !retained.includes(k));
+    const eligible = check.length ? await this.eligible(check) : [];
+    if (check.some((k) => !eligible.some((m) => m.modelKey === k)))
+      throw new AppError(
+        'bad_request',
+        '请只选择当前可用、可识图且所有单价和线路成本均为零的文本聊天模型',
+      );
+    await this.pool.configure(adminId, value);
+    return this.overview();
+  }
+  async ready(userId: string) {
+    const { settings, resetAt, used } = await this.pool.read();
+    if (settings.enabled && !(await this.pool.hasPaid(userId))) {
+      return { state: 'payment_required' as const, keys: [], remaining: 0, resetAt };
+    }
+    const remaining = Math.max(0, settings.dailyLimit - used);
+    const valid = settings.enabled && remaining ? await this.eligible(settings.modelKeys) : [];
+    const keys = settings.modelKeys.filter((k) => valid.some((v) => v.modelKey === k));
+    const state: FreeChatStatus['state'] = !settings.enabled
+      ? 'closed'
+      : !remaining
+        ? 'exhausted'
+        : keys.length
+          ? 'ready'
+          : 'unavailable';
+    return { state, keys, remaining, resetAt };
+  }
+  async status(userId: string): Promise<FreeChatStatus> {
+    const [{ state, remaining, resetAt }, selected] = await Promise.all([
+      this.ready(userId),
+      this.pool.selected(userId),
+    ]);
+    return { selected, state, remaining, resetAt };
+  }
+  async select(userId: string, selected: boolean) {
+    if (selected) {
+      const { state } = await this.ready(userId);
+      if (state === 'payment_required')
+        throw new AppError('forbidden', '充值过积分或购买过会员后，才可使用免费畅聊');
+      if (state !== 'ready') throw new AppError('conflict', '免费池暂不可用，请稍后再试');
+    }
+    await this.pool.choose(userId, selected);
+    return this.status(userId);
+  }
+}

@@ -1,3 +1,4 @@
+import { BillingModule } from '../billing/index.js';
 import { Module } from '@nestjs/common';
 import { IdentityModule } from '../identity/index.js';
 import { RealtimeModule } from '../realtime/index.js';
@@ -31,7 +32,7 @@ import {
   CHAT_RECAP_READ_PORT,
 } from './tokens.js';
 @Module({
-  imports: [IdentityModule, RealtimeModule, MediaModule],
+  imports: [IdentityModule, RealtimeModule, MediaModule, BillingModule],
   controllers: [
     ChatSearchController,
     ChatController,

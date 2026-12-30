@@ -9,6 +9,7 @@ import {
   MembershipEndpoints,
   ModelAccessEndpoints,
 } from '@weiban/contracts';
+import { useFreeChat } from './free-chat.js';
 import { useAuth } from '../app/auth.js';
 import { ProfileAvatar } from './profile-avatar.js';
 import { useRemote } from '../data/use-remote.js';
@@ -93,6 +94,7 @@ export function MePage() {
  * 卡册、成就、宠物、玩法、经期日记都在小程序（发现 › 小程序）。
  */
 export function ServicesPage() {
+  const free = useFreeChat();
   const wallet = useRemote(BillingEndpoints.getWallet);
   const membership = useRemote(MembershipEndpoints.get);
   const scenarios = useRemote(ModelAccessEndpoints.getScenarioConfig, { networkOnly: true });
@@ -140,14 +142,16 @@ export function ServicesPage() {
           icon="wechat/grid"
           tint="blue"
           label="模型配置"
-          dot={scenarios.data?.needsSetup === true}
+          dot={!free.data?.selected && scenarios.data?.needsSetup === true}
           value={
-            chatModel
-              ? (models.data?.items.find((m) => m.modelKey === chatModel)?.displayName ??
-                chatModel.split('/').pop())
-              : scenarios.data
-                ? '未配置'
-                : '—'
+            free.data?.selected
+              ? '免费畅聊'
+              : chatModel
+                ? (models.data?.items.find((m) => m.modelKey === chatModel)?.displayName ??
+                  chatModel.split('/').pop())
+                : scenarios.data
+                  ? '未配置'
+                  : '—'
           }
         />
         <MenuRow to="/prices" icon="wechat/tag" tint="green" label="AI 模型价格" />

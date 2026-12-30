@@ -785,6 +785,9 @@ html[data-apple-mobile] .wx-chat-head {
   color: var(--wb-color-brand-primary);
   white-space: nowrap;
 }
+.wx-input-icon[hidden] {
+  display: none;
+}
 .wx-input-icon {
   display: grid;
   flex: none;

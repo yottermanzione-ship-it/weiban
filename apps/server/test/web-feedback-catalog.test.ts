@@ -71,6 +71,7 @@ describe('web feedback catalog behavior', () => {
       {} as never,
       catalog as never,
       {} as never,
+      { read: async () => ({ settings: { modelKeys: [] } }) } as never,
     );
     expect(await service.pick('user', 'image_generation', null)).toBeNull();
     expect(await service.pick('user', 'chat', null)).not.toBeNull();

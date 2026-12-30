@@ -28,9 +28,15 @@ interface ChatContextValue {
   typing: Record<string, number>;
   focus(id: string | null): void;
   edit(id: string): void;
-  send(id: string, text: string, quoteMessageId?: string, mentions?: string[]): Promise<void>;
+  send(
+    id: string,
+    text: string,
+    quoteMessageId?: string,
+    mentions?: string[],
+    freeChatOnly?: boolean,
+  ): Promise<void>;
   /** 3.0：发图片、语音、表情、链接（离线时排队，联网后发送）。 */
-  sendContent(id: string, content: UserSendableContent): Promise<void>;
+  sendContent(id: string, content: UserSendableContent, freeChatOnly?: boolean): Promise<void>;
   retry(id: string, clientMsgId: string): Promise<void>;
   older(id: string, beforeSeq: number): Promise<boolean>;
   clearHistory(id: string): Promise<void>;
@@ -236,8 +242,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         typing,
         focus,
         edit: (id) => current().edit(id),
-        send: async (id, text, quoteMessageId, mentions) => {
+        send: async (id, text, quoteMessageId, mentions, freeChatOnly) => {
           const body: SendMessageRequest = {
+            ...(freeChatOnly ? { freeChatOnly: true } : {}),
             quietBatch: true,
             clientMsgId: crypto.randomUUID(),
             content: mentions?.length ? { type: 'text', text, mentions } : { type: 'text', text },
@@ -246,8 +253,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           await current().dispatch({ type: 'enqueue', conversationId: id, body, now: Date.now() });
           playMessageSound();
         },
-        sendContent: async (id, content) => {
+        sendContent: async (id, content, freeChatOnly) => {
           const body: SendMessageRequest = {
+            ...(freeChatOnly ? { freeChatOnly: true } : {}),
             quietBatch: true,
             clientMsgId: crypto.randomUUID(),
             content,

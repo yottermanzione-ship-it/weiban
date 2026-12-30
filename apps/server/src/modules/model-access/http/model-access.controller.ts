@@ -33,6 +33,7 @@ import {
   RequireAuth,
   type AuthPrincipal,
 } from '../../../platform/index.js';
+import { FreeChatService } from '../application/free-chat.js';
 import { CatalogService } from '../application/catalog.js';
 import { LeaderboardService } from '../application/leaderboard.js';
 import { ModelsDevService } from '../application/models-dev.js';
@@ -79,6 +80,7 @@ const hide = async <T>(value: Promise<T>): Promise<T> => withoutUnavailableDetai
 @Controller('api/v1/model')
 export class ModelController {
   constructor(
+    @Inject(FreeChatService) private readonly freeChat: FreeChatService,
     @Inject(CatalogService) private readonly catalog: CatalogService,
     @Inject(SelectionService) private readonly selection: SelectionService,
     @Inject(ModelStatusService) private readonly status: ModelStatusService,
@@ -87,10 +89,28 @@ export class ModelController {
 
   // ---------- 3.22 按场景的模型配置 ----------
 
+  @Get('free-chat')
+  @RequireAuth(E.getFreeChat.auth)
+  getFreeChat(@CurrentPrincipal() me: AuthPrincipal) {
+    return this.freeChat.status(me.userId);
+  }
+
+  @Put('free-chat')
+  @RequireAuth(E.setFreeChat.auth)
+  setFreeChat(
+    @CurrentPrincipal() me: AuthPrincipal,
+    @Body(new ContractPipe(schema(E.setFreeChat.body))) body: Out<typeof E.setFreeChat.body>,
+  ) {
+    return this.freeChat.select(me.userId, body.selected);
+  }
+
   @Get('scenarios')
   @RequireAuth(E.getScenarioConfig.auth)
-  getScenarios(@CurrentPrincipal() me: AuthPrincipal) {
-    return hide(this.scenarios.getConfig(me.userId));
+  async getScenarios(@CurrentPrincipal() me: AuthPrincipal) {
+    const config = await hide(this.scenarios.getConfig(me.userId));
+    return config.needsSetup && (await this.freeChat.pool.selected(me.userId))
+      ? { ...config, needsSetup: false }
+      : config;
   }
 
   /** 3.28：平台固定私密模型（用户只读）；未配置返回 `{ model: null }`。 */
@@ -154,9 +174,9 @@ export class ModelController {
   async listModels(
     @Query(new ContractPipe(schema(E.listModels.query))) query: Out<typeof E.listModels.query>,
   ) {
-    return {
-      items: await hide(this.catalog.listModels(query.capability, query.scenario)),
-    };
+    const { settings } = await this.freeChat.pool.read();
+    const models = await hide(this.catalog.listModels(query.capability, query.scenario));
+    return { items: models.filter((m) => !settings.modelKeys.includes(m.modelKey)) };
   }
 
   @Get('selection')
@@ -202,6 +222,16 @@ export class ModelController {
     @Query(new ContractPipe(schema(E.getModelStatus.query)))
     query: Out<typeof E.getModelStatus.query>,
   ): Promise<ModelStatus> {
+    if (await this.freeChat.pool.selected(me.userId)) {
+      const ready = (await this.freeChat.ready(me.userId)).state === 'ready';
+      return {
+        characterId: query.characterId ?? null,
+        available: ready,
+        reason: ready ? null : 'provider_unavailable',
+        visionAvailable: ready,
+        canFallbackToDefault: false,
+      };
+    }
     const { detail: _detail, ...status } = await this.status.getStatus(
       me.userId,
       query.characterId ?? null,
@@ -304,6 +334,7 @@ export class ModelAdminController {
     @Inject(LeaderboardService) private readonly leaderboard: LeaderboardService,
     @Inject(ModelsDevService) private readonly modelsDev: ModelsDevService,
     @Inject(UpstreamService) private readonly upstreams: UpstreamService,
+    @Inject(FreeChatService) private readonly freeChat: FreeChatService,
     @Inject(CatalogService) private readonly catalog: CatalogService,
     @Inject(AdminUsageService) private readonly usage: AdminUsageService,
     @Inject(AdminTaskService) private readonly tasks: AdminTaskService,
@@ -316,6 +347,22 @@ export class ModelAdminController {
   ) {}
 
   // ---------- 3.22 场景推荐模型 / 平台内部模型 ----------
+
+  @Get('free-chat')
+  @RequireAuth(A.getFreeChatPool.auth)
+  getFreeChatPool() {
+    return this.freeChat.overview();
+  }
+
+  @Put('free-chat')
+  @RequireAuth(A.setFreeChatPool.auth)
+  setFreeChatPool(
+    @CurrentPrincipal() me: AuthPrincipal,
+    @Body(new ContractPipe(schema(A.setFreeChatPool.body)))
+    body: Out<typeof A.setFreeChatPool.body>,
+  ) {
+    return this.freeChat.configure(me.userId, body);
+  }
 
   @Get('scenario-settings')
   @RequireAuth(A.getScenarioSettings.auth)

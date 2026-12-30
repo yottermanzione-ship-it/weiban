@@ -5,6 +5,7 @@ import { ApiFailure } from '@weiban/client-core';
 import { GroupHeader, MenuGroup, MenuRow, NavBar, TextTabs } from './shell-kit.js';
 import { formatPoints, multiplierText } from './points.js';
 import { showToast } from './toast.js';
+import { FreeChatChoice, useFreeChat } from './free-chat.js';
 import { SelectionHelp } from './selection-help.js';
 import { ModelAccessEndpoints, type ModelInfo, type ModelScenario } from '@weiban/contracts';
 import { api } from '../data/client.js';
@@ -167,18 +168,28 @@ function choiceUnavailable(e: unknown) {
 /** 设置 › 模型配置（原「我的模型」）：按场景 / 按角色两种视图。 */
 export function ModelsPage() {
   const [view, setView] = useState<'scenario' | 'character'>('scenario');
+  const free = useFreeChat();
   return (
     <main className="model-directory">
       <NavBar title="模型配置" fallback="/services" />
-      <TextTabs<'scenario' | 'character'>
-        items={[
-          { value: 'scenario', label: '按场景' },
-          { value: 'character', label: '按角色' },
-        ]}
-        value={view}
-        onChange={setView}
-      />
-      {view === 'scenario' ? <ScenarioView /> : <CharacterView />}
+      <FreeChatChoice remote={free} />
+      {free.data?.selected ? (
+        <p className="free-chat-note">
+          已保留原来的模型设置。关闭免费畅聊后，后续调用会按原设置计费。
+        </p>
+      ) : (
+        <>
+          <TextTabs<'scenario' | 'character'>
+            items={[
+              { value: 'scenario', label: '按场景' },
+              { value: 'character', label: '按角色' },
+            ]}
+            value={view}
+            onChange={setView}
+          />
+          {view === 'scenario' ? <ScenarioView /> : <CharacterView />}
+        </>
+      )}
     </main>
   );
 }

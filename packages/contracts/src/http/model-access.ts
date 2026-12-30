@@ -427,7 +427,45 @@ export const CharacterScenarioConfig = z.object({
 });
 export type CharacterScenarioConfig = z.infer<typeof CharacterScenarioConfig>;
 
+/** 全站按上游请求计数，失败和重试也可能占用上游免费额度。 */
+export const FreeChatSettings = z
+  .object({
+    enabled: z.boolean(),
+    dailyLimit: z.number().int().min(0).max(10000000),
+    modelKeys: z.array(CanonicalModelKey).max(20),
+  })
+  .strict();
+export type FreeChatSettings = z.infer<typeof FreeChatSettings>;
+export const FreeChatStatus = z.object({
+  selected: z.boolean(),
+  state: z.enum(['closed', 'ready', 'exhausted', 'unavailable', 'payment_required']),
+  remaining: z.number().int().nonnegative(),
+  resetAt: Timestamp,
+});
+export type FreeChatStatus = z.infer<typeof FreeChatStatus>;
+export const FreeChatOverview = z.object({
+  settings: FreeChatSettings,
+  used: z.number().int().nonnegative(),
+  resetAt: Timestamp,
+  eligible: z.array(z.object({ modelKey: CanonicalModelKey, displayName: z.string() })),
+});
+export type FreeChatOverview = z.infer<typeof FreeChatOverview>;
 export const ModelAccessEndpoints = {
+  getFreeChat: defineEndpoint({
+    method: 'GET',
+    path: `${API_PREFIX}/model/free-chat`,
+    auth: 'user',
+    response: FreeChatStatus,
+    summary: '查看全站免费单聊余量及当前选择',
+  }),
+  setFreeChat: defineEndpoint({
+    method: 'PUT',
+    path: `${API_PREFIX}/model/free-chat`,
+    auth: 'user',
+    body: z.object({ selected: z.boolean() }).strict(),
+    response: FreeChatStatus,
+    summary: '切换仅使用免费图文单聊，保留原模型选择',
+  }),
   getLeaderboardInfo: defineEndpoint({
     method: 'GET',
     path: `${API_PREFIX}/model/leaderboard-info`,
@@ -1325,6 +1363,21 @@ export const GatewayLimits = z.object({
 export type GatewayLimits = z.infer<typeof GatewayLimits>;
 
 export const ModelAccessAdminEndpoints = {
+  getFreeChatPool: defineEndpoint({
+    method: 'GET',
+    path: `${API_PREFIX}/admin/model/free-chat`,
+    auth: 'admin',
+    response: FreeChatOverview,
+    summary: '查看免费单聊共享池与今日使用量',
+  }),
+  setFreeChatPool: defineEndpoint({
+    method: 'PUT',
+    path: `${API_PREFIX}/admin/model/free-chat`,
+    auth: 'admin',
+    body: FreeChatSettings,
+    response: FreeChatOverview,
+    summary: '配置免费单聊池的共享上限与模型顺序',
+  }),
   getScenarioSettings: defineEndpoint({
     method: 'GET',
     path: `${API_PREFIX}/admin/model/scenario-settings`,

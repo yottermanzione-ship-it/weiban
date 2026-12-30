@@ -41,7 +41,7 @@ import { HEALTH_LABEL } from './health-care.js';
 import { MediaAiService } from './media-ai.js';
 import { PlannerService } from './planner.js';
 import { QuirkService } from './quirk-service.js';
-import { seriousQuirkContext, typoCorrection } from '../domain/quirks.js';
+import { NO_QUIRK, seriousQuirkContext, typoCorrection } from '../domain/quirks.js';
 import {
   DELIBERATE_WAIT_HINT,
   fitReplyContents,
@@ -143,11 +143,27 @@ export class ReplyEngine {
       await this.store.cancel(id, 'source_unavailable');
       return;
     }
+    // 连发可能合并多个批次；只要其中有一条选择免费，整次回复都不能计费。
+    const freeChat =
+      (await this.gateway.isFreeChat?.(
+        row.userId,
+        row.kind === 'message'
+          ? {
+              conversationId: row.conversationId,
+              firstSeq: row.batchFirstSeq ?? row.triggerSeq,
+              lastSeq: row.triggerSeq,
+            }
+          : undefined,
+      )) ?? false;
+    if (freeChat && row.kind !== 'message') {
+      await this.store.cancel(id, 'source_unavailable');
+      return;
+    }
     const snapshot = row.inputCiphertext
       ? ReplySnapshot.parse(await this.store.open(row, 'input'))
-      : await this.context.build(row);
+      : await this.context.build(freeChat ? { ...row, freeChat } : row);
     if (snapshot) snapshot.instantReply = false; // 已落盘的旧快照也遵守当前设置。
-    if (!snapshot) {
+    if (!snapshot || (freeChat && (snapshot.scope !== 'normal' || snapshot.trial))) {
       await this.store.cancel(id);
       return;
     }
@@ -162,7 +178,7 @@ export class ReplyEngine {
       await this.store.cancel(id);
       return;
     }
-    const saved = await this.saveInput(row, snapshot);
+    const saved = await this.saveInput(row, snapshot, freeChat);
     if (!saved || !(await this.store.readyForModel(row))) return;
     // Preparing the snapshot can take time; the original trigger may have been
     // recalled or hidden since the initial ownership check.
@@ -188,12 +204,14 @@ export class ReplyEngine {
         // P3's extra text answer shares the original two-call budget with all rewrite paths.
         if (snapshot.imageSlots.length && input.purpose === 'chat_reply' && ++imageReplyCalls > 2)
           return Promise.resolve({ ok: false as const, error: 'policy_denied' as const });
-        return chargedGateway.generateText(input);
+        return chargedGateway.generateText(freeChat ? { ...input, freeChat: true } : input);
       },
     };
     const care = snapshot.highRisk || snapshot.careActive;
     let suspected = snapshot.suspected;
-    if (suspected && !care) {
+    // 免费模式不向额外的付费判别模型转发原文。疑似风险按关怀处理，使用已有的本地安全回复。
+    const localCare = freeChat && suspected && !care;
+    if (suspected && !care && !localCare) {
       // H2：私密模式里用户的话不出私密范围——疑似风险的判断交给该用户的私密模型；日常范围走平台检查模型。
       // H3（13 号 §6「安全把关由平台承担」）：两种范围都由平台付费（不扣用户积分，余额 ≤ 0 也照常判断）；
       // 私密范围仍用私密模型（modelRole = adult 经平台端口，契约 3.29）。
@@ -301,12 +319,16 @@ export class ReplyEngine {
       return strip(retry, sawImages) ?? { ok: false, error: 'provider_unavailable' };
     };
     // 3.25（G1-1）：私密模式不再调用成人内容检查模型；底线由角色资格、私密模式提示词与违禁词规则保证。
-    const request = careAware(this.input(row, snapshot, 'reply'));
-    let answer: PortResult<GenerateTextOutput, GenerateError> = snapshot.forceCareFallback
-      ? { ok: false, error: 'policy_denied' }
-      : await checked(await this.imageReply(row, snapshot, gw, facts, request), request);
+    const request = {
+      ...careAware(this.input(row, snapshot, 'reply')),
+      ...(freeChat ? { freeChat: true } : {}),
+    };
+    let answer: PortResult<GenerateTextOutput, GenerateError> =
+      snapshot.forceCareFallback || localCare
+        ? { ok: false, error: 'policy_denied' }
+        : await checked(await this.imageReply(row, snapshot, gw, facts, request), request);
     // 模型缺识图能力（或这次读不到图）：去掉附图、按「看不到图」再答一次。
-    if (!answer.ok && answer.error === 'capability_missing' && slots.length) {
+    if (!freeChat && !answer.ok && answer.error === 'capability_missing' && slots.length) {
       const blind = careAware({
         ...this.input(row, snapshot, 'reply-blind'),
         messages: this.wire(withoutImages(snapshot.messages)),
@@ -455,6 +477,7 @@ export class ReplyEngine {
     // T-071：语音 / 表情包 / 作品链接（只在日常范围的普通回复里）。
     let contents: MessageContent[] | null = null;
     if (
+      !freeChat &&
       !inCare &&
       row.kind === 'message' &&
       !snapshot.trial &&
@@ -520,7 +543,7 @@ export class ReplyEngine {
     }
     // T-090：生成后由决策层选择气泡的呈现节奏，仍受 P-01 上下限约束。
     let timing: 'fast' | 'normal' | 'slow' = 'normal';
-    if (!inCare && row.kind === 'message') {
+    if (!freeChat && !inCare && row.kind === 'message') {
       const d = await this.planner
         .decide({
           userId: row.userId,
@@ -636,6 +659,7 @@ export class ReplyEngine {
   ) {
     const first = await callModelForCare(gw, input, facts, this.platform);
     if (
+      input.freeChat ||
       !this.imageSearch ||
       facts.highRisk ||
       facts.careActive ||
@@ -736,11 +760,16 @@ export class ReplyEngine {
       },
     };
   }
-  private async saveInput(row: ReplyPlan, snapshot: ReplySnapshot): Promise<boolean> {
+  private async saveInput(
+    row: ReplyPlan,
+    snapshot: ReplySnapshot,
+    freeChat: boolean,
+  ): Promise<boolean> {
     if (row.inputCiphertext) return true;
-    const proposed = await this.quirks
-      .choose(row, snapshot)
-      .catch(() => ({ kind: 'none' as const, respondAt: null, typingCycles: 0 }));
+    // 免费单聊不发起额外行为规划，也不人为推迟已生成的回复。
+    const proposed = freeChat
+      ? { ...NO_QUIRK }
+      : await this.quirks.choose(row, snapshot).catch(() => ({ ...NO_QUIRK }));
     return this.store.db.transaction(async (tx) => {
       if (!(await this.store.lock(tx, row.userId, row.conversationId))) return false;
       const [current] = await tx.db
@@ -750,7 +779,9 @@ export class ReplyEngine {
         .for('update');
       if (!current || current.status !== 'generating' || current.leaseId !== row.leaseId)
         return false;
-      snapshot.quirk = await this.quirks.reserve(tx, row, proposed, snapshot.timeZone);
+      snapshot.quirk = freeChat
+        ? proposed
+        : await this.quirks.reserve(tx, row, proposed, snapshot.timeZone);
       // T-20261103e：模型临时不可用、稍后由巡检恢复的回复已经晚了，沿用同一句「有意稍等了一会儿」。
       if (
         snapshot.quirk.kind === 'read_delay' ||

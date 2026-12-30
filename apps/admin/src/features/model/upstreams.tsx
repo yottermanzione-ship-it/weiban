@@ -19,6 +19,7 @@ import {
   ModelAccessAdminUsageEndpoints,
   type AdminUsageOverview,
   type AdminUsageSummary,
+  type FreeChatSettings,
   type GatewayLimits,
   type Upstream,
 } from '@weiban/contracts';
@@ -88,6 +89,7 @@ export function UpstreamsTab({
   const [editing, setEditing] = useState<Upstream | 'new' | null>(null);
   const [detail, setDetail] = useState<Upstream | null>(null);
   const [limitsOpen, setLimitsOpen] = useState(false);
+  const [poolOpen, setPoolOpen] = useState(false);
   const [error, setError] = useState('');
 
   const list = upstreams.filter(
@@ -473,7 +475,8 @@ export function UpstreamsTab({
           <strong>上游账号</strong>
           <span>你填的 API 密钥线路。同一个模型可以配多条线路，一条出问题自动切下一条。</span>
         </div>
-        <Space size={8}>
+        <Space size={8} wrap>
+          <Button onClick={() => setPoolOpen(true)}>免费畅聊池</Button>
           <Button onClick={() => setLimitsOpen(true)}>调度设置</Button>
           <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditing('new')}>
             添加上游账号
@@ -616,6 +619,7 @@ export function UpstreamsTab({
           onClose={() => setDetail(null)}
         />
       )}
+      {poolOpen && <FreeChatDrawer onClose={() => setPoolOpen(false)} />}
       {limitsOpen && <LimitsDrawer onClose={() => setLimitsOpen(false)} />}
     </div>
   );
@@ -1060,6 +1064,125 @@ function UpstreamDetail({ upstream, onClose }: { upstream: Upstream; onClose: ()
             </div>
           ))}
         </div>
+      )}
+    </RecordDrawer>
+  );
+}
+
+function FreeChatDrawer({ onClose }: { onClose: () => void }) {
+  const remote = useRemote(ModelAccessAdminEndpoints.getFreeChatPool);
+  const [form] = Form.useForm<FreeChatSettings>();
+  const feedback = useFormFeedback(form);
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState('');
+  const toast = useToast();
+  const snapshot = remote.data;
+  const enabled = Form.useWatch('enabled', form);
+  const options =
+    snapshot?.eligible.map((m) => ({
+      value: m.modelKey,
+      label: m.displayName + ' · ' + m.modelKey,
+    })) ?? [];
+  const missing =
+    snapshot?.settings.modelKeys.filter((k) => !options.some((o) => o.value === k)) ?? [];
+  async function submit() {
+    if (!snapshot || saving) return;
+    const values = await feedback.validate();
+    if (!values) return;
+    setSaving(true);
+    setProblem('');
+    try {
+      await api.call(ModelAccessAdminEndpoints.setFreeChatPool, {
+        body: {
+          enabled: values.enabled,
+          dailyLimit: values.dailyLimit ?? 0,
+          modelKeys: values.modelKeys ?? [],
+        },
+      });
+      toast.success(values.enabled ? '免费畅聊池已开启' : '免费畅聊池已关闭');
+      onClose();
+    } catch (e) {
+      setProblem(feedback.report(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <RecordDrawer
+      form={form}
+      open
+      onClose={onClose}
+      title="免费畅聊池"
+      subtitle="充值过积分或购买过会员的用户共享，余额用完或会员到期仍可用"
+      width={560}
+      loading={remote.loading}
+      footer={<DrawerActions onCancel={onClose} onSubmit={() => void submit()} saving={saving} />}
+    >
+      {remote.error && <Alert type="error" showIcon message={remote.error} />}
+      {problem && <Alert type="error" showIcon message={problem} />}
+      {snapshot && (
+        <Form<FreeChatSettings> form={form} layout="vertical" initialValues={snapshot.settings}>
+          <Form.Item
+            name="enabled"
+            label="开放免费畅聊"
+            valuePropName="checked"
+            extra="暂停后用户仍留在免费模式，不会自动改用收费模型。"
+          >
+            <Switch />
+          </Form.Item>
+          <Form.Item
+            name="dailyLimit"
+            label="全站每日上游请求上限"
+            extra={
+              '今日已用 ' +
+              formatInt(snapshot.used) +
+              ' 次。北京时间零点刷新，修改上限不会清零。失败和重试按实际发出的请求计数。'
+            }
+            rules={
+              enabled
+                ? [{ required: true, type: 'number', min: 1, message: '开启时上限必须大于零' }]
+                : []
+            }
+          >
+            <InputNumber min={0} max={10000000} precision={0} placeholder="暂不开放" />
+          </Form.Item>
+          <Form.Item
+            name="modelKeys"
+            label="免费专用模型"
+            extra="按选择顺序尝试。加入名单后从普通模型列表移出，不能用于其他任务。请为免费 API 建立独立模型，确认供应商免费额度用完会停用。"
+            rules={
+              enabled
+                ? [{ required: true, type: 'array', min: 1, message: '请至少选一个可用模型' }]
+                : []
+            }
+          >
+            <Select
+              mode="multiple"
+              maxCount={20}
+              placeholder="先建好上游账号和可识图的零价聊天模型"
+              optionFilterProp="label"
+              options={[
+                ...options,
+                ...missing.map((value) => ({ value, label: value + '（暂不可用）' })),
+              ]}
+            />
+          </Form.Item>
+          {missing.length > 0 && (
+            <Alert
+              type="warning"
+              showIcon
+              message="有已选模型暂不可用。请检查线路、识图能力和价格，或将它从名单移除。"
+            />
+          )}
+          {!options.length && (
+            <Alert
+              type="info"
+              showIcon
+              message="还没有符合条件的模型"
+              description="添加上游账号后，在模型中配置文本聊天、识图和计费上限，至少允许一张图。所有售价和采购成本都要为零。"
+            />
+          )}
+        </Form>
       )}
     </RecordDrawer>
   );

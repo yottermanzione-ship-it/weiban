@@ -1318,6 +1318,13 @@
       "when": 1798686000000,
       "tag": "0206_phone_public_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 207,
+      "version": "7",
+      "when": 1798689600000,
+      "tag": "0207_free_chat_pool",
+      "breakpoints": true
     }
   ]
 }

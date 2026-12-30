@@ -119,6 +119,7 @@ export class BillingLifecycle implements OnModuleInit, UserDataOwner {
         "UPDATE billing.scan_orders SET user_id=NULL, client_order_id=gen_random_uuid(), qr='', ledger_entry_id=NULL, membership_order_id=NULL, status=CASE WHEN status='paid' THEN 'paid' ELSE 'cancelled' END WHERE user_id=$1",
         [userId],
       );
+      await tx.query('DELETE FROM billing.free_chat_users WHERE user_id=$1', [userId]);
       const { rows: before } = await tx.query<{ balance: string }>(
         `SELECT balance_micros AS balance FROM billing.accounts WHERE user_id = $1`,
         [userId],

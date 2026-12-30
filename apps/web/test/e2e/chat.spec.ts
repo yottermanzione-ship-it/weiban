@@ -22,6 +22,135 @@ async function openChat(page: Page, username = 'browser_user') {
   await expect(page.getByRole('heading', { name: '测试陪伴角色' })).toBeVisible();
   await expect(page.getByLabel('消息', { exact: true })).toBeVisible();
 }
+test('共享免费池从后台开启，用户切换后只能发图文，暂停不会自动退出', async ({
+  page,
+  browser,
+}, info) => {
+  test.setTimeout(100000);
+  const admin = await browser.newPage({ viewport: { width: 1440, height: 940 } });
+  const pool = '/api/v1/admin/model/free-chat';
+  async function drawer() {
+    await admin.getByRole('button', { name: '免费畅聊池', exact: true }).click();
+    await expect(admin.getByLabel('全站每日上游请求上限')).toBeVisible();
+  }
+  async function save() {
+    const [result] = await Promise.all([
+      admin.waitForResponse((r) => r.url().endsWith(pool) && r.request().method() === 'PUT', {
+        timeout: 10000,
+      }),
+      admin.getByRole('button', { name: /^保\s*存$/ }).click({ timeout: 10000 }),
+    ]);
+    expect(result.ok()).toBe(true);
+    await expect(admin.getByLabel('全站每日上游请求上限')).toBeHidden();
+  }
+  await admin.goto('http://127.0.0.1:5174/model?tab=upstreams');
+  await admin.getByLabel('管理员账号').fill('browser_admin');
+  await admin.getByLabel('密码', { exact: true }).fill('correct horse battery');
+  await admin.getByRole('button', { name: '登录', exact: true }).click();
+  await expect(admin.getByRole('button', { name: '免费畅聊池', exact: true })).toBeVisible({
+    timeout: 15000,
+  });
+  await drawer();
+  await admin.getByLabel('开放免费畅聊').click();
+  await admin.getByLabel('全站每日上游请求上限').fill('120');
+  await admin.getByLabel('免费专用模型').click();
+  await admin
+    .getByText('Browser Fixture Chat · browser/chat-fixture', { exact: true })
+    .last()
+    .click();
+  await admin.getByLabel('全站每日上游请求上限').click();
+  await expect(admin.locator('.ant-select-dropdown:visible')).toHaveCount(0);
+  await admin.screenshot({ path: info.outputPath('pool-admin.png') });
+  await save();
+  try {
+    const unpaid = await browser.newPage({
+      baseURL: 'http://127.0.0.1:5173',
+      viewport: { width: 320, height: 680 },
+      storageState: await page.context().storageState(),
+    });
+    try {
+      await openChat(unpaid, 'browser_chat_free_unpaid');
+      await unpaid.goto('/models');
+      const locked = unpaid.getByRole('switch', { name: '只用免费畅聊' });
+      await expect(locked).toBeDisabled();
+      await expect(locked).not.toBeChecked();
+      await expect(unpaid.getByText(/充值过积分或购买过会员后可用/)).toBeVisible();
+      await expect(unpaid.getByText(/全站今日还可请求/)).toHaveCount(0);
+      await expect(unpaid.locator('#boot-splash')).toHaveCount(0);
+      await unpaid.screenshot({ path: info.outputPath('pool-unpaid.png') });
+    } finally {
+      await unpaid.close();
+    }
+    await openChat(page, 'browser_chat_free');
+    const chatUrl = page.url();
+    await page.goto('/models');
+    const toggle = page.getByRole('switch', { name: '只用免费畅聊' });
+    await toggle.click();
+    await expect(toggle).toBeChecked();
+    await expect(page.getByText(/全站今日还可请求 120 次/)).toBeVisible();
+    await expect(page.getByText('已开启免费畅聊，不扣积分', { exact: true })).toBeHidden();
+    await expect(page.locator('#boot-splash')).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath('pool-choice.png') });
+    await page.goto(chatUrl);
+    await expect(page.getByText(/免费畅聊 · 全站今日还可请求 120 次/)).toBeVisible();
+    await expect(page.getByRole('button', { name: '切换到按住说话' })).toHaveCount(0);
+    const sent = page.waitForResponse(
+      (r) => r.url().endsWith('/message-batches') && r.request().method() === 'POST',
+      { timeout: 16000 },
+    );
+    await page.getByLabel('消息', { exact: true }).fill('免费图文测试');
+    await page.getByRole('button', { name: '发送', exact: true }).click();
+    await page.getByRole('button', { name: '更多功能' }).click();
+    await expect(page.getByRole('button', { name: '语音通话' })).toHaveCount(0);
+    await expect(page.locator('#boot-splash')).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath('pool-chat.png') });
+    const [album] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.getByRole('button', { name: '相册', exact: true }).click(),
+    ]);
+    const buffer = await sharp({
+      create: { width: 42, height: 48, channels: 3, background: '#255449' },
+    })
+      .png()
+      .toBuffer();
+    await album.setFiles({ name: 'test.png', mimeType: 'image/png', buffer });
+    const batch = await sent;
+    expect(batch.ok()).toBe(true);
+    expect(batch.request().postDataJSON().items).toEqual([
+      expect.objectContaining({
+        freeChatOnly: true,
+        content: expect.objectContaining({ type: 'text' }),
+      }),
+      expect.objectContaining({
+        freeChatOnly: true,
+        content: expect.objectContaining({ type: 'image' }),
+      }),
+    ]);
+    await drawer();
+    await admin.getByLabel('开放免费畅聊').click();
+    await save();
+    await page.reload();
+    await expect(page.getByText(/免费畅聊 · 免费池已暂停/)).toBeVisible();
+    await expect(page.getByLabel('消息', { exact: true })).toHaveCount(0);
+    await expect(page.locator('#boot-splash')).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath('pool-paused.png') });
+    await page.goto('/models');
+    await expect(toggle).toBeChecked();
+    await toggle.click();
+    await expect(page.getByText('按场景', { exact: true })).toBeVisible();
+  } finally {
+    await drawer();
+    const toggle = admin.getByLabel('开放免费畅聊');
+    if (await toggle.isChecked()) await toggle.click();
+    await admin.getByLabel('全站每日上游请求上限').fill('0');
+    await admin.getByLabel('免费专用模型').focus();
+    await admin.keyboard.press('Backspace');
+    await admin.getByLabel('全站每日上游请求上限').click();
+    await save();
+    await admin.close();
+  }
+});
+
 test('相册多选按图片内容发送，收到回执后刷新仍能看到原图', async ({ page }) => {
   await openChat(page, 'browser_chat_album');
   const original = sharp({ create: { width: 48, height: 36, channels: 3, background: '#48a071' } });

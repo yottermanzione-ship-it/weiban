@@ -6,6 +6,7 @@
  *   **只有 model-access 的模型网关可以引用**（engineering-standards R9，lint 强制）。
  * - BILLING_READ_PORT：注入后得到契约 BillingReadPort（getSpendStatus），任何模块可用。
  */
+export { FreeChatPool } from './application/free-chat.js';
 export { BillingModule } from './billing.module.js';
 export {
   BILLING_CHARGE_QUERY_PORT,
