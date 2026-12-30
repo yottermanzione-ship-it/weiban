@@ -38,6 +38,7 @@ const MSG_3 = '77777777-7777-4777-8777-777777777773';
 const MSG_4 = '77777777-7777-4777-8777-777777777774';
 
 function createAiHarness(options?: {
+  platformReady?: boolean;
   barrierSeq?: number;
   blockedSeqs?: number[];
   responses?: string[];
@@ -177,6 +178,7 @@ function createAiHarness(options?: {
   };
 
   const platformGateway: ModelGatewayPlatformPort = {
+    canWriteAnnualLetter: async () => options?.platformReady ?? true,
     generatePlatformText: async (input) => {
       gatewayCalls.push({ ...input, billingOwner: 'platform', safetyPriority: false });
       return {
@@ -290,6 +292,14 @@ const BASE_WRITE_INPUT = {
 };
 
 describe('年度来信 AI 写作器（AnnualLetterAiService）', () => {
+  it('只注入网关但未配平台写作线路时不宣称可写、不调用模型', async () => {
+    const h = createAiHarness({ platformReady: false });
+    const prepared = await h.service.prepareInvitation(BASE_WRITE_INPUT);
+    expect(prepared?.modelConfigured).toBe(false);
+    expect(h.gatewayCalls).toHaveLength(0);
+    expect(h.userGatewayCalls).toHaveLength(0);
+  });
+
   it('prepareInvitation 绝不调模型，透传删除屏障 barrierSeq 并如实明示平台承担（0 积分）', async () => {
     const h = createAiHarness({ barrierSeq: 9 });
     const prepared = await h.service.prepareInvitation({

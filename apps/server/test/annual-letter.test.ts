@@ -86,6 +86,7 @@ describeDb('年度来信，真实鉴权、加密、PostgreSQL 和模拟角色', 
   });
   const mock = vi.fn(write);
   let revoked = false;
+  let platformReady = true;
   beforeAll(async () => {
     await resetTestDatabase();
     const config = testConfig({ HTTP_TRUST_PROXY: 'true' });
@@ -156,7 +157,7 @@ describeDb('年度来信，真实鉴权、加密、PostgreSQL 和模拟角色', 
       hasGroundedHistory: true,
       relationshipSpan: 'long' as const,
       evidenceSummary,
-      modelConfigured: true,
+      modelConfigured: platformReady,
       cost,
       invitation: {
         year: input.year,
@@ -196,6 +197,29 @@ describeDb('年度来信，真实鉴权、加密、PostgreSQL 和模拟角色', 
       .send({ clientRequestId: randomUUID(), year: 2026 })
       .expect(403);
     expect(mock).toHaveBeenCalledTimes(beforeCalls);
+  });
+
+  it('平台没有写作模型时，旧页面连续提交三次也不占次数、恢复配置后仍能收到邀请', async () => {
+    const id = randomUUID();
+    platformReady = false;
+    try {
+      expect((await api(id).expect(200)).body).toMatchObject({
+        status: 'unavailable',
+        showInChatPrompt: false,
+        eligibilityReason: 'model_not_configured',
+        invitation: null,
+      });
+      for (let i = 0; i < 3; i++)
+        expect((await send(id, randomUUID()).expect(200)).body.status).toBe('unavailable');
+      expect(
+        (await db.query('SELECT id FROM recap.annual_letters WHERE character_id=$1', [id]))
+          .rowCount,
+      ).toBe(0);
+      expect(mock).not.toHaveBeenCalled();
+    } finally {
+      platformReady = true;
+    }
+    expect((await api(id).expect(200)).body.status).toBe('invited');
   });
 
   it('普通非会员 0 积分可写信：查询不生成，重复与并发只落一封，窗口下界对齐注册时刻，私密正文不进其他用户/日志/明文行，撤回后停止展示', async () => {
@@ -240,6 +264,36 @@ describeDb('年度来信，真实鉴权、加密、PostgreSQL 和模拟角色', 
     expect(updated.pastLetters).toHaveLength(0);
     revoked = false;
   });
+  it('占位后平台配置撤下或预算不足，释放名额并为恢复后的真实写信使用新业务号', async () => {
+    const id = randomUUID();
+    const keys: string[] = [];
+    for (const error of ['not_configured', 'insufficient_balance', 'not_configured'] as const) {
+      mock.mockImplementationOnce(async (input) => {
+        keys.push(input.idempotencyKey);
+        return { ok: false, error };
+      });
+      const requestId = randomUUID();
+      const first = await send(id, requestId).expect(200);
+      expect(first.body.failure?.code).toBe(error);
+      const before = mock.mock.calls.length;
+      await send(id, requestId).expect(200);
+      expect(mock.mock.calls.length).toBe(before);
+      const state = await db.query(
+        'SELECT attempt_count,request_keys FROM recap.annual_letters WHERE character_id=$1',
+        [id],
+      );
+      expect(state.rows[0]).toMatchObject({ attempt_count: 0, request_keys: [] });
+    }
+    expect(new Set(keys).size).toBe(keys.length);
+    mock.mockResolvedValueOnce({ ok: false, error: 'provider_unavailable' });
+    await send(id, randomUUID()).expect(200);
+    const state = await db.query(
+      'SELECT attempt_count,cardinality(request_keys) AS used FROM recap.annual_letters WHERE character_id=$1',
+      [id],
+    );
+    expect(state.rows[0]).toMatchObject({ attempt_count: 1, used: 1 });
+  });
+
   it('失败 A、B 后重放 A，不会消耗最后一次机会', async () => {
     const id = randomUUID(),
       a = randomUUID(),

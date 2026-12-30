@@ -217,6 +217,32 @@ export class ModelGateway implements ModelGatewayPort {
   getModelStatus(userId: string, characterId: string | null) {
     return this.status.getModelStatus(userId, characterId);
   }
+  /** 与平台写作共用解析和线路容量检查。只读，不取密钥、不发请求、不占用预算。 */
+  async canWriteAnnualLetter(userId: string, characterId: string, maxOutputTokens: number) {
+    const resolved = await this.resolver.resolve({
+      userId,
+      characterId,
+      purpose: 'annual_letter',
+      modelRole: 'background',
+      platformTask: true,
+    });
+    if (!resolved.ok || !this.bounds) return false;
+    const model = resolved.value;
+    const routes = (await this.availableRoutes(model, null)).filter(
+      (r) => !this.scheduler.isRouteCooling(model.modelKey, r.upstreamId),
+    );
+    if (!routes.length) return false;
+    const output = Math.min(maxOutputTokens, 2000);
+    const verified = await this.bounds.text(
+      model.modelKey,
+      routes,
+      0,
+      output,
+      thinkingBudgetForModel('annual_letter', output, model.modelKey),
+    );
+    return Boolean(verified?.routes.length);
+  }
+
   async generatePlatformText(
     input: Parameters<ModelGatewayPlatformPort['generatePlatformText']>[0],
   ): Promise<CachedResult> {

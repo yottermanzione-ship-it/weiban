@@ -228,7 +228,10 @@ export class AnnualLetterAiService implements AnnualLetterWriterPort {
       firstDate: evidence.firstDate,
       lastDate: evidence.lastDate,
     });
-    const { cost, modelConfigured } = this.platformBenefitDisclosure();
+    const configured = await this.platformGateway
+      ?.canWriteAnnualLetter?.(input.userId, input.characterId, MAX_OUTPUT_TOKENS)
+      .catch(() => false);
+    const { cost, modelConfigured } = this.platformBenefitDisclosure(configured === true);
     const invitation = hasGroundedHistory
       ? composeCharacterInvitation({
           year: input.year,
@@ -692,11 +695,10 @@ export class AnnualLetterAiService implements AnnualLetterWriterPort {
 
   // ---------- 内部读取与边界 ----------
 
-  private platformBenefitDisclosure(): {
+  private platformBenefitDisclosure(configured: boolean): {
     cost: AnnualLetterCostEstimate;
     modelConfigured: boolean;
   } {
-    const configured = Boolean(this.platformGateway);
     return {
       modelConfigured: configured,
       cost: {
