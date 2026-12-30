@@ -41,6 +41,10 @@ class PreviewSMS(unittest.TestCase):
         for field in ("purpose", "attempts", "active", "01234567", "phone", "bind"):
             self.assertNotIn(field,json.dumps(result))
 
+    def test_reset_uses_same_budget(self):
+        entries = [dict(request(31), purpose="reset"), request(99)]
+        self.assertEqual(sampler.sms_usage(m, entries, NOW), {"hour": 2, "day": 2})
+
     def test_reject_malformed(self):
         row = request(0)
         for bad in ({"time": True}, {"time": 0}, {"time": (NOW+10)*1000}, {"active": 2},

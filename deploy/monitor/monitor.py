@@ -90,6 +90,7 @@ class PaymentWatermark(TypedDict, total=False):
     backup_last_success: int
     review_mark: list[int]
     gap_notice: list[int]
+    scan_stable_since: int
 
 
 class State(PaymentWatermark):
@@ -445,12 +446,14 @@ def initial() -> State:
 
 def validate_state(state):
     require(set(state) - {"payment_notice", "payment_previous", "backup_last_success",
-                          "review_mark", "gap_notice"}
+                          "review_mark", "gap_notice", "scan_stable_since"}
             == {"v", "samples", "queue"} and integer(state["v"], 1, 1))
     for key in ("review_mark", "gap_notice"):
         if key in state:
             require(type(state[key]) is list and len(state[key]) == 3)
             require(all(integer(n, 0, 2**53-1) for n in state[key]))
+    if "scan_stable_since" in state:
+        require(integer(state["scan_stable_since"]))
     if "payment_previous" in state:
         require(integer(state["payment_previous"], 0, 999999))
     if "backup_last_success" in state:
@@ -478,6 +481,9 @@ def validate_state(state):
 
 def observe(state: State, readings: dict[str, tuple[int, int | None]], now: int, *, last_review=0):
     samples = state["samples"]
+    # Never infer that a phone recovered from missing, stale or failed samples.
+    if "scan_device" not in readings or readings["scan_device"][0] != 0:
+        state.pop("scan_stable_since", None)
     # Discard streaks on an unknown reading but retain already open incidents.
     for key in samples.keys() - readings.keys():
         active = samples[key][0]
@@ -486,6 +492,19 @@ def observe(state: State, readings: dict[str, tuple[int, int | None]], now: int,
         active, previous, when = samples.get(key, [0, 0, 0])
         if when and 0 <= now - when < 30:
             continue
+        # Keep an existing device incident open through short reconnects. This does
+        # not delay the first alert, queued receipts, or new reconciliation gaps.
+        if key == "scan_device":
+            if active and not level:
+                if previous or not when or not 30 <= now - when <= 120:
+                    state["scan_stable_since"] = now
+                since = state.setdefault("scan_stable_since", now)
+                if since > now:
+                    state["scan_stable_since"] = now
+                if now - state["scan_stable_since"] < 15 * 60:
+                    samples[key] = [active, 0, now]
+                    continue
+            state.pop("scan_stable_since", None)
         tracking = {"scan_review": "review_mark", "scan_gap": "gap_notice"}.get(key)
         if tracking:
             metric = last_review if key == "scan_review" else value

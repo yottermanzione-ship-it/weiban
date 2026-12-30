@@ -25,6 +25,59 @@ WX = {"alerts":{"type":"wecom"}, "heartbeat":None, "paymentUid":None, "hostSampl
 
 
 class Monitor(unittest.TestCase):
+    def test_flapping_device_does_not_silence_new_receipts(self):
+        state = m.initial()
+        def step(minute, down, gap=0):
+            m.observe(state, {"scan_device":(2 if down else 0, None),
+                              "scan_gap":(2 if gap else 0, gap)}, NOW + 60*minute)
+            m.validate_state(state)
+        step(0,True)
+        self.assertEqual(state["queue"],[])
+        step(1,True)
+        for minute in range(2,102):
+            step(minute,minute%5==0,1 if minute>=55 else 0)
+        self.assertEqual([(e["key"],e["level"]) for e in state["queue"]],
+                         [("scan_device",2),("scan_gap",2)])
+        step(102,True,1)
+        for minute in range(103,118):
+            step(minute,False,1)
+        self.assertEqual(len(state["queue"]),2)
+        state=json.loads(json.dumps(state))
+        step(118,False,1)
+        self.assertEqual(state["queue"][-1]["key"],"scan_device")
+        self.assertEqual(state["queue"][-1]["level"],0)
+        self.assertNotIn("scan_stable_since",state)
+        step(119,True,1)
+        step(120,True,1)
+        self.assertEqual(state["queue"][-1]["level"],2)
+        self.assertEqual(len(state["queue"]),4)
+
+    def test_device_needs_continuous_valid_recovery_samples(self):
+        for mode in ("miss","gap","clock","old","too_fast"):
+            state=m.initial()
+            def step(t,level):
+                m.observe(state,{} if level is None else {"scan_device":(level,None)},NOW+t)
+                m.validate_state(state)
+            step(0,2)
+            step(60,2)
+            for t in range(120,1020,60):
+                step(t,0)
+            if mode=="miss":
+                step(990,None)
+            if mode=="gap":
+                step(1300,0)
+            if mode=="clock":
+                step(900,0)
+            if mode=="old":
+                state.pop("scan_stable_since")
+            if mode=="too_fast":
+                step(962,2)
+            step(1020,0)
+            self.assertEqual([e["level"] for e in state["queue"]],[2],mode)
+            for t in range(1080,1980,60):
+                step(t,0)
+            self.assertEqual([e["level"] for e in state["queue"]],[2,0],mode)
+
     def test_exact_receipt_silence_keys(self):
         spec = importlib.util.spec_from_file_location("sample", Path(__file__).with_name("sample.py"))
         sampler = importlib.util.module_from_spec(spec)

@@ -126,7 +126,7 @@ def sms_usage(monitor, rows, now):
     for row in rows:
         monitor.require(type(row) is dict and set(row) == {'id','time','purpose','attempts','active'})
         monitor.require(monitor.integer(row['time'], 1, (now + 5) * 1000))
-        monitor.require(row['purpose'] in ['login','bind'] and monitor.integer(row['attempts'], 0, 5))
+        monitor.require(row['purpose'] in ['login','bind','reset'] and monitor.integer(row['attempts'], 0, 5))
         monitor.require(type(row['active']) is bool and type(row['id']) is str)
         monitor.require(re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', row['id']))
         hour += row['time'] > (now - 3600) * 1000
