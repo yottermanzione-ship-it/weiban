@@ -189,9 +189,92 @@ export type SyncOnboardingGuidesRequest = z.infer<typeof SyncOnboardingGuidesReq
 export const SyncOnboardingGuidesResponse = OnboardingGuideState.extend({ claimed: z.boolean() });
 export type SyncOnboardingGuidesResponse = z.infer<typeof SyncOnboardingGuidesResponse>;
 
+// 手机号只作为现有普通账号的登录凭证。环境、用途、验证次数、过期和会话在服务端核验。
+export const PhoneNumberCN = z.string().regex(/^1[3-9][0-9]{9}$/);
+export const PhoneAccess = z.object({
+  environment: z.enum(['test', 'live']),
+  mode: z.enum(['off', 'demo', 'aliyun']),
+  signature: z.string().max(40).nullable(),
+});
+export type PhoneAccess = z.infer<typeof PhoneAccess>;
+export const PhoneChallenge = z.object({
+  challengeId: Id,
+  expiresInSeconds: z.number().int().positive(),
+  resendAfterSeconds: z.number().int().positive(),
+  /** 仅显式隔离的模拟测试环境。正式环境和真实短信接口绝不回传。 */
+  demoCode: z
+    .string()
+    .regex(/^[0-9]{6}$/)
+    .optional(),
+});
+export type PhoneChallenge = z.infer<typeof PhoneChallenge>;
+export const PhoneBinding = z.object({ maskedPhone: z.string().max(18).nullable() });
+export type PhoneBinding = z.infer<typeof PhoneBinding>;
+const phoneCheck = z
+  .object({
+    challengeId: Id,
+    phone: PhoneNumberCN,
+    code: z.string().regex(/^[0-9]{6}$/),
+  })
+  .strict();
+
 // ---------- 接口 ----------
 
 export const IdentityEndpoints = {
+  phoneAccess: defineEndpoint({
+    method: 'GET',
+    path: API_PREFIX + '/auth/phone/status',
+    auth: 'none',
+    response: PhoneAccess,
+    summary: '查看短信登录可用状态，无密钥或个人资料',
+  }),
+  phoneBinding: defineEndpoint({
+    method: 'GET',
+    path: API_PREFIX + '/me/phone',
+    auth: 'user',
+    response: PhoneBinding,
+    summary: '读取当前账号的脱敏手机号',
+  }),
+  requestBindCode: defineEndpoint({
+    method: 'POST',
+    path: API_PREFIX + '/me/phone/code',
+    auth: 'user',
+    body: z.object({ phone: PhoneNumberCN, password: LoginPassword }).strict(),
+    response: PhoneChallenge,
+    summary: '用当前账号密码确认本人后申请绑定验证码',
+  }),
+  bindPhone: defineEndpoint({
+    method: 'POST',
+    path: API_PREFIX + '/me/phone/bind',
+    auth: 'user',
+    body: phoneCheck,
+    response: PhoneBinding,
+    summary: '为当前账号绑定已经核验的手机号，拒绝自动覆盖',
+  }),
+  unbindPhone: defineEndpoint({
+    method: 'POST',
+    path: API_PREFIX + '/me/phone/unbind',
+    auth: 'user',
+    body: z.object({ password: LoginPassword }).strict(),
+    response: PhoneBinding,
+    summary: '确认本人密码后解除手机登录，不影响微伴号与原资料',
+  }),
+  requestLoginCode: defineEndpoint({
+    method: 'POST',
+    path: API_PREFIX + '/auth/phone/code',
+    auth: 'none',
+    body: z.object({ phone: PhoneNumberCN }).strict(),
+    response: PhoneChallenge,
+    summary: '申请登录验证码，不自动创建新账号',
+  }),
+  loginWithPhone: defineEndpoint({
+    method: 'POST',
+    path: API_PREFIX + '/auth/phone/login',
+    auth: 'none',
+    body: phoneCheck.extend({ device: DeviceInfo }),
+    response: AuthResponse,
+    summary: '核验验证码并登录已绑定的用户账号，不创建管理会话',
+  }),
   getOnboardingGuides: defineEndpoint({
     method: 'GET',
     path: `${API_PREFIX}/me/onboarding-guides`,
