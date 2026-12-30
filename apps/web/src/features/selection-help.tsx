@@ -7,10 +7,12 @@ export function SelectionHelp({
   title,
   children,
   inline = false,
+  question = false,
 }: {
   title: string;
   children: ReactNode;
   inline?: boolean;
+  question?: boolean;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -34,13 +36,15 @@ export function SelectionHelp({
     <>
       <button
         type="button"
-        className={inline ? 'selection-detail' : 'nav-bar-icon'}
+        className={question ? 'free-chat-help' : inline ? 'selection-detail' : 'nav-bar-icon'}
         aria-label={title}
         aria-haspopup="dialog"
         ref={trigger}
         onClick={() => setOpen(true)}
       >
-        {inline ? (
+        {question ? (
+          <span aria-hidden="true">?</span>
+        ) : inline ? (
           <>
             {title}
             <OldIcon name="wechat/chevron_right" size={15} />

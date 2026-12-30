@@ -145,7 +145,7 @@ export function ServicesPage() {
           dot={!free.data?.selected && scenarios.data?.needsSetup === true}
           value={
             free.data?.selected
-              ? '免费畅聊'
+              ? 'V1 Free · 免费'
               : chatModel
                 ? (models.data?.items.find((m) => m.modelKey === chatModel)?.displayName ??
                   chatModel.split('/').pop())

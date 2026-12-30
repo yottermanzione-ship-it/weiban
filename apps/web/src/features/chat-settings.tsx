@@ -77,7 +77,7 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
   const { state, clearHistory, restartChat, synchronize, assertOwner } = useChat();
   const conversation = state.conversations.find((item) => item.conversationId === id)!;
   const contact = state.contacts.find((item) => item.characterId === characterId);
-  const free = useFreeChat();
+  const free = useFreeChat(characterId);
   const models = useRemote(ModelAccessEndpoints.listModels);
   const scenarios = useRemote(ModelAccessEndpoints.getCharacterScenarios, {
     params: { characterId },
@@ -156,7 +156,7 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
   const ownChat = scenarios.data?.scenarios.find((s) => s.scenario === 'chat');
   const chatKey = ownChat?.selection?.modelKey ?? ownChat?.effective?.modelKey;
   const modelName = free.data?.selected
-    ? '免费畅聊'
+    ? 'V1 Free · 免费'
     : chatKey
       ? `${models.data?.items.find((m) => m.modelKey === chatKey)?.displayName ?? chatKey.split('/').pop()}${ownChat?.selection ? '' : '（跟随）'}`
       : scenarios.data
@@ -234,7 +234,7 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
           <GroupHeader>模型</GroupHeader>
           <MenuGroup>
             <MenuRow
-              to={free.data?.selected ? '/models' : `/characters/${characterId}/model`}
+              to={`/characters/${characterId}/model`}
               label="聊天模型"
               value={<span title={modelName}>{modelName}</span>}
             />

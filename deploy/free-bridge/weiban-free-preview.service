@@ -1,0 +1,37 @@
+[Unit]
+Description=Weiban preview isolated TLS gateway
+Requires=weiban-free-preview.socket
+After=weiban-free-preview.socket
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -IB /opt/weiban-free-preview/relay.py
+LoadCredential=server.crt:/var/lib/weiban-stage/sealed/free/server.crt
+LoadCredential=server.key:/etc/weiban-free-preview/server.key
+DynamicUser=yes
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+CapabilityBoundingSet=
+LimitNOFILE=64
+LimitCORE=0
+TasksMax=10
+MemoryMax=192M
+CPUQuota=40%
+StandardOutput=null
+StandardError=null

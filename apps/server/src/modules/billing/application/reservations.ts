@@ -541,7 +541,21 @@ export class ReservationService implements BillingReservationPort {
           : 0;
       const previousAbsorbed = hold.status === 'released' ? (hold.absorbedCostMicros ?? 0) : 0;
       // 已人工核实的供应商成本不被极迟响应/价目表推算重新覆盖。
-      const verifiedCost = hold.riskSnapshot?.resolution?.costMicros;
+      if (
+        input.freeSearchEngine !== undefined &&
+        (!['parallel-search', 'keenable-search'].includes(input.freeSearchEngine) ||
+          account.kind !== 'platform' ||
+          !actualKnown ||
+          input.actualEstimated ||
+          !['admin_public_update_search', 'web_search', 'search_candidates'].includes(
+            hold.purpose,
+          ) ||
+          input.actual.searchCalls !== 1 ||
+          Object.keys(input.actual).length !== 1)
+      )
+        throw new BillingUsageError('免费搜索标记与实际业务不符');
+      const verifiedCost =
+        hold.riskSnapshot?.resolution?.costMicros ?? (input.freeSearchEngine ? 0 : undefined);
       const costKnown =
         verifiedCost !== undefined || (actualKnown && priced.unpricedUnits.length === 0);
       const knownCost =
@@ -610,6 +624,7 @@ export class ReservationService implements BillingReservationPort {
         });
       }
       const output: SettleOutput = {
+        ...(input.freeSearchEngine ? { freeSearchEngine: input.freeSearchEngine } : {}),
         ledgerEntryId: entry.id,
         amountMicros: amount,
         costMicros: knownCost,

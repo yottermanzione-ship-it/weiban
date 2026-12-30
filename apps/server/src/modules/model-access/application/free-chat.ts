@@ -9,6 +9,7 @@ import { AppError } from '../../../platform/index.js';
 import { FreeChatPool } from '../../billing/index.js';
 import { CatalogService } from './catalog.js';
 import { BillingBoundsService } from './billing-bounds.js';
+import { validFreeRoute, FREE_MODEL_KEY } from '../domain/free-route.js';
 import { MODEL_ACCESS_POLICY, type ModelPolicy } from '../tokens.js';
 import { UpstreamScheduler } from './scheduler.js';
 
@@ -51,7 +52,20 @@ export class FreeChatService {
           return null;
         const candidates = await this.scheduler.plan(modelKey, null);
         const verified = await this.bounds.text(modelKey, candidates, 1, null, 0);
-        if (!verified?.routes.length) return null;
+        if (
+          !verified?.routes.length ||
+          !verified.routes.every((route) =>
+            validFreeRoute(modelKey, entry.systemMessageMode, route, route.billingBounds.text),
+          )
+        )
+          return null;
+        if (
+          modelKey === FREE_MODEL_KEY &&
+          (entry.scenarios.length !== 1 ||
+            entry.capabilities.length !== 1 ||
+            entry.defaultFor.length > 0)
+        )
+          return null;
         return { modelKey, displayName: entry.displayName };
       }),
     );
@@ -63,6 +77,8 @@ export class FreeChatService {
     return { ...base, eligible };
   }
   async configure(adminId: string, value: FreeChatSettings) {
+    if (value.modelKeys.includes(FREE_MODEL_KEY) && value.modelKeys.length !== 1)
+      throw new AppError('bad_request', 'V1 Free 已在上游统一选路，请单独使用');
     // 暂停时允许保留已失效的旧键，不能趁暂停把普通收费模型划进免费池。
     const retained = value.enabled ? [] : (await this.pool.read()).settings.modelKeys;
     const check = value.modelKeys.filter((k) => !retained.includes(k));

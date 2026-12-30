@@ -412,7 +412,11 @@ export const ScenarioConfig = z.object({
 });
 export type ScenarioConfig = z.infer<typeof ScenarioConfig>;
 
-export const UpdateScenarioConfigRequest = z.object({ selections: ScenarioRefs });
+export const UpdateScenarioConfigRequest = z.object({
+  selections: ScenarioRefs,
+  /** 仅用户明确选择普通聊天模型或恢复跟随时，原子切换计费模式。 */
+  replaceFreeChat: z.boolean().optional(),
+});
 
 /** 3.22：某角色逐场景的单独设置；selection = null 表示跟随场景设置，effective = 实际会用的模型。 */
 export const CharacterScenarioConfig = z.object({

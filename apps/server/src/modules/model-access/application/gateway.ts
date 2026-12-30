@@ -1,4 +1,11 @@
 /** 全系统调用上游的唯一出口：选型/闸门→占位→冻结→调用→保存结果→结算。 */
+import {
+  FREE_GATEWAY_MODEL,
+  FREE_MODEL_KEY,
+  isFreeGateway,
+  isFreeRoute,
+  validFreeRoute,
+} from '../domain/free-route.js';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import {
@@ -115,6 +122,7 @@ type TextRouting = {
   failedDomains: Set<string>;
 };
 type GatewayInternal = {
+  freeChatSession?: string;
   freeChatLease?: string;
   routing?: TextRouting;
   fallbackModelKey?: string;
@@ -317,6 +325,12 @@ export class ModelGateway implements ModelGatewayPort {
       if (claim.row.requestHash !== requestHash(input)) return { ok: false, error: 'bad_request' };
       if (!claim.created) return this.authorizeCachedResult(input, await this.replay(claim.row));
       const { keys, state } = await free.ready(input.userId);
+      const freeChatSession = await free.pool.session(
+        input.userId,
+        input.characterId,
+        input.conversationId,
+        lease,
+      );
       const end = Math.min(
         this.clock.nowMs() + 120000,
         input.deadlineAt ? Date.parse(input.deadlineAt) : Infinity,
@@ -335,7 +349,7 @@ export class ModelGateway implements ModelGatewayPort {
         ).toISOString();
         result = await this.generateOnce(
           { ...input, deadlineAt, idempotencyKey: 'free:' + claim.row.id + ':' + i + ':reply' },
-          { chatFallbackModelKey: key, freeChatLease: lease },
+          { chatFallbackModelKey: key, freeChatLease: lease, freeChatSession },
         );
         if (
           result.ok ||
@@ -869,7 +883,22 @@ export class ModelGateway implements ModelGatewayPort {
       usesModelOutputLimit(input) ? null : requested,
       thinkingBudgetForModel(input.purpose, requested, model.modelKey),
     );
-    if (!verified) {
+    if (verified) {
+      verified.routes = verified.routes.filter((route) => {
+        const reserved =
+          model.modelKey === FREE_MODEL_KEY ||
+          isFreeGateway(route.baseUrl) ||
+          route.upstreamModelId === FREE_GATEWAY_MODEL;
+        if (!reserved) return true;
+        return (
+          !!internal?.freeChatLease &&
+          !!internal.freeChatSession &&
+          input.freeChat === true &&
+          validFreeRoute(model.modelKey, model.systemMessageMode, route, route.billingBounds.text)
+        );
+      });
+    }
+    if (!verified?.routes.length) {
       const detail = await this.catalog.availabilityDetails([model.modelKey]).catch(() => null);
       const result: CachedResult = {
         ok: false,
@@ -1229,6 +1258,9 @@ export class ModelGateway implements ModelGatewayPort {
                     baseUrl: route.baseUrl,
                     apiKey,
                     model: route.upstreamModelId,
+                    ...(isFreeRoute(route.baseUrl, route.upstreamModelId)
+                      ? { freeSessionId: internal?.freeChatSession }
+                      : {}),
                     messages: protocol === 'anthropic' ? currentWire : wire,
                     maxOutputTokens: attemptOutputLimit,
                     outputParameter: route.billingBounds.text!.outputParameter,
@@ -1511,7 +1543,12 @@ export class ModelGateway implements ModelGatewayPort {
           !answer.ok &&
           answer.category === 'truncated' &&
           (answer.truncation === 'whitespace' || answer.truncation === 'repeat');
-        if (runaway) break;
+        // 聚合器可能换厂商，截断时不让另一家续写或拼接残篇。
+        if (
+          runaway ||
+          (internal?.freeChatLease && answer.category === 'truncated' && answer.partialText)
+        )
+          break;
         // 已按模型完整上限请求，空正文时不能原样再花一次钱重试，更不能越过已核准上限。
         // 例外：聊天空回复/思考截断常是上游瞬时问题，允许一次同模型重试；失败不扣用户，成功才结算。
         if (empty && modelOutputLimit && input.purpose !== 'chat_reply') break;

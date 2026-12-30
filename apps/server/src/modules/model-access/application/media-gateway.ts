@@ -86,6 +86,7 @@ import { BillingBoundsService, boundsEvidence, reserveErrorToGenerate } from './
 import { pcmWavSeconds, roundAsr } from '../domain/media-billing-bounds.js';
 import { probeAudioSeconds } from '../infra/audio-duration.js';
 import { WebToolsStore } from './web-tools-store.js';
+import { preferredSearch, type PoolEngine } from '../infra/free-search.js';
 import { privateSearchText, publicWebUrl } from '../domain/web-search.js';
 import { publicCandidateHit } from '../domain/web-candidates.js';
 import type { RealtimeConnection } from '../infra/dashscope-realtime.js';
@@ -158,7 +159,13 @@ interface Charge {
 }
 
 type CallOutcome<T> =
-  | { ok: true; value: T; actual: UsageQuantities; actualKnown?: boolean }
+  | {
+      ok: true;
+      value: T;
+      actual: UsageQuantities;
+      actualKnown?: boolean;
+      freeSearchEngine?: PoolEngine;
+    }
   | {
       ok: false;
       category: MediaFailure;
@@ -172,7 +179,12 @@ type CallOutcome<T> =
 type PendingMediaResult = {
   ok: true;
   value: Record<string, unknown>;
-  mediaSettlement: { charge: Charge; actual: UsageQuantities; actualKnown: boolean };
+  mediaSettlement: {
+    charge: Charge;
+    actual: UsageQuantities;
+    actualKnown: boolean;
+    freeSearchEngine?: PoolEngine;
+  };
 };
 
 /** 实时识别：16 kHz PCM16 单声道，每秒 32000 字节。 */
@@ -539,6 +551,39 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
           model.value,
           { searchCalls: 1 },
           async (target, adapter) => {
+            const accept = (hit: WebSearchResultItem) =>
+              !privateSearchText(`${hit.title} ${hit.snippet} ${hit.content ?? ''}`) &&
+              (input.purpose !== 'search_candidates' || publicCandidateHit(hit));
+            if (
+              target.kind === 'deepseek_search' &&
+              ['admin_public_update_search', 'web_search', 'search_candidates'].includes(
+                input.purpose,
+              )
+            ) {
+              const preferred = await this.upstreams
+                .withFreeSearchKey((apiKey) =>
+                  preferredSearch(
+                    {
+                      query,
+                      maxResults: max,
+                      needContent: input.needContent,
+                      deadlineAt: input.deadlineAt,
+                      news: input.purpose === 'admin_public_update_search',
+                    },
+                    apiKey,
+                    (kind, host) => this.webTools.allowRequest(kind, host),
+                    accept,
+                  ),
+                )
+                .catch(() => null);
+              if (preferred)
+                return {
+                  ok: true,
+                  value: { items: preferred.hits },
+                  actual: { searchCalls: 1 },
+                  freeSearchEngine: preferred.engine,
+                };
+            }
             const found = await adapter.search(target, {
               query,
               maxResults: max,
@@ -553,11 +598,7 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
               value: {
                 // 5.6：联网查找的结果（也就是写进公共缓存的）只留公开人物 / 虚构作品类网页；
                 // 丢弃不影响下面按供应商原始结果计费。
-                items: found.value.hits.filter(
-                  (hit) =>
-                    !privateSearchText(`${hit.title} ${hit.snippet} ${hit.content ?? ''}`) &&
-                    (input.purpose !== 'search_candidates' || publicCandidateHit(hit)),
-                ),
+                items: found.value.hits.filter(accept),
               },
               actual: {
                 searchCalls: (found.value.billable ?? found.value.hits.length > 0) ? 1 : 0,
@@ -1329,6 +1370,7 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
     charge: Charge,
     actual: UsageQuantities,
     actualKnown = true,
+    freeSearchEngine?: PoolEngine,
   ): Promise<PortResult<MediaCallResult, GenerateError>> {
     const latencyMs = Math.round(performance.now() - charge.wallStart);
     // 3.26（G3-2）：上游没报用量但本地有估算数量（例 决策调用按本地分词估算输入 token）时按估算计费、标记估算，
@@ -1339,6 +1381,7 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
       holdId: charge.holdId,
       usageRecordId: charge.usageRecordId,
       actual: billableRealtimeUsage(charge.model.upstreamModelId, actual),
+      ...(freeSearchEngine ? { freeSearchEngine } : {}),
       actualKnown: actualKnown || estimated,
       ...(estimated ? { actualEstimated: true } : {}),
       startedAt: charge.startedAt.toISOString(),
@@ -1505,6 +1548,7 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
           charge: charge.value,
           actual: outcome.actual,
           actualKnown: outcome.actualKnown !== false,
+          ...(outcome.freeSearchEngine ? { freeSearchEngine: outcome.freeSearchEngine } : {}),
         },
       };
       await this.cache.save(generation, pending as never, 'result');
@@ -1512,7 +1556,12 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
         PortResult<T & MediaCallResult, GenerateError>
       >;
     }
-    const done = await this.succeed(charge.value, outcome.actual, outcome.actualKnown !== false);
+    const done = await this.succeed(
+      charge.value,
+      outcome.actual,
+      outcome.actualKnown !== false,
+      outcome.freeSearchEngine,
+    );
     if (!done.ok) return done;
     return { ok: true, value: { ...outcome.value, ...done.value } };
   }
@@ -1531,7 +1580,12 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
       performance.now() - Math.max(0, this.clock.nowMs() - charge.startedAt.getTime());
     if (row.holdId !== charge.holdId || row.usageRecordId !== charge.usageRecordId)
       throw new Error('媒体结算缓存关联不一致');
-    const settled = await this.succeed(charge, actual, actualKnown);
+    const settled = await this.succeed(
+      charge,
+      actual,
+      actualKnown,
+      pending.mediaSettlement.freeSearchEngine,
+    );
     const complete = settled.ok
       ? { ok: true as const, value: { ...pending.value, ...settled.value } }
       : settled;

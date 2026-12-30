@@ -5,7 +5,7 @@ import { ApiFailure } from '@weiban/client-core';
 import { GroupHeader, MenuGroup, MenuRow, NavBar, TextTabs } from './shell-kit.js';
 import { formatPoints, multiplierText } from './points.js';
 import { showToast } from './toast.js';
-import { FreeChatChoice, useFreeChat } from './free-chat.js';
+import { FreeChatChoice, useFreeChat, useFreeChatReplacement } from './free-chat.js';
 import { SelectionHelp } from './selection-help.js';
 import { ModelAccessEndpoints, type ModelInfo, type ModelScenario } from '@weiban/contracts';
 import { api } from '../data/client.js';
@@ -173,28 +173,24 @@ export function ModelsPage() {
     <main className="model-directory">
       <NavBar title="模型配置" fallback="/services" />
       <FreeChatChoice remote={free} />
-      {free.data?.selected ? (
-        <p className="free-chat-note">
-          已保留原来的模型设置。关闭免费畅聊后，后续调用会按原设置计费。
-        </p>
+      <TextTabs<'scenario' | 'character'>
+        items={[
+          { value: 'scenario', label: '按场景' },
+          { value: 'character', label: '按角色' },
+        ]}
+        value={view}
+        onChange={setView}
+      />
+      {view === 'scenario' ? (
+        <ScenarioView freeSelected={free.data?.selected === true} />
       ) : (
-        <>
-          <TextTabs<'scenario' | 'character'>
-            items={[
-              { value: 'scenario', label: '按场景' },
-              { value: 'character', label: '按角色' },
-            ]}
-            value={view}
-            onChange={setView}
-          />
-          {view === 'scenario' ? <ScenarioView /> : <CharacterView />}
-        </>
+        <CharacterView />
       )}
     </main>
   );
 }
 
-function ScenarioView() {
+function ScenarioView({ freeSelected }: { freeSelected: boolean }) {
   const config = useRemote(ModelAccessEndpoints.getScenarioConfig, { networkOnly: true });
   const models = useRemote(ModelAccessEndpoints.listModels, { networkOnly: true });
   const [pending, setPending] = useState(false);
@@ -219,7 +215,7 @@ function ScenarioView() {
   }
   return (
     <>
-      {config.data?.needsSetup && (
+      {!freeSelected && config.data?.needsSetup && (
         <p className="notice-bar">还没选「文本聊天」模型，选好后才能和角色聊天</p>
       )}
       <MenuGroup>
@@ -232,7 +228,9 @@ function ScenarioView() {
               to={`/models/scenario/${s.key}`}
               label={s.label}
               value={
-                !config.data ? (
+                s.key === 'chat' && freeSelected ? (
+                  'V1 Free'
+                ) : !config.data ? (
                   config.error ? (
                     '暂时无法读取'
                   ) : (
@@ -317,6 +315,8 @@ export function ScenarioModelPage() {
 }
 
 function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
+  const free = useFreeChat(undefined, scenario === 'chat');
+  const conversion = useFreeChatReplacement(free);
   const meta = SCENARIOS.find((s) => s.key === scenario) ?? SCENARIOS[0]!;
   const models = useRemote(ModelAccessEndpoints.listModels, {
     query: { scenario: meta.key },
@@ -395,7 +395,7 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
       saving.current ||
       models.error ||
       !config.data ||
-      (key ?? '') === current ||
+      (!conversion.active && (key ?? '') === current) ||
       (failed?.blocked && failed.key === key)
     )
       return;
@@ -406,9 +406,13 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
     setPending(true);
     try {
       const result = await api.call(ModelAccessEndpoints.updateScenarioConfig, {
-        body: { selections: { [meta.key]: key ? { modelKey: key } : null } },
+        body: {
+          selections: { [meta.key]: key ? { modelKey: key } : null },
+          ...(meta.key === 'chat' && conversion.active ? { replaceFreeChat: true } : {}),
+        },
       });
       if (api.ownerKey() !== owner) return;
+      if (meta.key === 'chat') free.refresh();
       const actual = result.scenarios.find((r) => r.scenario === meta.key);
       setReceipt({
         requested: key ?? '',
@@ -430,7 +434,7 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
     }
   }
   const modelRow = (model: ModelInfo, rank?: number, onBoard = false) => {
-    const selected = current === model.modelKey;
+    const selected = !conversion.active && current === model.modelKey;
     const label = (
       <>
         <span className="model-title" title={model.displayName}>
@@ -455,7 +459,7 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
           chevron={false}
           disabled={disabled}
           right={selected ? <Tick /> : undefined}
-          onClick={() => void choose(model.modelKey)}
+          onClick={() => conversion.select(() => void choose(model.modelKey))}
         />
       );
     const change = tab === 'rank' && rank != null ? model.leaderboardChange : null;
@@ -466,7 +470,7 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
         key={model.modelKey}
         disabled={disabled}
         aria-pressed={selected}
-        onClick={() => void choose(model.modelKey)}
+        onClick={() => conversion.select(() => void choose(model.modelKey))}
       >
         <span className="rank-position">
           {rank != null && <span className="rank-no">{rank}</span>}
@@ -504,6 +508,8 @@ function ScenarioModelPicker({ scenario }: { scenario: ModelScenario }) {
           )
         }
       />
+      {conversion.dialog}
+      {meta.key === 'chat' && <FreeChatChoice remote={free} disabled={pending} />}
       {meta.key !== 'chat' && <p className="hint page-note">{meta.hint}</p>}
       {models.loading && (
         <p role="status" className="empty">
@@ -609,6 +615,7 @@ export function CharacterModelPage() {
     params: { characterId },
     networkOnly: true,
   });
+  const free = useFreeChat(characterId);
   const names = useCharacterNames([characterId]);
   const { state } = useChat();
   const contact = state.contacts.find((c) => c.characterId === characterId);
@@ -632,7 +639,13 @@ export function CharacterModelPage() {
                   ? config.error
                     ? '暂时无法读取'
                     : '正在读取…'
-                  : (own ?? <span className="ink-muted">{`跟随（${effective ?? '未配置'}）`}</span>)
+                  : s.key === 'chat' && free.data?.selected
+                    ? free.data.inherited
+                      ? '跟随（V1 Free）'
+                      : 'V1 Free'
+                    : (own ?? (
+                        <span className="ink-muted">{`跟随（${effective ?? '未配置'}）`}</span>
+                      ))
               }
             />
           );
@@ -695,12 +708,20 @@ function CharacterScenarioPicker({
   const [expected, setExpected] = useState<string>();
   const row = config.data?.scenarios.find((r) => r.scenario === meta.key);
   const current = row?.selection?.modelKey ?? '';
-  const followName = nameOf(
-    models.data?.items,
-    row?.effective && !row.selection ? row.effective.modelKey : null,
-  );
+  const free = useFreeChat(characterId, scenario === 'chat');
+  const conversion = useFreeChatReplacement(free);
+  const followName = free.data?.globalSelected
+    ? 'V1 Free'
+    : nameOf(models.data?.items, row?.effective && !row.selection ? row.effective.modelKey : null);
   async function choose(key: string) {
-    if (pending || key === current || !config.data || !!models.error || blocked === key) return;
+    if (
+      pending ||
+      (!conversion.active && key === current && !(free.data?.inherited === false && !key)) ||
+      !config.data ||
+      !!models.error ||
+      blocked === key
+    )
+      return;
     const owner = api.ownerKey();
     setExpected(undefined);
     setError('');
@@ -708,9 +729,13 @@ function CharacterScenarioPicker({
     try {
       const result = await api.call(ModelAccessEndpoints.updateCharacterScenarios, {
         params: { characterId },
-        body: { selections: { [meta.key]: key ? { modelKey: key } : null } },
+        body: {
+          selections: { [meta.key]: key ? { modelKey: key } : null },
+          ...(meta.key === 'chat' && free.data ? { replaceFreeChat: true } : {}),
+        },
       });
       if (api.ownerKey() !== owner) return;
+      if (meta.key === 'chat') free.refresh();
       setExpected(key);
       config.reconcile(() => result);
     } catch (e) {
@@ -729,6 +754,8 @@ function CharacterScenarioPicker({
   return (
     <main className="model-choices">
       <NavBar title={`TA 的${meta.label}`} />
+      {conversion.dialog}
+      {meta.key === 'chat' && <FreeChatChoice remote={free} disabled={pending} />}
       {models.loading && (
         <p className="empty" role="status">
           正在读取模型…
@@ -745,8 +772,8 @@ function CharacterScenarioPicker({
             }
             chevron={false}
             disabled={pending}
-            right={current === '' ? <Tick /> : undefined}
-            onClick={() => void choose('')}
+            right={current === '' && free.data?.inherited !== false ? <Tick /> : undefined}
+            onClick={() => conversion.select(() => void choose(''), free.data?.globalSelected)}
           />
         </MenuGroup>
       )}
@@ -778,8 +805,8 @@ function CharacterScenarioPicker({
                 !model.available ||
                 model.modelKey === blocked
               }
-              right={current === model.modelKey ? <Tick /> : undefined}
-              onClick={() => void choose(model.modelKey)}
+              right={!conversion.active && current === model.modelKey ? <Tick /> : undefined}
+              onClick={() => conversion.select(() => void choose(model.modelKey))}
             />
           ))}
       </MenuGroup>

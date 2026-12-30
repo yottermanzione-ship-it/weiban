@@ -130,7 +130,7 @@ export class ModelController {
     @Body(new ContractPipe(schema(E.updateScenarioConfig.body)))
     body: Out<typeof E.updateScenarioConfig.body>,
   ) {
-    return hide(this.scenarios.updateConfig(me.userId, body.selections));
+    return hide(this.scenarios.updateConfig(me.userId, body.selections, body.replaceFreeChat));
   }
 
   @Post('scenarios/recommended')
@@ -163,7 +163,14 @@ export class ModelController {
     @Body(new ContractPipe(schema(E.updateCharacterScenarios.body)))
     body: Out<typeof E.updateCharacterScenarios.body>,
   ) {
-    return hide(this.scenarios.updateCharacter(me.userId, params.characterId, body.selections));
+    return hide(
+      this.scenarios.updateCharacter(
+        me.userId,
+        params.characterId,
+        body.selections,
+        body.replaceFreeChat,
+      ),
+    );
   }
 
   @Get('leaderboard-info')

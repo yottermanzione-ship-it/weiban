@@ -617,7 +617,7 @@ function ConversationView({
   });
   // 3.22：文本聊天模型还没配置时弹出首次引导，配置好之前不能发消息。
   const modelGate = useModelSetupGate(() => status.refresh());
-  const free = useFreeChat();
+  const free = useFreeChat(role?.refId, !group && !!role?.refId);
   const freeOnly = free.data?.selected === true;
   // 10-25（会员 v6）：群聊只对 PRO+ 开放。免费用户可以打开旧群、看历史消息，但不能在群里发新消息；
   // 服务端在发送入口按同一条规则返回 403 membership_required，这里只提前引导，不作为唯一防线。
@@ -1892,8 +1892,10 @@ function ConversationView({
             ? '免费畅聊不支持群聊'
             : privateMode
               ? '请先切回普通单聊'
-              : '免费畅聊 · ' + freeChatLabel(free.data)}
-          <Link to="/models">模型设置 ›</Link>
+              : 'V1 Free · ' + freeChatLabel(free.data)}
+          <Link to={role?.refId ? `/characters/${role.refId}/model/chat` : '/models'}>
+            模型设置 ›
+          </Link>
         </p>
       )}
       {!freeOnly && modelGate.element}
@@ -1926,7 +1928,9 @@ function ConversationView({
                 : // 3.25：具体原因只给后台看，用户端统一中性文案
                   REPLY_UNAVAILABLE_TEXT}
           {free.data?.state === 'ready' && status.data.reason === 'insufficient_balance' && (
-            <Link to="/models">免费畅聊 ›</Link>
+            <Link to={role?.refId ? `/characters/${role.refId}/model/chat` : '/models'}>
+              V1 Free ›
+            </Link>
           )}
           <Link to={status.data.reason === 'insufficient_balance' ? '/wallet/recharge' : '/models'}>
             {status.data.reason === 'insufficient_balance'

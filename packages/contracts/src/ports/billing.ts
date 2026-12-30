@@ -109,6 +109,8 @@ export type ReserveResult =
     };
 
 export interface SettleInput {
+  /** 仅可信的检索适配器设置。沿用一次搜索售价，免费供应商实际采购成本为零。 */
+  freeSearchEngine?: 'parallel-search' | 'keenable-search';
   holdId: string;
   /** model-access 的用量记录 ID：同一个 ID 只扣一次（幂等）。 */
   usageRecordId: string;
@@ -131,6 +133,7 @@ export interface SettleInput {
 }
 
 export interface SettleOutput {
+  freeSearchEngine?: 'parallel-search' | 'keenable-search';
   ledgerEntryId: string;
   amountMicros: number;
   costMicros: number;

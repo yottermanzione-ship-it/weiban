@@ -95,6 +95,12 @@ services:
       sms: { condition: service_started }
     volumes:
       - ./sealed/app:/run/sealed:ro
+      # Only this isolated application may connect to the host-side private TLS socket.
+      - type: bind
+        source: ./sealed/free
+        target: /run/weiban-free
+        read_only: true
+        bind: { create_host_path: false }
       - ./data/releases/${WB_BUILD:?}/dist:/app/dist:ro
       - ./data/releases/${WB_BUILD:?}/drizzle:/app/drizzle:ro
       - ./data/releases/${WB_BUILD:?}/tools/bundled-photos:/app/assets/public-moments:ro

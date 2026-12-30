@@ -1,30 +1,43 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { ModelAccessEndpoints, type FreeChatStatus } from '@weiban/contracts';
 import { api } from '../data/client.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
-import { GroupHeader, MenuGroup, SwitchRow } from './shell-kit.js';
-import { showToast } from './toast.js';
+import { MenuGroup, SwitchRow } from './shell-kit.js';
+import { SelectionHelp } from './selection-help.js';
+import { Dialog, showToast } from './toast.js';
 
 export function freeChatLabel(data: FreeChatStatus) {
   switch (data.state) {
     case 'payment_required':
-      return '充值过积分或购买过会员后可用';
+      return '累计充值满 5 元解锁';
     case 'closed':
       return '免费池已暂停';
     case 'exhausted':
       return '今日免费额度已用完，北京时间零点恢复';
     case 'unavailable':
-      return '免费线路暂时不可用，请稍后再试';
+      return '线路暂时繁忙，稍后再试';
     case 'ready':
-      return '全站今日还可请求 ' + data.remaining.toLocaleString('zh-CN') + ' 次';
+      return data.unlimited
+        ? '图文单聊不扣积分'
+        : '全站今日还可请求 ' + data.remaining.toLocaleString('zh-CN') + ' 次';
   }
 }
 
-export function useFreeChat() {
-  const remote = useRemote(ModelAccessEndpoints.getFreeChat, { networkOnly: true });
+export function useFreeChat(characterId?: string, enabled = true) {
+  const remote = useRemote(
+    ModelAccessEndpoints.getFreeChat,
+    {
+      ...(characterId ? { query: { characterId } } : {}),
+      networkOnly: true,
+    },
+    enabled,
+    'weiban:free-model-changed',
+  );
   const { refresh } = remote;
   const selected = remote.data?.selected === true;
   useEffect(() => {
+    if (!enabled) return;
     const refreshVisible = () => {
       if (!document.hidden) refresh();
     };
@@ -34,64 +47,140 @@ export function useFreeChat() {
       window.clearInterval(timer);
       window.removeEventListener('focus', refreshVisible);
     };
-  }, [refresh, selected]);
+  }, [refresh, selected, enabled]);
   return remote;
 }
 
-export function FreeChatChoice({ remote }: { remote: ReturnType<typeof useFreeChat> }) {
+type Choice = ReturnType<typeof useFreeChat>;
+export function FreeChatChoice({
+  remote,
+  disabled = false,
+}: {
+  remote: Choice;
+  disabled?: boolean;
+}) {
   const [pending, setPending] = useState(false);
+  const [dialog, setDialog] = useState<'on' | 'off' | null>(null);
+  const owner = api.ownerKey();
+  const busy = useRef(false);
   const data = remote.data;
   if (!data || (data.state === 'closed' && !data.selected)) return null;
+  const locked = data.state === 'payment_required';
   async function toggle(selected: boolean) {
-    if (pending) return;
+    if (busy.current || owner !== api.ownerKey() || !data || disabled) return;
+    setDialog(null);
+    busy.current = true;
     setPending(true);
     try {
-      const result = await api.call(ModelAccessEndpoints.setFreeChat, { body: { selected } });
+      const result = await api.call(ModelAccessEndpoints.setFreeChat, {
+        body: {
+          selected,
+          ...(data.characterId ? { characterId: data.characterId } : {}),
+        },
+      });
+      if (api.ownerKey() !== owner) return;
       remote.reconcile(() => result);
-      showToast(
-        result.selected ? '已开启免费畅聊，不扣积分' : '已恢复原模型，后续调用按原设置计费',
-      );
+      window.dispatchEvent(new Event('weiban:free-model-changed'));
+      showToast(result.selected ? '已选 V1 Free，图文聊天不扣积分' : '已恢复原来的聊天模型');
     } catch (e) {
+      if (api.ownerKey() !== owner) return;
       showToast(friendlyError(e));
       remote.refresh();
     } finally {
+      busy.current = false;
       setPending(false);
     }
   }
   return (
     <>
-      <MenuGroup>
+      <MenuGroup className="free-chat-choice">
         <SwitchRow
-          label="只用免费畅聊"
+          ariaLabel="V1 Free"
+          label={
+            <span className="free-chat-name">
+              V1 Free <span className="tag-recommend">免费</span>
+              <SelectionHelp title="免费聊天说明" question>
+                <p>累计充值或购买会员满 5 元就能使用。余额用完、会员到期都不影响资格。</p>
+                <p>
+                  仅限普通单聊，每条最多附 4 张图片。私密模式、群聊、语音和朋友圈不使用这个模型。
+                </p>
+                <p>
+                  文字和图片会带着本次对话的上下文一起处理。服务商可能切换，回复速度、风格和质量会有波动。
+                </p>
+                <p>免费资源用完或服务繁忙时会暂停，不会自动改用收费模型。</p>
+              </SelectionHelp>
+            </span>
+          }
           checked={data.selected}
-          disabled={pending || (!data.selected && data.state !== 'ready')}
-          onChange={(v) => void toggle(v)}
+          disabled={disabled || pending || (!data.selected && data.state !== 'ready')}
+          onChange={(v) => setDialog(v ? 'on' : 'off')}
           subtitle={
-            data.state === 'payment_required'
-              ? '充值过积分或购买过会员后可用。余额用完、会员到期仍可用。'
-              : data.selected
-                ? '普通单聊可以发文字和图片，不扣积分。'
-                : freeChatLabel(data) + '。支持单聊和发图，可能切换免费服务商。'
+            locked ? (
+              <>
+                {freeChatLabel(data)} <Link to="/wallet/recharge">去充值</Link>
+              </>
+            ) : data.state !== 'ready' || data.selected ? (
+              freeChatLabel(data)
+            ) : (
+              '普通单聊可发文字和图片'
+            )
           }
         />
       </MenuGroup>
-      {data.selected && data.state === 'payment_required' && (
-        <p className="notice-bar" role="status">
-          免费畅聊已暂停。关闭后才会恢复原来的计费方式。
+      {data.selected && data.state !== 'ready' && (
+        <p className="hint page-note" role="status">
+          免费聊天已暂停，未切换到收费模型。
         </p>
       )}
-      {data.selected && data.state !== 'payment_required' && (
-        <>
-          <GroupHeader right="北京时间零点重置">共享额度</GroupHeader>
-          <MenuGroup className="free-chat-details">
-            <strong role="status">{freeChatLabel(data)}</strong>
-            <p>
-              个人不限次数，同时只能处理一个请求。线路繁忙时可能切换免费服务商，一轮聊天可能用掉多次请求。
-            </p>
-            <p>额度用完就暂停，不会自动转收费。</p>
-          </MenuGroup>
-        </>
+      {dialog && (
+        <Dialog
+          title={dialog === 'on' ? '使用 V1 Free' : '恢复原来的聊天模型？'}
+          actions={[
+            { label: '取消', onClick: () => setDialog(null) },
+            {
+              label: dialog === 'on' ? '使用免费模型' : '恢复原模型',
+              tone: 'primary',
+              onClick: () => void toggle(dialog === 'on'),
+            },
+          ]}
+        >
+          <p>
+            {dialog === 'on'
+              ? '普通单聊的文字、图片和相关上下文会交给第三方模型处理。回复速度和质量可能波动，免费资源用完会暂停，不会扣积分。'
+              : '后续回复按原模型计费，已发送的免费消息不会补扣积分。'}
+          </p>
+        </Dialog>
       )}
     </>
   );
+}
+
+export function useFreeChatReplacement(remote: Choice) {
+  const [confirm, setConfirm] = useState<{ owner: string; choose: () => void } | null>(null);
+  const owner = api.ownerKey();
+  const active = remote.data?.selected === true;
+  function select(choose: () => void, followFree = false) {
+    if (active && !followFree) setConfirm({ owner, choose });
+    else choose();
+  }
+  const dialog =
+    confirm && confirm.owner === owner ? (
+      <Dialog
+        title="切换聊天模型？"
+        actions={[
+          { label: '取消', onClick: () => setConfirm(null) },
+          {
+            label: '确认切换',
+            tone: 'primary',
+            onClick: () => {
+              setConfirm(null);
+              if (owner === api.ownerKey()) confirm.choose();
+            },
+          },
+        ]}
+      >
+        <p>切换后，新的回复按所选模型计费。已经发送的免费消息不补扣积分。</p>
+      </Dialog>
+    ) : null;
+  return { active, dialog, select };
 }

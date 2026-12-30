@@ -357,7 +357,11 @@ export class ScenarioService {
     return f;
   }
 
-  async updateConfig(userId: string, refs: ScenarioRefs): Promise<ScenarioConfig> {
+  async updateConfig(
+    userId: string,
+    refs: ScenarioRefs,
+    replaceFreeChat = false,
+  ): Promise<ScenarioConfig> {
     if (refs.private !== undefined)
       throw new AppError('model_not_allowed', '私密模型由平台统一提供，不能自行选择或修改', {
         status: 422,
@@ -374,7 +378,7 @@ export class ScenarioService {
       if (value !== null) await this.checkUsable(scenario, value.modelKey, true);
       writes.push({ scenario, modelKey: value?.modelKey ?? null });
     }
-    await this.write(userId, null, writes);
+    await this.write(userId, null, writes, replaceFreeChat);
     return this.getConfig(userId);
   }
 
@@ -403,6 +407,7 @@ export class ScenarioService {
     userId: string,
     characterId: string,
     refs: ScenarioRefs,
+    replaceFreeChat = false,
   ): Promise<CharacterScenarioConfig> {
     if (refs.private !== undefined)
       throw new AppError('model_not_allowed', '私密模型由平台统一提供，不能按角色单独设置', {
@@ -436,7 +441,7 @@ export class ScenarioService {
       }
       writes.push({ scenario, modelKey: value?.modelKey ?? null });
     }
-    await this.write(userId, characterId, writes);
+    await this.write(userId, characterId, writes, replaceFreeChat);
     return this.getCharacter(userId, characterId);
   }
 
@@ -444,9 +449,19 @@ export class ScenarioService {
     userId: string,
     characterId: string | null,
     writes: Array<{ scenario: ModelScenario; modelKey: string | null }>,
+    replaceFreeChat = false,
   ): Promise<void> {
     if (!writes.length) return;
     await this.database.transaction(async (tx) => {
+      const chat = writes.find((w) => w.scenario === 'chat');
+      if (replaceFreeChat && chat)
+        await this.pool.chooseInTransaction(
+          tx,
+          userId,
+          false,
+          characterId ?? undefined,
+          !!characterId && !chat.modelKey,
+        );
       if (writes.some((w) => w.scenario === 'voice_message'))
         await this.lockVoiceSelection(userId, tx);
       const now = this.clock.now();

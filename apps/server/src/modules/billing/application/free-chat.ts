@@ -209,30 +209,40 @@ export class FreeChatPool {
   }
 
   async choose(userId: string, selected: boolean, characterId?: string, inherit = false) {
+    return this.db.transaction((tx) =>
+      this.chooseInTransaction(tx, userId, selected, characterId, inherit),
+    );
+  }
+
+  async chooseInTransaction(
+    tx: DbTx,
+    userId: string,
+    selected: boolean,
+    characterId?: string,
+    inherit = false,
+  ) {
     if (inherit && !characterId) throw new AppError('bad_request', '请选择角色');
-    await this.db.transaction(async (tx) => {
-      if (selected && !inherit) await this.requirePaid(userId, tx);
-      if (selected && !inherit && !(await this.read(tx)).settings.enabled)
-        throw new AppError('conflict', '免费池暂未开放');
-      await tx.query(
-        `INSERT INTO billing.free_chat_users(user_id,active) VALUES($1,$2)
+    if (selected && !inherit) await this.requirePaid(userId, tx);
+    if (selected && !inherit && !(await this.read(tx)).settings.enabled)
+      throw new AppError('conflict', '免费池暂未开放');
+    await tx.query(
+      `INSERT INTO billing.free_chat_users(user_id,active) VALUES($1,$2)
          ON CONFLICT(user_id) DO UPDATE SET active=CASE WHEN $3::uuid IS NULL
            THEN excluded.active ELSE billing.free_chat_users.active END`,
-        [userId, characterId ? false : selected, characterId ?? null],
+      [userId, characterId ? false : selected, characterId ?? null],
+    );
+    if (!characterId) return;
+    if (inherit)
+      await tx.query(
+        'DELETE FROM billing.free_chat_characters WHERE user_id=$1 AND character_id=$2',
+        [userId, characterId],
       );
-      if (!characterId) return;
-      if (inherit)
-        await tx.query(
-          'DELETE FROM billing.free_chat_characters WHERE user_id=$1 AND character_id=$2',
-          [userId, characterId],
-        );
-      else
-        await tx.query(
-          `INSERT INTO billing.free_chat_characters(user_id,character_id,active) VALUES($1,$2,$3)
+    else
+      await tx.query(
+        `INSERT INTO billing.free_chat_characters(user_id,character_id,active) VALUES($1,$2,$3)
          ON CONFLICT(user_id,character_id) DO UPDATE SET active=excluded.active`,
-          [userId, characterId, selected],
-        );
-    });
+        [userId, characterId, selected],
+      );
   }
 
   async bindMessages(

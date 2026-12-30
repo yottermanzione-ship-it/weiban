@@ -1136,15 +1136,15 @@ function FreeChatDrawer({ onClose }: { onClose: () => void }) {
             extra={
               '今日已用 ' +
               formatInt(snapshot.used) +
-              ' 次。北京时间零点刷新，修改上限不会清零。失败和重试按实际发出的请求计数。'
+              ' 次。填 0 不设每日上限。统计按北京时间零点更新，失败和重试按实际发出的请求计数。'
             }
             rules={
               enabled
-                ? [{ required: true, type: 'number', min: 1, message: '开启时上限必须大于零' }]
+                ? [{ required: true, type: 'number', min: 0, message: '请输入零或正整数' }]
                 : []
             }
           >
-            <InputNumber min={0} max={10000000} precision={0} placeholder="暂不开放" />
+            <InputNumber min={0} max={10000000} precision={0} placeholder="0 表示不设上限" />
           </Form.Item>
           <Form.Item
             name="modelKeys"

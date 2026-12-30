@@ -6,6 +6,7 @@
  * - 数据库只有密文和掩码；任何返回值只有掩码；日志、审计、事件里都不出现密钥；
  * - 解密只在 withApiKey() 里发生（D-L0-09 的网关发请求那一刻用），用完即弃。
  */
+import { FREE_GATEWAY_BASE, isFreeGateway } from '../domain/free-route.js';
 import { Inject, Injectable } from '@nestjs/common';
 import type { AdminAlertFacts, Upstream, UpstreamKind, UpstreamStatus } from '@weiban/contracts';
 import { and, asc, eq, gte, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
@@ -200,6 +201,8 @@ export class UpstreamService {
   ): Promise<Upstream> {
     assertActiveProtocol(input.kind);
     const baseUrl = this.checkBaseUrl(input.baseUrl);
+    if (isFreeGateway(baseUrl) && input.kind !== 'openai_compatible')
+      throw new AppError('bad_request', '免费线路仅支持 OpenAI 兼容接口');
     const apiKey = this.checkKey(input.apiKey);
     const failure = await this.runProbe(input.kind, baseUrl, apiKey);
     if (failure && !input.saveOnTestFailure) {
@@ -280,6 +283,11 @@ export class UpstreamService {
       const before = await this.lock(tx, upstreamId);
       assertActiveProtocol(before.kind);
       assertActiveProtocol(patch.kind);
+      if (
+        isFreeGateway(before.baseUrl) !== isFreeGateway(baseUrl ?? before.baseUrl) ||
+        (isFreeGateway(before.baseUrl) && (patch.kind ?? before.kind) !== 'openai_compatible')
+      )
+        throw new AppError('bad_request', '免费线路与外部线路的密钥不能混用，请独立登记');
       const set: Partial<UpstreamRow> = { updatedAt: this.clock.now() };
       if (patch.name !== undefined) set.name = patch.name;
       if (baseUrl !== undefined && baseUrl !== before.baseUrl) {
@@ -631,7 +639,35 @@ export class UpstreamService {
    * fn 里不要记录密钥。上游不存在时抛 404。
    */
   async withApiKey<T>(upstreamId: string, fn: (apiKey: string) => Promise<T>): Promise<T> {
-    const row = await this.get(upstreamId);
+    return this.openCurrentKey(await this.get(upstreamId), fn);
+  }
+
+  /** 仅明确配置的专用上游可为检索提供免费线路，永远不把深度求索的密钥交给聚合器。 */
+  async withFreeSearchKey<T>(fn: (apiKey: string) => Promise<T>): Promise<T | null> {
+    const rows = await this.database.db
+      .select()
+      .from(upstreams)
+      .where(
+        and(
+          eq(upstreams.baseUrl, FREE_GATEWAY_BASE),
+          eq(upstreams.provider, 'freellmapi'),
+          eq(upstreams.kind, 'openai_compatible'),
+          eq(upstreams.enabled, true),
+          eq(upstreams.status, 'active'),
+        ),
+      )
+      .limit(2);
+    const row = rows[0];
+    if (!row || rows.length !== 1 || (row.cooldownUntil && row.cooldownUntil > this.clock.now()))
+      return null;
+    return this.openCurrentKey(row, fn);
+  }
+
+  private async openCurrentKey<T>(
+    row: UpstreamRow,
+    fn: (apiKey: string) => Promise<T>,
+  ): Promise<T> {
+    const upstreamId = row.id;
     assertActiveProtocol(row.kind);
     if (!row.secretCiphertext.length) throw new AppError('bad_request', '请先配置上游密钥');
     const plain = await this.crypto.open(
@@ -941,6 +977,8 @@ export class UpstreamService {
 
   private checkBaseUrl(raw: string): string {
     const url = checkBaseUrl(raw, this.config.nodeEnv === 'production');
+    if (url && new URL(url).hostname === 'free.weiban.internal' && !isFreeGateway(url))
+      throw new AppError('bad_request', '请选择受保护的免费线路地址');
     if (!url) {
       throw new AppError(
         'bad_request',
