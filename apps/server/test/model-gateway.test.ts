@@ -479,14 +479,12 @@ function gatewaySuite(groupOnly: boolean, freeOnly = false) {
           'correct horse battery',
         );
         const grant = () =>
-          app
-            .get(BillingAdminService)
-            .adjust(admin, member, {
-              direction: 'grant',
-              amountMicros: 5000000,
-              reason: '已收款',
-              idempotencyKey: newId(),
-            });
+          app.get(BillingAdminService).adjust(admin, member, {
+            direction: 'grant',
+            amountMicros: 5000000,
+            reason: '已收款',
+            idempotencyKey: newId(),
+          });
         await commands.setRole('bonus_debit_' + Number(initial), 'user');
         if (initial) await grant();
         await db.transaction(async (tx) => {
@@ -502,14 +500,12 @@ function gatewaySuite(groupOnly: boolean, freeOnly = false) {
         });
         if (!initial) await grant();
         expect(await pool.hasPaid(member)).toBe(true);
-        await app
-          .get(BillingAdminService)
-          .adjust(admin, member, {
-            direction: 'deduct',
-            amountMicros: 5000000,
-            reason: '原路退款',
-            idempotencyKey: newId(),
-          });
+        await app.get(BillingAdminService).adjust(admin, member, {
+          direction: 'deduct',
+          amountMicros: 5000000,
+          reason: '原路退款',
+          idempotencyKey: newId(),
+        });
         expect(await pool.hasPaid(member)).toBe(false);
       }
       let sequence = 0;

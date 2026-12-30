@@ -718,14 +718,12 @@ describeDb('扫码支付：真实数据库、设备签名、并发与用户隔�
     const pool = app.get(FreeChatPool);
     for (const note of ['赠送', '活动赠送一个月', '未付款', '赠送月卡', '已收款', null]) {
       const u = await user();
-      const { order: m } = await app
-        .get(MembershipOrderService)
-        .createOrder(adminId, {
-          clientOrderId: randomUUID(),
-          userId: u.id,
-          planId: 'month',
-          ...(note === null ? {} : { note }),
-        });
+      const { order: m } = await app.get(MembershipOrderService).createOrder(adminId, {
+        clientOrderId: randomUUID(),
+        userId: u.id,
+        planId: 'month',
+        ...(note === null ? {} : { note }),
+      });
       expect(await pool.hasPaid(u.id), note ?? '缺少收款依据').toBe(note === '已收款');
       const pending = (await pool.reviews()).items.find((i) => i.userId === u.id);
       if (note === null) {
