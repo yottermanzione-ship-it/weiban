@@ -49,6 +49,7 @@ import Editor from './Editor.vue';
 import Grid from './Grid.vue';
 import { bulk, rowKey, selectable, type BatchChoice } from './bulk';
 const Batch = defineAsyncComponent(() => import('./Batch.vue'));
+const MuseImport = defineAsyncComponent(() => import('./MuseImport.vue'));
 const ImportModels = defineAsyncComponent(() => import('./ImportModels.vue'));
 const PriceCheck = defineAsyncComponent(() => import('./PriceCheck.vue'));
 const compare = shallowRef<Row | null>(null);
@@ -75,7 +76,7 @@ const result = shallowRef<unknown>(null),
   exportError = ref(''),
   extra = shallowRef<Row>({});
 const selected = ref<string[]>([]),
-  pane = ref<'filter' | 'columns' | 'import' | ''>(''),
+  pane = ref<'filter' | 'columns' | 'import' | 'muse' | ''>(''),
   dialog = shallowRef<{
     mode: 'read' | 'edit' | 'listing';
     row: Row;
@@ -748,6 +749,9 @@ onBeforeUnmount(() => {
         <span v-if="atTime" class="subline">更新于 {{ formatTime(atTime).split(' ').at(-1) }}</span>
       </div>
       <div class="toolgroup">
+        <button v-if="id === 'updates'" class="btn" @click="pane = 'muse'">
+          <Glyph name="Upload" />导入 Muse 稿件
+        </button>
         <button
           v-if="id === 'listPriceVersions'"
           class="btn"
@@ -1141,6 +1145,15 @@ onBeforeUnmount(() => {
       @dirty="emit('dirty', $event)"
     />
     <PriceCheck v-if="compare" :price="compare" @close="compare = null" />
+    <MuseImport
+      v-if="pane === 'muse'"
+      @close="pane = ''"
+      @done="
+        pane = '';
+        done();
+      "
+      @dirty="emit('dirty', $event)"
+    />
     <ImportModels
       v-if="pane === 'import'"
       @dirty="emit('dirty', $event)"

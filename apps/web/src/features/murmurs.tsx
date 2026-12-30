@@ -129,7 +129,17 @@ export function MurmursRow({ characterId }: { characterId: string }) {
 }
 
 /** 聊天信息页：这个角色是否参与角色生态（和生态页的角色开关是同一个）。 */
-export function EcologyCharacterRow({ characterId }: { characterId: string }) {
+export function EcologyCharacterRow({
+  characterId,
+  dailyLife,
+  saving,
+  onDailyLife,
+}: {
+  characterId: string;
+  dailyLife: boolean;
+  saving: boolean;
+  onDailyLife: (enabled: boolean) => void;
+}) {
   const settings = useRemote(EcologyEndpoints.get, { networkOnly: true });
   const [value, setValue] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
@@ -145,28 +155,63 @@ export function EcologyCharacterRow({ characterId }: { characterId: string }) {
       />
     );
   if (!row || settings.error) return null;
+  const privateFeed = settings.data.actions?.find((a) => a.key === 'private_moments');
+  const participates = value ?? row.enabled;
+  const available = settings.data.eligible && settings.data.runnable && !settings.data.pausedReason;
+  const reason = !settings.data.eligible
+    ? '需要 PRO+'
+    : settings.data.pausedReason === 'insufficient_balance'
+      ? '积分不足，已暂停'
+      : !available
+        ? '暂时无法运行'
+        : !privateFeed?.available
+          ? '功能暂未开放'
+          : !privateFeed.enabled
+            ? '请在「按动作」中开启'
+            : !dailyLife
+              ? 'TA 的日常已关闭'
+              : '已开启，按角色节奏发布';
   return (
-    <SwitchRow
-      label="TA 参与角色生态"
-      subtitle="TA 会自己找你、发朋友圈，按做的事消耗积分"
-      checked={value ?? row.enabled}
-      disabled={busy}
-      onChange={async (enabled) => {
-        setBusy(true);
-        setValue(enabled);
-        try {
-          await api.call(EcologyEndpoints.setCharacter, {
-            params: { characterId },
-            body: { enabled },
-          });
-          window.dispatchEvent(new Event('weiban:ecology-updated'));
-        } catch (e) {
-          setValue(null);
-          showToast(friendlyError(e), 2500, 'error');
-        } finally {
-          setBusy(false);
-        }
-      }}
-    />
+    <>
+      <SwitchRow
+        label="TA 参与角色生态"
+        subtitle="主动互动可能消耗积分"
+        checked={value ?? row.enabled}
+        disabled={busy}
+        onChange={async (enabled) => {
+          setBusy(true);
+          setValue(enabled);
+          try {
+            await api.call(EcologyEndpoints.setCharacter, {
+              params: { characterId },
+              body: { enabled },
+            });
+            window.dispatchEvent(new Event('weiban:ecology-updated'));
+          } catch (e) {
+            setValue(null);
+            showToast(friendlyError(e), 2500, 'error');
+          } finally {
+            setBusy(false);
+          }
+        }}
+      />
+      {participates && (
+        <>
+          <SwitchRow
+            label="TA 的日常"
+            subtitle={
+              <>
+                <span className="phrase">生成日常和私人动态，</span>
+                <span className="phrase">按用量扣积分</span>
+              </>
+            }
+            checked={dailyLife}
+            disabled={busy || saving}
+            onChange={onDailyLife}
+          />
+          <MenuRow label="私人朋友圈" subtitle={reason} to="/services/ecology" />
+        </>
+      )}
+    </>
   );
 }

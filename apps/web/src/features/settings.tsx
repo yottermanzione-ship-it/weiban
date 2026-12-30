@@ -17,7 +17,17 @@ import {
   setReadReceiptVisible,
 } from '../data/display-prefs.js';
 import { enableWebPush, disableWebPush, webPushEnabled } from '../notifications/client.js';
-import { nativeNoticeRequest } from '../notifications/native.js';
+import {
+  fetchNativeNotificationDiagnostics,
+  openNativeNotificationSettings,
+  sendNativeLocalTestNotification,
+  type NativeNotificationDiagnostics,
+} from '../notifications/native.js';
+import {
+  ANDROID_BRAND_GUIDES,
+  findAndroidBrandGuide,
+  type AndroidBrandKey,
+} from './android-notification-guide.js';
 import { isAndroidShell } from '../data/shell-files.js';
 import { OldIcon } from './old-icons.js';
 import {
@@ -31,6 +41,7 @@ import {
 import {
   CheckSlot,
   ChoiceSheet as SharedChoiceSheet,
+  GroupHeader,
   MenuGroup,
   MenuRow,
   NavBar,
@@ -231,6 +242,204 @@ export function SettingsPage() {
   );
 }
 
+function channelStatusText(diagnostics: NativeNotificationDiagnostics | null): string {
+  if (!diagnostics) return '去检查';
+  if (diagnostics.channelBlocked) return '已关闭';
+  if (diagnostics.channelLockscreenHidden) return '锁屏已隐藏';
+  if (!diagnostics.channelSoundEnabled) return '已静音';
+  return '正常';
+}
+
+function batteryStatusText(diagnostics: NativeNotificationDiagnostics | null): string {
+  if (!diagnostics || diagnostics.batteryOptimizationIgnored === null) return '去设置';
+  return diagnostics.batteryOptimizationIgnored ? '已放行' : '受省电限制';
+}
+
+function AndroidNotificationGuideSection({
+  soundEnabled,
+  onProblem,
+}: {
+  soundEnabled: boolean;
+  onProblem(message: string): void;
+}) {
+  const [diagnostics, setDiagnostics] = useState<NativeNotificationDiagnostics | null>(null);
+  const [selectedBrand, setSelectedBrand] = useState<AndroidBrandKey>('generic');
+  const userPickedBrand = useRef(false);
+  const [testing, setTesting] = useState(false);
+  const [testNotice, setTestNotice] = useState<string | null>(null);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    const refresh = () => {
+      void fetchNativeNotificationDiagnostics().then((data) => {
+        if (!mounted.current || !data) return;
+        setDiagnostics(data);
+        if (!userPickedBrand.current) setSelectedBrand(data.brandKey);
+      });
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      mounted.current = false;
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  async function openSettings(target: 'app' | 'channel' | 'battery' | 'autostart') {
+    try {
+      await openNativeNotificationSettings(target);
+    } catch (e) {
+      onProblem(friendlyError(e));
+    }
+  }
+
+  async function triggerLocalTest(delaySeconds: number) {
+    if (testing) return;
+    setTesting(true);
+    setTestNotice(null);
+    try {
+      const actualDelay = await sendNativeLocalTestNotification({
+        delaySeconds,
+        sound: soundEnabled,
+      });
+      if (!mounted.current) return;
+      setTestNotice(
+        actualDelay > 0
+          ? `已预约 ${actualDelay} 秒后发送本机模拟通知，请现在按电源键锁屏观察提示音与锁屏显示。`
+          : '已发送本机模拟通知，请查看状态栏横幅、提示音与下拉通知栏。',
+      );
+      void fetchNativeNotificationDiagnostics().then((data) => {
+        if (mounted.current && data) setDiagnostics(data);
+      });
+    } catch (e) {
+      if (!mounted.current) return;
+      const message = friendlyError(e);
+      setTestNotice(message);
+      onProblem(message);
+    } finally {
+      if (mounted.current) setTesting(false);
+    }
+  }
+
+  const activeGuide = findAndroidBrandGuide(selectedBrand);
+  const activeSteps =
+    diagnostics && diagnostics.brandKey === selectedBrand && diagnostics.guide.length >= 4
+      ? diagnostics.guide
+      : activeGuide.items;
+  const deviceSummary = diagnostics
+    ? `${diagnostics.brandLabel}${diagnostics.model ? ` · ${diagnostics.model}` : ''}`
+    : '按机型排查';
+
+  return (
+    <>
+      <GroupHeader right={deviceSummary}>锁屏提醒与后台权限</GroupHeader>
+      <MenuGroup>
+        <MenuRow
+          label="系统通知设置"
+          subtitle="检查应用总通知开关与锁屏权限"
+          value={
+            diagnostics == null
+              ? '去检查'
+              : diagnostics.notificationsPermitted
+                ? '已允许'
+                : '未开启'
+          }
+          onClick={() => void openSettings('app')}
+        />
+        <MenuRow
+          label="消息渠道（声音与锁屏）"
+          subtitle="确认「新消息通知」开启响铃、横幅与锁屏显示"
+          value={channelStatusText(diagnostics)}
+          onClick={() => void openSettings('channel')}
+        />
+        <MenuRow
+          label="省电限制"
+          subtitle="将微伴设为无限制，避免锁屏后延迟收不到"
+          value={batteryStatusText(diagnostics)}
+          onClick={() => void openSettings('battery')}
+        />
+        <MenuRow
+          label="自启动与后台运行"
+          subtitle="不同机型入口不同，未直达时请按下方步骤操作"
+          value="去设置"
+          onClick={() => void openSettings('autostart')}
+        />
+      </MenuGroup>
+
+      <GroupHeader>本机测试通知</GroupHeader>
+      <MenuGroup>
+        <div className="android-notice-box">
+          <p className="hint">
+            仅在本机发送模拟提醒，不连服务器推送，用于核实提示音、横幅与锁屏显示。
+          </p>
+          <div className="android-notice-actions">
+            <button
+              type="button"
+              className="android-notice-btn"
+              disabled={testing}
+              onClick={() => void triggerLocalTest(0)}
+            >
+              立即发送测试通知
+            </button>
+            <button
+              type="button"
+              className="android-notice-btn primary"
+              disabled={testing}
+              onClick={() => void triggerLocalTest(5)}
+            >
+              5 秒后锁屏测试
+            </button>
+          </div>
+          {testNotice && (
+            <p className="android-notice-status" role="status">
+              {testNotice}
+            </p>
+          )}
+          <p className="hint android-notice-footnote">
+            本机测试只验证本机弹通知与锁屏显示；息屏久置或划掉后台后的真实消息提醒，还需按下方开启自启动与关闭省电限制。
+          </p>
+        </div>
+      </MenuGroup>
+
+      <GroupHeader right={activeGuide.label}>按机型设置引导</GroupHeader>
+      <MenuGroup>
+        <div className="android-notice-box">
+          <div className="android-brand-tabs" role="group" aria-label="选择手机品牌">
+            {ANDROID_BRAND_GUIDES.map((brand) => (
+              <button
+                key={brand.key}
+                type="button"
+                className={`android-brand-pill ${selectedBrand === brand.key ? 'active' : ''}`}
+                aria-pressed={selectedBrand === brand.key}
+                onClick={() => {
+                  userPickedBrand.current = true;
+                  setSelectedBrand(brand.key);
+                }}
+              >
+                {brand.shortLabel}
+              </button>
+            ))}
+          </div>
+          <ol className="android-guide-list">
+            {activeSteps.map((step) => (
+              <li key={step.key} className="android-guide-item">
+                <strong>{step.title}</strong>
+                <span>{step.steps}</span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </MenuGroup>
+    </>
+  );
+}
+
 export function NotificationSettingsPage() {
   const notification = useRemote(IdentityEndpoints.getNotificationSettings);
   const [push, setPush, retryPush] = useDevicePush();
@@ -290,16 +499,6 @@ export function NotificationSettingsPage() {
             onChange={(value) => void togglePush(value)}
           />
         )}
-        {isAndroidShell() && (
-          <MenuRow
-            label="系统通知设置"
-            onClick={() =>
-              void nativeNoticeRequest('settings').catch((e: unknown) =>
-                setPushProblem(friendlyError(e)),
-              )
-            }
-          />
-        )}
         {notification.error && !notification.data && (
           <div className="menu-row two-line" role="alert">
             <span className="menu-text">
@@ -348,6 +547,12 @@ export function NotificationSettingsPage() {
           />
         )}
       </MenuGroup>
+      {isAndroidShell() && (
+        <AndroidNotificationGuideSection
+          soundEnabled={notification.data?.pushSoundEnabled ?? true}
+          onProblem={setPushProblem}
+        />
+      )}
       {pushProblem && (
         <Dialog
           title="通知设置未完成"

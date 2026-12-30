@@ -97,6 +97,7 @@ services:
       - ./sealed/app:/run/sealed:ro
       - ./data/releases/${WB_BUILD:?}/dist:/app/dist:ro
       - ./data/releases/${WB_BUILD:?}/drizzle:/app/drizzle:ro
+      - ./data/releases/${WB_BUILD:?}/tools/bundled-photos:/app/assets/public-moments:ro
       - type: bind
         source: ./data/media
         target: /app/.data/media

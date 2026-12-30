@@ -1,7 +1,8 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, gte, lte, sql } from 'drizzle-orm';
 import {
   FamiliarityInfo,
+  GrowthEndpoints,
   AddFamiliarityPointsRequest,
   AddFamiliarityPointsResponse,
   DaysKnownInfo,
@@ -37,7 +38,7 @@ import { CONTACTS_READ_PORT } from '../../contacts/index.js';
 import { IDENTITY_MEMBERSHIP_READ_PORT } from '../../identity/index.js';
 import { CHAT_READ_PORT } from '../../chat/index.js';
 import { MEDIA_TRANSCRIPT_PORT } from '../../media/index.js';
-import { familiarity, familiarityEvents, anniversaries } from '../infra/db/schema.js';
+import { familiarity, familiarityEvents, anniversaries, cards } from '../infra/db/schema.js';
 import {
   LEVEL_NAMES,
   MAX_STAGE,
@@ -68,6 +69,7 @@ interface StageCeiling {
 interface StageView {
   thresholds: number[];
   ceiling: StageCeiling;
+  proPlus: boolean;
 }
 
 /** 3.25：ai-runtime 组装提示词用的关系阶段。 */
@@ -138,38 +140,70 @@ export class GrowthService {
 
   // ---------- 3.25 阶段上限（G1-6 / G1-7） ----------
 
-  /** 付过费（充值过或开通过 PRO+）或当前是 PRO+ → 好感度不设上限。 */
-  private async entitled(userId: string, tx?: DbTx): Promise<boolean> {
-    if (await this.membership?.isProPlus(userId, tx)) return true;
-    return Boolean(await this.paid?.hasPaidBefore(userId, tx));
-  }
-
-  /**
-   * 阶段上限：未成年设定角色最高「亲密好友」（不进入暧昧及以上，不解除）；从未充值且非会员的账号最高「亲密好友」
-   * （充值或开会员后解除）。entitled 可由调用方预先算好（列表页一次算一个用户）。
-   */
-  private async ceiling(
-    userId: string,
-    characterId: string,
-    tx?: DbTx,
-    entitled?: boolean,
-  ): Promise<StageCeiling> {
-    if (await this.ctx.isMinorCharacter(characterId, tx))
-      return { level: FAMILIARITY_FREE_CEILING_LEVEL, reason: 'minor' };
-    if (entitled ?? (await this.entitled(userId, tx))) return { level: MAX_STAGE, reason: null };
-    return { level: FAMILIARITY_FREE_CEILING_LEVEL, reason: 'membership' };
+  private async benefits(userId: string, tx?: DbTx) {
+    const proPlus = Boolean(await this.membership?.isProPlus(userId, tx));
+    return { proPlus, entitled: proPlus || Boolean(await this.paid?.hasPaidBefore(userId, tx)) };
   }
 
   private async stageView(
     userId: string,
     characterId: string,
     tx?: DbTx,
-    entitled?: boolean,
+    shared?: { proPlus: boolean; entitled: boolean },
   ): Promise<StageView> {
+    const minor = await this.ctx.isMinorCharacter(characterId, tx);
+    const { proPlus, entitled } = shared ?? (await this.benefits(userId, tx));
+    const reason = minor ? 'minor' : entitled ? null : 'membership';
     return {
       thresholds: await this.stages.thresholds(),
-      ceiling: await this.ceiling(userId, characterId, tx, entitled),
+      proPlus,
+      ceiling: { level: reason ? FAMILIARITY_FREE_CEILING_LEVEL : MAX_STAGE, reason },
     };
+  }
+
+  private progressRules(view: StageView) {
+    const { points, dailyCap } = scaledPoints(P25_FAMILIARITY.points.userMessage, view.proPlus);
+    return {
+      thresholds: view.thresholds,
+      dailyCap,
+      messagePoints: points,
+      minChars: P25_FAMILIARITY.userMessage.minChars,
+      intervalSeconds: P25_FAMILIARITY.userMessage.minIntervalMs / 1000,
+    };
+  }
+
+  /** 只向私人朋友圈提供本次好友关系中近期的恋人卡编号，不提供聊天、称呼或纪念卡正文。 */
+  async recentRelationshipCard(
+    userId: string,
+    characterId: string,
+    acceptAfter: string,
+    tx?: DbTx,
+  ): Promise<string | null> {
+    const now = this.clock.now();
+    const since = new Date(Math.max(now.getTime() - 7 * 86400_000, Date.parse(acceptAfter)));
+    if (!Number.isFinite(since.getTime())) return null;
+    if (tx) await this.lockFamiliarity(tx, userId, characterId);
+    const [card] = await (tx?.db ?? this.db.db)
+      .select({ id: cards.id })
+      .from(cards)
+      .innerJoin(
+        familiarity,
+        and(eq(familiarity.userId, cards.userId), eq(familiarity.characterId, cards.characterId)),
+      )
+      .where(
+        and(
+          eq(cards.userId, userId),
+          eq(cards.characterId, characterId),
+          eq(cards.kind, 'familiarity'),
+          eq(cards.idempotencyKey, 'familiarity:5'),
+          gte(cards.createdAt, since),
+          lte(cards.createdAt, now),
+          gte(familiarity.level, 5),
+          eq(familiarity.romancePaused, false),
+        ),
+      );
+    if (!card || (await this.ctx.isMinorCharacter(characterId, tx))) return null;
+    return card.id;
   }
 
   /** 3.25：给 ai-runtime 组装提示词（阶段语气、暂停亲密表达、称呼）。没有好友关系时按第一阶段。 */
@@ -205,6 +239,7 @@ export class GrowthService {
     return FamiliarityInfo.parse({
       characterId: row.characterId,
       level,
+      progressRules: this.progressRules(view),
       pointsInLevel: pointsInLevel(row.totalPoints, level, view.thresholds),
       pointsToNextLevel: pointsToNextLevel(level, row.totalPoints, view.thresholds),
       totalPoints: row.totalPoints,
@@ -219,6 +254,7 @@ export class GrowthService {
     return FamiliarityInfo.parse({
       characterId,
       level: 1,
+      progressRules: this.progressRules(view),
       pointsInLevel: 0,
       pointsToNextLevel: pointsToNextLevel(1, 0, view.thresholds),
       totalPoints: 0,
@@ -261,11 +297,11 @@ export class GrowthService {
     const contacts = await this.contacts.listActiveContacts(userId);
     const rows = await this.db.db.select().from(familiarity).where(eq(familiarity.userId, userId));
     const byChar = new Map(rows.map((r) => [r.characterId, r]));
-    const entitled = await this.entitled(userId);
+    const benefits = await this.benefits(userId);
     const items = await Promise.all(
       contacts.map(async (c) => {
         const row = byChar.get(c.characterId);
-        const view = await this.stageView(userId, c.characterId, undefined, entitled);
+        const view = await this.stageView(userId, c.characterId, undefined, benefits);
         return row ? this.familiarityDto(row, view) : this.zeroFamiliarity(c.characterId, view);
       }),
     );
@@ -482,10 +518,7 @@ export class GrowthService {
     const basePoints = P25_POINTS[eventType] ?? 0;
     if (basePoints <= 0) throw new AppError('bad_request', '不支持的熟悉度事件类型');
     // 会员 v5（16 号 §11）：PRO+ 每次加分与每日上限都 ×2（见 P25_FAMILIARITY.proPlusBonusRate）
-    const { points: rawPoints, dailyCap } = scaledPoints(
-      basePoints,
-      Boolean(await this.membership?.isProPlus(userId, tx)),
-    );
+    const { points: rawPoints, dailyCap } = scaledPoints(basePoints, view.proPlus);
 
     const isSameDay = cur?.dailyPointsDate === localDateStr;
     const todayUsed = isSameDay ? cur.dailyPoints : 0;
@@ -747,6 +780,51 @@ export class GrowthService {
   }
 
   // ---------- 删除清单 ----------
+
+  private retireBeforeRestart?: (
+    tx: DbTx,
+    userId: string,
+    characterId: string,
+    conversationId: string,
+    throughSeq: number,
+  ) => Promise<void>;
+  bindChatRestart(handler: NonNullable<GrowthService['retireBeforeRestart']>) {
+    this.retireBeforeRestart = handler;
+  }
+  async restartChat(userId: string, characterId: string, input: unknown): Promise<void> {
+    const body = parseContract(GrowthEndpoints.restartChat.body!, input);
+    const retire = this.retireBeforeRestart;
+    if (!retire) throw new AppError('service_unavailable', '暂时无法重置，请稍后再试');
+    await this.db.transaction(async (tx) => {
+      // 固定顺序：回复引擎用户与会话锁 → 好感度 → 会话行。任一后续校验不通过则整个事务回退。
+      await retire(tx, userId, characterId, body.conversationId, body.throughSeq);
+      await this.lockFamiliarity(tx, userId, characterId);
+      const contact = await this.contacts.getActiveContact(userId, characterId, tx);
+      if (!contact || contact.conversationId !== body.conversationId)
+        throw new AppError('not_found', '找不到当前私聊');
+      // Full reset publishes contact_reset and erases unrelated modules. A
+      // scoped restart never publishes that event or removes a group member.
+      await this.ctx.chatAdmin.clearDirectConversation(tx, {
+        userId,
+        characterId,
+        keepPreferences: { conversationId: body.conversationId, throughSeq: body.throughSeq },
+      });
+      // Keep the deduplication ledger, daily cap, and the user's romance boundary.
+      // Reset the points and invalidate the previous message's duplicate fingerprint.
+      await tx.db
+        .update(familiarity)
+        .set({
+          level: 1,
+          totalPoints: 0,
+          lastMessageHash: null,
+          lastMessageScoredAt: null,
+          preferredTitle: null,
+          updatedAt: this.clock.now(),
+        })
+        .where(and(eq(familiarity.userId, userId), eq(familiarity.characterId, characterId)));
+      await this.ctx.dataChanged(tx, userId, 'familiarity', characterId, null);
+    });
+  }
 
   async purgeCharacter(tx: DbTx, userId: string, characterId: string): Promise<number> {
     let n = 0;

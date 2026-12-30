@@ -32,6 +32,7 @@ import {
 } from './shell-kit.js';
 import { InlineAlert } from './toast.js';
 import { formatPoints, pointsText, signedPoints, spendCategoryName, yuanText } from './points.js';
+import { PointsValue } from './points-display.js';
 import { ModelPriceLine } from './models.js';
 import { isUserPriceModel } from './model-prices.js';
 
@@ -64,22 +65,25 @@ export function WalletPage() {
         <OldImage name="wechat/membership.webp" size={56} />
         <p className="wallet-label">我的积分</p>
         <strong className={`wallet-number tabular ${data ? '' : 'pending'}`}>
-          {data ? formatPoints(data.balancePoints) : '··'}
+          {data ? <PointsValue value={data.balancePoints} /> : '··'}
         </strong>
         {debt && <span className="low-tag">积分不足</span>}
         {debt && (
           // 3.27（H1 先用后扣、可欠一次）：余额扣成负数后一切付费调用暂停，充值转正后恢复。
           <p className="wallet-held wallet-debt" role="status">
-            上次使用超出余额 {formatPoints(-(data?.balancePoints ?? 0))}{' '}
+            上次使用超出余额 <PointsValue value={-(data?.balancePoints ?? 0)} />{' '}
             积分。角色的聊天、生态、主动消息等已暂停，充值后积分大于 0 即恢复。
           </p>
         )}
         {data && (data.heldPoints ?? 0) > 0 && (
-          <p className="wallet-held">其中 {formatPoints(data.heldPoints)} 积分处理中</p>
+          <p className="wallet-held">
+            其中 <PointsValue value={data.heldPoints} /> 积分处理中
+          </p>
         )}
         {data && (data.bonusPoints ?? 0) > 0 && (
           <p className="wallet-held">
-            含赠送积分 {formatPoints(data.bonusPoints)}（永久有效，优先使用）
+            含赠送积分 <PointsValue value={data.bonusPoints} />
+            （永久有效，优先使用）
           </p>
         )}
         <button
@@ -451,9 +455,13 @@ function LedgerRows({ filter }: { filter: LedgerFilter }) {
                       <span className="ledger-text">
                         <span>{title}</span>
                         <small>
-                          {entry.note && entry.note !== title
-                            ? entry.note
-                            : `剩余 ${formatPoints(entry.balanceAfterPoints)}`}
+                          {entry.note && entry.note !== title ? (
+                            entry.note
+                          ) : (
+                            <>
+                              剩余 <PointsValue value={entry.balanceAfterPoints} />
+                            </>
+                          )}
                         </small>
                       </span>
                       <b className={`tabular ${grant ? 'income' : ''}`}>

@@ -1297,6 +1297,13 @@
       "when": 1798675200000,
       "tag": "0203_phone_password",
       "breakpoints": true
+    },
+    {
+      "idx": 204,
+      "version": "7",
+      "when": 1798678800000,
+      "tag": "0204_dialogue_actions",
+      "breakpoints": true
     }
   ]
 }

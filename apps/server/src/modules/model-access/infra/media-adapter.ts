@@ -11,7 +11,7 @@
  */
 
 import type { WebSearchResultItem } from '@weiban/contracts';
-import { NATURAL_SPEECH_INSTRUCTION } from '../domain/speech-text.js';
+import { speechInstruction, speechRate } from '../domain/speech-text.js';
 import { SystemClock } from '../../../platform/index.js';
 import { isSafetyPolicyBlock } from './text-adapter.js';
 import { deepseekSearch, deepseekFetch, type SearchRequestGate } from './deepseek-tools.js';
@@ -578,7 +578,7 @@ async function mimoSynthesize(
       body: JSON.stringify({
         model: t.model,
         messages: [
-          { role: 'user', content: NATURAL_SPEECH_INSTRUCTION },
+          { role: 'user', content: speechInstruction(input.text) },
           { role: 'assistant', content: input.text },
         ],
         audio: { format: 'wav', voice: input.voice },
@@ -661,7 +661,15 @@ async function dashscopeSynthesize(
       headers: { Authorization: `Bearer ${t.apiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: t.model,
-        input: { text: input.text, voice: input.voice, format: 'wav', sample_rate: 24000 },
+        input: {
+          text: input.text,
+          voice: input.voice,
+          format: 'wav',
+          sample_rate: 24000,
+          ...(/^qwen-audio-(?:3\.0-tts-plus|3\.1-tts-flash)$/iu.test(t.model)
+            ? { rate: speechRate(input.text) }
+            : {}),
+        },
       }),
     });
     if (!response.ok) return { ok: false, category: await errorOf(response) };

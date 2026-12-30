@@ -84,6 +84,11 @@ export class CompanionSettingsService {
     if (!(await this.contacts.getActiveContact(userId, characterId, tx))) return false;
     return (await this.load(tx, userId, characterId)).proactiveMessages === true;
   }
+  /** 排程和发布之间也可以关掉 TA 的日常。 */
+  async dailyLifeEnabled(tx: DbTx, userId: string, characterId: string): Promise<boolean> {
+    await this.lock(tx, userId);
+    return (await this.load(tx, userId, characterId)).dailyLife === true;
+  }
   private async load(
     tx: DbTx,
     userId: string,
@@ -116,6 +121,7 @@ export class CompanionSettingsService {
       splitBubbles: row?.splitBubbles ?? true,
       memoryMode: row?.memoryMode ?? 'model_window',
       personaFit: row?.personaFit ?? 3,
+      actionNarration: row?.actionNarration ?? false,
       // 没有设置行 = 新账号默认：情景预设「自动」（docs/refactor/02 第 5.3 节，2026-10-13 AI 实现后启用）。
       scenarioMode: (row?.scenarioMode ?? 'auto') as ScenarioMode,
       scenarioPresetId: row?.scenarioPresetId ?? null,
@@ -442,6 +448,7 @@ export class CompanionSettingsService {
         splitBubbles: patch.splitBubbles ?? old.splitBubbles,
         memoryMode: patch.memoryMode ?? old.memoryMode ?? 'model_window',
         personaFit: patch.personaFit ?? old.personaFit ?? 3,
+        actionNarration: patch.actionNarration ?? old.actionNarration ?? false,
         scenarioMode: patch.scenarioMode ?? old.scenarioMode ?? 'auto',
         scenarioPresetId:
           patch.scenarioPresetId !== undefined

@@ -66,6 +66,9 @@ test('表情商店保留搜索、切换网格，管理单表情和系列只用�
   await expect(more.locator('svg')).toHaveAttribute('width', '20');
   await expect(more.locator('circle')).toHaveCount(3);
   await expect(page.locator('.sticker-store-row')).toHaveCount(2);
+  const add = page.locator('.sticker-store-row > button').first();
+  await expect(add.locator('span')).toHaveCSS('height', '28px');
+  expect((await add.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   // 顶部只留两枚页签，选中仅加粗。推荐横幅与「精选/更多表情」小标题都已去掉。
   await expect(page.locator('.sticker-store-heading')).toHaveCount(0);
   await expect(page.locator('.sticker-store-banners')).toHaveCount(0);
@@ -83,7 +86,10 @@ test('表情商店保留搜索、切换网格，管理单表情和系列只用�
   await expect(page.getByText('我的自拍表情', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '排序', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /上移/ })).toHaveCount(0);
-  await page.getByRole('button', { name: '移除测试系列', exact: true }).click();
+  const remove = page.getByRole('button', { name: '移除测试系列', exact: true });
+  await expect(remove.locator('span')).toHaveCSS('height', '28px');
+  expect((await remove.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await remove.click({ position: { x: 8, y: 2 } });
   await expect(page.getByRole('button', { name: '移除测试系列', exact: true })).toHaveCount(0);
   await page.screenshot({ path: 'apps/web/test-results/sticker-manage-unified.png' });
   // 「我的表情」是独立路由：返回后应回到表情商店，而不是退回「我」页签。
@@ -91,4 +97,23 @@ test('表情商店保留搜索、切换网格，管理单表情和系列只用�
   await page.getByRole('button', { name: '返回' }).click();
   await expect(page.getByRole('tab', { name: '精选表情' })).toBeVisible();
   await expect(page.getByText('添加的单个表情', { exact: true })).toHaveCount(0);
+  await expect(inactive).toHaveAttribute('aria-selected', 'true');
+  await featured.click();
+  const readd = page.getByRole('button', { name: '添加测试系列', exact: true });
+  await expect(readd).toBeEnabled();
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 760 });
+    await page.evaluate((narrow) => {
+      document.documentElement.dataset.scheme = narrow ? 'dark' : 'light';
+      document.documentElement.style.setProperty('--wb-font-scale', narrow ? '1.35' : '1');
+    }, width === 320);
+    const row = page.locator('.sticker-store-row').filter({ has: readd });
+    await expect(row).toBeVisible();
+    expect(await row.evaluate((r) => r.scrollWidth <= r.clientWidth)).toBe(true);
+    expect((await readd.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect((await readd.locator('span').boundingBox())!.height).toBeLessThanOrEqual(36);
+    await row.screenshot({ path: 'apps/web/test-results/sticker-add-' + width + '.png' });
+  }
+  await readd.click({ position: { x: 7, y: 2 } });
+  await expect(page.getByRole('button', { name: '已添加测试系列', exact: true })).toBeDisabled();
 });

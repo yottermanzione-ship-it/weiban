@@ -109,6 +109,7 @@ function isNormalDirectUserText({ payload }: EventOf<'chat.message_created'>): b
   );
 }
 
+import { GROWTH_SERVICE, type GrowthService } from '../../growth/index.js';
 const TRANSCRIBE_VOICE_JOB = 'ai.transcribe_voice';
 /** v5：角色主动来电停用（PRD P-10 / MED-07 主动部分）；用户主动打给角色不受影响。 */
 const PROACTIVE_CALLS_ENABLED = false;
@@ -117,6 +118,7 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
   constructor(
     @Inject(CHARACTER_TRIAL_READ_PORT) readonly trials: CharacterTrialReadPort,
     @Inject(ReplyPlanStore) readonly store: ReplyPlanStore,
+    @Inject(GROWTH_SERVICE) readonly growth: GrowthService,
     @Inject(ReplyEngine) readonly engine: ReplyEngine,
     @Inject(MemoryService) readonly memory: MemoryService,
     @Inject(SimulationService) readonly simulation: SimulationService,
@@ -148,6 +150,9 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
       await this.jobs.send('ai.reconcile', {}, { retryLimit: 10, retryBackoff: true });
   }
   async onModuleInit(): Promise<void> {
+    this.growth.bindChatRestart((tx, userId, characterId, conversationId, throughSeq) =>
+      this.store.retireBeforeRestart(tx, userId, characterId, conversationId, throughSeq),
+    );
     this.proactive.checkEcologyMessage = (userId, characterId, runId) =>
       this.ecology.canResumeMessage(userId, characterId, runId);
     this.catalogDeletion.bindEcology({
@@ -747,7 +752,19 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
       consumer: 'ai.on_contact_accepted',
       eventType: 'contacts.contact_accepted',
       handle: async (event, tx) => {
-        if (!(await this.store.lock(tx, event.payload.userId))) return;
+        if (!(await this.store.lock(tx, event.payload.userId, event.payload.conversationId)))
+          return;
+        const acceptedSeq = event.payload.acceptedSeq ?? 0;
+        const window = await this.store.replyWindow(
+          event.payload.userId,
+          event.payload.conversationId,
+          tx,
+        );
+        if (
+          !window ||
+          ((window.clearedThroughSeq ?? 0) > 0 && acceptedSeq <= (window.clearedThroughSeq ?? 0))
+        )
+          return;
         await this.simulation.markActive(tx, event.payload.userId, event.payload.characterId);
         // CHR-04 第 3 条：通过名片添加，第一条消息提到推荐人。
         if (event.payload.referrerCharacterId)
@@ -759,7 +776,7 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
         await this.store.enqueue(tx, {
           ...event.payload,
           triggerId: event.eventId,
-          triggerSeq: 0,
+          triggerSeq: acceptedSeq,
           kind: 'greeting',
           triggeredAt: event.occurredAt,
         });

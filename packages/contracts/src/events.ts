@@ -353,6 +353,8 @@ export const ContactAccepted = event(
     conversationId: Id,
     mode: z.enum(['new', 'restored', 'fresh_after_delete']),
     referrerCharacterId: Id.nullable(),
+    /** 对应通过申请的系统消息，兼容尚未消费的旧事件，放在末尾保留原生构造参数顺序。 */
+    acceptedSeq: z.number().int().positive().optional(),
   }),
 );
 

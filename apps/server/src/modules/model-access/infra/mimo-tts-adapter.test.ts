@@ -110,6 +110,11 @@ describe('MiMo native speech synthesis protocol', () => {
     expect(body.model).toBe(MIMO);
     expect(body.audio).toEqual({ format: 'wav', voice: 'voice-synthetic' });
     expect(body.messages).toHaveLength(2);
+    expect(body.messages[0]).toMatchObject({
+      role: 'user',
+      content: expect.stringContaining('自然换气'),
+    });
+    expect(JSON.stringify(body.messages[0])).not.toContain('你好，这是合成语音');
     expect((body.messages[1] as { content: string }).content).toBe('你好，这是合成语音。');
   });
 

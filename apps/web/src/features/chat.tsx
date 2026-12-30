@@ -668,6 +668,23 @@ function ConversationView({
   const albumInput = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
   const [selecting, setSelecting] = useState(false);
+  const activeMemberIds = useMemo(
+    () => new Set(members.map((member) => member.participantId)),
+    [members],
+  );
+  const canMention = useCallback(
+    (participant: Participant | undefined): participant is Participant =>
+      Boolean(
+        group &&
+        !groupLocked &&
+        !selecting &&
+        participant &&
+        participant.kind === 'character' &&
+        participant.participantId !== me?.participantId &&
+        activeMemberIds.has(participant.participantId),
+      ),
+    [group, groupLocked, selecting, me?.participantId, activeMemberIds],
+  );
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [forwarding, setForwarding] = useState(false);
   const [params, setParams] = useSearchParams();
@@ -927,13 +944,30 @@ function ConversationView({
           ? (userProfile.data?.nickname ?? '我')
           : displayName(senderOf(original)?.refId ?? role?.refId ?? '')
         : '引用消息';
+      const quote = message.quote;
+      if (!quote?.preview) return <span className="wx-quote-inline">原消息已不可见</span>;
       return (
-        <span className="wx-quote-inline">
-          {who}：{message.quote?.preview ?? '原消息已不可见'}
-        </span>
+        <button
+          type="button"
+          className="wx-quote-inline"
+          aria-label={`定位引用消息，${who}：${quote.preview}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            setParams(
+              (prev) => {
+                const next = new URLSearchParams(prev);
+                next.set('seq', String(quote.seq));
+                return next;
+              },
+              { replace: true },
+            );
+          }}
+        >
+          {who}：{quote.preview}
+        </button>
       );
     },
-    [messages, userProfile.data?.nickname, displayName, senderOf, role?.refId],
+    [messages, userProfile.data?.nickname, displayName, senderOf, role?.refId, setParams],
   );
   const bubble = useCallback(
     (message: Message) => {
@@ -1542,24 +1576,51 @@ function ConversationView({
                 <UserAvatar profile={userProfile.data} size={40} radius={4} />
               </SelfNudgeAvatar>
             ) : (
-              <ChatAvatarLink
-                to={`/characters/${senderId}${group && conversation.title ? `?group=${encodeURIComponent(conversation.title)}` : ''}`}
-                onNudge={() => rowActionsRef.current.nudge(sender)}
-                onMenu={() => sender && setAvatarMenu(sender)}
-              >
-                <CharacterAvatar id={senderId} size={40} radius={4} />
-              </ChatAvatarLink>
+              <span className="wx-avatar-slot">
+                <ChatAvatarLink
+                  to={`/characters/${senderId}${group && conversation.title ? `?group=${encodeURIComponent(conversation.title)}` : ''}`}
+                  ariaLabel={
+                    canMention(sender)
+                      ? `查看${displayName(senderId)}资料（双击拍一拍，长按 @TA）`
+                      : `查看${displayName(senderId)}资料（双击拍一拍）`
+                  }
+                  onNudge={() => rowActionsRef.current.nudge(sender)}
+                  onLongPress={
+                    canMention(sender)
+                      ? () => composerRef.current?.insertMention(sender)
+                      : undefined
+                  }
+                  onMenu={sender ? () => setAvatarMenu(sender) : undefined}
+                >
+                  <CharacterAvatar id={senderId} size={40} radius={4} />
+                </ChatAvatarLink>
+                {!selecting && sender && (
+                  <button
+                    type="button"
+                    className="wx-avatar-menu-trigger"
+                    aria-haspopup="menu"
+                    aria-label={`${displayName(senderId)}的头像菜单`}
+                    onClick={() => setAvatarMenu(sender)}
+                  >
+                    更多操作
+                  </button>
+                )}
+              </span>
             )}
             <div className="wx-msg-main">
-              {group && !mine && (
-                <button
-                  type="button"
-                  className="wx-sender"
-                  onClick={() => sender && composerRef.current?.insertMention(sender)}
-                >
-                  {displayName(senderId)}
-                </button>
-              )}
+              {group &&
+                !mine &&
+                (canMention(sender) ? (
+                  <button
+                    type="button"
+                    className="wx-sender"
+                    onClick={() => composerRef.current?.insertMention(sender)}
+                  >
+                    {displayName(senderId)}
+                  </button>
+                ) : (
+                  <span className="wx-sender">{displayName(senderId)}</span>
+                ))}
               <div className="wx-msg-line">
                 <BubblePress
                   onPress={(target, x) => rowActionsRef.current.openMenu(message, target, x)}
@@ -1568,21 +1629,7 @@ function ConversationView({
                 </BubblePress>
               </div>
               {message.quote && (message.content?.type ?? 'text') !== 'text' && (
-                <div className="wx-quote">
-                  <span>
-                    {(() => {
-                      const original = messages.find(
-                        (item) => item.messageId === message.quote?.messageId,
-                      );
-                      return original
-                        ? original.senderKind === 'user'
-                          ? (userProfile.data?.nickname ?? '我')
-                          : displayName(senderOf(original)?.refId ?? role?.refId ?? '')
-                        : '引用消息';
-                    })()}
-                    ：{message.quote.preview ?? '原消息已不可见'}
-                  </span>
-                </div>
+                <div className="wx-quote">{quoteLine(message)}</div>
               )}
               {readReceipt && !group && mine && message.messageId === lastMine?.messageId && (
                 <small className="wx-read">
@@ -1610,6 +1657,7 @@ function ConversationView({
       conversation.title,
       conversation.peerReadSeq,
       displayName,
+      canMention,
       userProfile.data,
       me,
       senderOf,
@@ -1620,9 +1668,9 @@ function ConversationView({
       delivery.items,
       delivery.busy,
       group,
-      messages,
       readReceipt,
       lastMine?.messageId,
+      quoteLine,
       bubble,
     ],
   );
@@ -2021,7 +2069,7 @@ function ConversationView({
           items={[
             // 拍一拍也是一条群消息：免费用户在群里不能发，先不给入口。
             ...(groupLocked ? [] : [{ label: '拍一拍', onClick: () => nudge(avatarMenu) }]),
-            ...(group
+            ...(canMention(avatarMenu)
               ? [
                   {
                     label: `@${displayName(avatarMenu.refId)}`,

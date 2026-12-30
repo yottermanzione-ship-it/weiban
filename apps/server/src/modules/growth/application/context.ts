@@ -34,7 +34,7 @@ export class GrowthContext {
     @Inject(CONTACTS_READ_PORT) readonly contacts: ContactsReadPort,
     @Inject(CHARACTER_READ_PORT) private readonly characters: CharacterReadPort,
     @Inject(CHARACTER_NAME_READ_PORT) private readonly names: CharacterNameReadPort,
-    @Inject(CHAT_ADMIN_PORT) private readonly chatAdmin: ChatAdminPort,
+    @Inject(CHAT_ADMIN_PORT) readonly chatAdmin: ChatAdminPort,
     @Inject(SYNC_PORT) private readonly sync: SyncPort,
   ) {}
 

@@ -89,6 +89,7 @@ import { stickerPromptText } from '../domain/sticker-marker.js';
 import { photoPromptText, type PhotoOffer } from '../domain/photo-marker.js';
 import { detectFormSuppressions } from '../domain/chat-form-suppression.js';
 import { voiceIntent } from '../domain/voice-request.js';
+import { dialogueAction } from '../domain/dialogue-cues.js';
 import {
   characterMessages,
   photoRoom,
@@ -535,6 +536,7 @@ export class MediaAiService {
         characterId: input.ctx.characterId,
         received: room.received,
         policy: input.policy,
+        userText: input.userText,
       })
       .catch(() => null);
     if (!offer) return null;
@@ -652,7 +654,7 @@ export class MediaAiService {
     ).catch(() => null);
     if (!voice) return `${prefix}当前角色还没有可用音色，可在陪伴设置中选择可用音色。${textOnly}`;
     return voiceIntent(input.userText) === 'request'
-      ? `${prefix}用户明确要听语音，当前服务和音色可用。请直接写适合自然朗读的简短回复，总长不超过100字，保留句号、逗号等停顿；发送阶段会把整段回复合成一条语音。不要写“我没有语音功能”，不要提前宣称已经发送成功。`
+      ? `${prefix}用户明确要听语音，当前服务和音色可用。请直接写适合自然朗读的简短回复，总长不超过100字，保留句号、逗号等停顿。先接住对方刚说的事，像发一条语音那样说一到三句。一个意思说完再换气，疑问写问号，别用换行代替标点。语气靠原有口吻和用词表达，不写括号动作、语气标签或朗读提示。发送阶段会把整段回复合成一条语音。不要写“我没有语音功能”，不要提前宣称已经发送成功。`
       : `${prefix}当前服务和音色可用，可以如实介绍：用户可发文字请你回语音，收听角色语音不需要开启用户自己的麦克风。用户自己录音时才需要麦克风；实时通话是否可用另看通话入口。`;
   }
 
@@ -816,7 +818,7 @@ export class MediaAiService {
         room.quota(contents.length) > 0
       ) {
         const image = await this.photos
-          .content(ctx.userId, ctx.characterId, photo.mediaId)
+          .content(ctx.userId, ctx.characterId, photo.mediaId, photo.scene)
           .catch(() => null);
         if (image) {
           contents.push(image);
@@ -880,7 +882,8 @@ export class MediaAiService {
       ctx.userId,
     );
     if (!voiceId) return null;
-    const text = input.bubbles.join('\n');
+    const text = dialogueAction(input.bubbles.join('\n'), false);
+    if (!text) return null;
     const result = await this.media.synthesizeSpeech({
       userId: ctx.userId,
       purpose: 'voice',

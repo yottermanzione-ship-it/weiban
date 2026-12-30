@@ -1,5 +1,5 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { and, count, desc, eq, inArray, isNull, lt, lte, ne, or } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 import {
   Id,
   REPLY_QUIET_MS,
@@ -183,12 +183,40 @@ export class ReplyPlanStore {
   replyWindow(userId: string, conversationId: string, tx: DbTx) {
     return this.triggers?.replyWindow(userId, conversationId, tx);
   }
+  async retireBeforeRestart(
+    tx: DbTx,
+    userId: string,
+    characterId: string,
+    conversationId: string,
+    throughSeq: number,
+  ) {
+    if (!(await this.lock(tx, userId, conversationId)))
+      throw new AppError('unauthenticated', '账号已失效');
+    const active = await tx.db
+      .select({ id: replyPlans.id })
+      .from(replyPlans)
+      .where(
+        and(
+          eq(replyPlans.userId, userId),
+          eq(replyPlans.characterId, characterId),
+          eq(replyPlans.conversationId, conversationId),
+          lte(replyPlans.triggerSeq, throughSeq),
+          inArray(replyPlans.status, ['queued', 'generating', 'sending', 'waiting']),
+        ),
+      )
+      .for('update');
+    for (const plan of active) await this.cancel(plan.id, 'source_unavailable', tx);
+  }
   async enqueue(tx: DbTx, input: EnqueueReply): Promise<void> {
     for (const id of [input.userId, input.characterId, input.conversationId, input.triggerId])
       if (!Id.safeParse(id).success) throw new AppError('bad_request', '无效回复任务');
     if (!(await this.lock(tx, input.userId, input.conversationId))) return;
     if (input.triggeredAt && !Timestamp.safeParse(input.triggeredAt).success)
       throw new AppError('bad_request', '无效触发时间');
+    const window = await this.replyWindow(input.userId, input.conversationId, tx);
+    const floor = window?.clearedThroughSeq ?? 0;
+    // 延迟到达的旧好友通过事件也要检查。无序号的旧招呼只有从未清空时有效。
+    if (floor > 0 && input.triggerSeq <= floor) return;
     // A new message must never wait behind a deliberate cold-shoulder delay, especially a plea for help.
     if (input.kind === 'message')
       await tx.query(
@@ -201,10 +229,6 @@ export class ReplyPlanStore {
            )`,
         [input.userId, input.conversationId],
       );
-    const window =
-      input.kind === 'message'
-        ? await this.replyWindow(input.userId, input.conversationId, tx)
-        : null;
     const dueAt =
       window?.quietUntil ??
       new Date(
@@ -229,6 +253,7 @@ export class ReplyPlanStore {
         .where(
           and(
             eq(replyPlans.conversationId, input.conversationId),
+            sql`${replyPlans.triggerSeq}>${floor}`,
             eq(replyPlans.kind, 'message'),
             eq(replyPlans.status, 'queued'),
             eq(replyPlans.manualRequested, false),
@@ -299,6 +324,12 @@ export class ReplyPlanStore {
         .where(eq(replyPlans.id, id))
         .for('update');
       if (!row || !['queued', 'generating', 'sending'].includes(row.status)) return null;
+      const window = await this.replyWindow(row.userId, row.conversationId, tx);
+      const floor = window?.clearedThroughSeq ?? 0;
+      if (floor > 0 && row.triggerSeq <= floor) {
+        await this.cancel(id, 'source_unavailable', tx);
+        return null;
+      }
       if (row.dueAt > this.clock.now()) {
         await this.schedule(tx, row.id, row.dueAt);
         return null;
@@ -307,7 +338,6 @@ export class ReplyPlanStore {
       if (row.status === 'generating' && row.leaseUntil && row.leaseUntil > this.clock.now())
         return null;
       {
-        const window = await this.replyWindow(row.userId, row.conversationId, tx);
         if (window?.partial) return null;
         if (window?.quietUntil && window.quietUntil > this.clock.now()) {
           await tx.db
@@ -338,6 +368,7 @@ export class ReplyPlanStore {
           and(
             eq(replyPlans.conversationId, row.conversationId),
             ne(replyPlans.id, id),
+            floor > 0 ? sql`${replyPlans.triggerSeq}>${floor}` : undefined,
             inArray(replyPlans.status, ['generating', 'sending']),
           ),
         )
@@ -391,7 +422,6 @@ export class ReplyPlanStore {
   }
   /** Snapshot preparation can cross a second edit or send. Release the lease without calling the model. */
   async readyForModel(row: ReplyPlan): Promise<boolean> {
-    if (row.kind !== 'message') return true;
     return this.db.transaction(async (tx) => {
       if (!(await this.lock(tx, row.userId, row.conversationId))) return false;
       const [current] = await tx.db
@@ -400,6 +430,14 @@ export class ReplyPlanStore {
         .where(eq(replyPlans.id, row.id));
       if (current?.status !== 'generating' || current.lease !== row.leaseId) return false;
       const window = await this.replyWindow(row.userId, row.conversationId, tx);
+      if (
+        (window?.clearedThroughSeq ?? 0) > 0 &&
+        (window?.clearedThroughSeq ?? 0) >= row.triggerSeq
+      ) {
+        await this.cancel(row.id, 'source_unavailable', tx);
+        return false;
+      }
+      if (row.kind !== 'message') return true;
       const superseded =
         !row.manualRequested && window?.latest && window.latest.seq > row.triggerSeq;
       if (superseded) {

@@ -168,7 +168,7 @@ export class ChatAdminService implements ChatAdminPort {
    */
   async clearDirectConversation(
     transaction: Tx,
-    input: { userId: string; characterId: string },
+    input: Parameters<ChatAdminPort['clearDirectConversation']>[1],
   ): Promise<void> {
     const tx = asDbTx(transaction);
     parseContract(Id, input.userId);
@@ -189,6 +189,12 @@ export class ChatAdminService implements ChatAdminPort {
         ),
       )
       .for('update');
+    const keep = input.keepPreferences;
+    if (
+      keep &&
+      (!row || row.id !== keep.conversationId || row.lastSeq !== keep.throughSeq || row.archivedAt)
+    )
+      throw new AppError('conflict', '聊天记录有变化，请重新确认');
     if (!row) return;
     await tx.db.delete(messages).where(eq(messages.conversationId, row.id));
     await tx.query('DELETE FROM chat.reply_batch_parts WHERE conversation_id=$1', [row.id]);
@@ -200,20 +206,16 @@ export class ChatAdminService implements ChatAdminPort {
         updatedAt: now,
         replyBatchKey: null,
         replyQuietUntil: null,
-        aiStickerFrequency: null,
-        previousAiStickerFrequency: null,
+        ...(keep ? {} : { aiStickerFrequency: null, previousAiStickerFrequency: null }),
       })
       .where(eq(conversations.id, row.id));
     const [state] = await tx.db
       .update(userConversationStates)
       .set({
-        pinned: false,
-        muted: false,
-        hidden: false,
+        ...(keep ? {} : { pinned: false, muted: false, hidden: false, backgroundMediaId: null }),
         clearedThroughSeq: row.lastSeq,
         readSeq: row.lastSeq,
         markedUnread: false,
-        backgroundMediaId: null,
       })
       .where(eq(userConversationStates.conversationId, row.id))
       .returning();

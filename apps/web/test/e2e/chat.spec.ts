@@ -420,7 +420,9 @@ test('六阶段相处弹层：第六级成长进度和六个徽记在亮暗色�
   await expect(sheet).toBeVisible();
   await expect(sheet.getByText('已经是最高阶段')).toBeVisible();
   await expect(sheet.locator('.level-list li')).toHaveCount(6);
-  await expect(sheet.locator('.level-list li[aria-current="true"]')).toContainText('伴侣');
+  await expect(sheet.locator('.level-list li[aria-current="step"]')).toContainText('伴侣');
+  await expect(sheet.locator('.level-list li[aria-current]')).toHaveCount(1);
+  await expect(sheet.locator('.level-list li .tabular')).toHaveCount(6);
   const colors: string[] = [];
   for (const scheme of ['light', 'dark']) {
     await page.evaluate((value) => {
@@ -681,6 +683,49 @@ test('HTTP确认清空先持久保存范围，更新日志暂不可达也不会�
   expect(removals[0]).toContain('mode=reset');
   await expect(page.getByRole('alert')).toBeVisible();
 });
+test('只清私聊和好感度时，断开同步仍清除本机旧记录，保留人设与动作设置', async ({ page }) => {
+  await page.routeWebSocket('**/api/v1/ws', (socket) => socket.close({ code: 1000 }));
+  await openChat(page, 'browser_chat_restart');
+  const label = '这条在保留人设重置后应清空';
+  await page.getByLabel('消息', { exact: true }).fill(label);
+  await deliveredBubble(page, label, () =>
+    page.getByRole('button', { name: '发送', exact: true }).click(),
+  );
+  await page.getByRole('link', { name: '聊天信息', exact: true }).click();
+  const toggle = page.getByRole('switch', { name: /动作旁白/ });
+  await expect(toggle).toBeVisible();
+  const saved = page.waitForResponse(
+    (r) => r.url().endsWith('/companion-settings') && r.request().method() === 'PATCH',
+  );
+  await toggle.click();
+  expect((await saved).ok()).toBe(true);
+  await expect(toggle).toHaveAttribute('aria-checked', 'true');
+  await page.route('**/sync/updates?**', (r) => r.abort('failed'));
+  const resets: string[] = [];
+  page.on('request', (r) => {
+    if (r.url().includes('mode=reset')) resets.push(r.url());
+  });
+  await page.getByRole('button', { name: '重置角色', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '重置角色？', exact: true });
+  await dialog.getByRole('checkbox').check();
+  await dialog.getByRole('button', { name: '继续' }).click();
+  const confirm = page.getByRole('dialog', { name: '再次确认重置' });
+  await expect(confirm).toContainText('保留自定义人设');
+  const receipt = page.waitForResponse(
+    (r) => r.url().endsWith('/restart-chat') && r.request().method() === 'POST',
+  );
+  await confirm.getByRole('button', { name: '重置角色' }).click();
+  expect((await receipt).status()).toBe(204);
+  await expect(page.getByLabel('消息', { exact: true })).toBeVisible();
+  await expect(page.getByText(label)).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByLabel('消息', { exact: true })).toBeVisible();
+  await expect(page.getByText(label)).toHaveCount(0);
+  expect(resets).toHaveLength(0);
+  await page.unroute('**/sync/updates?**');
+  await page.getByRole('link', { name: '聊天信息', exact: true }).click();
+  await expect(toggle).toHaveAttribute('aria-checked', 'true');
+});
 test('真实HTTP记忆管理：新增、手改、删除确认与人设设置', async ({ page }) => {
   await openChat(page);
   await page.getByRole('link', { name: '聊天信息', exact: true }).click();
@@ -873,6 +918,7 @@ test('角色动态跟随生态开关，切换后返回即生效，历史仍可�
   await expect(notice).toContainText('积分不足');
   eligible = false;
   await revisit();
+  await expect(timeline.getByRole('region', { name: 'TA 的日常' })).toContainText('自动生成日常');
   await expect(notice).toContainText('PRO+');
   unavailable = true;
   await revisit();

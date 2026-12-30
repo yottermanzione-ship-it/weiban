@@ -44,6 +44,12 @@ def make(output: pathlib.Path, base: str):
         put(TOOLS/file, "tools/door/"+file)
     for file in ("Caddyfile","compose.yaml","site.caddy","sms/relay.mjs","sms/package.json","sms/package-lock.json"):
         put(TOOLS/file, "tools/"+file)
+    photos=ROOT/"apps/server/assets/public-moments"
+    for path in sorted(photos.iterdir()):
+        if path.suffix==".webp" or path.name in {"manifest.json","chat-photos.json"}:
+            if not git("ls-files","--",path.relative_to(ROOT).as_posix()):
+                raise ValueError("Untracked bundled photo")
+            put(path,"tools/bundled-photos/"+path.name)
     for path in sorted((ROOT/"apps/server/drizzle").glob("*.sql")):
         put(path,"drizzle/"+path.name)
     put(ROOT/"apps/server/drizzle/meta/_journal.json","drizzle/meta/_journal.json")

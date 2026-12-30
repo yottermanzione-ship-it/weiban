@@ -1,19 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import { P25_FAMILIARITY } from '../../../platform/index.js';
-import { evaluateUserMessage, levelFromPoints, scaledPoints } from './familiarity-rules.js';
+import {
+  effectiveStage,
+  evaluateUserMessage,
+  levelFromPoints,
+  scaledPoints,
+} from './familiarity-rules.js';
 
 const t0 = new Date('2026-10-20T08:00:00.000Z');
 const later = (ms: number) => new Date(t0.getTime() + ms);
 
 describe('16 号 §11 好感度参数', () => {
-  it('免费 +4 / 上限 350；PRO+ 翻倍为 +8 / 上限 700', () => {
+  it('免费 +4 / 上限 180；PRO+ 翻倍为 +8 / 上限 360', () => {
     expect(scaledPoints(P25_FAMILIARITY.points.userMessage, false)).toEqual({
       points: 4,
-      dailyCap: 350,
+      dailyCap: 180,
     });
     expect(scaledPoints(P25_FAMILIARITY.points.userMessage, true)).toEqual({
       points: 8,
-      dailyCap: 700,
+      dailyCap: 360,
     });
   });
 
@@ -22,13 +27,23 @@ describe('16 号 §11 好感度参数', () => {
     expect(scaledPoints(P25_FAMILIARITY.points.firstTimeInteraction, true).points).toBe(10);
   });
 
-  it('满级阈值不变：一直聊免费 2 天、PRO+ 1 天满级', () => {
-    // 3.25：六阶段默认阈值 0 / 100 / 400 / 500 / 600 / 700。
-    expect(levelFromPoints(99)).toBe(1);
-    expect(levelFromPoints(400)).toBe(3);
-    expect(levelFromPoints(699)).toBe(5);
-    expect(levelFromPoints(700)).toBe(6);
-    expect(levelFromPoints(350 * 2)).toBe(6);
+  it('初识和亲密好友不变，之后每次升级所需点数增加，连续聊也不能一天满级', () => {
+    const thresholds = [0, 100, 400, 900, 1650, 2800];
+    expect(P25_FAMILIARITY.defaultStageThresholds).toEqual(thresholds);
+    for (const [i, threshold] of thresholds.entries()) {
+      expect(levelFromPoints(threshold)).toBe(i + 1);
+      if (i > 0) expect(levelFromPoints(threshold - 1)).toBe(i);
+      if (i > 1)
+        expect(threshold - thresholds[i - 1]!).toBeGreaterThan(
+          thresholds[i - 1]! - thresholds[i - 2]!,
+        );
+    }
+    expect(levelFromPoints(scaledPoints(4, true).dailyCap)).toBe(2);
+    expect(levelFromPoints(700)).toBe(3);
+    expect(effectiveStage(6, 700, thresholds, 6)).toBe(6);
+    expect(effectiveStage(5, 600, thresholds, 6)).toBe(5);
+    expect(effectiveStage(6, 700, thresholds, 3)).toBe(3);
+    expect(effectiveStage(1, 500, [0, 50, 100, 200, 300, 400], 6)).toBe(6);
   });
 });
 

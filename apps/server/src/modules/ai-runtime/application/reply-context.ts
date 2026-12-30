@@ -119,6 +119,8 @@ import {
 } from '../domain/recall.js';
 import { keepChattingCase, keepChattingHint } from '../domain/keep-chatting.js';
 import { PhotoOffer } from '../domain/photo-marker.js';
+import { voiceIntent } from '../domain/voice-request.js';
+import { quoteChoices, quoteHint } from '../domain/dialogue-cues.js';
 import { sinceDay } from '../domain/memory-tier.js';
 import {
   MAX_BLOCKED_PER_REPLY,
@@ -239,6 +241,11 @@ export const ReplySnapshot = z.object({
   stablePrefixChars: z.number().int().nonnegative().default(0),
   /** T-20261103g：这轮提示里给模型分享的那张素材照片（模型写「[照片]」才发）；没有为 null。 */
   photoOffer: PhotoOffer.nullable().default(null),
+  actionNarration: z.boolean().optional(),
+  quoteChoices: z
+    .array(z.object({ messageId: z.uuid(), seq: z.number().int().positive() }))
+    .max(5)
+    .optional(),
   activitySources: z
     .object({ day: z.iso.date(), ids: z.array(z.uuid()).min(1).max(10) })
     .optional(),
@@ -947,6 +954,16 @@ export class ReplyContext {
       conversation.contentScope === 'normal' &&
       style !== 'treehole' &&
       !healthHint.healthUsed;
+    const speak = voiceIntent(userText) === 'request';
+    const actionNarration =
+      settings.actionNarration === true &&
+      !voiceCall &&
+      !inCare &&
+      !speak &&
+      !healthHint.healthUsed &&
+      row.kind === 'message';
+    const choices =
+      mediaHints && !voiceCall && !speak ? quoteChoices(recent, batchFirst ?? row.triggerSeq) : [];
     const stickerHint = mediaHints
       ? await this.mediaAi.stickerPrompt({ ctx: mediaCtx, history, userText }).catch(() => '')
       : '';
@@ -1011,6 +1028,7 @@ export class ReplyContext {
         // T-20261103h（总经理 2026-11-03）：文字气泡上限 4 → 6。开着拆条时告诉模型每行发一条、最多几条，
         // 并强调短话照样一两条（拆几条由内容决定，不为凑条数硬拆）；关着拆条时整段只发一条，不提条数。
         text: replySceneInstruction({
+          actionNarration,
           voiceCall,
           splitBubbles: settings.splitBubbles,
           privateMode: privateScope && !inCare,
@@ -1020,6 +1038,7 @@ export class ReplyContext {
       { title: '表情包', text: stickerHint },
       { title: '本轮语音能力', text: voiceHint },
       { title: '分享照片', text: photo?.text ?? '' },
+      { title: '接着旧话聊', text: quoteHint(choices, recent) },
       {
         title: '这轮可能用得上的记忆',
         text: retrieved.length
@@ -1332,6 +1351,8 @@ export class ReplyContext {
       habits,
       repeatedOpening,
       photoOffer: photo?.offer ?? null,
+      actionNarration,
+      quoteChoices: choices,
       ...(activity?.sources ? { activitySources: activity.sources } : {}),
       ...(weibo?.sources ? { weiboSources: weibo.sources } : {}),
       turnUserSeqs: turnUserSeqs(history),

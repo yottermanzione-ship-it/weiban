@@ -68,16 +68,19 @@ export function renderSections(sections: PromptSection[]): string {
     .join('\n\n');
 }
 
+/** 名字按字面值放入模板。一次替换可避免再次展开名字里的占位符或 $ 特殊序列。 */
+export function fillPromptNames(text: string, names?: AssembleInput['macros']): string {
+  if (!names) return text;
+  return text.replace(/\{\{\s*(userNickname|user|char)\s*\}\}/gi, (_, token: string) =>
+    token.toLowerCase() === 'char' ? names.char : names.user,
+  );
+}
+
 export function assemblePrompt(input: AssembleInput): {
   messages: AssembledMessage[];
   stats: AssembleStats;
 } {
-  const fill = (text: string) =>
-    input.macros
-      ? text
-          .replace(/\{\{\s*(?:user|userNickname)\s*\}\}/gi, input.macros.user)
-          .replace(/\{\{\s*char\s*\}\}/gi, input.macros.char)
-      : text;
+  const fill = (text: string) => fillPromptNames(text, input.macros);
   const head = fill(renderSections(input.head));
   const tail = fill(renderSections(input.tail));
   const history = input.history.filter((m) => m.content.trim());

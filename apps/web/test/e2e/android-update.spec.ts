@@ -135,6 +135,13 @@ test.describe('支持应用内下载的微伴', () => {
     const dialog = page.getByRole('dialog', { name: '版本更新', exact: true });
     await expect(dialog.getByRole('button', { name: '更新网页', exact: true })).toBeVisible();
     const download = dialog.getByRole('button', { name: '下载安卓新版', exact: true });
+    for (const action of [
+      download,
+      dialog.getByRole('button', { name: '更新网页', exact: true }),
+    ]) {
+      await expect(action.locator('span')).toHaveCSS('height', '28px');
+      expect((await action.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    }
     const nativeStatus = (status: string, progress?: number) =>
       page.evaluate(
         ({ status, progress }) => {

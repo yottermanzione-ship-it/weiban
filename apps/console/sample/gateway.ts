@@ -1,3 +1,4 @@
+import { MusePublicBatch } from '@weiban/contracts';
 import { entity, asText, textOf, listOf, one, type Row, type Op } from '../src/ops';
 import { remoteOrder, sortedRows } from '../src/ordering';
 import type { Gateway } from '../src/runtime';
@@ -133,6 +134,10 @@ const creates = [
 ];
 export function demo(): Gateway {
   let db = structuredClone(sourceData);
+  // 单文件离线体验用本页的示例编号。由 file: 打开的 blob: 页面不一定有 randomUUID。
+  let sampleSequence = 0;
+  const nextSampleId = () =>
+    '00000000-0000-4000-8000-' + String(++sampleSequence).padStart(12, '0');
   const list = (op: Op) => db.collection[op] || [];
   async function send(op: Op, input: Parameters<Gateway['send']>[1] = {}) {
     if (input.signal?.aborted) throw new DOMException('cancelled', 'AbortError');
@@ -145,6 +150,51 @@ export function demo(): Gateway {
     const uidValue = params.userId || q.userId,
       user = users.find((r) => r.userId === uidValue);
     const oneRecord = (id: Op, k: string, v: unknown) => list(id).find((r) => r[k] === v);
+    if (op === 'museRoster')
+      return {
+        items: [
+          {
+            characterId: '0199f0a0-0000-7000-8000-000000009012',
+            characterName: '林溪',
+            lastCheckedAt: null,
+          },
+        ],
+        nextCursor: null,
+      };
+    if (op === 'submitMuse') {
+      const batch = MusePublicBatch.parse(v);
+      if (
+        batch.characterName !== '林溪' ||
+        batch.characterId !== '0199f0a0-0000-7000-8000-000000009012'
+      )
+        throw new Error('本地体验请选用林溪的示范资料');
+      let created = 0;
+      const queue = list('updates');
+      for (const row of batch.items) {
+        if (
+          queue.some(
+            (o) =>
+              o.source === 'muse' &&
+              o.characterId === batch.characterId &&
+              o.startDate === row.startDate &&
+              o.sourceUrl === row.sourceUrl &&
+              o.kind === row.kind,
+          )
+        )
+          continue;
+        queue.unshift({
+          ...row,
+          characterId: batch.characterId,
+          characterName: batch.characterName,
+          updateId: nextSampleId(),
+          status: 'pending',
+          source: 'muse',
+          createdAt: new Date().toISOString(),
+        });
+        created++;
+      }
+      return { created, duplicates: batch.items.length - created };
+    }
     if (op === 'scanStatus') {
       const settings = db.configs.collectionSettings;
       return {
@@ -265,7 +315,7 @@ export function demo(): Gateway {
     if (op === 'upstreamModelReferences')
       return { items: list('modelPage').filter((x) => x.upstreamId === q.ids) };
     if (op === 'ticketLogs' || op === 'userLogs') return { items: [] };
-    if (op === 'adminUpload') return { mediaId: crypto.randomUUID() };
+    if (op === 'adminUpload') return { mediaId: nextSampleId() };
     if (op === 'pairCode') return { pairCode: '本地演示，不会生成真实配对码' };
     const d = details[op];
     if (d) {
@@ -356,7 +406,7 @@ export function demo(): Gateway {
       parent[op] ??
       pages.find((p) => p.edit === op || p.commands.includes(op) || p.actions.includes(op))?.id;
     const now = stamp(),
-      newId = crypto.randomUUID();
+      newId = nextSampleId();
     if (op === 'updateArenaName') {
       const board = entity(db.configs.getLeaderboardStatus);
       const unmatched = listOf(board.unmatched);

@@ -620,6 +620,30 @@ describeDb('chat 真实事务、HTTP、隔离和历史负记录', () => {
       (await reader.readMessages({ conversationId: cid, scopes: ['normal'], limit: 200 })).length,
     ).toBe(quote.message.seq);
   });
+  it('角色能引用本人的可见旧话，发送前撤回则原子去除引用而保留回复', async () => {
+    const s = await send('周末去看初雪');
+    const post = (quoteMessageId: string) =>
+      participant.postMessage({
+        conversationId: cid,
+        senderParticipantId: rolePid,
+        content: text('那就说好了。'),
+        idempotencyKey: 'reply:' + newId() + ':0',
+        quoteMessageId,
+      });
+    const a = await post(s.message.messageId);
+    expect(a).toMatchObject({
+      ok: true,
+      value: { quote: { messageId: s.message.messageId, preview: '周末去看初雪' } },
+    });
+    if (!a.ok) throw new Error('missing reply');
+    expect(await post(a.value.messageId)).toMatchObject({ ok: true, value: { quote: null } });
+    await http()
+      .post(`${path()}/messages/${s.message.messageId}/recall`)
+      .set('Authorization', auth())
+      .expect(200);
+    expect((await reader.getMessage(a.value.messageId, ['normal']))?.quote?.preview).toBeNull();
+    expect(await post(s.message.messageId)).toMatchObject({ ok: true, value: { quote: null } });
+  });
   it('撤回物理去除密文与引用预览；P23边界拒绝，重复撤回不产生新更新', async () => {
     const source = await send('recall secret');
     const quote = await users.sendMessage(userId, cid, {

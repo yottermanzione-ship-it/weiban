@@ -109,7 +109,7 @@ describe('DashScope native speech synthesis protocol', () => {
     expect(calls[0]!.headers.authorization).toBe(`Bearer ${KEY}`);
     expect(calls[0]!.body).toEqual({
       model: MODEL,
-      input: { text: '你好，百炼。', voice: 'Cherry', format: 'wav', sample_rate: 24000 },
+      input: { text: '你好，百炼。', voice: 'Cherry', format: 'wav', sample_rate: 24000, rate: 1 },
     });
     expect(calls.filter((c) => c.method === 'GET')).toHaveLength(0);
   });
@@ -149,7 +149,7 @@ describe('DashScope native speech synthesis protocol', () => {
     expect(calls[0]!.path).toBe('/services/audio/tts/SpeechSynthesizer');
     expect(calls[0]!.body).toEqual({
       model: 'qwen-audio-3.1-tts-flash',
-      input: { text: '你好', voice: 'Cherry', format: 'wav', sample_rate: 24000 },
+      input: { text: '你好', voice: 'Cherry', format: 'wav', sample_rate: 24000, rate: 1 },
     });
   });
 

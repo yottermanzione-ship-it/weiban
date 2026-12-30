@@ -2,8 +2,8 @@
  * T-20261103g：私聊里按素材分享照片的素材来源（对照表 v3 第 12 项）。规则与提示词见 domain/photo-marker.ts，
  * 硬规则见 domain/reply-media-rules.ts photoRoom，发不发由 media-ai planExtras 决定。
  *
- * - 只发已入库、已审核的微博素材图：角色最近几条仍生效的微博公开动态在 weibo_item_media 里已经转存好的图
- *   （WeiboMaterialService.shareable）。不生图、不找网图、不用风景图；聊天时不抓页面。没有素材就不发。
+ * - 按话题分享时只用已核实的 CC0 图片，不把用户的话发往搜索引擎。
+ * - 个人照片仍只从角色当前允许分享的微博素材中选择。
  * - 选图：从最新的那条微博起，排除这个用户已经收到过的图，按「用户 + 素材」稳定挑一张
  *   （weiboPickImage，与 #44 删掉的生态 weiboPhotoForEcology、朋友圈转发同一公式）。
  * - 「收到过」：聊天记录里角色发过的图（调用方传入）+ 图片描述存档里这个用户已有记录的图
@@ -11,7 +11,8 @@
  */
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import type { MediaReadPort, MessageContent } from '@weiban/contracts';
-import { MEDIA_READ_PORT } from '../../media/index.js';
+import { MEDIA_READ_PORT, PublicMomentPhotos } from '../../media/index.js';
+import { sceneChoices } from '../domain/scene-photo.js';
 import { weiboPickImage } from '../domain/weibo-media.js';
 import {
   photoCaption,
@@ -33,6 +34,9 @@ export class ChatPhotoService {
     @Optional()
     @Inject(ImageCaptionStore)
     private readonly captions?: Pick<ImageCaptionStore, 'load' | 'save'>,
+    @Optional()
+    @Inject(PublicMomentPhotos)
+    private readonly scenes?: Pick<PublicMomentPhotos, 'chatCandidates' | 'confirmChatPhoto'>,
   ) {}
 
   /** 这个用户还没收到过的一张可分享素材图；没有返回 null。 */
@@ -41,9 +45,28 @@ export class ChatPhotoService {
     characterId: string;
     /** 聊天记录里角色已经发过的图。 */
     received: ReadonlySet<string>;
+    userText?: string;
     /** 素材文字要过的日常范围规则（角色的违禁词口径）。 */
     policy: Policy;
   }): Promise<PhotoOffer | null> {
+    const topics = sceneChoices(input.userText ?? '');
+    if (topics && this.scenes) {
+      const rows = await this.scenes.chatCandidates(topics);
+      const prior = await this.captions?.load(
+        input.userId,
+        rows.map((r) => r.mediaId),
+        ['normal'],
+      );
+      const chosen = rows.find((r) => !input.received.has(r.mediaId) && !prior?.has(r.mediaId));
+      if (!chosen || !photoMaterialAllowed(chosen.title, input.policy)) return null;
+      return {
+        mediaId: chosen.mediaId,
+        updateId: 'scene:' + chosen.slug,
+        scene: chosen.slug,
+        excerpt: chosen.title,
+        publishedOn: null,
+      };
+    }
     const posts = (await this.weibo.shareable(input.characterId).catch(() => [])).filter((p) =>
       photoMaterialAllowed(p.content, input.policy),
     );
@@ -74,11 +97,22 @@ export class ChatPhotoService {
     userId: string,
     characterId: string,
     mediaId: string,
+    scene?: string,
   ): Promise<MessageContent | null> {
-    const posts = await this.weibo.shareable(characterId).catch(() => []);
-    if (!posts.some((p) => p.mediaIds.includes(mediaId))) return null;
+    if (scene) {
+      const item = await this.scenes?.confirmChatPhoto(scene, mediaId);
+      if (!item || item.mediaId !== mediaId) return null;
+    } else {
+      const posts = await this.weibo.shareable(characterId).catch(() => []);
+      if (!posts.some((p) => p.mediaIds.includes(mediaId))) return null;
+    }
     const media = await this.mediaRead.getMedia(userId, mediaId).catch(() => null);
-    if (!media || !media.mimeType.startsWith('image/')) return null;
+    if (
+      !media ||
+      !media.mimeType.startsWith('image/') ||
+      (scene && media.purpose !== 'card_template')
+    )
+      return null;
     return {
       type: 'image',
       mediaId: media.mediaId,

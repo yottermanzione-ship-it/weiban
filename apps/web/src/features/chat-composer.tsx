@@ -136,6 +136,12 @@ export const ChatComposer = memo(function ChatComposer({
 
   const insertMention = useCallback(
     (participant: Participant) => {
+      if (!group || groupLocked || selecting) return;
+      if (
+        participant.kind !== 'character' ||
+        !members.some((member) => member.participantId === participant.participantId)
+      )
+        return;
       const name = displayName(participant.refId);
       editText((value) => `${value.endsWith('@') ? value.slice(0, -1) : value}@${name} `);
       setMentions((list) =>
@@ -145,9 +151,10 @@ export const ChatComposer = memo(function ChatComposer({
       );
       setPicking(false);
       setMode('text');
-      input.current?.focus();
+      if (input.current) input.current.focus();
+      else window.requestAnimationFrame(() => input.current?.focus());
     },
-    [displayName, editText],
+    [displayName, editText, group, groupLocked, members, selecting],
   );
 
   useImperativeHandle(

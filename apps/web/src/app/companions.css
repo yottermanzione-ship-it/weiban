@@ -218,6 +218,9 @@
 }
 .memory-owner {
   gap: 14px;
+  margin-inline: calc(-1 * var(--wb-space-5));
+  margin-top: var(--wb-space-3);
+  padding-inline: var(--wb-space-5);
 }
 .memory-owner > span:last-child {
   font-size: var(--wb-font-size-headline);
@@ -237,6 +240,18 @@
 .memory-entry .memory-entry-content {
   line-height: 1.65;
   margin-bottom: 3px;
+  line-break: strict;
+  text-wrap: balance;
+}
+.memory-entry .memory-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--wb-space-1) var(--wb-space-3);
+  line-height: 1.5;
+}
+.memory-meta span,
+.memory-meta time {
+  white-space: nowrap;
 }
 .memory-explainer {
   margin: 10px 0;

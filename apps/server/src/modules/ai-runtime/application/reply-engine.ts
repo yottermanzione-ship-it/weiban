@@ -73,8 +73,10 @@ import { ImagePublicSearch } from './image-public-search.js';
 import { publicImageSource } from '../domain/image-public-search.js';
 import { takeStickerMarker } from '../domain/sticker-marker.js';
 import { takePhotoMarker } from '../domain/photo-marker.js';
+import { dialogueAction, takeQuote, type QuoteChoice } from '../domain/dialogue-cues.js';
 import type { StickerMood } from '../domain/reply-media-candidates.js';
 const Result = z.object({
+  quoteMessageId: z.uuid().optional(),
   /** 文字气泡，最多 P-02 文字上限（T-20261103h 起 6 条；之前存下的结果最多 4 条）。 */
   bubbles: z.array(z.string().min(1).max(4000)).min(1).max(P02_SPLIT_BUBBLES.maxTextBubbles),
   snapshot: ReplySnapshot,
@@ -242,7 +244,10 @@ export class ReplyEngine {
     // T-20261103d：模型在正文里写的「[表情:…]」标记——这里剥掉（用户看不到），情绪按这次输出记下，
     // 最终采用哪次输出的正文，就用哪次输出的情绪；换成兜底说法时不带表情。
     // T-20261103g：「[照片]」标记同样剥掉、按这次输出记下（只有提示里给过照片时才会真的发）。
-    const marks = new WeakMap<GenerateTextOutput, { mood: StickerMood | null; photo: boolean }>();
+    const marks = new WeakMap<
+      GenerateTextOutput,
+      { mood: StickerMood | null; photo: boolean; quote: QuoteChoice | undefined }
+    >();
     const strip = (
       result: PortResult<GenerateTextOutput, GenerateError>,
       sawImages = true,
@@ -252,14 +257,19 @@ export class ReplyEngine {
       const photo = takePhotoMarker(takeAfterFinalMarker(parts.reply));
       const marked = takeStickerMarker(photo.text);
       if (looksLikeMetaReasoning(marked.text)) return null;
+      const quoted = takeQuote(
+        marked.text,
+        snapshot.quoteChoices ?? [],
+        !inCare && !snapshot.trial && !snapshot.healthUsed && snapshot.scope === 'normal',
+      );
       parts.captions.forEach((c, i) => {
         if (sawImages && c && !seen[i]) {
           seen[i] = c;
           captionModel ??= result.value.modelKey;
         }
       });
-      const value = { ...result.value, text: marked.text };
-      marks.set(value, { mood: marked.mood, photo: photo.photo });
+      const value = { ...result.value, text: quoted.text };
+      marks.set(value, { mood: marked.mood, photo: photo.photo, quote: quoted.quote });
       return { ...result, value };
     };
     // 重写调用：已解析出全部描述就换成文字（不再花钱看一次图），否则照旧附图。
@@ -325,9 +335,16 @@ export class ReplyEngine {
     let fallbackReason: string | null = null;
     let stickerMood: StickerMood | null = null;
     let photoWanted = false;
+    let quote: QuoteChoice | undefined;
     const replyBubbles = (text: string) =>
       omitRepeatedPresence(
-        splitReply(stripHabits(text, snapshot.habits ?? []), snapshot.splitBubbles),
+        splitReply(
+          dialogueAction(
+            stripHabits(text, snapshot.habits ?? []),
+            !!snapshot.actionNarration && !inCare,
+          ),
+          snapshot.splitBubbles,
+        ),
         inCare ? null : snapshot.repeatedOpening,
         snapshot.userText,
       );
@@ -340,10 +357,12 @@ export class ReplyEngine {
       if (bubbles.length) adoptedUsageId = answer.value.usageRecordId;
       stickerMood = marks.get(answer.value)?.mood ?? null;
       photoWanted = marks.get(answer.value)?.photo ?? false;
+      quote = marks.get(answer.value)?.quote;
     }
     if (!bubbles.length) {
       stickerMood = null;
       photoWanted = false;
+      quote = undefined;
       if (inCare) {
         bubbles = careFallback(snapshot.careFallback, snapshot.careVariant, snapshot.addressAs);
         fallbackReason = answer.ok ? 'output_guard' : answer.error;
@@ -428,6 +447,7 @@ export class ReplyEngine {
         const retriedMarks = accepted && retried.ok ? marks.get(retried.value) : undefined;
         stickerMood = retriedMarks?.mood ?? null;
         photoWanted = retriedMarks?.photo ?? false;
+        quote = retriedMarks?.quote;
       }
     }
     // H3：把这一轮解析出的图片描述存档（加密，按图片 + 范围；私密范围的只在私密范围被读到）。
@@ -547,6 +567,9 @@ export class ReplyEngine {
       const resultCiphertext = await this.store.seal(tx, row, 'result', {
         bubbles,
         snapshot: { ...snapshot, highRisk: facts.highRisk },
+        ...(!inCare && quote && !['recall', 'typo'].includes(snapshot.quirk.kind)
+          ? { quoteMessageId: quote.messageId }
+          : {}),
         care: inCare,
         ...(contents ? { contents } : {}),
         ...(charge.chargedMicros > 0 ? { charge } : {}),
@@ -914,6 +937,8 @@ export class ReplyEngine {
       (await this.context.currentEpoch(row, result.snapshot)) !== result.snapshot.epoch ||
       !conversation ||
       !policy ||
+      (conversation.state.clearedThroughSeq > 0 &&
+        row.triggerSeq <= conversation.state.clearedThroughSeq) ||
       conversation.contentScope !== result.snapshot.scope ||
       !result.bubbles.every((b) => outputAllowed(b, policy, result.snapshot.scope === 'adult'))
     ) {
@@ -1013,12 +1038,21 @@ export class ReplyEngine {
           {
             conversationId: row.conversationId,
             senderParticipantId: result.snapshot.participantId,
+            ...(row.nextBubble === 0 &&
+            !result.care &&
+            !result.snapshot.healthUsed &&
+            result.snapshot.scope === 'normal' &&
+            result.quoteMessageId &&
+            result.snapshot.quoteChoices?.some((q) => q.messageId === result.quoteMessageId)
+              ? { quoteMessageId: result.quoteMessageId }
+              : {}),
             content: result.contents?.[row.nextBubble] ?? {
               type: 'text',
               text: result.bubbles[row.nextBubble]!,
             },
             idempotencyKey: `reply:${row.triggerId}:${row.nextBubble}`,
             expectedScope: result.snapshot.scope,
+            replyToUserSeq: row.triggerSeq,
             ...(result.charge &&
             row.nextBubble === (result.snapshot.quirk.kind === 'recall' && !result.care ? 1 : 0)
               ? { charge: result.charge }

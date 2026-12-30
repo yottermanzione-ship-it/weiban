@@ -33,6 +33,7 @@ import {
 import { ApiFailure } from '@weiban/client-core';
 import { useChat } from '../app/chat.js';
 import { api } from '../data/client.js';
+import { InlineAction } from './inline-action.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import { useUpdates } from '../data/updates.js';
 import { prepareImage, uploadMedia } from '../data/upload.js';
@@ -48,6 +49,7 @@ import {
   PlazaTab,
   authorName,
   timeText,
+  useCommentComposer,
   usePlazaBadge,
   type PageMore,
 } from './plaza.js';
@@ -169,13 +171,16 @@ export function RolePlazaHubPage() {
               type="button"
               role="tab"
               id="role-plaza-tab-official"
+              aria-label="微伴角色"
               aria-selected={tab === 'official'}
               aria-controls={officialMounted ? 'role-plaza-panel-official' : undefined}
               tabIndex={tab === 'official' ? 0 : -1}
               onClick={() => choose('official')}
             >
               <span className="role-plaza-tab-label">
-                <span className="tab-label">微伴角色</span>
+                <span className="tab-label">
+                  <span className="plaza-wordmark">微伴</span>角色
+                </span>
               </span>
             </button>
             <button
@@ -541,6 +546,7 @@ function OfficialComments({
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [composing, setComposing] = useState(false);
+  const composer = useCommentComposer(composing);
   const [loadError, setLoadError] = useState('');
   const [text, setText] = useState('');
   const [replyTo, setReplyTo] = useState<PlazaComment | null>(null);
@@ -694,6 +700,7 @@ function OfficialComments({
         )}
         {composing ? (
           <form
+            ref={composer}
             className="message-composer stacked-composer"
             onSubmit={(e) => {
               e.preventDefault();
@@ -713,13 +720,13 @@ function OfficialComments({
             <small className={over ? 'char-count over-limit' : 'char-count hint'}>
               {chars(text)}/{PLAZA_COMMENT_MAX_CHARS}
             </small>
-            <button
-              className="primary"
+            <InlineAction
+              type="submit"
               disabled={sending || over || !text.trim()}
               aria-busy={sending}
             >
               {sending ? '发送中…' : '发送'}
-            </button>
+            </InlineAction>
             <button
               type="button"
               className="text-button"

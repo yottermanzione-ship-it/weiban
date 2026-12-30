@@ -231,12 +231,47 @@ html[data-apple-mobile] .wx-chat-head {
   order: 3;
   margin-right: auto;
 }
+.wx-avatar-slot {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
 .wx-avatar-link {
   display: inline-flex;
   flex: none;
 }
+.wx-avatar-menu-trigger {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.wx-avatar-menu-trigger:focus-visible {
+  left: 0;
+  top: calc(100% + 4px);
+  z-index: 4;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 4px 8px;
+  overflow: visible;
+  clip: auto;
+  border-radius: var(--wb-radius-xs);
+  background: var(--wb-color-bg-surface);
+  color: var(--wb-color-text-primary);
+  box-shadow: var(--ui-float-shadow);
+  font-size: var(--wb-font-size-caption1);
+  outline: 2px solid var(--wb-color-brand-primary);
+  outline-offset: 1px;
+}
 .wx-msg-row > .user-message-avatar,
-.wx-msg-row > .wx-avatar-link .character-avatar {
+.wx-msg-row > .wx-avatar-link .character-avatar,
+.wx-avatar-slot .character-avatar {
   flex: none;
 }
 .wx-msg-main {
@@ -1385,6 +1420,10 @@ html[data-apple-mobile] .wx-chat-head {
 /* 气泡内引用：浅色引文条，跟在正文上方 */
 .wx-quote-inline {
   display: block;
+  border: 0;
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
   margin-bottom: 4px;
   padding: 4px 8px;
   border-radius: var(--wb-radius-xs);

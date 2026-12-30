@@ -68,8 +68,13 @@ export class ChatReadService implements ChatReadPort, ChatReplyTriggerReadPort {
     contentTypes?: readonly string[],
   ) {
     const tx = asDbTx(transaction);
-    const { rows: owned } = await tx.query<{ reply_quiet_until: Date | null }>(
-      'SELECT reply_quiet_until FROM chat.conversations WHERE id=$1 AND owner_user_id=$2 FOR UPDATE',
+    const { rows: owned } = await tx.query<{
+      reply_quiet_until: Date | null;
+      cleared_through_seq: string | null;
+    }>(
+      `SELECT c.reply_quiet_until,s.cleared_through_seq FROM chat.conversations c
+       LEFT JOIN chat.user_conversation_states s ON s.user_id=c.owner_user_id AND s.conversation_id=c.id
+       WHERE c.id=$1 AND c.owner_user_id=$2 FOR UPDATE OF c`,
       [conversationId, userId],
     );
     if (!owned.length) return null;
@@ -92,6 +97,7 @@ export class ChatReadService implements ChatReadPort, ChatReplyTriggerReadPort {
     const latest = rows[0];
     return {
       quietUntil: owned[0]!.reply_quiet_until,
+      clearedThroughSeq: Number(owned[0]!.cleared_through_seq ?? 0),
       partial: latest?.partial === true,
       latest: latest
         ? {
