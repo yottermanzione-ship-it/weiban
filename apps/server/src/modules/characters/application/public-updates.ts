@@ -68,10 +68,21 @@ import {
 const MAX_CANDIDATES = 5;
 
 // 只有直同步成功的版本能以条目自身作为来源标识，手建及旧待审入口仍需真实链接。
-const directText = sql<boolean>`(${publicUpdates.source}='muse' AND exists (
- select 1 from ${musePublicRevisions} r where r.character_id=${publicUpdates.characterId}
- and r.update_id=${publicUpdates.id} and r.operation='publish' and r.source_url=${publicUpdates.sourceUrl}
-))`;
+const directText = sql<boolean>`(
+ ${publicUpdates.source}='muse' AND ${publicUpdates.sourceUrl}='urn:uuid:'||${publicUpdates.id}::text
+ AND exists (
+   select 1 from ${musePublicRevisions} r where r.character_id=${publicUpdates.characterId}
+   and r.update_id=${publicUpdates.id} and r.operation='publish' and r.source_url=${publicUpdates.sourceUrl}
+   and r.source_key like 'muse-text:%'
+   and ${publicUpdates.sourceKey}='sync:'||r.entry_id::text||':'||r.revision::text
+ )
+)`;
+// 在分页前过滤失效的免链接来源，时间线、旧快照复查和角色人设共用。
+const sourceVisible = sql<boolean>`(${publicUpdates.sourceUrl} !~* '^[[:space:]]*urn:uuid:' OR ${directText})`;
+function rejectInternalReference(value: string | undefined) {
+  if (value && /^urn:uuid:/i.test(value.trim()))
+    throw new AppError('bad_request', '手工录入不能使用系统内部的动态标识');
+}
 /** 搜索最近多少天（第 7 节第 2 条）。 */
 const RECENCY_DAYS = 7;
 /** 每周一次自动搜索：北京时间周一 03:00 = UTC 周日 19:00。 */
@@ -150,6 +161,7 @@ export class PublicUpdateService implements PublicUpdateReadPort, OnModuleInit {
         and(
           eq(publicUpdates.characterId, characterId),
           eq(publicUpdates.status, 'effective'),
+          sourceVisible,
           lte(publicUpdates.effectiveDate, asOfDate),
           opts.weiboOnly ? eq(publicUpdates.source, 'weibo_sync') : undefined,
           or(
@@ -297,6 +309,7 @@ export class PublicUpdateService implements PublicUpdateReadPort, OnModuleInit {
           eq(publicUpdates.id, updateId),
           eq(publicUpdates.characterId, characterId),
           eq(publicUpdates.status, 'effective'),
+          sourceVisible,
           lte(publicUpdates.effectiveDate, day),
           gte(sql<string>`coalesce(${publicUpdates.endDate},${publicUpdates.startDate})`, day),
           eq(characters.kind, 'preset'),
@@ -322,6 +335,7 @@ export class PublicUpdateService implements PublicUpdateReadPort, OnModuleInit {
           eq(publicUpdates.characterId, characterId),
           inArray(publicUpdates.id, ids),
           eq(publicUpdates.status, 'effective'),
+          sourceVisible,
           lte(publicUpdates.effectiveDate, asOfDate),
         ),
       );
@@ -362,6 +376,7 @@ export class PublicUpdateService implements PublicUpdateReadPort, OnModuleInit {
             publishedCelebrity(),
             eq(publicUpdates.characterId, characterId),
             eq(publicUpdates.status, 'effective'),
+            sourceVisible,
             lte(publicUpdates.effectiveDate, asOfDate),
             inArray(publicUpdates.source, ['muse', 'manual', 'auto_search']),
             kind === 'named'
@@ -447,6 +462,7 @@ export class PublicUpdateService implements PublicUpdateReadPort, OnModuleInit {
             publishedCelebrity(),
             eq(publicUpdates.characterId, characterId),
             eq(publicUpdates.status, 'effective'),
+            sourceVisible,
             lte(publicUpdates.effectiveDate, asOfDate),
             inArray(publicUpdates.source, ['manual', 'muse', 'auto_search']),
             inArray(publicUpdates.kind, works ? ['new_work', 'award'] : ['event']),
@@ -547,6 +563,7 @@ export class PublicUpdateService implements PublicUpdateReadPort, OnModuleInit {
   }
 
   async create(adminId: string, input: CreatePublicUpdateRequest): Promise<PublicUpdate> {
+    rejectInternalReference(input.sourceUrl);
     const character = await this.realPersonCharacter(input.characterId);
     checkDates(input.startDate, input.endDate, input.effectiveDate);
     const now = this.clock.now();
@@ -842,6 +859,7 @@ export class PublicUpdateService implements PublicUpdateReadPort, OnModuleInit {
     const current = await this.mustExist(updateId);
     if (!from.includes(current.status as PublicUpdateStatus))
       throw new AppError('conflict', `当前状态（${current.status}）不允许此操作`);
+    rejectInternalReference(edits.sourceUrl);
     const startDate = edits.startDate ?? current.startDate;
     const endDate = edits.endDate === undefined ? current.endDate : edits.endDate;
     const effectiveDate = edits.effectiveDate ?? current.effectiveDate;

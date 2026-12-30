@@ -636,6 +636,78 @@ describeDb('公开动态 · 独立直同步与普通候选隔离，北京日期�
       items: [{ ...work, sourceUrl: undefined }],
     }).expect(400);
   });
+  it('时间线与资料页只接受有对应直同步发布记录的内部标识，拒绝手工创建、修改和伪造', async () => {
+    const internal = 'urn:uuid:' + randomUUID();
+    const item = {
+      characterId,
+      kind: 'event',
+      content: '手工内部标识隔离用例',
+      startDate: '2026-12-31',
+      effectiveDate: '2026-12-30',
+      sourceUrl: internal,
+      status: 'effective',
+    };
+    await post(review, admin.token, item).expect(400);
+    await post(review, admin.token, { ...item, sourceUrl: internal.toUpperCase() }).expect(400);
+    const draft = (
+      await post(review, admin.token, {
+        ...item,
+        status: 'draft',
+        sourceUrl: 'https://example.org/manual/unsigned',
+      }).expect(201)
+    ).body as { updateId: string };
+    await request(url)
+      .patch(review + '/' + draft.updateId)
+      .set('Authorization', 'Bearer ' + admin.token)
+      .send({ sourceUrl: internal })
+      .expect(400);
+    const { key } = await keys().create('sync-timeline-check', SCOPE_MUSE_PUBLIC_SYNC, admin.id);
+    const data = {
+      ...baseChange(),
+      sourceUrl: undefined,
+      kind: 'event',
+      startDate: '2026-12-31',
+      content: '《明日的光》将举办电影座谈会。',
+    };
+    const receipt = MuseSyncReceipt.parse((await post(sync, key, data).expect(200)).body);
+    const timeline = async () =>
+      JSON.stringify(
+        (await get('/api/v1/characters/' + characterId + '/timeline', viewer.token).expect(200))
+          .body,
+      );
+    expect(await timeline()).toContain(data.content);
+    expect(await timeline()).not.toContain('urn:uuid:');
+    expect((await list()).items.some((x) => x.updateId === receipt.updateId)).toBe(true);
+    // 模拟历史手写记录，即使形似系统生成的编号也不能通过。
+    await db.query(
+      "UPDATE characters.public_updates SET status='effective',source_url='urn:uuid:'||id::text WHERE id=$1",
+      [draft.updateId],
+    );
+    expect(await timeline()).not.toContain(item.content);
+    expect(
+      (
+        await db.query('DELETE FROM characters.muse_public_revisions WHERE update_id=$1', [
+          receipt.updateId,
+        ])
+      ).rowCount,
+    ).toBe(1);
+    expect(await timeline()).not.toContain(data.content);
+    expect((await list()).items.some((x) => x.updateId === receipt.updateId)).toBe(false);
+    expect(
+      (await read.personaHighlights!(viewer.id, characterId)).items.some(
+        (x) => x.updateId === receipt.updateId,
+      ),
+    ).toBe(false);
+    expect(
+      (await read.listEffective(characterId, '2026-12-31')).some(
+        (x) => x.updateId === receipt.updateId,
+      ),
+    ).toBe(false);
+    expect(await read.highlightsCurrent!(characterId, '2026-12-31', [receipt.updateId])).toBe(
+      false,
+    );
+    expect(await read.publishable!(characterId, receipt.updateId)).toBe(false);
+  });
   it('Muse 无本地状态时能自动编号，连续三次回执丢失只回读原条目，不重复写入', async () => {
     const { key } = await keys().create('sync-recover', SCOPE_MUSE_PUBLIC_SYNC, admin.id);
     const input = {
