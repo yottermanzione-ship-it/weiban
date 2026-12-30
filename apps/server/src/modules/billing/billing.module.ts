@@ -14,6 +14,7 @@ import { BillingLifecycle } from './application/lifecycle.js';
 import { PlatformBudget } from './application/platform-budget.js';
 import { PriceService } from './application/prices.js';
 import { ReconciliationService } from './application/reconciliation.js';
+import { FreeChatPool } from './application/free-chat.js';
 import { ReservationService } from './application/reservations.js';
 import { ModelRateService } from './application/model-rates.js';
 import { RechargeService } from './application/recharge.js';
@@ -65,6 +66,7 @@ import { BILLING_SHARED_SEARCH_PORT } from './tokens.js';
     PlatformBudget,
     PriceService,
     ReservationService,
+    FreeChatPool,
     WalletService,
     MembershipOrderService,
     BillingAdminService,
@@ -88,6 +90,7 @@ import { BILLING_SHARED_SEARCH_PORT } from './tokens.js';
     { provide: BILLING_PAID_HISTORY_PORT, useExisting: PaidHistoryService },
   ],
   exports: [
+    FreeChatPool,
     BILLING_SHARED_SEARCH_PORT,
     BILLING_MODEL_RATE_PORT,
     BILLING_RESERVATION_PORT,

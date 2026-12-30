@@ -11,6 +11,7 @@ export {
 } from './tokens.js';
 export { ChargeQueryUnavailableError } from './application/defaults.js';
 export { OpenAiCompatibleProbe } from './infra/upstream-probe.js';
+export * as freeTransport from './infra/free-transport.js';
 export { UpstreamService, KEY_SELF_CHECK_TTL_MS } from './application/upstreams.js';
 export { UpstreamScheduler } from './application/scheduler.js';
 export {

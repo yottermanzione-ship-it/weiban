@@ -1,0 +1,179 @@
+import 'reflect-metadata';
+import request from 'supertest';
+import { expect, it, vi } from 'vitest';
+import { AuthResponse } from '@weiban/contracts';
+import { DATABASE, type Database, newId } from '../src/platform/index.js';
+import { freeTransport, UpstreamService } from '../src/modules/model-access/testing.js';
+import {
+  BillingAdminService,
+  PriceService,
+  MembershipOrderService,
+} from '../src/modules/billing/testing.js';
+import { describeDb, resetTestDatabase } from './support/db.js';
+import { FLOW_DEVICE, startFlowApp } from './support/server-flow-fixture.js';
+
+describeDb('仅管理中心的线路准备和资格核对', () => {
+  it('只允许管理员确认一次，不更改余额和原模型配置，密钥只进指定的模型列表检查', async () => {
+    await resetTestDatabase();
+    const { app, adminId, adminToken, upstream } = await startFlowApp();
+    const key = 'freellmapi-' + newId();
+    const root = '/api/v1/admin/model/free-chat';
+    const stub = vi
+      .spyOn(freeTransport, 'upstreamRequest')
+      .mockResolvedValue(Response.json({ data: [] }));
+    try {
+      const http = request(app.getHttpServer());
+      const who = AuthResponse.parse(
+        (
+          await http
+            .post('/api/v1/auth/register')
+            .send({
+              username: 'account_draft',
+              password: 'sample-synthetic-24',
+              device: FLOW_DEVICE,
+            })
+            .expect(201)
+        ).body,
+      );
+      const user = 'Bearer ' + who.session.token;
+      const actor = 'Bearer ' + adminToken;
+      const uid = who.user.userId;
+      const db = app.get<Database>(DATABASE);
+      await http.get(root + '/binding').expect(401);
+      await http
+        .get(root + '/reviews')
+        .set('Authorization', user)
+        .expect(403);
+      await http
+        .post(root + '/binding')
+        .set('Authorization', user)
+        .send({ apiKey: key })
+        .expect(403);
+      await http.get('/api/v1/model/free-chat').set('Authorization', user).expect(404);
+      await http
+        .post(root + '/binding')
+        .set('Authorization', actor)
+        .send({ apiKey: key, baseUrl: 'https://example.org' })
+        .expect(400);
+      expect(stub).not.toHaveBeenCalled();
+      const prev = await app.get(PriceService).activeAdminTable();
+      for (let i = 0; i < 2; i++) {
+        const res = await http
+          .post(root + '/binding')
+          .set('Authorization', actor)
+          .send({ apiKey: key })
+          .expect(200);
+        expect(res.body).toEqual({ configured: true, verified: true });
+      }
+      expect(stub).toHaveBeenCalledTimes(2);
+      expect(
+        stub.mock.calls.every(
+          ([base, path, init]) =>
+            base === 'https://free.weiban.internal/v1' &&
+            path === '/models' &&
+            init.method === 'GET',
+        ),
+      ).toBe(true);
+      const candidates = (await app.get(UpstreamService).list()).filter(
+        (item) => item.provider === 'freellmapi',
+      );
+      expect(candidates).toHaveLength(1);
+      expect(candidates[0]!.enabled).toBe(false);
+      await expect(
+        app.get(UpstreamService).update(adminId, candidates[0]!.upstreamId, { enabled: true }),
+      ).rejects.toThrow();
+      await expect(
+        app
+          .get(UpstreamService)
+          .update(adminId, candidates[0]!.upstreamId, { baseUrl: 'https://example.org' }),
+      ).rejects.toThrow();
+      expect(await app.get(PriceService).activeAdminTable()).toEqual(prev);
+      expect(
+        (
+          await db.query(
+            "SELECT 1 FROM model_access.model_catalog WHERE model_key='weiban/v1-free'",
+          )
+        ).rowCount,
+      ).toBe(0);
+      const add = (reason: string) =>
+        app.get(BillingAdminService).adjust(adminId, uid, {
+          direction: 'grant',
+          amountMicros: 4920000,
+          reason,
+          idempotencyKey: newId(),
+        });
+      await add('赠送');
+      await add('旧账查收');
+      await app.get(MembershipOrderService).createOrder(adminId, {
+        userId: uid,
+        clientOrderId: newId(),
+        planId: 'month',
+        note: '活动赠送一个月',
+      });
+      const tiny = await app.get(MembershipOrderService).createOrder(adminId, {
+        userId: uid,
+        clientOrderId: newId(),
+        planId: 'quarter',
+        note: '实收 1 元',
+      });
+      const pending = async () =>
+        (
+          await http
+            .get(root + '/reviews')
+            .set('Authorization', actor)
+            .expect(200)
+        ).body.items as { entryId: string; userId: string; recordedFen: number }[];
+      expect((await pending()).some((r) => r.entryId === tiny.order.orderId)).toBe(true);
+      const result = await http
+        .put(root + '/reviews')
+        .set('Authorization', actor)
+        .send({ entryId: tiny.order.orderId, confirmedFen: 100 })
+        .expect(200);
+      expect(result.body.eligible).toBe(false);
+      for (const value of ['实收一元', '实收壹元', '实收 1 元']) {
+        await add(value);
+        const amounts = (await pending()).filter((r) => r.userId === uid);
+        expect(amounts).toHaveLength(2);
+        await http
+          .put(root + '/reviews')
+          .set('Authorization', actor)
+          .send({ entryId: amounts[1]!.entryId, confirmedFen: 100 })
+          .expect(200, { eligible: false });
+      }
+      const found = (await pending()).filter((r) => r.userId === uid);
+      expect(found).toHaveLength(1);
+      expect(found[0]!.recordedFen).toBe(492);
+      const balance = async () =>
+        (await db.query('SELECT balance_micros FROM billing.accounts WHERE user_id=$1', [uid]))
+          .rows;
+      const before = await balance();
+      const confirm = (auth: string, confirmedFen: number) =>
+        http
+          .put(root + '/reviews')
+          .set('Authorization', auth)
+          .send({ entryId: found[0]!.entryId, confirmedFen });
+      await confirm(user, 500).expect(403);
+      await confirm(actor, 501).expect(400);
+      const replies = await Promise.all([
+        confirm(actor, 500).expect(200),
+        confirm(actor, 500).expect(200),
+      ]);
+      expect(replies.map((r) => r.body.eligible)).toEqual([true, true]);
+      expect(await balance()).toEqual(before);
+      await confirm(actor, 0).expect(409);
+      await add('另一次旧账查收');
+      expect((await pending()).filter((r) => r.userId === uid)).toHaveLength(0);
+      expect(
+        (
+          await db.query('SELECT 1 FROM platform.audit_log WHERE details::text LIKE $1', [
+            '%' + key + '%',
+          ])
+        ).rowCount,
+      ).toBe(0);
+    } finally {
+      stub.mockRestore();
+      await app.close();
+      await upstream.close();
+    }
+  }, 90000);
+});

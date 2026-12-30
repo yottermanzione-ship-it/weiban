@@ -33,6 +33,7 @@ import {
   RequireAuth,
   type AuthPrincipal,
 } from '../../../platform/index.js';
+import { FreeChatPool } from '../../billing/index.js';
 import { CatalogService } from '../application/catalog.js';
 import { LeaderboardService } from '../application/leaderboard.js';
 import { ModelsDevService } from '../application/models-dev.js';
@@ -303,6 +304,7 @@ export class ModelAdminController {
   constructor(
     @Inject(LeaderboardService) private readonly leaderboard: LeaderboardService,
     @Inject(ModelsDevService) private readonly modelsDev: ModelsDevService,
+    @Inject(FreeChatPool) private readonly pool: FreeChatPool,
     @Inject(UpstreamService) private readonly upstreams: UpstreamService,
     @Inject(CatalogService) private readonly catalog: CatalogService,
     @Inject(AdminUsageService) private readonly usage: AdminUsageService,
@@ -316,6 +318,36 @@ export class ModelAdminController {
   ) {}
 
   // ---------- 3.22 场景推荐模型 / 平台内部模型 ----------
+
+  @Get('free-chat/binding')
+  @RequireAuth(A.getFreeChatPool.auth)
+  freeLine() {
+    return this.upstreams.freeBinding();
+  }
+  @Post('free-chat/binding')
+  @HttpCode(200)
+  @RequireAuth(A.provisionFreeChat.auth)
+  prepareFreeLine(
+    @CurrentPrincipal() me: AuthPrincipal,
+    @Body(new ContractPipe(schema(A.provisionFreeChat.body)))
+    body: Out<typeof A.provisionFreeChat.body>,
+  ) {
+    return this.upstreams.prepareFreeBinding(me.userId, body.apiKey);
+  }
+  @Get('free-chat/reviews')
+  @RequireAuth(A.freeChatReviews.auth)
+  freeChatReviews() {
+    return this.pool.reviews();
+  }
+  @Put('free-chat/reviews')
+  @RequireAuth(A.decideFreeChatReview.auth)
+  reviewFreeChat(
+    @CurrentPrincipal() me: AuthPrincipal,
+    @Body(new ContractPipe(schema(A.decideFreeChatReview.body)))
+    body: Out<typeof A.decideFreeChatReview.body>,
+  ) {
+    return this.pool.review(me.userId, body.entryId, body.confirmedFen);
+  }
 
   @Get('scenario-settings')
   @RequireAuth(A.getScenarioSettings.auth)
