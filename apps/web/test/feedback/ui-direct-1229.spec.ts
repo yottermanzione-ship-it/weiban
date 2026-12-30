@@ -344,6 +344,23 @@ test.describe('需求 2：群聊长按头像 @、自主聊天扣费弹窗、积�
 });
 
 test.describe('需求 3：新的朋友记录左滑露出删除、无障碍路径、失败恢复、不删好友关系', () => {
+  test('添加使用行内小按钮，点绿色区域上方的透明留白仍能进入对应资料页', async ({ page }) => {
+    await page.goto(fixture('/contacts/new-friends'));
+    const row = page.locator('.friend-row').filter({ hasText: '苏晴' });
+    const add = row.getByRole('button', { name: '添加', exact: true });
+    await expect(add).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const face = await centerOf(add.locator('span'));
+    const target = await centerOf(add);
+    expect(face.rect.width).toBeLessThanOrEqual(54);
+    expect(face.rect.height).toBe(28);
+    expect(face.y).toBeCloseTo((await centerOf(row)).y, 1);
+    expect(target.rect.height).toBeGreaterThanOrEqual(44);
+    expect(target.rect.y + 2).toBeLessThan(face.rect.y);
+    await page.mouse.click(target.x, target.rect.y + 2);
+    await expect(page.getByTestId('character-profile-stub')).toContainText('苏晴');
+  });
+
   test('右向左滑露出删除按钮并仅删记录，不删好友；无障碍路径同样可用', async ({ page }) => {
     await page.goto(fixture('/contacts/new-friends'));
     const firstRow = page.locator('.new-friends-rows .swipe-host').first();

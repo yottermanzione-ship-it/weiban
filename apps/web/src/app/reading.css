@@ -98,6 +98,32 @@
   color: var(--wb-color-text-primary);
   text-align: left;
 }
+/* 行内操作只给文字铺底，上下留出透明的点击范围。 */
+.new-friends-rows .friend-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  background: transparent;
+  color: var(--ui-button-primary-text);
+  font-size: var(--wb-font-size-subhead);
+  font-weight: var(--wb-font-weight-medium);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.new-friends-rows .friend-add > span {
+  display: grid;
+  place-items: center;
+  min-height: 28px;
+  padding: var(--wb-space-2) var(--wb-space-4);
+  border-radius: var(--wb-radius-xs);
+  background: var(--ui-button-primary-bg);
+}
+.new-friends-rows .friend-add:active > span {
+  background: var(--ui-button-primary-bg-pressed);
+}
 .friend-row-a11y-delete {
   position: absolute;
   width: 1px;

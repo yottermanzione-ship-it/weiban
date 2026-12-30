@@ -240,8 +240,8 @@ export function NewFriendsPage() {
                         {status ? (
                           <small>{status}</small>
                         ) : (
-                          <button type="button" className="primary" onClick={() => navigate(to)}>
-                            添加
+                          <button type="button" className="friend-add" onClick={() => navigate(to)}>
+                            <span>添加</span>
                           </button>
                         )}
                         <button
