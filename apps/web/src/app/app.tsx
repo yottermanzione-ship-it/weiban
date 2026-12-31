@@ -460,7 +460,7 @@ function Shell({ phone }: { phone: ReturnType<typeof usePhonePolicy> }) {
             退出登录
           </button>
         </div>
-        <div className="wx-auth-form">
+        <div className="wx-auth-form wb-phone-form">
           <p role="status" className="empty">
             正在核对账号…
           </p>

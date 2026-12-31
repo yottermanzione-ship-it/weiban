@@ -17,7 +17,7 @@ import { authFailureReason, authFailureMessage, type AuthFailureStage } from './
 import { MenuRow, BackArrow, useBack } from './shell-kit.js';
 import { OldIcon } from './old-icons.js';
 import { showToast } from './toast.js';
-import { phoneCodeNote, phoneRetryAt } from './phone-code-note.js';
+import { phoneCodeNote, usePhoneSend } from './phone-code-note.js';
 import './phone-auth.css';
 
 type Enrollment = { username: string; password: string };
@@ -177,34 +177,19 @@ function PhoneForm({
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [proof, setProof] = useState<(PhoneChallenge & { ticket?: string }) | null>(null);
-  const [retryAt, setRetryAt] = useState(() => phoneRetryAt(access));
+  const { request, sending, remaining } = usePhoneSend(access);
   const expiresAt = useRef(0);
-  const [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState<'send' | 'verify' | null>(null);
   const [error, setError] = useState('');
   const inFlight = useRef(false);
   const mounted = useRef(false);
   const codeInput = useRef<HTMLInputElement>(null);
-  const remaining = Math.max(0, Math.ceil((retryAt - now) / 1000));
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
     };
   }, []);
-  useEffect(() => {
-    if (!retryAt || retryAt <= Date.now()) return;
-    const timer = setInterval(() => {
-      setNow(Date.now());
-      if (retryAt <= Date.now()) clearInterval(timer);
-    }, 500);
-    const onVisible = () => setNow(Date.now());
-    document.addEventListener('visibilitychange', onVisible);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVisible);
-    };
-  }, [retryAt]);
   const active = () => mounted.current && api.ownerKey() === owner;
   const ready =
     PhoneNumberCN.safeParse(phone).success &&
@@ -213,25 +198,24 @@ function PhoneForm({
     ? !!password
     : !!proof && code.length === 6 && (!settingPassword || password.length >= 8);
   async function send() {
-    if (!ready || !active() || unlink || inFlight.current || retryAt > Date.now()) return;
+    if (!ready || !active() || unlink || inFlight.current || sending || remaining > 0) return;
     inFlight.current = true;
     setBusy('send');
     setError('');
     setCode('');
     setProof(null);
     try {
-      const result = enroll
-        ? await api.call(E.requestLoginBinding, { body: { ...enroll, phone } })
-        : registering
-          ? await api.call(E.requestRegistrationCode, { body: { phone } })
-          : login
-            ? await api.call(E.requestLoginCode, { body: { phone } })
-            : await api.call(E.requestBindCode, { body: { phone, password } });
-      if (!active()) return;
-      const receivedAt = Date.now();
-      setNow(receivedAt);
-      expiresAt.current = receivedAt + result.expiresInSeconds * 1000;
-      setRetryAt(phoneRetryAt(access, result));
+      const result = await request(() =>
+        enroll
+          ? api.call(E.requestLoginBinding, { body: { ...enroll, phone } })
+          : registering
+            ? api.call(E.requestRegistrationCode, { body: { phone } })
+            : login
+              ? api.call(E.requestLoginCode, { body: { phone } })
+              : api.call(E.requestBindCode, { body: { phone, password } }),
+      );
+      if (!result || !active()) return;
+      expiresAt.current = Date.now() + result.expiresInSeconds * 1000;
       setProof(result);
       codeInput.current?.focus();
     } catch (e) {
@@ -340,9 +324,6 @@ function PhoneForm({
                 : '绑定手机号'}
       </h1>
       <form className="wx-auth-form wb-phone-form" onSubmit={(event) => void submit(event)}>
-        {(enroll || required) && (
-          <p className="wx-auth-note wb-binding-intro">绑定后继续使用原账号，聊天记录会保留。</p>
-        )}
         <div className="wx-auth-fields">
           {settingPassword ? null : unlink ? (
             <div className="wx-auth-field">
@@ -355,7 +336,7 @@ function PhoneForm({
               <input
                 type="tel"
                 autoComplete="tel-national"
-                placeholder="填写中国大陆手机号"
+                placeholder={login ? '已绑定的手机号' : '中国大陆手机号'}
                 inputMode="numeric"
                 maxLength={18}
                 value={phone}
@@ -384,7 +365,7 @@ function PhoneForm({
                 autoComplete={registering ? 'new-password' : 'current-password'}
                 minLength={registering ? 8 : 1}
                 maxLength={128}
-                placeholder={registering ? '设置密码，至少 8 位' : '微伴号密码'}
+                placeholder={registering ? '至少 8 位' : '微伴号密码'}
                 value={password}
                 readOnly={!!busy}
                 onChange={(e) => {
@@ -415,10 +396,10 @@ function PhoneForm({
               <button
                 type="button"
                 className="wb-code-send"
-                disabled={!ready || !!busy || remaining > 0}
+                disabled={!ready || !!busy || sending || remaining > 0}
                 onClick={() => void send()}
               >
-                {busy === 'send'
+                {sending || busy === 'send'
                   ? '正在发送…'
                   : remaining > 0
                     ? remaining + (login ? ' 秒后再试' : ' 秒后重发')
@@ -429,42 +410,21 @@ function PhoneForm({
             </div>
           )}
         </div>
-        <p className="wx-auth-note" role="status">
-          {settingPassword
-            ? '设置密码后，也可以用微伴号登录。'
-            : unlink
-              ? access.bindingPolicy?.required
-                ? '解绑后需要重新绑定手机号才能继续使用。好友和聊天记录会保留。'
-                : '解绑后只能使用微伴号和密码登录。聊天记录和好友会保留。'
-              : proof
-                ? phoneCodeNote(access, proof, login)
-                : registering
-                  ? '下一步设置密码，注册后自动分配微伴号。'
-                  : login
-                    ? '还没绑定手机号？请先用微伴号登录。'
-                    : enroll || required
-                      ? null
-                      : '验证通过后，就能用短信登录这个微伴号。'}
-        </p>
-        {access.environment === 'test' && (
-          <p className="wx-auth-note">仅用于测试服，不影响正式服账号。</p>
-        )}
-        {settingPassword ? (
-          <button className="wx-auth-link" type="button" disabled={!!busy} onClick={editCode}>
-            返回修改手机号或验证码
+        {unlink ? (
+          <p className="wx-auth-note" role="status">
+            {access.bindingPolicy?.required
+              ? '解绑后需重新绑定才能继续使用。'
+              : '解绑后仅可用微伴号和密码登录。'}
+          </p>
+        ) : proof && !settingPassword ? (
+          <p className="wx-auth-note" role="status">
+            {phoneCodeNote(access, proof)}
+          </p>
+        ) : null}
+        {!settingPassword && passwordLogin && !enroll && (
+          <button type="button" className="wx-auth-link" disabled={!!busy} onClick={passwordLogin}>
+            用微伴号登录
           </button>
-        ) : (
-          passwordLogin &&
-          !enroll && (
-            <button
-              type="button"
-              className="wx-auth-link"
-              disabled={!!busy}
-              onClick={passwordLogin}
-            >
-              用微伴号登录
-            </button>
-          )
         )}
         {error && (
           <p className="wx-auth-error" role="alert">

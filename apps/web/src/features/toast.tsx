@@ -174,6 +174,7 @@ export function Dialog({
   actions,
   onDismiss,
   manageFocus = false,
+  initialFocus = 'action',
 }: {
   title?: string;
   children?: ReactNode;
@@ -181,6 +182,7 @@ export function Dialog({
   actions: DialogAction[];
   onDismiss?(): void;
   manageFocus?: boolean;
+  initialFocus?: 'action' | 'dialog';
 }) {
   const titleId = useId();
   const dialog = useRef<HTMLDivElement>(null);
@@ -202,9 +204,10 @@ export function Dialog({
       return;
     // Keep the dialog focused while its main action waits for a result. Moving to a
     // secondary action here would leave focus there when the next main action appears.
-    const action = actions[0]?.busy
-      ? null
-      : element.querySelector<HTMLButtonElement>('.dialog-actions button:enabled');
+    const action =
+      initialFocus === 'dialog' || actions[0]?.busy
+        ? null
+        : element.querySelector<HTMLButtonElement>('.dialog-actions button:enabled');
     (action ?? element).focus({ preventScroll: true });
   });
   useEffect(() => {
@@ -220,6 +223,7 @@ export function Dialog({
       <div
         ref={dialog}
         tabIndex={manageFocus ? -1 : undefined}
+        data-focus-dialog={initialFocus === 'dialog' || undefined}
         className={`dialog ${title ? 'titled' : ''}`}
         role="dialog"
         aria-modal="true"

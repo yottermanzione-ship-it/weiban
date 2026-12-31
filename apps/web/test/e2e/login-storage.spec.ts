@@ -121,7 +121,7 @@ async function setup(
   if (byPhone) {
     await page.getByLabel('手机号', { exact: true }).fill('19900002009');
     await page.getByRole('button', { name: '发送验证码', exact: true }).click();
-    await expect(page.getByText(/请留意微伴验证码短信/)).toBeVisible();
+    await expect(page.getByText(/微伴验证码 5 分钟内有效/)).toBeVisible();
     await page.getByLabel('验证码', { exact: true }).fill('623425');
     return { events, logins };
   }

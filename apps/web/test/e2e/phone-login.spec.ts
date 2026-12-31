@@ -205,7 +205,7 @@ test('注册错码回到第一步，过期不再提交，找回密码与注册�
   await button('注册').click();
   await field('手机号').fill('19900004020');
   await button('发送验证码').click();
-  await expect(page.getByText(/请留意微伴验证码短信/)).toBeVisible();
+  await expect(page.getByText(/微伴验证码 5 分钟内有效/)).toBeVisible();
   await field('验证码').fill('123456');
   await button('下一步').click();
   await field('密码').fill('temporary-pass');

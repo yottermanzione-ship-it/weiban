@@ -55,10 +55,15 @@ test('绑号公告只给未绑定者，可跳转到原账号，绑定后不再�
     return route.fulfill({ json: { maskedPhone: '199****6201' } });
   });
   await setup(page, state);
-  const dialog = page.getByRole('dialog').filter({ hasText: '请绑定手机号' });
+  const dialog = page.getByRole('dialog', { name: '绑定手机号', exact: true });
   await expect(dialog).toContainText('1月7日');
-  await expect(dialog).toContainText('账号与安全');
+  await expect(dialog.locator('.dialog-body p')).toHaveText(['1月7日起，未绑定将无法继续使用。']);
+  await expect(dialog).toBeFocused();
   await page.screenshot({ path: info.outputPath('binding-notice.png') });
+  await page.keyboard.press('Tab');
+  await expect(button(page, '稍后再说')).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(button(page, '去绑定')).toBeFocused();
   await button(page, '去绑定').click();
   await expect(page).toHaveURL(/settings\/phone/);
   await expect(page.getByRole('heading', { name: '绑定手机号' })).toBeVisible();
@@ -86,7 +91,7 @@ test('提醒可推迟，到期旧会话只能绑定或退出，换设备已绑�
   await expect(page.getByRole('heading', { name: '绑定手机号' })).toBeVisible();
   await page.goto('/chat');
   await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible();
-  await expect(page.getByText('请绑定手机号')).not.toBeVisible();
+  await expect(page.getByRole('dialog', { name: '绑定手机号', exact: true })).not.toBeVisible();
   state.required = true;
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(page.getByRole('heading', { name: '绑定手机号' })).toBeVisible();
@@ -139,11 +144,12 @@ test('未绑定的密码登录需要本人点发码，密码和短期凭证不�
   });
   await setup(page, state);
   const dialog = page.getByRole('dialog');
-  await expect(dialog).toContainText('请先绑定手机号');
+  await expect(dialog).toHaveAccessibleName('绑定手机号后继续登录');
   await page.screenshot({ path: info.outputPath('binding-required.png') });
   await dialog.getByRole('button', { name: '去绑定' }).click();
   await expect(page.getByRole('heading', { name: '绑定手机号' })).toBeVisible();
   await expect(field(page, '密码')).toHaveCount(0);
+  await expect(page.locator('.wx-auth-note')).toHaveCount(0);
   await page.screenshot({ path: info.outputPath('binding-form.png') });
   expect(events).toEqual([]);
   await field(page, '手机号').fill(phone);
@@ -248,6 +254,8 @@ test('到期后首次核对绑定状态，即使查询未返回也不等待暂�
   const state = { required: false, bound: false };
   await setup(page, state);
   await button(page, '稍后再说').click();
+  // 等原页面退出后再计数，排除截止前已登录聊天发出的最后一轮同步。
+  await page.goto('about:blank');
   state.required = true;
   let syncs = 0;
   await page.route('**/api/v1/sync/**', (route) => {
@@ -264,7 +272,7 @@ test('到期后首次核对绑定状态，即使查询未返回也不等待暂�
   });
   try {
     const query = page.waitForRequest('**/api/v1/me/phone');
-    await page.reload();
+    await page.goto('/chat');
     await query;
     await expect(page.getByText('正在核对账号…')).toBeVisible();
     await expect(page.locator('#boot-splash')).toHaveCount(0, { timeout: 5000 });
@@ -333,3 +341,64 @@ test('登录方式未返回时可切换微伴号，原账号要求绑定时重�
   await expect(button(page, '绑定并登录')).toBeDisabled();
   expect(sends).toBe(0);
 });
+
+for (const scenario of ['返回后成功', '重进后成功', '重进后失败'] as const) {
+  test('设置页绑定短信' + scenario + '，不串入旧表单', async ({ page }) => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    let requests = 0;
+    await page.route('**/api/v1/me/phone/code', async (route) => {
+      requests++;
+      if (requests === 1) {
+        await pending;
+        if (scenario === '重进后失败')
+          return route.fulfill({
+            status: 503,
+            json: {
+              error: { code: 'service_unavailable', message: '暂时无法发送', requestId: 'test' },
+            },
+          });
+      }
+      return route.fulfill({
+        json: { challengeId, expiresInSeconds: 300, resendAfterSeconds: 60 },
+      });
+    });
+    await setup(page, { required: false, bound: false });
+    await button(page, '稍后再说').click();
+    await page.goto('/settings/security');
+    const open = async () => {
+      await page.getByRole('link', { name: /手机号.*去绑定/ }).click();
+      await expect(field(page, '手机号')).toHaveValue('');
+      await expect(field(page, '密码')).toHaveValue('');
+      await expect(field(page, '验证码')).toHaveValue('');
+      await field(page, '手机号').fill(phone);
+      await field(page, '密码').fill(password);
+    };
+    await open();
+    try {
+      await button(page, '发送验证码').click();
+      await expect.poll(() => requests).toBe(1);
+      await button(page, '返回').click();
+      await expect(page).toHaveURL(/settings\/security/);
+      if (scenario !== '返回后成功') {
+        await open();
+        await expect(button(page, '正在发送…')).toBeDisabled();
+      }
+    } finally {
+      const sent = requests ? page.waitForResponse('**/api/v1/me/phone/code') : undefined;
+      finish();
+      await sent;
+    }
+    if (scenario === '返回后成功') await open();
+    await expect(field(page, '验证码')).toHaveValue('');
+    await field(page, '验证码').fill('123456');
+    await expect(button(page, '确认绑定')).toBeDisabled();
+    if (scenario === '重进后失败') {
+      await button(page, '发送验证码').click();
+      await expect.poll(() => requests).toBe(2);
+    } else expect(requests).toBe(1);
+    await expect(page.getByRole('button', { name: /秒后重发/ })).toBeDisabled();
+  });
+}

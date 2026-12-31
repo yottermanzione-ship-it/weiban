@@ -12,7 +12,7 @@ import { useWhiteSurface } from '../data/display-prefs.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import { BackArrow, MenuRow, useBack } from './shell-kit.js';
 import { showToast } from './toast.js';
-import { phoneCodeNote, phoneRetryAt } from './phone-code-note.js';
+import { phoneCodeNote, usePhoneSend } from './phone-code-note.js';
 import './phone-auth.css';
 
 export function ChangePasswordRow() {
@@ -71,7 +71,7 @@ export function ChangePasswordPage() {
           <p className="wx-auth-note">暂未开放手机号验证。</p>
         ) : (
           <>
-            <p className="wx-auth-note">请先绑定手机号，方便确认是你本人在修改密码。</p>
+            <p className="wx-auth-note">修改密码需先绑定手机号。</p>
             <button className="wx-auth-link" onClick={() => navigate('/settings/phone')}>
               去绑定手机号
             </button>
@@ -106,9 +106,7 @@ export function PhonePassword({
   const [error, setError] = useState('');
   const [challenge, setChallenge] = useState<PhoneChallenge | null>(null);
   const [ticket, setTicket] = useState<{ ticket: string; until: number } | null>(null);
-  const [deadline, setDeadline] = useState(() => phoneRetryAt(access));
-  const [now, setNow] = useState(Date.now);
-  const remaining = Math.max(0, Math.ceil((deadline - now) / 1000));
+  const { request, sending, remaining } = usePhoneSend(access);
   const valid = PhoneNumberCN.safeParse(phone).success;
   const ready = ticket
     ? password.length >= 8 && confirmation.length >= 8
@@ -121,12 +119,10 @@ export function PhonePassword({
     setConfirmation('');
   }
   useEffect(() => {
-    if (!ticket && !deadline) return;
+    if (!ticket) return;
     const tick = () => {
       const instant = Date.now();
-      setNow(instant);
-      if (deadline && instant >= deadline) setDeadline(0);
-      if (ticket && instant >= ticket.until && !locked.current) {
+      if (instant >= ticket.until && !locked.current) {
         restart();
         setError('验证已过期，请重新获取验证码。');
       }
@@ -137,13 +133,13 @@ export function PhonePassword({
       clearInterval(timer);
       document.removeEventListener('visibilitychange', tick);
     };
-  }, [deadline, ticket]);
+  }, [ticket]);
   async function action(send: boolean) {
     if (
       !active() ||
       locked.current ||
       !valid ||
-      (send ? !!ticket || deadline > Date.now() : !ready)
+      (send ? !!ticket || sending || remaining > 0 : !ready)
     )
       return;
     locked.current = true;
@@ -153,14 +149,13 @@ export function PhonePassword({
       if (send) {
         setCode('');
         setChallenge(null);
-        const data = await api.call(signedIn ? E.requestChangeCode : E.requestPasswordCode, {
-          body: { phone },
-        });
-        if (!active()) return;
+        const data = await request(() =>
+          api.call(signedIn ? E.requestChangeCode : E.requestPasswordCode, {
+            body: { phone },
+          }),
+        );
+        if (!data || !active()) return;
         setChallenge(data);
-        const instant = Date.now();
-        setNow(instant);
-        setDeadline(phoneRetryAt(access, data));
         form.current?.querySelector<HTMLInputElement>('[autocomplete="one-time-code"]')?.focus();
       } else if (challenge && !ticket) {
         const proof = await api.call(signedIn ? E.verifyChangeCode : E.verifyPasswordCode, {
@@ -277,7 +272,7 @@ export function PhonePassword({
                   autoComplete="tel-national"
                   maxLength={18}
                   inputMode="numeric"
-                  placeholder="填写已绑定的手机号"
+                  placeholder={masked ?? '已绑定的手机号'}
                   value={phone}
                   readOnly={busy}
                   onChange={(e) => {
@@ -313,24 +308,28 @@ export function PhonePassword({
                 <button
                   className="wb-code-send"
                   type="button"
-                  disabled={busy || !valid || remaining > 0}
+                  disabled={busy || !valid || sending || remaining > 0}
                   onClick={() => void action(true)}
                 >
-                  {remaining > 0 ? remaining + ' 秒后再试' : challenge ? '重新发送' : '发送验证码'}
+                  {sending
+                    ? '正在发送…'
+                    : remaining > 0
+                      ? remaining + ' 秒后再试'
+                      : challenge
+                        ? '重新发送'
+                        : '发送验证码'}
                 </button>
               </div>
             </>
           )}
         </div>
-        <p className="wx-auth-note" role="status">
-          {ticket
-            ? '修改成功后，所有设备都需要重新登录。'
-            : challenge
-              ? phoneCodeNote(access, challenge, true)
-              : masked
-                ? '请验证绑定的手机号 ' + masked + '。'
-                : '请使用绑定这个账号的手机号验证身份。'}
-        </p>
+        {(ticket || challenge) && (
+          <p className="wx-auth-note" role="status">
+            {ticket
+              ? '修改后需在所有设备重新登录。'
+              : challenge && phoneCodeNote(access, challenge)}
+          </p>
+        )}
         {error && (
           <p className="wx-auth-error" role="alert">
             {error}

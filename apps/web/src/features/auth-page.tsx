@@ -131,7 +131,7 @@ export function AuthPage() {
         <h1 className="wx-auth-title">
           {enroll ? '绑定手机号' : register ? '手机号注册' : '手机号登录'}
         </h1>
-        <div className="wx-auth-form">
+        <div className="wx-auth-form wb-phone-form">
           <p className="wx-auth-note" role="status">
             {phoneStatus.loading ? '正在打开…' : '暂时无法读取登录方式，请检查网络。'}
           </p>
@@ -258,13 +258,7 @@ export function AuthPage() {
             />
           </label>
         </div>
-        <p className="wx-auth-note">
-          {isPreviewSite && register
-            ? '测试账号与正式账号分开，请设置独立密码。'
-            : register
-              ? '微伴号由 4–32 位字母、数字或下划线组成。'
-              : '微伴号是注册时设置的账号，由字母、数字或下划线组成。'}
-        </p>
+        {register && <p className="wx-auth-note">微伴号由 4–32 位字母、数字或下划线组成。</p>}
         {(!register || (phoneStatus.data?.registration && phoneStatus.data.mode !== 'off')) && (
           <button
             type="button"
@@ -334,7 +328,8 @@ export function AuthPage() {
       {enroll && (
         <Dialog
           manageFocus
-          title="请先绑定手机号"
+          initialFocus="dialog"
+          title="绑定手机号后继续登录"
           actions={[
             { label: '取消', onClick: () => setEnroll(null) },
             {
@@ -346,9 +341,7 @@ export function AuthPage() {
               },
             },
           ]}
-        >
-          <p>好友、聊天记录和积分都会保留。</p>
-        </Dialog>
+        />
       )}
     </main>
   );

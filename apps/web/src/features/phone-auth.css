@@ -16,9 +16,6 @@
 .wb-phone-form .wb-code-send:disabled {
   color: var(--wb-color-text-secondary);
 }
-.wb-phone-form .wx-auth-note + .wx-auth-note {
-  margin-top: var(--wb-space-2);
-}
 .wb-phone-form .wb-password-pair .wx-auth-field > span {
   width: 5em;
 }
@@ -31,8 +28,16 @@
   font-size: var(--wb-font-size-subhead);
   color: var(--wb-color-text-link);
 }
-.wb-phone-form .wx-auth-note.wb-binding-intro {
-  margin: 0 0 var(--wb-space-4);
+.dialog.titled:has(.wb-bind-notice) .dialog-body {
+  gap: var(--wb-space-2);
+  padding-block: 26px 24px;
+}
+.dialog[data-focus-dialog]:focus {
+  outline: none;
+}
+.dialog[data-focus-dialog] .dialog-actions button:focus-visible {
+  outline-offset: -4px;
+  border-radius: var(--wb-radius-md);
 }
 .wb-phone-settings .primary.wb-phone-unlink {
   background: var(--wb-color-text-danger);

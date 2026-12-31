@@ -73,7 +73,7 @@ export function usePhonePolicy(session: AuthResponse | null) {
   useEffect(() => {
     if (!normal) return;
     const refresh = () => {
-      if (document.hidden) return;
+      if (document.hidden || (!policy && window.navigator?.onLine === false)) return;
       refreshStatus();
       if (policy) refreshLink();
     };
@@ -141,14 +141,14 @@ export function PhoneNotice({ session, deadline }: { session: AuthResponse; dead
   }).format(new Date(deadline));
   return (
     <AnnouncementDialog
-      title="请绑定手机号"
+      initialFocus="dialog"
+      title="绑定手机号"
       actions={[
         { label: '稍后再说', onClick: () => dismiss(false) },
         { label: '去绑定', tone: 'primary', onClick: () => dismiss(true) },
       ]}
     >
-      <p>{date}起需绑定手机号。绑定后仍可用密码登录。</p>
-      <p>也可稍后前往「账号与安全」绑定。</p>
+      <p className="dialog-copy wb-bind-notice">{date}起，未绑定将无法继续使用。</p>
     </AnnouncementDialog>
   );
 }
