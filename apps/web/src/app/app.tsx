@@ -754,13 +754,14 @@ export function App() {
 function AuthenticatedApp() {
   const { session } = useAuth();
   const phone = usePhonePolicy(session);
+  const chatSuspended = phone.required || phone.checking;
   // U8：启动页（index.html 里的绿色启动层）显示期间跑登录恢复与预加载，结束后卸载，不再订阅聊天状态。
   const [booting, setBooting] = useState(true);
   const bootDone = useCallback(() => setBooting(false), []);
   return (
-    <ChatProvider suspended={phone.required || phone.checking}>
+    <ChatProvider suspended={chatSuspended}>
       <Shell phone={phone} />
-      {booting && <BootSplash onDone={bootDone} bindingRequired={phone.required} />}
+      {booting && <BootSplash onDone={bootDone} chatSuspended={chatSuspended} />}
     </ChatProvider>
   );
 }

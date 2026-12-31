@@ -243,3 +243,29 @@ test('受保护接口明确要求绑号时，旧的绑定结果失效；退出�
   await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible();
   await expect(button(page, '退出登录')).toHaveCount(0);
 });
+
+test('到期后首次核对绑定状态，即使查询未返回也不等待暂停的聊天同步', async ({ page }) => {
+  const state = { required: false, bound: false };
+  await setup(page, state);
+  await button(page, '稍后再说').click();
+  state.required = true;
+  let resume!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  await page.route('**/api/v1/me/phone', async (route) => {
+    await pending;
+    await route.fulfill({ json: { maskedPhone: null } });
+  });
+  try {
+    await page.reload();
+    await expect(page.getByText('正在核对账号…')).toBeVisible();
+    await expect(page.locator('#boot-splash')).toHaveCount(0, { timeout: 5000 });
+    await expect(page.getByText('正在核对账号…')).toBeVisible();
+    await expect(page.getByRole('navigation', { name: '主导航' })).toHaveCount(0);
+  } finally {
+    resume();
+  }
+  await expect(page.getByRole('heading', { name: '绑定手机号' })).toBeVisible();
+  await expect(button(page, '退出登录')).toBeVisible();
+});

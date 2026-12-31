@@ -15,10 +15,10 @@ const AFTER_AUTH = 0.35;
 
 export function BootSplash({
   onDone,
-  bindingRequired = false,
+  chatSuspended = false,
 }: {
   onDone(): void;
-  bindingRequired?: boolean;
+  chatSuspended?: boolean;
 }) {
   const auth = useAuth();
   const { state, errorFatal } = useChat();
@@ -35,10 +35,10 @@ export function BootSplash({
   }
   // 本机聊天数据读出来（或首次同步完成）即就绪；本机数据坏了就不等，进去由页面提示。
   useEffect(() => {
-    // 绑定期间聊天驱动暂停，不等一个不会完成的首次同步。
-    if (bindingRequired || errorFatal) chat.current?.resolve(null);
+    // 核对或绑定手机号时聊天驱动暂停，不等一个不会完成的首次同步。
+    if (chatSuspended || errorFatal) chat.current?.resolve(null);
     else if (state.initialized) chat.current?.resolve(state);
-  }, [state, errorFatal, bindingRequired]);
+  }, [state, errorFatal, chatSuspended]);
   // 等登录状态恢复时进度条慢慢往前走，不停在原地。
   useEffect(() => {
     if (!auth.loading) return;
@@ -58,7 +58,7 @@ export function BootSplash({
     setBootProgress(AFTER_AUTH);
     performance.mark('weiban:boot-auth');
     void preloadForBoot({
-      owner: !bindingRequired && userId && sessionId ? { userId, sessionId } : null,
+      owner: !chatSuspended && userId && sessionId ? { userId, sessionId } : null,
       chatReady: chat.current!.promise,
       onProgress: (fraction) => setBootProgress(AFTER_AUTH + (0.99 - AFTER_AUTH) * fraction),
     })
@@ -70,6 +70,6 @@ export function BootSplash({
         finishBoot();
         onDone();
       });
-  }, [auth.loading, userId, sessionId, onDone, bindingRequired]);
+  }, [auth.loading, userId, sessionId, onDone, chatSuspended]);
   return null;
 }
