@@ -7,7 +7,7 @@ const ticket = 'a'.repeat(64);
 const challengeId = '019c0000-0000-7000-8000-000000000021';
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const field = (page: Page, name: string) => page.getByLabel(name, { exact: true });
-async function setup(page: Page, state: { required: boolean; bound: boolean }) {
+async function setup(page: Page, state: { required: boolean; bound: boolean; deadline?: string }) {
   await page.setViewportSize({ width: 320, height: 700 });
   await page.addInitScript(() => localStorage.setItem('weiban:font-scale', '1.25'));
   await page.route('**/api/v1/auth/phone/status', (route) =>
@@ -19,7 +19,7 @@ async function setup(page: Page, state: { required: boolean; bound: boolean }) {
         passwordReset: true,
         signature: '演练',
         bindingPolicy: {
-          requiredAt: '2027-01-06T16:00:00.000Z',
+          requiredAt: state.deadline ?? '2027-01-06T16:00:00.000Z',
           required: state.required,
           secondsUntilRequired: state.required ? 0 : 600,
         },
@@ -406,3 +406,40 @@ for (const scenario of ['返回后成功', '重进后成功', '重进后失败']
     await expect(page.getByRole('button', { name: /秒后重发/ })).toBeDisabled();
   });
 }
+
+test('稍后再说保存失败后立即刷新，同一会话不重复提醒，截止日变化仍提醒', async ({ page }) => {
+  await page.addInitScript(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (this.name === 'records' && key === 'ui:phone-binding-reminder') {
+        throw new DOMException('Synthetic write fault', 'QuotaExceededError');
+      }
+      return put.call(this, value, key);
+    };
+  });
+  const state = { required: false, bound: false, deadline: '2027-01-06T16:00:00.000Z' };
+  await setup(page, state);
+  const dialog = page.getByRole('dialog', { name: '绑定手机号', exact: true });
+  await button(page, '稍后再说').click();
+  await page.reload();
+  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible();
+  await expect(page.locator('#boot-splash')).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
+  state.deadline = '2027-01-07T16:00:00.000Z';
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(dialog).toContainText('1月8日');
+  await button(page, '稍后再说').click();
+  state.required = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(button(page, '退出登录')).toBeVisible();
+  await expect(page.getByRole('navigation', { name: '主导航' })).toHaveCount(0);
+  await button(page, '退出登录').click();
+  await expect(button(page, '登录')).toBeVisible();
+  state.required = false;
+  await button(page, '登录').click();
+  await button(page, '用微伴号登录').click();
+  await field(page, '账号').fill('browser_other');
+  await field(page, '密码').fill(password);
+  await button(page, '同意并登录').click();
+  await expect(dialog).toContainText('1月8日');
+});

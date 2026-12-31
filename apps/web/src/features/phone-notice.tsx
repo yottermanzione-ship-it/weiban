@@ -13,6 +13,18 @@ import { AnnouncementDialog } from './initial-prompts.js';
 
 const changed = 'weiban:phone-updated';
 const reminderKey = 'ui:phone-binding-reminder';
+const tabKey = 'weiban:phone-reminder-dismissed:v1';
+let dismissed = '';
+
+// 立即换页可能中断 IndexedDB 事务。标签页只记当前会话和提醒日期，不参与是否强制绑定的判断。
+function alreadyDismissed(marker: string) {
+  if (dismissed === marker) return true;
+  try {
+    return sessionStorage.getItem(tabKey) === marker;
+  } catch {
+    return false;
+  }
+}
 
 // 当前阶段由服务器给出。客户端只安排复查，不以设备时钟决定登录权限。
 export function usePhonePolicy(session: AuthResponse | null) {
@@ -113,24 +125,34 @@ export function usePhonePolicy(session: AuthResponse | null) {
 
 export function PhoneNotice({ session, deadline }: { session: AuthResponse; deadline: string }) {
   const navigate = useNavigate();
-  const [open, setOpen] = useState(false);
+  const marker = JSON.stringify([session.user.userId, session.session.sessionId, deadline]);
+  const [visibleMarker, setVisibleMarker] = useState('');
   useEffect(() => {
+    if (alreadyDismissed(marker)) return;
     let active = true;
     void localStore
       .get(reminderKey)
       .catch(() => undefined)
       .then((value) => {
-        if (active && api.owns(sessionOwner(session))) setOpen(value !== deadline);
+        if (active && api.owns(sessionOwner(session)) && !alreadyDismissed(marker)) {
+          setVisibleMarker(value !== deadline ? marker : '');
+        }
       });
     return () => {
       active = false;
     };
-  }, [session, deadline]);
-  if (!open) return null;
+  }, [session, deadline, marker]);
+  if (visibleMarker !== marker) return null;
   const dismiss = (bind: boolean) => {
     const owner = sessionOwner(session);
     if (!api.owns(owner)) return;
-    setOpen(false);
+    dismissed = marker;
+    try {
+      sessionStorage.setItem(tabKey, marker);
+    } catch {
+      // 禁用标签页存储时仍可使用内存和账号本地库。
+    }
+    setVisibleMarker('');
     void localStore.setOwned(owner, reminderKey, deadline).catch(() => {});
     if (bind) navigate('/settings/phone');
   };
