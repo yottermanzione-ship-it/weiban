@@ -50,11 +50,15 @@ describeDb('免费畅聊真实消息链路', () => {
       const old = (await prices.activeAdminTable()).items;
       const pool = app.get(FreeChatService).pool;
       await http.post(endpoint).send({ apiKey: key }).expect(401);
+      let activeRevision: string | undefined;
       for (let i = 0; i < 2; i++) {
         const reply = await http
           .post(endpoint)
           .set('Authorization', 'Bearer ' + adminToken)
-          .send({ apiKey: key });
+          .send({ apiKey: key, activeRevision });
+        expect(reply.body.activeRevision).toMatch(/^[a-f0-9]{64}$/u);
+        expect(reply.body.activeRevision).not.toBe(activeRevision);
+        activeRevision = reply.body.activeRevision;
         expect(reply.status, JSON.stringify(reply.body).replaceAll(key, '(removed)')).toBe(200);
         expect(JSON.stringify(reply.body)).not.toContain(key);
         expect(reply.body.settings).toEqual({
@@ -257,10 +261,12 @@ describeDb('免费畅聊真实消息链路', () => {
       await expect(service.provision(adminId, old)).rejects.toThrow('synthetic conflict');
       expect(await same(old)).toBeNull();
       expect((await prices.activeAdminTable()).priceVersionId).toBe(originalPrice.priceVersionId);
-      await service.provision(adminId, old);
+      const { activeRevision } = await service.provision(adminId, old);
       expect(await same(old)).toBe(true);
       issue.mockRejectedValueOnce(new Error('synthetic collision'));
-      await expect(service.provision(adminId, next)).rejects.toThrow('synthetic collision');
+      await expect(service.provision(adminId, next, activeRevision)).rejects.toThrow(
+        'synthetic collision',
+      );
       expect(await same(old)).toBe(true);
       const active = await prices.activeAdminTable();
       stub.mockImplementationOnce(async () => {
@@ -272,10 +278,12 @@ describeDb('免费畅聊真实消息链路', () => {
         await prices.activate(adminId, changed.priceVersionId, null);
         return Response.json({ data: [] });
       });
-      await expect(service.provision(adminId, next)).rejects.toMatchObject({ code: 'conflict' });
+      await expect(service.provision(adminId, next, activeRevision)).rejects.toMatchObject({
+        code: 'conflict',
+      });
       expect(await same(old)).toBe(true);
       expect((await prices.activeAdminTable()).versionLabel).toBe('concurrent-publication');
-      await service.provision(adminId, next);
+      await service.provision(adminId, next, activeRevision);
       expect(await same(next)).toBe(true);
       issue.mockRestore();
     } finally {

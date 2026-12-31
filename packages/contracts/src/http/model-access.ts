@@ -469,6 +469,11 @@ export const FreeChatDecision = z
   })
   .strict();
 export const FreeChatOverview = z.object({
+  /** 仅管理员可见，已启用专线的凭据版本。更换时原样提交。 */
+  activeRevision: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/u)
+    .optional(),
   /** 仅向管理员返回。停用预备线路的版本号，切换线路或更换凭据后失效。 */
   preparedRevision: z.string().min(1).max(90).optional(),
   settings: FreeChatSettings,
@@ -1454,6 +1459,10 @@ export const ModelAccessAdminEndpoints = {
           .min(20)
           .max(500)
           .regex(/^freellmapi-[a-zA-Z0-9._~-]+$/u),
+        activeRevision: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/u)
+          .optional(),
       })
       .strict(),
     response: FreeChatOverview,

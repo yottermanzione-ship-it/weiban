@@ -28,14 +28,19 @@ export class FreeChatService {
 
   private provisioning = false;
   async binding() {
-    return this.upstreams.freeBinding();
+    const { configured, verified, preparedRevision } = await this.upstreams.freeBinding();
+    return { configured, verified, preparedRevision };
   }
   async prepare(actor: string, apiKey: string, preparedRevision?: string) {
     const save = await this.upstreams.verifyFreeBinding(actor, apiKey, { preparedRevision });
     await this.catalog.withCatalogWrite((tx) => save(tx));
     return this.binding();
   }
-  async provision(actor: string, apiKey: string | { preparedRevision: string }) {
+  async provision(
+    actor: string,
+    apiKey: string | { preparedRevision: string },
+    activeRevision?: string,
+  ) {
     if (this.provisioning) throw new AppError('conflict', '刚才的设置正在保存，请稍等');
     this.provisioning = true;
     try {
@@ -62,7 +67,12 @@ export class FreeChatService {
       )
         throw new AppError('conflict', '已有不同的同名模型，已保留原设置');
       const version = await this.pool.bindingVersion();
-      const saveKey = await this.upstreams.verifyFreeBinding(actor, apiKey);
+      const saveKey = await this.upstreams.verifyFreeBinding(
+        actor,
+        apiKey,
+        undefined,
+        activeRevision,
+      );
       return await this.catalog.withCatalogWrite(async (tx) => {
         await this.pool.ensureBenefitPrice(actor, tx, version);
         const { rows: configs } = await tx.query<{
@@ -99,13 +109,23 @@ export class FreeChatService {
           Object.values(routes[0]!.cost_rates ?? {}).some((v) => v !== 0)
         )
           throw new AppError('conflict', '专用线路或采购成本有变化，原配置已保留');
+        // 换钥与启用是两件事。尊重管理员在预检期间对免费聊天做的暂停操作。
+        const settings = (await this.pool.read(tx)).settings;
+        if (activeRevision && !settings.modelKeys.includes(FREE_MODEL_KEY))
+          throw new AppError('conflict', '免费模型已移除，请先核对设置');
         await this.pool.configure(
           actor,
-          { enabled: true, dailyLimit: 0, modelKeys: [FREE_MODEL_KEY] },
+          activeRevision ? settings : { enabled: true, dailyLimit: 0, modelKeys: [FREE_MODEL_KEY] },
           tx,
         );
         const saved = await this.pool.read(tx);
-        return { ...saved, eligible: [{ modelKey: FREE_MODEL_KEY, displayName: 'V1 Free' }] };
+        const current = await this.upstreams.freeBinding(tx);
+        if (!current.activeRevision) throw new AppError('conflict', '未能确认线路版本');
+        return {
+          ...saved,
+          activeRevision: current.activeRevision,
+          eligible: [{ modelKey: FREE_MODEL_KEY, displayName: 'V1 Free' }],
+        };
       });
     } finally {
       this.provisioning = false;
@@ -171,6 +191,7 @@ export class FreeChatService {
       ...base,
       eligible,
       ...(binding.preparedRevision ? { preparedRevision: binding.preparedRevision } : {}),
+      ...(binding.activeRevision ? { activeRevision: binding.activeRevision } : {}),
     };
   }
   async configure(adminId: string, value: FreeChatSettings) {

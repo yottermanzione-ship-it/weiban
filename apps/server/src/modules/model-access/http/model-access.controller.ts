@@ -399,7 +399,7 @@ export class ModelAdminController {
     @Body(new ContractPipe(schema(A.provisionActiveFreeChat.body)))
     body: Out<typeof A.provisionActiveFreeChat.body>,
   ) {
-    return this.freeChat.provision(me.userId, body.apiKey);
+    return this.freeChat.provision(me.userId, body.apiKey, body.activeRevision);
   }
 
   @Get('free-chat/reviews')

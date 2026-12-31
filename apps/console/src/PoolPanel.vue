@@ -70,6 +70,7 @@ async function configure() {
     return;
   }
   const prepared = status.value?.preparedRevision;
+  const activeRevision = status.value?.activeRevision;
   await action(async () => {
     if (prepared) {
       await backend.send('prepareFreeChat', {
@@ -82,11 +83,17 @@ async function configure() {
       return;
     }
     const result = FreeChatOverview.parse(
-      await backend.send('provisionFreeChat', { body: { apiKey }, signal: ac.signal }),
+      await backend.send('provisionFreeChat', {
+        body: { apiKey, activeRevision },
+        signal: ac.signal,
+      }),
     );
     if (!valid()) return;
     status.value = result;
-    flash('已保存，当前环境的免费聊天已开启', 'ok');
+    flash(
+      activeRevision ? '密钥已更换，免费聊天开关保持原状' : '已保存，当前环境的免费聊天已开启',
+      'ok',
+    );
   });
 }
 async function toggle() {
@@ -217,6 +224,9 @@ onBeforeUnmount(() => {
           本环境已登记密钥。启用后，符合条件的用户可以自行选择 V1
           Free，搜索也会优先使用免费线路。原有价格不变。
         </p>
+        <p v-else-if="status.activeRevision">
+          更换密钥不会改变免费聊天开关。线路暂停时，请单独点击恢复。
+        </p>
         <p v-else>
           验证通过后启用本环境的免费模型和搜索优先线路。保留原有模型价格，不会替用户切换聊天模型。
         </p>
@@ -242,7 +252,7 @@ onBeforeUnmount(() => {
             :disabled="pending"
             @click="configure"
           >
-            {{ status.preparedRevision ? '验证并更换密钥' : '验证并启用' }}
+            {{ status.preparedRevision || status.activeRevision ? '验证并更换密钥' : '验证并启用' }}
           </button>
           <button
             v-if="status.settings.modelKeys.length && !status.preparedRevision"

@@ -485,13 +485,14 @@ export class UpstreamService {
       .digest('hex');
   }
 
-  async freeBinding() {
-    const row = await this.benefitAccount();
+  async freeBinding(tx?: DbTx) {
+    const row = await this.benefitAccount(tx);
     const configured = Boolean(row?.secretCiphertext.length);
     return {
       configured,
       verified: configured && row?.status === 'active',
       preparedRevision: row && configured && !row.enabled ? this.bindingRevision(row) : undefined,
+      activeRevision: row && configured && row.enabled ? this.bindingRevision(row) : undefined,
     };
   }
 
@@ -500,10 +501,13 @@ export class UpstreamService {
     adminId: string,
     input: string | { preparedRevision: string },
     preparation?: { preparedRevision?: string },
+    activeRevision?: string,
   ) {
     const prior = await this.benefitAccount();
     const previous = prior && this.bindingRevision(prior);
     const prepareOnly = preparation !== undefined;
+    if (!prepareOnly && typeof input === 'string' && activeRevision !== previous)
+      throw new AppError('conflict', '线路密钥已变更，请重新读取');
     if (prepareOnly && preparation.preparedRevision !== previous)
       throw new AppError('conflict', '登记信息已变更，请重新读取');
     const apiKey = typeof input === 'string' ? this.checkKey(input) : null;

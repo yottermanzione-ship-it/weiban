@@ -6755,6 +6755,7 @@ data class FreeChatManualReview(
 
 @Serializable
 data class FreeChatOverview(
+    @SerialName("activeRevision") val `activeRevision`: String? = null,
     @SerialName("preparedRevision") val `preparedRevision`: String? = null,
     @SerialName("settings") val `settings`: FreeChatSettings,
     @SerialName("used") val `used`: Long,
@@ -8208,6 +8209,7 @@ data class ModelAccessAdminEndpointsModelSelectionResponse(
 @Serializable
 data class ModelAccessAdminEndpointsProvisionActiveFreeChatBody(
     @SerialName("apiKey") val `apiKey`: String,
+    @SerialName("activeRevision") val `activeRevision`: String? = null,
 )
 
 @Serializable
