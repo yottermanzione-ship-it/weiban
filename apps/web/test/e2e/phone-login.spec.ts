@@ -125,7 +125,7 @@ test('注册入口使用独立的注册流程，手机号无需先绑微伴号�
   expect(creates).toBe(0);
   await expect(button('同意并注册')).toBeDisabled();
   await page.getByLabel('密码', { exact: true }).fill('temporary');
-  await button('返回修改手机号或验证码').click();
+  await button('返回').click();
   await expect(page.getByLabel('验证码', { exact: true })).toHaveValue('123456');
   await button('下一步').click();
   await expect(page.getByLabel('密码', { exact: true })).toHaveValue('');
@@ -140,6 +140,7 @@ test('注册入口使用独立的注册流程，手机号无需先绑微伴号�
   await expect(page.getByLabel('验证码', { exact: true })).toHaveValue('');
   await expect(page.getByLabel('密码', { exact: true })).toHaveCount(0);
   await expect(button('同意并登录')).toBeDisabled();
+  await expect(page.getByRole('button', { name: /秒后再试/ })).toBeDisabled();
   await button('注册').click();
   await expect(page.getByLabel('密码', { exact: true })).toHaveCount(0);
   await expect(page.getByLabel('验证码', { exact: true })).toHaveValue('');
@@ -156,4 +157,72 @@ test('未开放注册能力的旧站不能把手机号登录当作手机号注�
   await expect(page.getByRole('button', { name: /用手机号/ })).toHaveCount(0);
   await page.getByRole('button', { name: '已有账号，登录' }).click();
   await expect(page.getByRole('heading', { name: '手机号登录' })).toBeVisible();
+});
+
+test('注册错码回到第一步，过期不再提交，找回密码与注册共用发码间隔', async ({ page }) => {
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const field = (name: string) => page.getByLabel(name, { exact: true });
+  let submits = 0;
+  let sends = 0;
+  await page.route('**/api/v1/auth/phone/**', (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/status'))
+      return route.fulfill({
+        json: {
+          mode: 'aliyun',
+          environment: 'test',
+          signature: null,
+          registration: true,
+          passwordReset: true,
+        },
+      });
+    if (path.endsWith('/register/code')) {
+      sends++;
+      return route.fulfill({
+        json: {
+          challengeId: '019c0000-0000-7000-8000-000000000043',
+          expiresInSeconds: 300,
+          resendAfterSeconds: 60,
+        },
+      });
+    }
+    if (path.endsWith('/register')) {
+      submits++;
+      return route.fulfill({
+        status: 400,
+        json: {
+          error: {
+            code: 'bad_request',
+            message: '验证码不正确或已过期，请重试',
+            requestId: 'test',
+          },
+        },
+      });
+    }
+    return route.abort();
+  });
+  await page.goto('/');
+  await button('注册').click();
+  await field('手机号').fill('19900004020');
+  await button('发送验证码').click();
+  await expect(page.getByText(/请留意微伴验证码短信/)).toBeVisible();
+  await field('验证码').fill('123456');
+  await button('下一步').click();
+  await field('密码').fill('temporary-pass');
+  await button('同意并注册').click();
+  await expect(page.getByRole('alert')).toContainText('验证码不正确');
+  await expect(field('验证码')).toHaveValue('');
+  await field('验证码').fill('654321');
+  await button('下一步').click();
+  await expect(field('密码')).toHaveValue('');
+  await field('密码').fill('temporary-pass');
+  await page.clock.setFixedTime(new Date(Date.now() + 360000));
+  await button('同意并注册').click();
+  await expect(page.getByRole('alert')).toContainText('验证码已过期');
+  await expect(button('下一步')).toBeDisabled();
+  await page.clock.setFixedTime(new Date());
+  await button('已有账号，登录').click();
+  await button('找回密码').click();
+  await expect(page.getByRole('button', { name: /秒后再试/ })).toBeDisabled();
+  expect({ submits, sends }).toEqual({ submits: 1, sends: 1 });
 });

@@ -12,7 +12,7 @@ import { useWhiteSurface } from '../data/display-prefs.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import { BackArrow, MenuRow, useBack } from './shell-kit.js';
 import { showToast } from './toast.js';
-import { phoneCodeNote } from './phone-code-note.js';
+import { phoneCodeNote, phoneRetryAt } from './phone-code-note.js';
 import './phone-auth.css';
 
 export function ChangePasswordRow() {
@@ -106,7 +106,7 @@ export function PhonePassword({
   const [error, setError] = useState('');
   const [challenge, setChallenge] = useState<PhoneChallenge | null>(null);
   const [ticket, setTicket] = useState<{ ticket: string; until: number } | null>(null);
-  const [deadline, setDeadline] = useState(0);
+  const [deadline, setDeadline] = useState(() => phoneRetryAt(access));
   const [now, setNow] = useState(Date.now);
   const remaining = Math.max(0, Math.ceil((deadline - now) / 1000));
   const valid = PhoneNumberCN.safeParse(phone).success;
@@ -160,7 +160,7 @@ export function PhonePassword({
         setChallenge(data);
         const instant = Date.now();
         setNow(instant);
-        setDeadline(instant + data.resendAfterSeconds * 1000);
+        setDeadline(phoneRetryAt(access, data));
         form.current?.querySelector<HTMLInputElement>('[autocomplete="one-time-code"]')?.focus();
       } else if (challenge && !ticket) {
         const proof = await api.call(signedIn ? E.verifyChangeCode : E.verifyPasswordCode, {

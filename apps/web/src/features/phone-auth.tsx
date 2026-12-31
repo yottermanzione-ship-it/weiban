@@ -11,16 +11,16 @@ import { currentDevice } from '../data/device-info.js';
 import { useWhiteSurface } from '../data/display-prefs.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import { useAuth } from '../app/auth.js';
-import { authFailureMessage, type AuthFailureStage } from './auth-errors.js';
+import { ApiFailure } from '@weiban/client-core';
+import { runtimeLogs } from '../data/runtime-logs.js';
+import { authFailureReason, authFailureMessage, type AuthFailureStage } from './auth-errors.js';
 import { MenuRow, BackArrow, useBack } from './shell-kit.js';
 import { OldIcon } from './old-icons.js';
 import { showToast } from './toast.js';
-import { phoneCodeNote } from './phone-code-note.js';
+import { phoneCodeNote, phoneRetryAt } from './phone-code-note.js';
 import './phone-auth.css';
 
 type Enrollment = { username: string; password: string };
-// 同一页内切换登录方式时只保留时限，不保存手机号或验证码。
-const nextTestSend = { login: 0, register: 0, bind: 0 };
 export function PhoneSettingsRow() {
   const status = useRemote(E.phoneAccess, { networkOnly: true });
   const enabled = !!status.data && status.data.mode !== 'off';
@@ -134,12 +134,8 @@ export function PhoneLoginPage({
 }) {
   return (
     <main className="auth-page wx-auth">
-      <div className="wx-auth-top">
-        <button className="nav-bar-icon" type="button" aria-label="返回" onClick={back}>
-          <OldIcon name="wechat/close" size={24} />
-        </button>
-      </div>
       <PhoneForm
+        back={back}
         access={access}
         passwordLogin={passwordLogin}
         registering={registering}
@@ -151,6 +147,7 @@ export function PhoneLoginPage({
   );
 }
 function PhoneForm({
+  back,
   access,
   masked,
   passwordLogin,
@@ -161,6 +158,7 @@ function PhoneForm({
   switchPhoneMode,
 }: {
   access: PhoneAccess;
+  back?: () => void;
   masked?: string | null;
   passwordLogin?: () => void;
   enroll?: Enrollment | null;
@@ -170,7 +168,6 @@ function PhoneForm({
   switchPhoneMode?: () => void;
 }) {
   const login = !!passwordLogin && !registering && !enroll;
-  const purpose = registering ? 'register' : login ? 'login' : 'bind';
   const unlink = !!masked;
   const navigate = useNavigate();
   const auth = useAuth();
@@ -180,9 +177,8 @@ function PhoneForm({
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [proof, setProof] = useState<(PhoneChallenge & { ticket?: string }) | null>(null);
-  const [retryAt, setRetryAt] = useState(() =>
-    access.environment === 'test' ? nextTestSend[purpose] : 0,
-  );
+  const [retryAt, setRetryAt] = useState(() => phoneRetryAt(access));
+  const expiresAt = useRef(0);
   const [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState<'send' | 'verify' | null>(null);
   const [error, setError] = useState('');
@@ -234,9 +230,8 @@ function PhoneForm({
       if (!active()) return;
       const receivedAt = Date.now();
       setNow(receivedAt);
-      const deadline = receivedAt + result.resendAfterSeconds * 1000;
-      if (access.environment === 'test') nextTestSend[purpose] = deadline;
-      setRetryAt(deadline);
+      expiresAt.current = receivedAt + result.expiresInSeconds * 1000;
+      setRetryAt(phoneRetryAt(access, result));
       setProof(result);
       codeInput.current?.focus();
     } catch (e) {
@@ -246,9 +241,21 @@ function PhoneForm({
       if (active()) setBusy(null);
     }
   }
+  function editCode() {
+    setSettingPassword(false);
+    setPassword('');
+    setError('');
+  }
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (inFlight.current || !active() || !canSubmit) return;
+    if (registering && Date.now() >= expiresAt.current) {
+      editCode();
+      setProof(null);
+      setCode('');
+      setError('验证码已过期，请重新获取。');
+      return;
+    }
     if (registering && !settingPassword) {
       setError('');
       setSettingPassword(true);
@@ -286,8 +293,21 @@ function PhoneForm({
       showToast(unlink ? '已解除绑定' : '手机号已绑定', 2000, 'success');
       navigate(required ? '/chat' : '/settings/security', { replace: true });
     } catch (e) {
-      if (active())
-        setError(login || registering || enroll ? authFailureMessage(e, stage) : friendlyError(e));
+      if (active()) {
+        if (login || registering || enroll) {
+          if (!(e instanceof ApiFailure)) runtimeLogs.captureAuth(stage, authFailureReason(e));
+          if (
+            registering &&
+            stage === 'request' &&
+            e instanceof ApiFailure &&
+            e.code === 'bad_request'
+          ) {
+            editCode();
+            setCode('');
+          }
+          setError(authFailureMessage(e, stage));
+        } else setError(friendlyError(e));
+      }
     } finally {
       inFlight.current = false;
       if (mounted.current) setBusy(null);
@@ -295,6 +315,19 @@ function PhoneForm({
   }
   return (
     <>
+      {back && (
+        <div className="wx-auth-top">
+          <button
+            className="nav-bar-icon"
+            type="button"
+            aria-label="返回"
+            disabled={!!busy}
+            onClick={settingPassword ? editCode : back}
+          >
+            {settingPassword ? <BackArrow /> : <OldIcon name="wechat/close" size={24} />}
+          </button>
+        </div>
+      )}
       <h1 className="wx-auth-title">
         {settingPassword
           ? '设置密码'
@@ -417,16 +450,7 @@ function PhoneForm({
           <p className="wx-auth-note">仅用于测试服，不影响正式服账号。</p>
         )}
         {settingPassword ? (
-          <button
-            className="wx-auth-link"
-            type="button"
-            disabled={!!busy}
-            onClick={() => {
-              setSettingPassword(false);
-              setPassword('');
-              setError('');
-            }}
-          >
+          <button className="wx-auth-link" type="button" disabled={!!busy} onClick={editCode}>
             返回修改手机号或验证码
           </button>
         ) : (

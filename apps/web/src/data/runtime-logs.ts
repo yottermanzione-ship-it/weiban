@@ -315,7 +315,13 @@ class RuntimeLogs {
     if (
       event.code === 'invalid_response' &&
       event.method === 'POST' &&
-      [IdentityEndpoints.login.path, IdentityEndpoints.register.path].includes(event.route)
+      [
+        IdentityEndpoints.login.path,
+        IdentityEndpoints.register.path,
+        IdentityEndpoints.loginWithPhone.path,
+        IdentityEndpoints.registerWithPhone.path,
+        IdentityEndpoints.bindAndLogin.path,
+      ].includes(event.route)
     ) {
       this.captureAuth('request', 'invalid_data');
       return;

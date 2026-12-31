@@ -15,12 +15,15 @@ const AFTER_AUTH = 0.35;
 
 export function BootSplash({
   onDone,
-  chatSuspended = false,
+  chatSuspended,
+  checking,
 }: {
   onDone(): void;
-  chatSuspended?: boolean;
+  chatSuspended: boolean;
+  checking: boolean;
 }) {
   const auth = useAuth();
+  const started = useRef(false);
   const { state, errorFatal } = useChat();
   const chat = useRef<{
     promise: Promise<LocalSyncState | null>;
@@ -36,9 +39,10 @@ export function BootSplash({
   // 本机聊天数据读出来（或首次同步完成）即就绪；本机数据坏了就不等，进去由页面提示。
   useEffect(() => {
     // 核对或绑定手机号时聊天驱动暂停，不等一个不会完成的首次同步。
-    if (chatSuspended || errorFatal) chat.current?.resolve(null);
+    if ((chatSuspended && (!checking || started.current)) || errorFatal)
+      chat.current?.resolve(null);
     else if (state.initialized) chat.current?.resolve(state);
-  }, [state, errorFatal, chatSuspended]);
+  }, [state, errorFatal, chatSuspended, checking]);
   // 等登录状态恢复时进度条慢慢往前走，不停在原地。
   useEffect(() => {
     if (!auth.loading) return;
@@ -49,11 +53,15 @@ export function BootSplash({
     }, 200);
     return () => window.clearInterval(timer);
   }, [auth.loading]);
-  const started = useRef(false);
   const userId = auth.session?.user.userId;
   const sessionId = auth.session?.session.sessionId;
   useEffect(() => {
     if (auth.loading || started.current) return;
+    // 核对慢时先露出可重试的页面。确认绑定后再预热，避免途中启动聊天又把它停掉。
+    if (checking) {
+      const timer = window.setTimeout(() => finishBoot(), 600);
+      return () => window.clearTimeout(timer);
+    }
     started.current = true;
     setBootProgress(AFTER_AUTH);
     performance.mark('weiban:boot-auth');
@@ -70,6 +78,6 @@ export function BootSplash({
         finishBoot();
         onDone();
       });
-  }, [auth.loading, userId, sessionId, onDone, chatSuspended]);
+  }, [auth.loading, userId, sessionId, onDone, chatSuspended, checking]);
   return null;
 }

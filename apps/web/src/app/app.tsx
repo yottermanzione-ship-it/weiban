@@ -29,7 +29,7 @@ import { MiniAppFrame, MiniAppsHomePage, miniAppFor } from '../features/miniapps
 import { ReleaseCenter, useAnnouncementUnread } from '../features/release-center.js';
 import { aiStickerSettingsPath } from '../features/ai-sticker-notice.js';
 import { CallProvider } from '../features/call.js';
-import { SnackbarHost, ToastHost } from '../features/toast.js';
+import { showToast, SnackbarHost, ToastHost } from '../features/toast.js';
 import { AchievementWatcher, useAchievementsDot } from '../features/achievement-watcher.js';
 import { ActivityDock } from '../features/activity-dock.js';
 import { useMomentsBadge, useNewFriendsDot } from '../features/tab-badges.js';
@@ -450,9 +450,26 @@ function Shell({ phone }: { phone: ReturnType<typeof usePhonePolicy> }) {
     );
   if (phone.checking)
     return (
-      <p className="empty" role="status">
-        正在核对账号…
-      </p>
+      <main className="auth-page wx-auth">
+        <div className="wx-auth-top">
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => void auth.logout().catch(() => showToast('退出失败，请重试'))}
+          >
+            退出登录
+          </button>
+        </div>
+        <div className="wx-auth-form">
+          <p role="status" className="empty">
+            正在核对账号…
+          </p>
+          <button type="button" className="wx-auth-link" onClick={phone.retry}>
+            重试
+          </button>
+        </div>
+        <ToastHost />
+      </main>
     );
   if (phone.required)
     return (
@@ -761,7 +778,9 @@ function AuthenticatedApp() {
   return (
     <ChatProvider suspended={chatSuspended}>
       <Shell phone={phone} />
-      {booting && <BootSplash onDone={bootDone} chatSuspended={chatSuspended} />}
+      {booting && (
+        <BootSplash onDone={bootDone} chatSuspended={chatSuspended} checking={phone.checking} />
+      )}
     </ChatProvider>
   );
 }

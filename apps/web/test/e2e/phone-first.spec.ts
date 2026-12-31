@@ -249,6 +249,11 @@ test('到期后首次核对绑定状态，即使查询未返回也不等待暂�
   await setup(page, state);
   await button(page, '稍后再说').click();
   state.required = true;
+  let syncs = 0;
+  await page.route('**/api/v1/sync/**', (route) => {
+    syncs++;
+    return route.continue();
+  });
   let resume!: () => void;
   const pending = new Promise<void>((resolve) => {
     resume = resolve;
@@ -258,14 +263,73 @@ test('到期后首次核对绑定状态，即使查询未返回也不等待暂�
     await route.fulfill({ json: { maskedPhone: null } });
   });
   try {
+    const query = page.waitForRequest('**/api/v1/me/phone');
     await page.reload();
+    await query;
     await expect(page.getByText('正在核对账号…')).toBeVisible();
     await expect(page.locator('#boot-splash')).toHaveCount(0, { timeout: 5000 });
     await expect(page.getByText('正在核对账号…')).toBeVisible();
+    await expect(button(page, '退出登录')).toBeVisible();
+    await expect(button(page, '重试')).toBeVisible();
+    expect(syncs).toBe(0);
     await expect(page.getByRole('navigation', { name: '主导航' })).toHaveCount(0);
   } finally {
     resume();
   }
   await expect(page.getByRole('heading', { name: '绑定手机号' })).toBeVisible();
   await expect(button(page, '退出登录')).toBeVisible();
+});
+
+test('登录方式未返回时可切换微伴号，原账号要求绑定时重新读取策略', async ({ page }) => {
+  let sends = 0;
+  let resume!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  await page.route('**/api/v1/auth/phone/status', async (route) => {
+    await pending;
+    return route.fulfill({
+      status: 503,
+      json: { error: { code: 'service_unavailable', message: '稍后再试', requestId: 'test' } },
+    });
+  });
+  await page.route('**/api/v1/auth/login', (route) =>
+    route.fulfill({
+      status: 403,
+      json: {
+        error: {
+          code: 'forbidden',
+          requestId: 'test',
+          message: '请先绑定手机号',
+          details: { reason: 'phone_binding_required' },
+        },
+      },
+    }),
+  );
+  await page.route('**/api/v1/auth/phone/bind-login/code', (route) => {
+    sends++;
+    return route.abort();
+  });
+  try {
+    await page.goto('/');
+    await button(page, '登录').click();
+    await expect(page.getByText('正在打开…')).toBeVisible();
+    await button(page, '用微伴号登录').click();
+    await field(page, '账号').fill(username);
+    await field(page, '密码').fill(password);
+  } finally {
+    resume();
+  }
+  await button(page, '同意并登录').click();
+  await page.getByRole('dialog').getByRole('button', { name: '去绑定' }).click();
+  await expect(button(page, '重新加载')).toBeVisible();
+  await page.route('**/api/v1/auth/phone/status', (route) =>
+    route.fulfill({
+      json: { mode: 'aliyun', environment: 'test', signature: '演练', registration: true },
+    }),
+  );
+  await button(page, '重新加载').click();
+  await expect(field(page, '手机号')).toBeVisible();
+  await expect(button(page, '绑定并登录')).toBeDisabled();
+  expect(sends).toBe(0);
 });

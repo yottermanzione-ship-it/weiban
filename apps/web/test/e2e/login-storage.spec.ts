@@ -57,6 +57,7 @@ async function setup(
   page: Page,
   fault: Fault,
   reply: 'ok' | 'password' | 'limited' | 'invalid' | 'non-json' = 'ok',
+  byPhone = false,
 ) {
   const events: ClientRuntimeEvent[] = [];
   const logins: Array<{ installationId?: string }> = [];
@@ -69,7 +70,19 @@ async function setup(
       events.push(...batch.events);
       return route.fulfill({ json: { accepted: true } });
     }
-    if (path === '/api/v1/auth/login') {
+    if (byPhone && path === '/api/v1/auth/phone/status')
+      return route.fulfill({
+        json: { mode: 'aliyun', environment: 'test', signature: '微伴', registration: true },
+      });
+    if (byPhone && path === '/api/v1/auth/phone/code')
+      return route.fulfill({
+        json: {
+          challengeId: '019c0000-0000-7000-8000-000000000041',
+          expiresInSeconds: 300,
+          resendAfterSeconds: 60,
+        },
+      });
+    if (path === (byPhone ? '/api/v1/auth/phone/login' : '/api/v1/auth/login')) {
       const body = request.postDataJSON() as { device: { installationId?: string } };
       logins.push(body.device);
       if (reply === 'password')
@@ -105,6 +118,13 @@ async function setup(
   });
   await page.goto('/');
   await page.getByRole('button', { name: '登录', exact: true }).click();
+  if (byPhone) {
+    await page.getByLabel('手机号', { exact: true }).fill('19900002009');
+    await page.getByRole('button', { name: '发送验证码', exact: true }).click();
+    await expect(page.getByText(/请留意微伴验证码短信/)).toBeVisible();
+    await page.getByLabel('验证码', { exact: true }).fill('623425');
+    return { events, logins };
+  }
   await expect(page.getByText('暂时无法读取登录方式，请检查网络。')).toBeVisible();
   await page.getByRole('button', { name: '用微伴号登录', exact: true }).click();
   await page.getByLabel('账号', { exact: true }).fill('storage_audit');
@@ -203,5 +223,29 @@ for (const reply of ['invalid', 'non-json'] as const) {
     expect(events.filter((event) => event.api?.route === '/api/v1/auth/login')).toHaveLength(0);
     expect(logins).toHaveLength(1);
     await page.screenshot({ path: info.outputPath(`login-${reply}.png`) });
+  });
+}
+
+for (const fault of ['denied', 'quota', 'invalid'] as const) {
+  test('短信登录仅上报匿名诊断 ' + fault, async ({ page }) => {
+    const { events, logins } = await setup(
+      page,
+      fault === 'invalid' ? 'none' : fault,
+      fault === 'invalid' ? 'invalid' : 'ok',
+      true,
+    );
+    await submit(page);
+    await expect(page.getByRole('alert')).toContainText(
+      fault === 'invalid'
+        ? '登录数据处理异常'
+        : fault === 'denied'
+          ? '浏览器限制了本机存储'
+          : '本机存储空间不足',
+    );
+    expect(logins).toHaveLength(fault === 'denied' ? 0 : 1);
+    if (fault === 'invalid') await expectDiagnostic(events, 'request', 'invalid_data');
+    else if (fault === 'denied') await expectDiagnostic(events, 'storage_check', 'storage_denied');
+    else await expectDiagnostic(events, 'session_save', 'quota_exceeded');
+    expect(JSON.stringify(events)).not.toMatch(/19900002009|623425/);
   });
 }

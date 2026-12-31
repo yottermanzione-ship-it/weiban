@@ -52,6 +52,7 @@ test('找回密码先验证绑定手机，再录入两遍新密码。凭证不�
   expect(actions).toEqual([]);
   await field('手机号').fill(phone);
   await button('发送验证码').click();
+  await expect(page.getByText(/微伴验证码由【测试签名】代发。5 分钟内有效/)).toBeVisible();
   await expect(button('下一步')).toBeDisabled();
   await field('验证码').fill('123456');
   await button('下一步').click();

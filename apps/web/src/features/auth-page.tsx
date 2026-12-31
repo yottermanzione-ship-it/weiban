@@ -88,9 +88,7 @@ export function AuthPage() {
         stage === 'request' &&
         e instanceof ApiFailure &&
         e.code === 'forbidden' &&
-        e.details?.reason === 'phone_binding_required' &&
-        phoneStatus.data &&
-        phoneStatus.data.mode !== 'off'
+        e.details?.reason === 'phone_binding_required'
       ) {
         form.current?.reset();
         setEnroll(body);
@@ -112,7 +110,7 @@ export function AuthPage() {
         }}
       />
     );
-  if (!welcome && phone && !phoneStatus.data && phoneStatus.error)
+  if (!welcome && phone && (!phoneStatus.data || (enroll && phoneStatus.data.mode === 'off')))
     return (
       <main className="auth-page wx-auth">
         <div className="wx-auth-top">
@@ -120,19 +118,28 @@ export function AuthPage() {
             type="button"
             className="nav-bar-icon"
             aria-label="返回"
-            onClick={() => setWelcome(true)}
+            onClick={() => {
+              if (enroll) {
+                setEnroll(null);
+                setPhone(false);
+              } else setWelcome(true);
+            }}
           >
             <OldIcon name="wechat/close" size={24} />
           </button>
         </div>
-        <h1 className="wx-auth-title">{register ? '手机号注册' : '手机号登录'}</h1>
+        <h1 className="wx-auth-title">
+          {enroll ? '绑定手机号' : register ? '手机号注册' : '手机号登录'}
+        </h1>
         <div className="wx-auth-form">
           <p className="wx-auth-note" role="status">
-            暂时无法读取登录方式，请检查网络。
+            {phoneStatus.loading ? '正在打开…' : '暂时无法读取登录方式，请检查网络。'}
           </p>
-          <button className="wx-auth-link" type="button" onClick={phoneStatus.refresh}>
-            重新加载
-          </button>
+          {!phoneStatus.loading && (
+            <button className="wx-auth-link" type="button" onClick={phoneStatus.refresh}>
+              重新加载
+            </button>
+          )}
           <button
             className="wx-auth-link"
             type="button"
@@ -144,14 +151,6 @@ export function AuthPage() {
             用微伴号登录
           </button>
         </div>
-      </main>
-    );
-  if (!welcome && phone && !phoneStatus.data && phoneStatus.loading)
-    return (
-      <main className="auth-page wx-auth">
-        <p className="empty" role="status">
-          正在打开…
-        </p>
       </main>
     );
   if (
@@ -338,7 +337,14 @@ export function AuthPage() {
           title="请先绑定手机号"
           actions={[
             { label: '取消', onClick: () => setEnroll(null) },
-            { label: '去绑定', tone: 'primary', onClick: () => setPhone(true) },
+            {
+              label: '去绑定',
+              tone: 'primary',
+              onClick: () => {
+                if (!phoneStatus.data || phoneStatus.data.mode === 'off') phoneStatus.refresh();
+                setPhone(true);
+              },
+            },
           ]}
         >
           <p>好友、聊天记录和积分都会保留。</p>

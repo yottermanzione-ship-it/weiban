@@ -20,9 +20,19 @@ export function usePhonePolicy(session: AuthResponse | null) {
   const owner = normal ? session.user.userId + ':' + session.session.sessionId : '';
   const read = () => bindingRestriction(owner);
   const forced = useSyncExternalStore(watchPhoneBinding, read, read);
-  const status = useRemote(IdentityEndpoints.phoneAccess, { networkOnly: true }, normal, changed);
+  const status = useRemote(
+    IdentityEndpoints.phoneAccess,
+    { networkOnly: true, timeoutMs: 3500 },
+    normal,
+    changed,
+  );
   const policy = normal && status.data?.mode !== 'off' ? status.data?.bindingPolicy : undefined;
-  const link = useRemote(IdentityEndpoints.phoneBinding, { networkOnly: true }, !!policy, changed);
+  const link = useRemote(
+    IdentityEndpoints.phoneBinding,
+    { networkOnly: true, timeoutMs: 8000 },
+    !!policy,
+    changed,
+  );
   const { refresh: refreshStatus } = status;
   const { refresh: refreshLink } = link;
   useEffect(() => {
@@ -87,7 +97,15 @@ export function usePhonePolicy(session: AuthResponse | null) {
   }, [normal, policy, refreshStatus, refreshLink]);
   const missing = !!policy && link.data?.maskedPhone === null;
   return {
-    checking: !forced && !!policy?.required && !link.data && !link.error,
+    // 普通会话在首次查询期间暂停启动。拿不到策略仍沿用原离线行为，明确的绑定限制优先。
+    checking:
+      !forced &&
+      normal &&
+      ((!status.data && !status.error) || (!!policy?.required && !link.data && !link.error)),
+    retry: () => {
+      if (policy) refreshLink();
+      else refreshStatus();
+    },
     required: !!forced || (!!policy?.required && (missing || (!link.data && !!link.error))),
     notice: !forced && missing && !policy?.required && !link.error ? policy?.requiredAt : undefined,
   };
