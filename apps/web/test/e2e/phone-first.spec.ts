@@ -278,7 +278,11 @@ test('到期后首次核对绑定状态，即使查询未返回也不等待暂�
     await expect(page.locator('#boot-splash')).toHaveCount(0, { timeout: 5000 });
     await expect(page.getByText('正在核对账号…')).toBeVisible();
     await expect(button(page, '退出登录')).toBeVisible();
-    await expect(button(page, '重试')).toBeVisible();
+    await expect(button(page, '重新核对')).toBeVisible();
+    await expect(button(page, '重试')).toHaveCount(0);
+    const recheck = page.waitForRequest('**/api/v1/me/phone');
+    await button(page, '重新核对').click();
+    await recheck;
     expect(syncs).toBe(0);
     await expect(page.getByRole('navigation', { name: '主导航' })).toHaveCount(0);
   } finally {

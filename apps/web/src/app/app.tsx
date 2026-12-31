@@ -465,7 +465,7 @@ function Shell({ phone }: { phone: ReturnType<typeof usePhonePolicy> }) {
             正在核对账号…
           </p>
           <button type="button" className="wx-auth-link" onClick={phone.retry}>
-            重试
+            重新核对
           </button>
         </div>
         <ToastHost />
