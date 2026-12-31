@@ -332,7 +332,7 @@ export class ModelAdminController {
     @Body(new ContractPipe(schema(A.provisionFreeChat.body)))
     body: Out<typeof A.provisionFreeChat.body>,
   ) {
-    return this.upstreams.prepareFreeBinding(me.userId, body.apiKey);
+    return this.upstreams.prepareFreeBinding(me.userId, body.apiKey, body.preparedRevision);
   }
   @Get('free-chat/reviews')
   @RequireAuth(A.freeChatReviews.auth)

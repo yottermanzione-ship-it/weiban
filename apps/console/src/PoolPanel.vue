@@ -33,6 +33,7 @@ async function action(run: () => Promise<void>) {
   }
 }
 async function load() {
+  if (key.value) key.value.value = '';
   if (props.review) {
     const result = FreeChatReviewQueue.parse(
       await backend.send('freeChatReviews', { signal: ac.signal }),
@@ -55,7 +56,10 @@ async function configure() {
   }
   await action(async () => {
     const result = FreePoolBinding.parse(
-      await backend.send('provisionFreeChat', { body: { apiKey }, signal: ac.signal }),
+      await backend.send('provisionFreeChat', {
+        body: { apiKey, preparedRevision: status.value?.preparedRevision },
+        signal: ac.signal,
+      }),
     );
     if (!valid()) return;
     status.value = result;

@@ -6,6 +6,7 @@
  * - 数据库只有密文和掩码；任何返回值只有掩码；日志、审计、事件里都不出现密钥；
  * - 解密只在 withApiKey() 里发生（D-L0-09 的网关发请求那一刻用），用完即弃。
  */
+import { createHash } from 'node:crypto';
 import { FREE_GATEWAY_BASE, isFreeGateway } from '../domain/free-route.js';
 import { Inject, Injectable } from '@nestjs/common';
 import type { AdminAlertFacts, Upstream, UpstreamKind, UpstreamStatus } from '@weiban/contracts';
@@ -439,8 +440,14 @@ export class UpstreamService {
   }
 
   /** 更换密钥：先用新密钥测试，成功才替换；失败 422，旧密钥不变。 */
-  async rotateKey(adminId: string, upstreamId: string, rawKey: string): Promise<Upstream> {
+  async rotateKey(
+    adminId: string,
+    upstreamId: string,
+    rawKey: string,
+    preparedRevision?: string,
+  ): Promise<Upstream> {
     const current = await this.get(upstreamId);
+    this.checkPreparedRevision(current, preparedRevision);
     const apiKey = this.checkKey(rawKey);
     const failure = await this.runProbe(current.kind as Kind, current.baseUrl, apiKey);
     if (failure) {
@@ -459,6 +466,7 @@ export class UpstreamService {
     this.forgetKeyCheck(upstreamId);
     return this.database.transaction(async (tx) => {
       const row = await this.lock(tx, upstreamId);
+      this.checkPreparedRevision(row, preparedRevision);
       const now = this.clock.now();
       const sealed = await this.crypto.seal(
         PLATFORM_KEY_OWNER,
@@ -666,6 +674,25 @@ export class UpstreamService {
     );
   }
 
+  private bindingRevision(row: UpstreamRow) {
+    return createHash('sha256')
+      .update([row.id, row.updatedAt.toISOString(), row.status, row.enabled].join('/'))
+      .update(row.secretCiphertext)
+      .digest('hex');
+  }
+
+  private checkPreparedRevision(row: UpstreamRow, preparedRevision?: string) {
+    if (!isFreeGateway(row.baseUrl) && preparedRevision === undefined) return;
+    if (
+      row.baseUrl !== FREE_GATEWAY_BASE ||
+      row.enabled ||
+      row.kind !== 'openai_compatible' ||
+      row.provider !== 'freellmapi' ||
+      this.bindingRevision(row) !== preparedRevision
+    )
+      throw new AppError('conflict', '请重新读取 V1 Free 当前登记，再更换密钥');
+  }
+
   private preparing = false;
   private async findBenefit() {
     const rows = await this.database.db
@@ -685,15 +712,18 @@ export class UpstreamService {
     return {
       configured: Boolean(row?.secretCiphertext.length),
       verified: row?.status === 'active',
+      ...(row ? { preparedRevision: this.bindingRevision(row) } : {}),
     };
   }
   /** 仅检查模型列表。登记账号保持禁用，不创建价格、模型或可用路由。 */
-  async prepareFreeBinding(actor: string, apiKey: string) {
+  async prepareFreeBinding(actor: string, apiKey: string, preparedRevision?: string) {
     if (this.preparing) throw new AppError('conflict', '正在核对服务，请稍后重试');
     this.preparing = true;
     try {
       const old = await this.findBenefit();
-      if (old) await this.rotateKey(actor, old.id, apiKey);
+      if ((old && this.bindingRevision(old)) !== preparedRevision)
+        throw new AppError('conflict', '登记信息已变更，请重新读取');
+      if (old) await this.rotateKey(actor, old.id, apiKey, preparedRevision);
       else
         await this.create(actor, {
           name: 'FreeLLMAPI · V1 Free',

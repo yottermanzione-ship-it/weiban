@@ -6647,6 +6647,7 @@ data class FreeChatReviewQueue(
 data class FreePoolBinding(
     @SerialName("configured") val `configured`: Boolean,
     @SerialName("verified") val `verified`: Boolean,
+    @SerialName("preparedRevision") val `preparedRevision`: String? = null,
 )
 
 @Serializable
@@ -7979,6 +7980,7 @@ data class ModelAccessAdminEndpointsModelSelectionResponse(
 @Serializable
 data class ModelAccessAdminEndpointsProvisionFreeChatBody(
     @SerialName("apiKey") val `apiKey`: String,
+    @SerialName("preparedRevision") val `preparedRevision`: String? = null,
 )
 
 @Serializable
