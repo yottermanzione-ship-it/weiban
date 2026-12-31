@@ -116,7 +116,8 @@ import { dividerTime, needsDivider } from './time-format.js';
 interface Upload {
   localId: string;
   kind: 'image' | 'voice';
-  freeChatOnly?: boolean;
+  freeChatOnly: boolean;
+  owner: string;
   blob: Blob;
   url?: string;
   width: number | null;
@@ -658,8 +659,9 @@ function ConversationView({
   const [panel, setPanel] = useState<'none' | 'sticker' | 'plus'>('none');
   const [uploads, setUploads] = useState<Upload[]>([]);
   const uploadUrlsRef = useRef(new Set<string>());
+  const uploading = useRef(new Set<string>());
   const mountedRef = useRef(true);
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true;
     const urls = uploadUrlsRef.current;
     return () => {
@@ -843,9 +845,55 @@ function ConversationView({
     }
     setUploads((list) => list.filter((u) => u.localId !== upload.localId));
   }
+  // 重发与多选可能跨过设置更新。只按选择文件时的通道发送，不能悄悄改走其他模型。
+  function uploadAllowed(upload: Upload) {
+    if (!mountedRef.current || upload.owner !== api.ownerKey() || upload.owner !== ownerKey)
+      return false;
+    if (upload.freeChatOnly !== freeOnly) {
+      showToast('聊天模型已切换，请切回原模型后重发');
+      return false;
+    }
+    if (upload.kind === 'voice' && (privateMode || freeOnly)) {
+      showToast('当前模式不支持语音消息');
+      return false;
+    }
+    if (freeBlocked || groupLocked) {
+      showToast('当前聊天暂时无法发送，请恢复后重发');
+      return false;
+    }
+    return !blockSend();
+  }
+  const canUpload = useRef(uploadAllowed);
+  useLayoutEffect(() => {
+    canUpload.current = uploadAllowed;
+  });
   async function runUpload(upload: Upload) {
-    patchUpload(upload.localId, { failed: false, progress: 0 });
+    if (uploading.current.has(upload.localId)) return;
+    uploading.current.add(upload.localId);
+    const retain = () => {
+      if (mountedRef.current) patchUpload(upload.localId, { failed: true });
+    };
+    // 失败图片可能已放了很久。重发时不复用之前请求的状态，查询失败也不放行。
+    async function retryReady() {
+      const current = await api
+        .call(ModelAccessEndpoints.getFreeChat, {
+          query: { characterId: roleId },
+          networkOnly: true,
+          signal: new AbortController().signal,
+        })
+        .catch(() => null);
+      if (!mountedRef.current || api.ownerKey() !== upload.owner) return false;
+      if (current?.selected && current.characterId === roleId && current.state === 'ready')
+        return true;
+      free.refresh();
+      showToast('暂时无法用 V1 Free 发送，请稍后重发');
+      return false;
+    }
     try {
+      if (!canUpload.current(upload)) return retain();
+      patchUpload(upload.localId, { failed: false, progress: 0 });
+      const checkRetry = upload.failed && upload.freeChatOnly;
+      if (checkRetry && (!(await retryReady()) || !canUpload.current(upload))) return retain();
       const media = await uploadMedia(
         upload.kind === 'image' ? 'chat_image' : 'chat_voice',
         upload.blob,
@@ -854,6 +902,8 @@ function ConversationView({
           onProgress: (progress) => patchUpload(upload.localId, { progress }),
         },
       );
+      if (!canUpload.current(upload)) return retain();
+      if (checkRetry && (!(await retryReady()) || !canUpload.current(upload))) return retain();
       const body: UserSendableContent =
         upload.kind === 'image'
           ? {
@@ -868,7 +918,7 @@ function ConversationView({
               durationMs: Math.round(upload.durationMs ?? 1000),
               transcript: null,
             };
-      await chat.sendContent(id, body, upload.freeChatOnly || freeOnly);
+      await chat.sendContent(id, body, upload.freeChatOnly);
       dropUpload(upload);
     } catch (e) {
       if (
@@ -879,7 +929,9 @@ function ConversationView({
       ) {
         showToast(friendlyError(e));
         dropUpload(upload);
-      } else patchUpload(upload.localId, { failed: true });
+      } else retain();
+    } finally {
+      uploading.current.delete(upload.localId);
     }
   }
   async function pickImages(event: ChangeEvent<HTMLInputElement>) {
@@ -898,6 +950,7 @@ function ConversationView({
           localId: crypto.randomUUID(),
           kind: 'image',
           freeChatOnly: freeOnly,
+          owner: ownerKey,
           blob: image.blob,
           url,
           width: image.width,
@@ -926,6 +979,8 @@ function ConversationView({
     const upload: Upload = {
       localId: crypto.randomUUID(),
       kind: 'voice',
+      freeChatOnly: false,
+      owner: ownerKey,
       blob: result.blob,
       width: null,
       height: null,

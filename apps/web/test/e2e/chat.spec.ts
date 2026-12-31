@@ -92,6 +92,7 @@ test('共享免费池从后台开启，用户切换后只能发图文，暂停�
     const single = await browser.newPage({
       baseURL: 'http://127.0.0.1:5173',
       viewport: { width: 390, height: 820 },
+      serviceWorkers: 'block',
       storageState: {
         cookies: [],
         origins: [
@@ -146,6 +147,8 @@ test('共享免费池从后台开启，用户切换后只能发图文，暂停�
       expect(sent.request().postDataJSON().items).toEqual([
         expect.objectContaining({ freeChatOnly: true }),
       ]);
+      // 失败气泡跨过暂停、上传中停用和恢复。只允许最后一次手动重发入队。
+      await checkFreeImageRetry(single);
     } finally {
       await single.close();
     }
@@ -230,6 +233,77 @@ test('共享免费池从后台开启，用户切换后只能发图文，暂停�
     await admin.close();
   }
 });
+
+async function checkFreeImageRetry(page: Page) {
+  const failed = page.getByRole('button', { name: '发送失败', exact: true });
+  const ready = page.getByText(/V1 Free · 图文单聊不扣积分/);
+  const pause = page.getByText(/V1 Free · 免费池已暂停/);
+  const retry = async () => {
+    await failed.click();
+    await page.getByRole('menuitem', { name: '重发', exact: true }).click();
+  };
+  let closed = false;
+  let uploads = 0;
+  let sends = 0;
+  page.on('request', (r) => {
+    if (r.url().endsWith('/message-batches') && r.method() === 'POST') sends++;
+  });
+  await page.route('**/model/free-chat?characterId=*', async (route) => {
+    if (!closed) return route.continue();
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), state: 'closed' } });
+  });
+  await page.route('**/media?purpose=chat_image', async (route) => {
+    uploads++;
+    if (uploads === 1) return route.fulfill({ status: 503, body: 'unavailable' });
+    // 上传时停用，页面还没轮询到下一次状态。
+    if (uploads === 2) closed = true;
+    await route.continue();
+  });
+  await page.getByRole('button', { name: '更多功能' }).click();
+  const [album] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: '相册', exact: true }).click(),
+  ]);
+  const buffer = await sharp({
+    create: { width: 44, height: 48, channels: 3, background: '#236655' },
+  })
+    .png()
+    .toBuffer();
+  await album.setFiles({ name: 'retry.png', mimeType: 'image/png', buffer });
+  await expect(failed).toBeVisible();
+  const refresh = async (paused: boolean) => {
+    closed = paused;
+    await page.evaluate(() => window.dispatchEvent(new Event('weiban:free-model-changed')));
+    await expect(paused ? pause : ready).toBeVisible();
+  };
+  await refresh(true);
+  await retry();
+  await expect(page.getByText('当前聊天暂时无法发送，请恢复后重发')).toBeVisible();
+  await expect(failed).toBeVisible();
+  expect(uploads).toBe(1);
+  expect(sends).toBe(0);
+  await refresh(false);
+  await retry();
+  await expect(pause).toBeVisible();
+  await expect(failed).toBeVisible();
+  expect(uploads).toBe(2);
+  expect(sends).toBe(0);
+  await refresh(false);
+  const [batch] = await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith('/message-batches') && r.ok(), { timeout: 16000 }),
+    retry(),
+  ]);
+  expect(batch.request().postDataJSON().items).toEqual([
+    expect.objectContaining({
+      freeChatOnly: true,
+      content: expect.objectContaining({ type: 'image' }),
+    }),
+  ]);
+  expect(uploads).toBe(3);
+  expect(sends).toBe(1);
+  await expect(failed).toBeHidden();
+}
 
 test('相册多选按图片内容发送，收到回执后刷新仍能看到原图', async ({ page }) => {
   await openChat(page, 'browser_chat_album');
