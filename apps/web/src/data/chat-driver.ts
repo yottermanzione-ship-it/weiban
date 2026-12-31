@@ -21,6 +21,7 @@ import {
   type IndexedLocalStore,
 } from '@weiban/client-core';
 import { syncHttp } from './sync-http.js';
+import { requirePhoneBinding } from './phone-binding.js';
 import { announceUpdate } from './updates.js';
 import { describeDevice } from './device-info.js';
 /** 前台 WS 已鉴权时的兜底对账间隔（兼顾半开连接感知与 Q-043 时延边界）。 */
@@ -596,9 +597,9 @@ export class ChatDriver {
         return;
       }
       if (event.code === WsCloseCode.phoneBindingRequired) {
-        // 旧会话仍可绑定和退出。只提示复查，不清库、不销毁登录凭据。
-        if (this.api.owns(this.owner)) window.dispatchEvent(new Event('weiban:phone-updated'));
-        this.scheduleReconnect();
+        // 不依赖下一次状态查询。即使手机网络在这一刻中断，也不能重连或清空原会话。
+        if (this.api.owns(this.owner)) requirePhoneBinding(this.owner);
+        this.stop();
         return;
       }
       if (event.code === WsCloseCode.clientTooOld) {

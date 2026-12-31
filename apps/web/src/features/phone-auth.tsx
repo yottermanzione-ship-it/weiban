@@ -80,6 +80,7 @@ export function PhoneSettingsPage({ required = false }: { required?: boolean } =
             onClick={() => {
               status.refresh();
               binding.refresh();
+              if (required) window.dispatchEvent(new Event('weiban:phone-updated'));
             }}
           >
             重试
@@ -90,6 +91,12 @@ export function PhoneSettingsPage({ required = false }: { required?: boolean } =
       ) : required && binding.data?.maskedPhone ? (
         <p role="status" className="empty">
           正在更新绑定状态…
+          <button
+            className="text-button"
+            onClick={() => window.dispatchEvent(new Event('weiban:phone-updated'))}
+          >
+            重试
+          </button>
         </p>
       ) : access && binding.data ? (
         <PhoneForm

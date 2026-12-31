@@ -161,3 +161,84 @@ test('未绑定的密码登录需要本人点发码，密码和短期凭证不�
   await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible();
   expect(events).toEqual(['challenge', 'verified']);
 });
+
+test('4403 后复查失败保留限制和旧会话，重载不重连，重试并确认绑定才恢复', async ({ page }) => {
+  let cut: () => Promise<void> = () => Promise.reject(Error('missing socket'));
+  let sockets = 0;
+  await page.routeWebSocket('**/api/v1/ws', (ws) => {
+    sockets++;
+    cut = () => ws.close({ code: 4403, reason: 'Phone binding required' });
+  });
+  const state = { required: false, bound: false };
+  await setup(page, state);
+  await button(page, '稍后再说').click();
+  await expect.poll(() => sockets).toBe(1);
+  await page.route('**/api/v1/auth/phone/status', (route) => route.abort('failed'));
+  await cut();
+  const exit = button(page, '退出登录');
+  await expect(exit).toBeVisible();
+  await expect(button(page, '重试')).toBeVisible();
+  await expect(page.getByRole('navigation', { name: '主导航' })).toHaveCount(0);
+  await page.reload();
+  await expect(exit).toBeVisible();
+  await expect(button(page, '重试')).toBeVisible();
+  expect(sockets).toBe(1);
+  await page.unroute('**/api/v1/auth/phone/status');
+  await page.route('**/api/v1/auth/phone/status', (route) =>
+    route.fulfill({
+      json: {
+        mode: 'aliyun',
+        environment: 'test',
+        signature: '演练',
+        registration: true,
+        bindingPolicy: {
+          required: true,
+          requiredAt: '2027-01-06T16:00:00.000Z',
+          secondsUntilRequired: 0,
+        },
+      },
+    }),
+  );
+  await button(page, '重试').click();
+  await expect(page.getByRole('heading', { name: '绑定手机号' })).toBeVisible();
+  expect(sockets).toBe(1);
+  state.bound = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible();
+  await expect.poll(() => sockets).toBe(2);
+});
+test('受保护接口明确要求绑号时，旧的绑定结果失效；退出不影响下个会话', async ({ page }) => {
+  const state = { required: false, bound: true };
+  await setup(page, state);
+  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible();
+  await page.route(
+    '**/api/v1/me/sessions',
+    (route) =>
+      route.fulfill({
+        status: 403,
+        json: {
+          error: {
+            code: 'forbidden',
+            message: '请先绑定手机号',
+            details: { reason: 'phone_binding_required' },
+            requestId: 'fake',
+          },
+        },
+      }),
+    { times: 1 },
+  );
+  state.bound = false;
+  await page.goto('/settings/security');
+  await expect(button(page, '退出登录')).toBeVisible();
+  await expect(page.getByRole('heading', { name: '绑定手机号' })).toBeVisible();
+  await button(page, '退出登录').click();
+  await expect(button(page, '登录')).toBeVisible();
+  state.bound = true;
+  await button(page, '登录').click();
+  await button(page, '用微伴号登录').click();
+  await field(page, '账号').fill('browser_other');
+  await field(page, '密码').fill(password);
+  await button(page, '同意并登录').click();
+  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible();
+  await expect(button(page, '退出登录')).toHaveCount(0);
+});

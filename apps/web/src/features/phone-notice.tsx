@@ -1,4 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import {
+  bindingRestriction,
+  clearBindingRestriction,
+  watchPhoneBinding,
+} from '../data/phone-binding.js';
 import { useNavigate } from 'react-router-dom';
 import { IdentityEndpoints, type AuthResponse } from '@weiban/contracts';
 import { sessionOwner } from '@weiban/client-core';
@@ -12,11 +17,49 @@ const reminderKey = 'ui:phone-binding-reminder';
 // 当前阶段由服务器给出。客户端只安排复查，不以设备时钟决定登录权限。
 export function usePhonePolicy(session: AuthResponse | null) {
   const normal = session?.user.role === 'user';
+  const owner = normal ? session.user.userId + ':' + session.session.sessionId : '';
+  const read = () => bindingRestriction(owner);
+  const forced = useSyncExternalStore(watchPhoneBinding, read, read);
   const status = useRemote(IdentityEndpoints.phoneAccess, { networkOnly: true }, normal, changed);
   const policy = normal && status.data?.mode !== 'off' ? status.data?.bindingPolicy : undefined;
   const link = useRemote(IdentityEndpoints.phoneBinding, { networkOnly: true }, !!policy, changed);
   const { refresh: refreshStatus } = status;
   const { refresh: refreshLink } = link;
+  useEffect(() => {
+    if (!forced) return;
+    // 4403/403 前发出的请求即使迟到，也不能解除限制。只有通知之后的新绑定查询可以。
+    let stale = false;
+    let request: AbortController | undefined;
+    const verify = () => {
+      if (api.ownerKey() !== owner || bindingRestriction(owner) !== forced) return;
+      request?.abort();
+      const check = new AbortController();
+      request = check;
+      void api
+        .call(IdentityEndpoints.phoneBinding, { networkOnly: true, signal: check.signal })
+        .then((result) => {
+          if (!stale && !check.signal.aborted && api.ownerKey() === owner && result.maskedPhone) {
+            refreshLink();
+            refreshStatus();
+            clearBindingRestriction(owner, forced);
+          }
+        })
+        .catch(() => {
+          /* 断网保留绑定页和重试按钮 */
+        });
+    };
+    verify();
+    window.addEventListener(changed, verify);
+    window.addEventListener('online', verify);
+    window.addEventListener('focus', verify);
+    return () => {
+      stale = true;
+      request?.abort();
+      window.removeEventListener(changed, verify);
+      window.removeEventListener('online', verify);
+      window.removeEventListener('focus', verify);
+    };
+  }, [owner, forced, refreshLink, refreshStatus]);
   useEffect(() => {
     if (!normal) return;
     const refresh = () => {
@@ -44,9 +87,9 @@ export function usePhonePolicy(session: AuthResponse | null) {
   }, [normal, policy, refreshStatus, refreshLink]);
   const missing = !!policy && link.data?.maskedPhone === null;
   return {
-    checking: !!policy?.required && !link.data && !link.error,
-    required: !!policy?.required && (missing || (!link.data && !!link.error)),
-    notice: missing && !policy?.required && !link.error ? policy?.requiredAt : undefined,
+    checking: !forced && !!policy?.required && !link.data && !link.error,
+    required: !!forced || (!!policy?.required && (missing || (!link.data && !!link.error))),
+    notice: !forced && missing && !policy?.required && !link.error ? policy?.requiredAt : undefined,
   };
 }
 

@@ -72,6 +72,10 @@ function expiredLink(value: unknown): boolean {
 export class ApiClient {
   private failureObserver: ((event: ApiFailureRecord) => void) | undefined;
   private ownerObserver: ((userId: string | null) => void) | undefined;
+  private bindingObserver?: (owner: StoreOwner) => void;
+  observeBindingRequired(observer: (owner: StoreOwner) => void) {
+    this.bindingObserver = observer;
+  }
   observeOwner(observer: (userId: string | null) => void): void {
     this.ownerObserver = observer;
   }
@@ -505,6 +509,16 @@ export class ApiClient {
           failure,
           response.headers.get('x-request-id') ?? undefined,
         );
+      if (
+        response.status === 403 &&
+        endpoint.auth === 'user' &&
+        auth &&
+        code === 'forbidden' &&
+        failure.details?.reason === 'phone_binding_required' &&
+        this.owns(sessionOwner(auth))
+      ) {
+        this.bindingObserver?.(sessionOwner(auth));
+      }
       if (
         response.status === 401 &&
         code === 'unauthenticated' &&
