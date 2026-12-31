@@ -26,7 +26,7 @@ function ledger(t) {
   t.after(() => rmSync(dir, { force: true, recursive: true }));
   return file;
 }
-async function server(t) {
+async function server(t, report, issue) {
   const file = ledger(t);
   const calls = [];
   let value = 'PASS',
@@ -34,6 +34,7 @@ async function server(t) {
   const stub = {
     async sendSmsVerifyCodeWithOptions(params, options) {
       calls.push({ params, options });
+      if (issue?.send) return issue.send();
       if (fail) throw Error('sensitive simulated failure');
       return {
         body: { success: true, code: 'OK', model: { outId: params.outId, verifyCode: '777777' } },
@@ -41,12 +42,13 @@ async function server(t) {
     },
     async checkSmsVerifyCodeWithOptions(params, options) {
       calls.push({ params, options });
+      if (issue?.verify) return issue.verify();
       return {
         body: { success: true, code: 'OK', model: { outId: params.outId, verifyResult: value } },
       };
     },
   };
-  const listener = createRelay(config, file, stub);
+  const listener = createRelay(config, file, stub, report ?? (() => {}));
   await new Promise((resolve, reject) =>
     listener.once('error', reject).listen(0, '127.0.0.1', resolve),
   );
@@ -139,6 +141,57 @@ test('超时不重发，不泄露云端报错，不认可未知的核验结果',
   assert.deepEqual(await post('send', data), [429, { accepted: false }]);
   assert.deepEqual(await post('check', { ...data, code: '123456' }), [200, { accepted: false }]);
   assert.equal(calls.length, 1);
+});
+test('发码拒绝只报告固定分类，正文及诊断信息不外传，不自动补发', async (t) => {
+  for (const [code, reason] of [
+    ['Forbidden.NoPermission', 'permission'],
+    ['InvalidAccessKeyId.Inactive', 'credential'],
+    ['ETIMEDOUT', 'transport'],
+    ['Throttling', 'limit'],
+    ['isv.SMS_TEMPLATE_ILLEGAL', 'configuration'],
+    ['isv.OUT_OF_SERVICE', 'service'],
+    [config.secret + config.token, 'unclassified'],
+  ]) {
+    const output = [];
+    const { post, calls } = await server(t, (line) => output.push(line), {
+      send() {
+        throw Object.assign(Error(config.allowed), {
+          code,
+          data: { EncodedDiagnosticMessage: config.secret },
+        });
+      },
+    });
+    assert.deepEqual(await post('send', call()), [503, { accepted: false }]);
+    assert.deepEqual(await post('send', call()), [429, { accepted: false }]);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(output, ['sms-provider send ' + reason]);
+  }
+});
+test('SDK 返回失败状态与验码失败不记录响应，不能绕过核验', async (t) => {
+  const output = [];
+  const report = (line) => output.push(line);
+  const fail = () => ({
+    body: {
+      code: 'Forbidden.NoPermission',
+      success: false,
+      message: config.secret,
+      model: { verifyCode: '312123' },
+    },
+  });
+  const bad = await server(t, report, { send: fail });
+  assert.deepEqual(await bad.post('send', call()), [503, { accepted: false }]);
+  const checked = await server(t, report, { verify: fail });
+  const input = call();
+  assert.deepEqual(await checked.post('send', input), [200, { accepted: true }]);
+  assert.deepEqual(await checked.post('check', { ...input, code: '312123' }), [
+    503,
+    { accepted: false },
+  ]);
+  assert.deepEqual(await checked.post('check', { ...input, code: '312123' }), [
+    200,
+    { accepted: false },
+  ]);
+  assert.deepEqual(output, ['sms-provider send permission', 'sms-provider verify permission']);
 });
 test('原库回退或重启也不会重置分钟、小时、全天和五次试错额度', (t) => {
   const file = ledger(t);

@@ -719,7 +719,8 @@ function ConversationView({
   // 3.28（H2）：私密模式只开放文字和图片——不能语音通话、不能按住说话（语音输入）。
   const privateMode = !group && preset.mode === 'adult';
   const freeBlocked = freeOnly && (group || privateMode || free.data?.state !== 'ready');
-  const blockSend = () => freeBlocked || modelGate.block();
+  // 单角色的免费选择可独立于全局付费模型。未就绪的免费消息必须停留在原通道。
+  const blockSend = () => (freeOnly ? freeBlocked : modelGate.block());
   const platformPrivate = useRemote(
     ModelAccessEndpoints.privateModel,
     { networkOnly: true },

@@ -132,7 +132,7 @@ export function FreeChatChoice({
               )
             ) : locked && isPreviewSite ? (
               <>
-                测试服无需充值，<Link to="/settings/phone">绑定指定手机号</Link>即可试用
+                无需充值，<Link to="/settings/phone">绑定测试手机号</Link>
               </>
             ) : locked ? (
               <>

@@ -115,6 +115,7 @@ let stickerQuoteUser = '';
 const isolatedChatAccounts = new Set([
   'browser_chat_album',
   'browser_chat_free',
+  'browser_chat_free_role',
   'browser_chat_free_unpaid',
   'browser_chat_camera',
   'browser_chat_batch',
@@ -320,7 +321,8 @@ for (const [name, balance] of [
   if (name === 'browser_quote_sticker') stickerQuoteUser = user;
   if (isolatedChatAccounts.has(name)) isolatedChatUsers.push(user);
   await commands.setRole(name, 'user');
-  await app.get(ScenarioService).updateConfig(user, { chat: { modelKey: chatModel } });
+  if (name !== 'browser_chat_free_role')
+    await app.get(ScenarioService).updateConfig(user, { chat: { modelKey: chatModel } });
   if (
     name.startsWith('browser_guide') ||
     isolatedChatAccounts.has(name) ||
@@ -334,10 +336,11 @@ for (const [name, balance] of [
   )
     await app.get(SettingsService).updateProfile(user, { nickname: '其他用户' });
   if (name === 'browser_chat_free_unpaid') continue;
+  const poolTester = name === 'browser_chat_free' || name === 'browser_chat_free_role';
   await app.get(BillingAdminService).adjust(admin, user, {
     direction: 'grant',
-    amountMicros: name === 'browser_chat_free' ? 5000000 : balance,
-    reason: name === 'browser_chat_free' ? '确认收款' : '浏览器测试赠送',
+    amountMicros: poolTester ? 5000000 : balance,
+    reason: poolTester ? '确认收款' : '浏览器测试赠送',
     idempotencyKey: newId(),
   });
 }

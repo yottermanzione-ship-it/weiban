@@ -143,6 +143,44 @@ function limiter(file) {
     };
   };
 }
+// 只输出固定分类。不要记录供应商原文、请求参数、手机号、请求号、验证码或鉴权诊断串。
+function category(error) {
+  switch (error?.code ?? error?.data?.Code) {
+    case 'Forbidden.NoPermission':
+    case 'Forbidden.RAM':
+    case 'Forbidden':
+    case 'AccessDenied':
+      return 'permission';
+    case 'InvalidAccessKeyId.NotFound':
+    case 'InvalidAccessKeyId.Inactive':
+    case 'SignatureDoesNotMatch':
+      return 'credential';
+    case 'ETIMEDOUT':
+    case 'ECONNRESET':
+    case 'EAI_AGAIN':
+    case 'ENOTFOUND':
+    case 'ECONNREFUSED':
+    case 'RequestTimeout':
+      return 'transport';
+    case 'isv.BUSINESS_LIMIT_CONTROL':
+    case 'Throttling':
+    case 'Throttling.User':
+    case 'Throttling.Api':
+      return 'limit';
+    case 'isv.ACCOUNT_NOT_EXISTS':
+    case 'isv.AMOUNT_NOT_ENOUGH':
+    case 'isv.OUT_OF_SERVICE':
+    case 'InvalidAccountStatus':
+      return 'service';
+    case 'isv.SMS_SIGNATURE_ILLEGAL':
+    case 'isv.SMS_TEMPLATE_ILLEGAL':
+    case 'isv.SMS_TEMPLATE_MISSING_PARAMETERS':
+    case 'InvalidParameter':
+      return 'configuration';
+    default:
+      return 'unclassified';
+  }
+}
 async function provider(sdk, settings, call, check) {
   const args = {
     phoneNumber: call.phone,
@@ -183,13 +221,13 @@ async function provider(sdk, settings, call, check) {
     body.success !== true ||
     (body.model?.outId && body.model.outId !== args.outId)
   )
-    throw Error('upstream rejected');
+    throw Object.assign(Error('upstream rejected'), { code: body?.code });
   if (!check) return true;
   if (body.model?.verifyResult === 'PASS') return true;
   if (body.model?.verifyResult === 'UNKNOWN') return false;
   throw Error('invalid verification result');
 }
-function createRelay(input, file, stub) {
+function createRelay(input, file, stub, report = (line) => process.stderr.write(line + '\n')) {
   const config = validate(input),
     sdk = stub ?? client(config),
     reserve = limiter(file);
@@ -225,7 +263,13 @@ function createRelay(input, file, stub) {
         if (!acceptRequest(req.headers.authorization, config, call, check)) return reply(403);
         const finish = reserve(call, check);
         if (!finish) return check ? reply(200, false) : reply(429);
-        const ok = await provider(sdk, config, call, check);
+        let ok;
+        try {
+          ok = await provider(sdk, config, call, check);
+        } catch (error) {
+          report('sms-provider ' + (check ? 'verify ' : 'send ') + category(error));
+          return reply(503);
+        }
         finish(ok ? 'pass' : 'denied');
         return reply(200, ok);
       } catch {

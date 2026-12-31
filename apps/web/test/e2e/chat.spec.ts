@@ -26,7 +26,7 @@ test('共享免费池从后台开启，用户切换后只能发图文，暂停�
   page,
   browser,
 }, info) => {
-  test.setTimeout(100000);
+  test.setTimeout(135000);
   const admin = await browser.newPage({ viewport: { width: 1440, height: 940 } });
   const pool = '/api/v1/admin/model/free-chat';
   async function drawer() {
@@ -87,6 +87,67 @@ test('共享免费池从后台开启，用户切换后只能发图文，暂停�
       await unpaid.screenshot({ path: info.outputPath('pool-unpaid.png') });
     } finally {
       await unpaid.close();
+    }
+    // 单独给角色设置免费模型，全局未配模型时也要能提交；不让隐藏的首次引导吞掉消息。
+    const single = await browser.newPage({
+      baseURL: 'http://127.0.0.1:5173',
+      viewport: { width: 390, height: 820 },
+      storageState: {
+        cookies: [],
+        origins: [
+          {
+            origin: 'http://127.0.0.1:5173',
+            localStorage: [{ name: 'permissions-onboarded', value: '1' }],
+          },
+        ],
+      },
+    });
+    try {
+      await single.addInitScript(() => {
+        const original = Storage.prototype.getItem;
+        Storage.prototype.getItem = function (k) {
+          const result = original.call(this, k);
+          return result === null && k.startsWith('weiban:guided-tour:v1:')
+            ? JSON.stringify({
+                completed: [],
+                paused: null,
+                shown: ['scenario', 'miniapps', 'ecology'],
+                tier: null,
+              })
+            : result;
+        };
+      });
+      await openChat(single, 'browser_chat_free_role');
+      const roleUrl = single.url();
+      const guide = single.getByRole('dialog').filter({ hasText: '选择聊天模型' });
+      await expect(guide).toBeVisible();
+      await guide.getByRole('button', { name: '稍后' }).click();
+      await single.getByRole('link', { name: '聊天信息', exact: true }).click();
+      await single.getByRole('link', { name: /聊天模型/ }).click();
+      await single.getByRole('link', { name: /文本聊天/ }).click();
+      const roleSwitch = single.getByRole('switch', { name: 'V1 Free' });
+      await roleSwitch.click();
+      await single.getByRole('button', { name: '使用免费模型' }).click();
+      await expect(roleSwitch).toBeChecked();
+      await single.goto('/models');
+      await expect(roleSwitch).not.toBeChecked();
+      await single.goto(roleUrl);
+      await expect(single.getByText(/V1 Free · 图文单聊不扣积分/)).toBeVisible();
+      await expect(guide).not.toBeVisible();
+      await expect(single.locator('#boot-splash')).toHaveCount(0);
+      const receipt = single.waitForResponse(
+        (r) => r.url().endsWith('/message-batches') && r.request().method() === 'POST',
+        { timeout: 16000 },
+      );
+      await single.getByLabel('消息', { exact: true }).fill('单独给这个角色试用');
+      await single.getByRole('button', { name: '发送', exact: true }).click();
+      const sent = await receipt;
+      expect(sent.ok()).toBe(true);
+      expect(sent.request().postDataJSON().items).toEqual([
+        expect.objectContaining({ freeChatOnly: true }),
+      ]);
+    } finally {
+      await single.close();
     }
     await openChat(page, 'browser_chat_free');
     const chatUrl = page.url();
