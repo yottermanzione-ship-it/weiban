@@ -42,6 +42,7 @@ import {
 import { LoginThrottle } from './infra/login-throttle.js';
 import { PasswordHasher } from './infra/password-hasher.js';
 import {
+  IDENTITY_PREVIEW_TRIAL_PORT,
   IDENTITY_ACCOUNT_STATUS_PORT,
   IDENTITY_DIRECTORY_PORT,
   IDENTITY_READ_PORT,
@@ -78,6 +79,7 @@ import { UserStatusController } from './http/user-status.controller.js';
     AccountService,
     PhoneChannel,
     PhoneLoginService,
+    { provide: IDENTITY_PREVIEW_TRIAL_PORT, useExisting: PhoneLoginService },
     AdminUsersService,
     { provide: IDENTITY_ADMIN_DIRECTORY_PORT, useExisting: AdminUsersService },
     InviteService,
@@ -102,6 +104,7 @@ import { UserStatusController } from './http/user-status.controller.js';
     { provide: IDENTITY_USER_STATUS_PORT, useExisting: UserStatusService },
   ],
   exports: [
+    IDENTITY_PREVIEW_TRIAL_PORT,
     IDENTITY_ADMIN_DIRECTORY_PORT,
     SESSION_VERIFIER,
     IDENTITY_READ_PORT,

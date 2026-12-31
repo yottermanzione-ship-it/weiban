@@ -11,6 +11,7 @@
 export { IdentityModule } from './identity.module.js';
 export { IDENTITY_ADMIN_DIRECTORY_PORT } from './tokens.js';
 export {
+  IDENTITY_PREVIEW_TRIAL_PORT,
   IDENTITY_ACCOUNT_STATUS_PORT,
   IDENTITY_DIRECTORY_PORT,
   IDENTITY_READ_PORT,

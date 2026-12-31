@@ -57,8 +57,21 @@ function settings(config: AppConfig): Settings | null {
 @Injectable()
 export class PhoneChannel {
   private readonly cfg: Settings | null;
+  readonly previewTrialEnabled: boolean;
   constructor(@Inject(APP_CONFIG) config: AppConfig) {
     this.cfg = settings(config);
+    this.previewTrialEnabled =
+      config.previewVerifiedFreeChat === true &&
+      config.nodeEnv === 'production' &&
+      config.media.publicBaseUrl === 'https://test.weiban.online' &&
+      config.billing.platformDailyCapMicros === 0 &&
+      this.cfg?.environment === 'test' &&
+      this.cfg.mode === 'aliyun' &&
+      !!this.cfg.allowedPhoneMac;
+  }
+
+  matchesPreviewTester(numberMac: string) {
+    return this.previewTrialEnabled && !!numberMac && numberMac === this.cfg?.allowedPhoneMac;
   }
   access(): PhoneAccess {
     return {

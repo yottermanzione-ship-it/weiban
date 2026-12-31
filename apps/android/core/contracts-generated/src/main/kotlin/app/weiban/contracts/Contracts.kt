@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.23. Regenerate: pnpm android:generate
+// Contract 9.24. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.23"
+const val CONTRACT_VERSION: String = "9.24"
 
 @Serializable
 data class AccountAlias(
@@ -6778,6 +6778,7 @@ data class FreeChatSettings(
 @Serializable
 data class FreeChatStatus(
     @SerialName("selected") val `selected`: Boolean,
+    @SerialName("previewVerified") val `previewVerified`: Boolean? = null,
     @SerialName("unlimited") val `unlimited`: Boolean? = null,
     @SerialName("inherited") val `inherited`: Boolean? = null,
     @SerialName("globalSelected") val `globalSelected`: Boolean? = null,

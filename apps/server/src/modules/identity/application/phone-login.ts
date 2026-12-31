@@ -1,9 +1,17 @@
 import { randomBytes } from 'node:crypto';
 import { setTimeout as waitFor } from 'node:timers/promises';
 import { Inject, Injectable } from '@nestjs/common';
-import type { AuthResponse, DeviceInfo, PhoneBinding, PhoneChallenge } from '@weiban/contracts';
+import type {
+  AuthResponse,
+  DeviceInfo,
+  IdentityPreviewTrialPort,
+  PhoneBinding,
+  PhoneChallenge,
+  Tx,
+} from '@weiban/contracts';
 import {
   AppError,
+  asDbTx,
   CLOCK,
   DATABASE,
   newId,
@@ -47,7 +55,7 @@ const lifetime = 300;
 const wait = 60;
 
 @Injectable()
-export class PhoneLoginService {
+export class PhoneLoginService implements IdentityPreviewTrialPort {
   constructor(
     @Inject(DATABASE) private readonly db: Database,
     @Inject(CLOCK) private readonly clock: Clock,
@@ -58,6 +66,21 @@ export class PhoneLoginService {
   access() {
     return this.channel.access();
   }
+  // 仅检查真实存在的绑定。登录名、短信请求和已失效的验证凭证都不能授予体验资格。
+  async isVerifiedTester(userId: string, tx?: Tx): Promise<boolean> {
+    if (!this.channel.previewTrialEnabled) return false;
+    const reader = tx ? asDbTx(tx) : this.db;
+    const { rows } = await reader.query<{ number_mac: string }>(
+      `SELECT b.number_mac FROM identity.users u
+       JOIN identity.phone_bindings b ON b.user_id=u.id
+       WHERE current_database()='weiban_stage' AND current_user='wb_stage'
+         AND u.id=$1 AND u.status='active' AND u.role='user' AND u.banned_at IS NULL
+         AND b.environment='test' ${tx ? 'FOR SHARE OF u,b' : ''}`,
+      [userId],
+    );
+    return rows.length === 1 && this.channel.matchesPreviewTester(rows[0]!.number_mac);
+  }
+
   private user(actor: AuthPrincipal) {
     if (actor.adminSession || actor.role !== 'user' || actor.scope)
       throw new AppError('forbidden', '请使用普通微伴账号');

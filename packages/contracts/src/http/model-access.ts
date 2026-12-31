@@ -442,6 +442,8 @@ export const FreeChatSettings = z
 export type FreeChatSettings = z.infer<typeof FreeChatSettings>;
 export const FreeChatStatus = z.object({
   selected: z.boolean(),
+  /** 仅体验站当前本人通过测试手机号验证、线路未开启时返回。不能凭此字段申请权限。 */
+  previewVerified: z.boolean().optional(),
   unlimited: z.boolean().optional(),
   inherited: z.boolean().optional(),
   globalSelected: z.boolean().optional(),

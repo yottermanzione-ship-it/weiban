@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ModelAccessEndpoints, type FreeChatStatus } from '@weiban/contracts';
 import { api } from '../data/client.js';
+import { isPreviewSite } from '../data/preview-site.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import { MenuGroup, SwitchRow } from './shell-kit.js';
 import { SelectionHelp } from './selection-help.js';
@@ -10,7 +11,7 @@ import { Dialog, showToast } from './toast.js';
 export function freeChatLabel(data: FreeChatStatus) {
   switch (data.state) {
     case 'payment_required':
-      return '累计充值满 5 元解锁';
+      return isPreviewSite ? '请先绑定指定的测试手机号' : '累计充值满 5 元解锁';
     case 'closed':
       return '免费池已暂停';
     case 'exhausted':
@@ -64,7 +65,7 @@ export function FreeChatChoice({
   const owner = api.ownerKey();
   const busy = useRef(false);
   const data = remote.data;
-  if (!data || (data.state === 'closed' && !data.selected)) return null;
+  if (!data || (!isPreviewSite && data.state === 'closed' && !data.selected)) return null;
   const locked = data.state === 'payment_required';
   async function toggle(selected: boolean) {
     if (busy.current || owner !== api.ownerKey() || !data || disabled) return;
@@ -100,7 +101,13 @@ export function FreeChatChoice({
             <span className="free-chat-name">
               V1 Free <span className="tag-recommend">免费</span>
               <SelectionHelp title="免费聊天说明" question>
-                <p>累计充值或购买会员满 5 元就能使用。余额用完、会员到期都不影响资格。</p>
+                {isPreviewSite ? (
+                  <p>
+                    测试服用指定手机号注册或绑定即可试用，无需充值。解绑后体验资格失效，正式服资格不受影响。
+                  </p>
+                ) : (
+                  <p>累计充值或购买会员满 5 元就能使用。余额用完、会员到期都不影响资格。</p>
+                )}
                 <p>
                   仅限普通单聊，每条最多附 4 张图片。私密模式、群聊、语音和朋友圈不使用这个模型。
                 </p>
@@ -115,7 +122,19 @@ export function FreeChatChoice({
           disabled={disabled || pending || (!data.selected && data.state !== 'ready')}
           onChange={(v) => setDialog(v ? 'on' : 'off')}
           subtitle={
-            locked ? (
+            isPreviewSite && data.state === 'closed' ? (
+              data.previewVerified ? (
+                '已获体验资格，等待线路开启'
+              ) : (
+                <>
+                  线路暂未开启，可先<Link to="/settings/phone">绑定测试手机号</Link>
+                </>
+              )
+            ) : locked && isPreviewSite ? (
+              <>
+                测试服无需充值，<Link to="/settings/phone">绑定指定手机号</Link>即可试用
+              </>
+            ) : locked ? (
               <>
                 {freeChatLabel(data)} <Link to="/wallet/recharge">去充值</Link>
               </>

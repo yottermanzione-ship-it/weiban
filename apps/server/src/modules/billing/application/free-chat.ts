@@ -1,5 +1,5 @@
-import { IDENTITY_DIRECTORY_PORT } from '../../identity/index.js';
-import type { IdentityDirectoryPort } from '@weiban/contracts';
+import { IDENTITY_DIRECTORY_PORT, IDENTITY_PREVIEW_TRIAL_PORT } from '../../identity/index.js';
+import type { IdentityDirectoryPort, IdentityPreviewTrialPort } from '@weiban/contracts';
 import { PriceService } from './prices.js';
 import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
@@ -21,6 +21,12 @@ type Limits = { enabled: boolean; daily_limit: number; model_keys: string[]; att
 
 // 按当期已核实金额累计。不能由余额、会员等级、赠送积分、前端参数或某次回执猜测。
 const paidHistory = `(SELECT coalesce(sum(paid_fen),0)>=500 FROM billing.free_chat_payments WHERE user_id=$1::uuid)`;
+// 真实收款和体验授权互相独立。试用只对启用中的单一 V1 Free 线路生效，不参与财务查询。
+const freeAccess = (flag: '$2' | '$6' | '$7') =>
+  `(${paidHistory} OR (${flag}::boolean AND EXISTS (
+    SELECT 1 FROM billing.free_chat_config trial
+    WHERE trial.singleton AND trial.enabled AND trial.model_keys=ARRAY['weiban/v1-free']::text[]
+  )))`;
 const leaseIsActive = `coalesce((SELECT active FROM billing.free_chat_characters ch
   WHERE ch.user_id=u.user_id AND ch.character_id=u.lease_character_id), u.active)`;
 const DAY = 86400000;
@@ -42,6 +48,7 @@ export class FreeChatPool {
     @Inject(AUDIT_LOG) private readonly audit: AuditLog,
     @Inject(PriceService) private readonly prices: PriceService,
     @Inject(IDENTITY_DIRECTORY_PORT) private readonly directory: IdentityDirectoryPort,
+    @Inject(IDENTITY_PREVIEW_TRIAL_PORT) private readonly trial: IdentityPreviewTrialPort,
   ) {}
 
   async read(reader: Reader = this.db) {
@@ -118,8 +125,22 @@ export class FreeChatPool {
     return rows[0]?.paid === true;
   }
 
-  async requirePaid(userId: string, reader: Reader = this.db) {
-    if (!(await this.hasPaid(userId, reader)))
+  async verifiedTester(userId: string) {
+    return this.trial.isVerifiedTester(userId);
+  }
+
+  async canUseFreeChat(userId: string, tx?: DbTx) {
+    const trial = await this.trial.isVerifiedTester(userId, tx);
+    if (!trial) return this.hasPaid(userId, tx);
+    const { rows } = await (tx ?? this.db).query<{ allowed: boolean }>(
+      `SELECT ${freeAccess('$2')} AS allowed`,
+      [userId, trial],
+    );
+    return rows[0]?.allowed === true;
+  }
+
+  private async requireAccess(userId: string, tx: DbTx) {
+    if (!(await this.canUseFreeChat(userId, tx)))
       throw new AppError('forbidden', '累计充值或购买会员满 5 元后即可使用 V1 Free');
   }
 
@@ -260,7 +281,7 @@ export class FreeChatPool {
     inherit = false,
   ) {
     if (inherit && !characterId) throw new AppError('bad_request', '请选择角色');
-    if (selected && !inherit) await this.requirePaid(userId, tx);
+    if (selected && !inherit) await this.requireAccess(userId, tx);
     if (selected && !inherit && !(await this.read(tx)).settings.enabled)
       throw new AppError('conflict', '免费池暂未开放');
     await tx.query(
@@ -303,7 +324,7 @@ export class FreeChatPool {
       return;
     }
     if (!allowed) throw new AppError('bad_request', 'V1 Free 仅支持普通单聊的文字和图片');
-    await this.requirePaid(userId, tx);
+    await this.requireAccess(userId, tx);
     const { settings, used } = await this.read(tx);
     if (!settings.enabled || (settings.dailyLimit > 0 && used >= settings.dailyLimit))
       throw new AppError('conflict', settings.enabled ? '今日免费额度已用完' : '免费池暂停中');
@@ -339,13 +360,23 @@ export class FreeChatPool {
   /** 单账号共享一个在途请求。到期的执行者不能释放新租约。 */
   async acquire(userId: string, characterId?: string) {
     const id = newId();
-    const { rowCount } = await this.db.query(
-      `UPDATE billing.free_chat_users u SET lease_id=$2,expires_at=$3,lease_character_id=$5
+    return this.db.transaction(async (tx) => {
+      const trial = await this.trial.isVerifiedTester(userId, tx);
+      const { rowCount } = await tx.query(
+        `UPDATE billing.free_chat_users u SET lease_id=$2,expires_at=$3,lease_character_id=$5
        WHERE user_id=$1 AND coalesce((SELECT active FROM billing.free_chat_characters ch WHERE ch.user_id=$1 AND ch.character_id=$5),u.active)
-       AND (lease_id IS NULL OR expires_at<=$4) AND ${paidHistory}`,
-      [userId, id, new Date(this.clock.nowMs() + 180000), this.clock.now(), characterId ?? null],
-    );
-    return rowCount ? id : null;
+       AND (lease_id IS NULL OR expires_at<=$4) AND ${freeAccess('$6')}`,
+        [
+          userId,
+          id,
+          new Date(this.clock.nowMs() + 180000),
+          this.clock.now(),
+          characterId ?? null,
+          trial,
+        ],
+      );
+      return rowCount ? id : null;
+    });
   }
 
   async release(userId: string, id: string) {
@@ -363,17 +394,23 @@ export class FreeChatPool {
     characterId?: string | null,
     chat = true,
   ) {
+    const trial =
+      !!lease &&
+      !!userId &&
+      chat &&
+      modelKey === 'weiban/v1-free' &&
+      (await this.trial.isVerifiedTester(userId, tx));
     const {
       rows: [r],
     } = await tx.query<{ member: boolean; reserved: boolean; valid: boolean }>(
       `SELECT coalesce(ch.active,u.active,false) AS member, $2=ANY(c.model_keys) AS reserved,
         CASE WHEN $3::uuid IS NOT NULL THEN c.enabled AND ${leaseIsActive}
           AND u.lease_character_id IS NOT DISTINCT FROM $5 AND u.lease_id=$3 AND u.expires_at>$4
-          AND ${paidHistory}
+          AND ${freeAccess('$6')}
         ELSE false END AS valid FROM billing.free_chat_config c
         LEFT JOIN billing.free_chat_users u ON u.user_id=$1
         LEFT JOIN billing.free_chat_characters ch ON ch.user_id=u.user_id AND ch.character_id=$5 WHERE c.singleton`,
-      [userId, modelKey, lease ?? null, this.clock.now(), characterId ?? null],
+      [userId, modelKey, lease ?? null, this.clock.now(), characterId ?? null, trial],
     );
     if (!r) return false;
     return lease ? r.valid === true && r.reserved : (!chat || !r.member) && !r.reserved;
@@ -389,6 +426,11 @@ export class FreeChatPool {
     chat = true,
   ) {
     if (!lease) return this.permits(tx, userId, modelKey, undefined, characterId, chat);
+    const trial =
+      !!userId &&
+      chat &&
+      modelKey === 'weiban/v1-free' &&
+      (await this.trial.isVerifiedTester(userId, tx));
     const {
       rows: [config],
     } = await tx.query<{ daily_limit: number }>(
@@ -396,8 +438,8 @@ export class FreeChatPool {
        JOIN billing.price_versions v ON v.id=$5 AND v.status='active'
        WHERE c.enabled AND $2=ANY(c.model_keys) AND ${leaseIsActive}
        AND u.lease_character_id IS NOT DISTINCT FROM $6 AND u.lease_id=$3 AND u.expires_at>$4
-       AND ${paidHistory} FOR SHARE OF c,u,v`,
-      [userId, modelKey, lease, this.clock.now(), priceVersionId, characterId ?? null],
+       AND ${freeAccess('$7')} FOR SHARE OF c,u,v`,
+      [userId, modelKey, lease, this.clock.now(), priceVersionId, characterId ?? null, trial],
     );
     if (!config) return false;
     const { day } = period(this.clock.nowMs());

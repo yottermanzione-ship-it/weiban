@@ -11,7 +11,9 @@ import {
   MessagePage,
   Wallet,
 } from '@weiban/contracts';
-import { newId } from '../src/platform/index.js';
+import { DATABASE, newId, type Database } from '../src/platform/index.js';
+import type { IdentityPreviewTrialPort } from '@weiban/contracts';
+import { IDENTITY_PREVIEW_TRIAL_PORT } from '../src/modules/identity/index.js';
 import {
   CatalogService,
   freeTransport,
@@ -24,6 +26,140 @@ import { describeDb, resetTestDatabase } from './support/db.js';
 import { FLOW_DEVICE, FLOW_MODEL, startFlowApp } from './support/server-flow-fixture.js';
 
 describeDb('免费畅聊真实消息链路', () => {
+  it('体验身份不改付款历史，确认后才能免费单聊，解绑后即使持有旧租约也不得发送', async () => {
+    await resetTestDatabase();
+    const { app, adminId, character, upstream } = await startFlowApp();
+    const service = app.get(FreeChatService);
+    const pool = service.pool;
+    const db = app.get<Database>(DATABASE);
+    const channel = app.get<IdentityPreviewTrialPort>(IDENTITY_PREVIEW_TRIAL_PORT);
+    const key = 'weiban/v1-free';
+    let calls = 0;
+    const original = freeTransport.upstreamRequest;
+    vi.spyOn(freeTransport, 'upstreamRequest').mockImplementation(async (base, path, init) => {
+      if (base !== 'https://free.weiban.internal/v1') return original(base, path, init);
+      if (path === '/models') return Response.json({ data: [] });
+      expect(path).toBe('/chat/completions');
+      calls++;
+      return Response.json({
+        choices: [{ message: { content: '收到。' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 12, completion_tokens: 3 },
+      });
+    });
+    try {
+      const http = request(app.getHttpServer());
+      const signup = async (username: string) =>
+        AuthResponse.parse(
+          (
+            await http
+              .post('/api/v1/auth/register')
+              .send({ username, password: 'local-preview-only', device: FLOW_DEVICE })
+              .expect(201)
+          ).body,
+        );
+      const me = await signup('preview_tester');
+      const other = await signup('preview_other');
+      const userId = me.user.userId,
+        characterId = character.characterId,
+        conversationId = newId();
+      const auth = 'Bearer ' + me.session.token;
+      const status = async () =>
+        FreeChatStatus.parse(
+          (await http.get('/api/v1/model/free-chat').set('Authorization', auth).expect(200)).body,
+        );
+      const wallet = async () =>
+        Wallet.parse(
+          (await http.get('/api/v1/billing/wallet').set('Authorization', auth).expect(200)).body,
+        ).balanceMicros;
+      const toggle = () =>
+        http.put('/api/v1/model/free-chat').set('Authorization', auth).send({ selected: true });
+      await service.provision(adminId, 'freellmapi-' + newId());
+      expect(await channel.isVerifiedTester(userId)).toBe(false);
+      await toggle().expect(403);
+      let verified = true;
+      vi.spyOn(channel, 'isVerifiedTester').mockImplementation(
+        async (id) => verified && id === userId,
+      );
+      expect(await status()).toMatchObject({ selected: false, state: 'ready' });
+      expect(await pool.hasPaid(userId)).toBe(false);
+      expect(await pool.canUseFreeChat(other.user.userId)).toBe(false);
+      await expect(pool.choose(other.user.userId, true)).rejects.toMatchObject({
+        code: 'forbidden',
+      });
+      expect(await pool.acquire(userId, characterId)).toBeNull();
+      await toggle().expect(200);
+      await vi.waitFor(async () => expect(await wallet()).toBe(0), { timeout: 5000 });
+      const range = { conversationId, characterId, firstSeq: 1, lastSeq: 1 };
+      await db.transaction((tx) => pool.bindMessages(tx, userId, range, true, true));
+      const sent = await app.get(ModelGateway).generateText({
+        userId,
+        characterId,
+        conversationId,
+        freeChat: true,
+        meta: { conversationKind: 'direct' },
+        purpose: 'chat_reply',
+        modelRole: 'chat',
+        billingOwner: 'user',
+        idempotencyKey: newId(),
+        responseFormat: 'text',
+        messages: [
+          { role: 'system', content: '普通对话' },
+          { role: 'user', content: '看到了吗' },
+        ],
+      });
+      expect(sent).toMatchObject({ ok: true, value: { chargedMicros: 0, modelKey: key } });
+      expect(calls).toBe(1);
+      const lease = await pool.acquire(userId, characterId);
+      expect(lease).not.toBeNull();
+      const prices = await app.get(PriceService).activeAdminTable();
+      expect(await db.transaction((tx) => pool.permits(tx, userId, key, lease!, characterId))).toBe(
+        true,
+      );
+      expect(
+        await db.transaction((tx) => pool.permits(tx, userId, key, lease!, characterId, false)),
+      ).toBe(false);
+      const before = (await pool.read()).used;
+      verified = false;
+      expect(await db.transaction((tx) => pool.permits(tx, userId, key, lease!, characterId))).toBe(
+        false,
+      );
+      expect(
+        await db.transaction((tx) =>
+          pool.authorizeSend(tx, userId, key, prices.priceVersionId, lease!, characterId),
+        ),
+      ).toBe(false);
+      expect((await pool.read()).used).toBe(before);
+      await pool.release(userId, lease!);
+      expect(await status()).toMatchObject({ selected: true, state: 'payment_required' });
+      expect(await pool.acquire(userId, characterId)).toBeNull();
+      await expect(
+        db.transaction((tx) =>
+          pool.bindMessages(tx, userId, { ...range, firstSeq: 2, lastSeq: 2 }, true, true),
+        ),
+      ).rejects.toMatchObject({ code: 'forbidden' });
+      expect(await pool.hasPaid(userId)).toBe(false);
+      expect(await wallet()).toBe(0);
+      expect((await pool.reviews()).items).toHaveLength(0);
+      verified = true;
+      await pool.configure(adminId, {
+        enabled: true,
+        dailyLimit: 0,
+        modelKeys: ['flow/free-vision'],
+      });
+      expect(await pool.canUseFreeChat(userId)).toBe(false);
+      expect(await pool.acquire(userId, characterId)).toBeNull();
+      await pool.configure(adminId, { enabled: false, dailyLimit: 0, modelKeys: [key] });
+      expect(await pool.canUseFreeChat(userId)).toBe(false);
+      expect(await status()).toMatchObject({ state: 'closed', previewVerified: true });
+      verified = false;
+      expect(await status()).not.toHaveProperty('previewVerified');
+      expect(calls).toBe(1);
+    } finally {
+      vi.restoreAllMocks();
+      await app.close();
+      await upstream.close();
+    }
+  }, 90000);
   it('管理端绑定保留全量价格、复用专用线路，普通用户无权配置。图文通过同一个匿名会话', async () => {
     await resetTestDatabase();
     const { app, adminToken, adminId, character, upstream } = await startFlowApp();

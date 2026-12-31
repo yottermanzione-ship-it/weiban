@@ -211,7 +211,7 @@ export class FreeChatService {
   }
   async ready(userId: string) {
     const { settings, resetAt, used } = await this.pool.read();
-    if (settings.enabled && !(await this.pool.hasPaid(userId))) {
+    if (settings.enabled && !(await this.pool.canUseFreeChat(userId))) {
       return { state: 'payment_required' as const, keys: [], remaining: 0, resetAt };
     }
     const unlimited = settings.dailyLimit === 0;
@@ -235,7 +235,15 @@ export class FreeChatService {
       this.ready(userId),
       this.pool.choice(userId, characterId),
     ]);
-    return { ...choice, state, remaining, resetAt, unlimited };
+    const previewVerified = state === 'closed' && (await this.pool.verifiedTester(userId));
+    return {
+      ...choice,
+      state,
+      remaining,
+      resetAt,
+      unlimited,
+      ...(previewVerified ? { previewVerified } : {}),
+    };
   }
   async select(userId: string, selected: boolean, characterId?: string, inherit = false) {
     if (characterId) {

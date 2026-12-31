@@ -15,7 +15,13 @@ const authorized = createHmac('sha256', Buffer.from(indexKey, 'hex'))
   .update(JSON.stringify(['test', 'aliyun', 'phone', phone]))
   .digest('hex');
 const cfg = { ...demo, mode: 'aliyun', relayToken, signature: '演练', allowedPhoneMac: authorized };
-function channel(settings: object | null, origin = 'https://test.weiban.online', local = false) {
+function channel(
+  settings: object | null,
+  origin = 'https://test.weiban.online',
+  local = false,
+  trial?: '0' | '1',
+  budget = '0',
+) {
   const dir = mkdtempSync(join(tmpdir(), 'wb-phone-'));
   const file = join(dir, 'phone.json');
   try {
@@ -25,7 +31,8 @@ function channel(settings: object | null, origin = 'https://test.weiban.online',
         NODE_ENV: local ? 'test' : 'production',
         PLATFORM_KEK_FILE: 'unused',
         DATABASE_URL: 'postgres://unused@127.0.0.1:1/unused',
-        BILLING_PLATFORM_DAILY_CAP_MICROS: '0',
+        BILLING_PLATFORM_DAILY_CAP_MICROS: budget,
+        PREVIEW_VERIFIED_FREE_CHAT: trial,
         MEDIA_PUBLIC_BASE_URL: origin,
         ...(settings ? { PHONE_LOGIN_FILE: file } : {}),
       }),
@@ -36,6 +43,31 @@ function channel(settings: object | null, origin = 'https://test.weiban.online',
 }
 describe('短信授权环境', () => {
   afterEach(() => vi.unstubAllGlobals());
+  it('体验资格只接受明确开启的测试域、零预算、实发通道及指定号码，不取明文或发短信', () => {
+    const network = vi.fn();
+    vi.stubGlobal('fetch', network);
+    const active = channel(cfg, undefined, false, '1');
+    expect(active.matchesPreviewTester(authorized)).toBe(true);
+    expect(active.matchesPreviewTester(secret())).toBe(false);
+    expect(active.matchesPreviewTester('')).toBe(false);
+    for (const candidate of [
+      channel(cfg),
+      channel(cfg, undefined, false, '0'),
+      channel(cfg, undefined, false, '1', '1'),
+      channel(null, undefined, false, '1'),
+      channel(cfg, undefined, true, '1'),
+      channel(cfg, 'https://test.weiban.online/other', false, '1'),
+      channel(
+        { ...cfg, environment: 'live', budgetFen: 60 },
+        'https://app.weiban.online',
+        false,
+        '1',
+      ),
+      channel({ ...demo, allowedPhoneMac: authorized }, 'http://localhost:3000', true, '1'),
+    ])
+      expect(candidate.matchesPreviewTester(authorized)).toBe(false);
+    expect(network).not.toHaveBeenCalled();
+  });
   it('缺少专用配置时默认关闭，不能触发请求', async () => {
     const stub = vi.fn();
     vi.stubGlobal('fetch', stub);
