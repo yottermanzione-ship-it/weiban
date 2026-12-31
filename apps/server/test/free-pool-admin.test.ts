@@ -63,14 +63,35 @@ describeDb('仅管理中心的线路准备和资格核对', () => {
         .expect(400);
       expect(stub).not.toHaveBeenCalled();
       const prev = await app.get(PriceService).activeAdminTable();
-      for (let i = 0; i < 2; i++) {
-        const res = await http
+      const register = (apiKey: string, preparedRevision?: string) =>
+        http
           .post(root + '/binding')
           .set('Authorization', actor)
-          .send({ apiKey: key })
-          .expect(200);
-        expect(res.body).toEqual({ configured: true, verified: true });
-      }
+          .send({ apiKey, preparedRevision });
+      const stamp = async () =>
+        (
+          await http
+            .get(root + '/binding')
+            .set('Authorization', actor)
+            .expect(200)
+        ).body.preparedRevision as string | undefined;
+      expect(await stamp()).toBeUndefined();
+      const first = await register(key).expect(200);
+      const a = await stamp();
+      const b = await stamp();
+      expect(a).toMatch(/^[a-f0-9]{64}$/u);
+      expect(first.body).toEqual({ configured: true, verified: true, preparedRevision: a });
+      expect(b).toBe(a);
+      const second = await register('freellmapi-' + newId(), b).expect(200);
+      const current = await stamp();
+      expect(second.body).toEqual({ configured: true, verified: true, preparedRevision: current });
+      expect(current).toMatch(/^[a-f0-9]{64}$/u);
+      expect(current).not.toBe(a);
+      // 旧页或丢失版本的换钥操作都不能覆盖刚保存的线路，也不应发起探测。
+      await register(key, a).expect(409);
+      await register(key).expect(409);
+      await register(key, 'wrong').expect(400);
+      expect(await stamp()).toBe(current);
       expect(stub).toHaveBeenCalledTimes(2);
       expect(
         stub.mock.calls.every(
@@ -222,7 +243,7 @@ describeDb('仅管理中心的线路准备和资格核对', () => {
         http
           .post(root + '/binding')
           .set('Authorization', actor)
-          .send({ apiKey: replacement });
+          .send({ apiKey: replacement, preparedRevision: prepared });
       stub.mockImplementationOnce(async () => {
         await rebind().expect(200);
         return Response.json({ data: [] });
@@ -230,6 +251,10 @@ describeDb('仅管理中心的线路准备和资格核对', () => {
       await activate(prepared).expect(409);
       const after = await overview();
       expect(after.preparedRevision).not.toBe(prepared);
+      const probes = stub.mock.calls.length;
+      await register(key, prepared).expect(409);
+      expect(stub).toHaveBeenCalledTimes(probes);
+      expect((await overview()).preparedRevision).toBe(after.preparedRevision);
       expect(after.settings.enabled).toBe(false);
       await activate(prepared).expect(409);
       expect(await app.get(PriceService).activeAdminTable()).toEqual(prev);

@@ -1396,7 +1396,14 @@ export const GatewayLimits = z.object({
 });
 export type GatewayLimits = z.infer<typeof GatewayLimits>;
 
-export const FreePoolBinding = z.object({ configured: z.boolean(), verified: z.boolean() });
+export const FreePoolBinding = z.object({
+  configured: z.boolean(),
+  verified: z.boolean(),
+  preparedRevision: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/u)
+    .optional(),
+});
 export type FreePoolBinding = z.infer<typeof FreePoolBinding>;
 
 export const ModelAccessAdminEndpoints = {
@@ -1417,6 +1424,11 @@ export const ModelAccessAdminEndpoints = {
           .string()
           .trim()
           .regex(/^freellmapi-[a-zA-Z0-9._~-]{10,480}$/u),
+        // 旧版首次登记可省略。已存在的凭据必须提交读取时的版本，防止覆盖另一页面刚换的密钥。
+        preparedRevision: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/u)
+          .optional(),
       })
       .strict(),
     response: FreePoolBinding,

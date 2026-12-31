@@ -33,6 +33,7 @@ async function action(run: () => Promise<void>) {
   }
 }
 async function load() {
+  if (key.value) key.value.value = '';
   if (props.review) {
     const result = FreeChatReviewQueue.parse(
       await backend.send('freeChatReviews', { signal: ac.signal }),
@@ -71,7 +72,10 @@ async function configure() {
   const prepared = status.value?.preparedRevision;
   await action(async () => {
     if (prepared) {
-      await backend.send('prepareFreeChat', { body: { apiKey }, signal: ac.signal });
+      await backend.send('prepareFreeChat', {
+        body: { apiKey, preparedRevision: prepared },
+        signal: ac.signal,
+      });
       if (!valid()) return;
       await load();
       if (valid()) flash('已更新登记，线路仍处于停用状态', 'ok');

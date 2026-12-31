@@ -377,7 +377,7 @@ export class ModelAdminController {
     @Body(new ContractPipe(schema(A.provisionFreeChat.body)))
     body: Out<typeof A.provisionFreeChat.body>,
   ) {
-    return this.freeChat.prepare(me.userId, body.apiKey);
+    return this.freeChat.prepare(me.userId, body.apiKey, body.preparedRevision);
   }
 
   @Post('free-chat/activate')

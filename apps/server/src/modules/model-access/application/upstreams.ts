@@ -499,10 +499,13 @@ export class UpstreamService {
   async verifyFreeBinding(
     adminId: string,
     input: string | { preparedRevision: string },
-    prepareOnly = false,
+    preparation?: { preparedRevision?: string },
   ) {
     const prior = await this.benefitAccount();
     const previous = prior && this.bindingRevision(prior);
+    const prepareOnly = preparation !== undefined;
+    if (prepareOnly && preparation.preparedRevision !== previous)
+      throw new AppError('conflict', '登记信息已变更，请重新读取');
     const apiKey = typeof input === 'string' ? this.checkKey(input) : null;
     if (prepareOnly && (prior?.enabled || !apiKey))
       throw new AppError('conflict', '线路已启用，请刷新后从 V1 Free 管理');

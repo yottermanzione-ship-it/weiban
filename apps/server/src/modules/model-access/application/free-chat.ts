@@ -28,11 +28,10 @@ export class FreeChatService {
 
   private provisioning = false;
   async binding() {
-    const { configured, verified } = await this.upstreams.freeBinding();
-    return { configured, verified };
+    return this.upstreams.freeBinding();
   }
-  async prepare(actor: string, apiKey: string) {
-    const save = await this.upstreams.verifyFreeBinding(actor, apiKey, true);
+  async prepare(actor: string, apiKey: string, preparedRevision?: string) {
+    const save = await this.upstreams.verifyFreeBinding(actor, apiKey, { preparedRevision });
     await this.catalog.withCatalogWrite((tx) => save(tx));
     return this.binding();
   }
