@@ -22,16 +22,9 @@
 .wb-phone-form .wb-password-pair .wx-auth-field > span {
   width: 5em;
 }
-.wb-phone-alternatives {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 var(--wb-space-5);
+.wb-phone-form .wx-auth-link {
   margin-top: var(--wb-space-2);
-}
-.wb-phone-form .wb-phone-alternatives .wx-auth-link {
-  margin-top: 0;
   min-height: 44px;
-  white-space: nowrap;
 }
 .wb-phone-settings .wx-auth-top .text-button {
   margin-inline-start: var(--wb-space-3);

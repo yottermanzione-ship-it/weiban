@@ -15,6 +15,7 @@ import { authFailureMessage, type AuthFailureStage } from './auth-errors.js';
 import { MenuRow, BackArrow, useBack } from './shell-kit.js';
 import { OldIcon } from './old-icons.js';
 import { showToast } from './toast.js';
+import { phoneCodeNote } from './phone-code-note.js';
 import './phone-auth.css';
 
 type Enrollment = { username: string; password: string };
@@ -175,6 +176,7 @@ function PhoneForm({
   const auth = useAuth();
   const owner = api.ownerKey();
   const [phone, setPhone] = useState('');
+  const [settingPassword, setSettingPassword] = useState(false);
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [proof, setProof] = useState<(PhoneChallenge & { ticket?: string }) | null>(null);
@@ -213,7 +215,7 @@ function PhoneForm({
     (registering || login || !!enroll || password.length > 0);
   const canSubmit = unlink
     ? !!password
-    : !!proof && code.length === 6 && (!registering || password.length >= 8);
+    : !!proof && code.length === 6 && (!settingPassword || password.length >= 8);
   async function send() {
     if (!ready || !active() || unlink || inFlight.current || retryAt > Date.now()) return;
     inFlight.current = true;
@@ -247,6 +249,11 @@ function PhoneForm({
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (inFlight.current || !active() || !canSubmit) return;
+    if (registering && !settingPassword) {
+      setError('');
+      setSettingPassword(true);
+      return;
+    }
     inFlight.current = true;
     setBusy('verify');
     setError('');
@@ -289,14 +296,22 @@ function PhoneForm({
   return (
     <>
       <h1 className="wx-auth-title">
-        {registering ? '手机号注册' : login ? '手机号登录' : unlink ? '已绑定手机号' : '绑定手机号'}
+        {settingPassword
+          ? '设置密码'
+          : registering
+            ? '手机号注册'
+            : login
+              ? '手机号登录'
+              : unlink
+                ? '已绑定手机号'
+                : '绑定手机号'}
       </h1>
       <form className="wx-auth-form wb-phone-form" onSubmit={(event) => void submit(event)}>
         {(enroll || required) && (
           <p className="wx-auth-note wb-binding-intro">绑定后继续使用原账号，聊天记录会保留。</p>
         )}
         <div className="wx-auth-fields">
-          {unlink ? (
+          {settingPassword ? null : unlink ? (
             <div className="wx-auth-field">
               <span>手机号</span>
               {masked}
@@ -328,7 +343,7 @@ function PhoneForm({
               />
             </label>
           )}
-          {!login && !enroll && (
+          {(settingPassword || (!registering && !login && !enroll)) && (
             <label className="wx-auth-field">
               <span>密码</span>
               <input
@@ -346,7 +361,7 @@ function PhoneForm({
               />
             </label>
           )}
-          {!unlink && (
+          {!unlink && !settingPassword && (
             <div className="wx-auth-field wb-code-line">
               <label htmlFor="wb-phone-code">验证码</label>
               <input
@@ -382,29 +397,41 @@ function PhoneForm({
           )}
         </div>
         <p className="wx-auth-note" role="status">
-          {unlink
-            ? access.bindingPolicy?.required
-              ? '解绑后需要重新绑定手机号才能继续使用。好友和聊天记录会保留。'
-              : '解绑后只能使用微伴号和密码登录。聊天记录和好友会保留。'
-            : proof
-              ? access.mode === 'demo' && proof.demoCode
-                ? '本机演练码 ' + proof.demoCode
-                : (login ? '仅已绑定的手机号可收登录码。' : '已提交发送请求。') +
-                  (access.signature ? '短信签名为【' + access.signature + '】。' : '') +
-                  '5 分钟内有效。'
-              : registering
-                ? '注册后自动分配微伴号，可用手机号或密码登录。'
-                : login
-                  ? '还没绑定手机号？请先用微伴号登录。'
-                  : enroll || required
-                    ? null
-                    : '验证通过后，就能用短信登录这个微伴号。'}
+          {settingPassword
+            ? '设置密码后，也可以用微伴号登录。'
+            : unlink
+              ? access.bindingPolicy?.required
+                ? '解绑后需要重新绑定手机号才能继续使用。好友和聊天记录会保留。'
+                : '解绑后只能使用微伴号和密码登录。聊天记录和好友会保留。'
+              : proof
+                ? phoneCodeNote(access, proof, login)
+                : registering
+                  ? '下一步设置密码，注册后自动分配微伴号。'
+                  : login
+                    ? '还没绑定手机号？请先用微伴号登录。'
+                    : enroll || required
+                      ? null
+                      : '验证通过后，就能用短信登录这个微伴号。'}
         </p>
         {access.environment === 'test' && (
           <p className="wx-auth-note">仅用于测试服，不影响正式服账号。</p>
         )}
-        {passwordLogin && !enroll && (
-          <div className="wb-phone-alternatives">
+        {settingPassword ? (
+          <button
+            className="wx-auth-link"
+            type="button"
+            disabled={!!busy}
+            onClick={() => {
+              setSettingPassword(false);
+              setPassword('');
+              setError('');
+            }}
+          >
+            返回修改手机号或验证码
+          </button>
+        ) : (
+          passwordLogin &&
+          !enroll && (
             <button
               type="button"
               className="wx-auth-link"
@@ -413,17 +440,7 @@ function PhoneForm({
             >
               用微伴号登录
             </button>
-            {access.registration && switchPhoneMode && (
-              <button
-                type="button"
-                className="wx-auth-link"
-                disabled={!!busy}
-                onClick={switchPhoneMode}
-              >
-                {registering ? '用手机号登录' : '用手机号注册'}
-              </button>
-            )}
-          </div>
+          )
         )}
         {error && (
           <p className="wx-auth-error" role="alert">
@@ -439,7 +456,9 @@ function PhoneForm({
             {busy === 'verify'
               ? '请稍候…'
               : registering
-                ? '同意并注册'
+                ? settingPassword
+                  ? '同意并注册'
+                  : '下一步'
                 : login
                   ? '同意并登录'
                   : unlink
@@ -448,11 +467,21 @@ function PhoneForm({
                       ? '绑定并登录'
                       : '确认绑定'}
           </button>
-          {login && access.passwordReset && recover && (
+          {passwordLogin && !enroll && (access.registration || (login && access.passwordReset)) && (
             <p className="wx-auth-foot action-note">
-              <button type="button" disabled={!!busy} onClick={recover}>
-                找回密码
-              </button>
+              {login && access.passwordReset && recover && (
+                <>
+                  <button type="button" disabled={!!busy} onClick={recover}>
+                    找回密码
+                  </button>
+                  {access.registration && <i aria-hidden />}
+                </>
+              )}
+              {access.registration && switchPhoneMode && (
+                <button type="button" disabled={!!busy} onClick={switchPhoneMode}>
+                  {registering ? '已有账号，登录' : '注册'}
+                </button>
+              )}
             </p>
           )}
         </div>

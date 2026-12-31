@@ -12,6 +12,7 @@ import { useWhiteSurface } from '../data/display-prefs.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import { BackArrow, MenuRow, useBack } from './shell-kit.js';
 import { showToast } from './toast.js';
+import { phoneCodeNote } from './phone-code-note.js';
 import './phone-auth.css';
 
 export function ChangePasswordRow() {
@@ -325,9 +326,7 @@ export function PhonePassword({
           {ticket
             ? '修改成功后，所有设备都需要重新登录。'
             : challenge
-              ? access.mode === 'demo' && challenge.demoCode
-                ? '本机演练码 ' + challenge.demoCode
-                : '仅已绑定的手机号可收到验证码，5 分钟内有效。'
+              ? phoneCodeNote(access, challenge, true)
               : masked
                 ? '请验证绑定的手机号 ' + masked + '。'
                 : '请使用绑定这个账号的手机号验证身份。'}

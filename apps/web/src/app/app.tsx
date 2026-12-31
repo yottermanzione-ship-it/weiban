@@ -760,7 +760,7 @@ function AuthenticatedApp() {
   return (
     <ChatProvider suspended={phone.required || phone.checking}>
       <Shell phone={phone} />
-      {booting && <BootSplash onDone={bootDone} />}
+      {booting && <BootSplash onDone={bootDone} bindingRequired={phone.required} />}
     </ChatProvider>
   );
 }

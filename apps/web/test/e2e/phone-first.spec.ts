@@ -148,7 +148,7 @@ test('未绑定的密码登录需要本人点发码，密码和短期凭证不�
   expect(events).toEqual([]);
   await field(page, '手机号').fill(phone);
   await button(page, '发送验证码').click();
-  await expect(page.getByText(/已提交发送请求/)).toBeVisible();
+  await expect(page.getByText(/微伴验证码由【演练】代发/)).toBeVisible();
   await field(page, '验证码').fill('123456');
   const saved = await page.evaluate(() =>
     JSON.stringify([localStorage, sessionStorage, history.state, location.href]),
@@ -181,6 +181,7 @@ test('4403 后复查失败保留限制和旧会话，重载不重连，重试并
   await expect(page.getByRole('navigation', { name: '主导航' })).toHaveCount(0);
   await page.reload();
   await expect(exit).toBeVisible();
+  await expect(page.locator('#boot-splash')).toHaveCount(0, { timeout: 5000 });
   await expect(button(page, '重试')).toBeVisible();
   expect(sockets).toBe(1);
   await page.unroute('**/api/v1/auth/phone/status');

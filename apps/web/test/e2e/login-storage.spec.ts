@@ -105,6 +105,8 @@ async function setup(
   });
   await page.goto('/');
   await page.getByRole('button', { name: '登录', exact: true }).click();
+  await expect(page.getByText('暂时无法读取登录方式，请检查网络。')).toBeVisible();
+  await page.getByRole('button', { name: '用微伴号登录', exact: true }).click();
   await page.getByLabel('账号', { exact: true }).fill('storage_audit');
   await page.getByLabel('密码', { exact: true }).fill('CANARY_SYNTHETIC_PASSWORD');
   return { events, logins };

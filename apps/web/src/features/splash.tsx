@@ -13,7 +13,13 @@ import { preloadForBoot } from '../app/preload.js';
 /** 登录状态恢复完成时进度条至少到这里；之后的进度按预加载各项完成情况走到 99%。 */
 const AFTER_AUTH = 0.35;
 
-export function BootSplash({ onDone }: { onDone(): void }) {
+export function BootSplash({
+  onDone,
+  bindingRequired = false,
+}: {
+  onDone(): void;
+  bindingRequired?: boolean;
+}) {
   const auth = useAuth();
   const { state, errorFatal } = useChat();
   const chat = useRef<{
@@ -29,9 +35,10 @@ export function BootSplash({ onDone }: { onDone(): void }) {
   }
   // 本机聊天数据读出来（或首次同步完成）即就绪；本机数据坏了就不等，进去由页面提示。
   useEffect(() => {
-    if (state.initialized) chat.current?.resolve(state);
-    else if (errorFatal) chat.current?.resolve(null);
-  }, [state, errorFatal]);
+    // 绑定期间聊天驱动暂停，不等一个不会完成的首次同步。
+    if (bindingRequired || errorFatal) chat.current?.resolve(null);
+    else if (state.initialized) chat.current?.resolve(state);
+  }, [state, errorFatal, bindingRequired]);
   // 等登录状态恢复时进度条慢慢往前走，不停在原地。
   useEffect(() => {
     if (!auth.loading) return;
@@ -51,7 +58,7 @@ export function BootSplash({ onDone }: { onDone(): void }) {
     setBootProgress(AFTER_AUTH);
     performance.mark('weiban:boot-auth');
     void preloadForBoot({
-      owner: userId && sessionId ? { userId, sessionId } : null,
+      owner: !bindingRequired && userId && sessionId ? { userId, sessionId } : null,
       chatReady: chat.current!.promise,
       onProgress: (fraction) => setBootProgress(AFTER_AUTH + (0.99 - AFTER_AUTH) * fraction),
     })
@@ -63,6 +70,6 @@ export function BootSplash({ onDone }: { onDone(): void }) {
         finishBoot();
         onDone();
       });
-  }, [auth.loading, userId, sessionId, onDone]);
+  }, [auth.loading, userId, sessionId, onDone, bindingRequired]);
   return null;
 }
