@@ -420,6 +420,7 @@ describe('S DeepSeek Search / Fetch 协议', () => {
     const claim = vi.fn().mockResolvedValue({ kind: 'claimed', token: 'lease' });
     const finish = vi.fn();
     const search = vi.fn().mockResolvedValue({ ok: true, value: { hits: [], billable: false } });
+    const withFreeSearchKey = vi.fn().mockResolvedValue(null);
     const actuals: unknown[] = [];
     const metadata = {
       modelKey: 'search/model',
@@ -449,6 +450,7 @@ describe('S DeepSeek Search / Fetch 协议', () => {
         value: { ...metadata, billingBounds: { search: { maxResults: 10 } } },
       }),
       webTools: { key: () => 'key', claim, finish },
+      upstreams: { withFreeSearchKey },
       run,
     });
     const input = {
@@ -468,6 +470,8 @@ describe('S DeepSeek Search / Fetch 协议', () => {
     await media.webSearch(input);
     expect(run).toHaveBeenCalledTimes(2);
     expect(finish).toHaveBeenCalledTimes(2);
+    expect(withFreeSearchKey).toHaveBeenCalledTimes(2);
+    expect(search).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -1556,12 +1556,10 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
         PortResult<T & MediaCallResult, GenerateError>
       >;
     }
-    const done = await this.succeed(
-      charge.value,
-      outcome.actual,
-      outcome.actualKnown !== false,
-      outcome.freeSearchEngine,
-    );
+    const known = outcome.actualKnown !== false;
+    const done = outcome.freeSearchEngine
+      ? await this.succeed(charge.value, outcome.actual, known, outcome.freeSearchEngine)
+      : await this.succeed(charge.value, outcome.actual, known);
     if (!done.ok) return done;
     return { ok: true, value: { ...outcome.value, ...done.value } };
   }
@@ -1580,12 +1578,10 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
       performance.now() - Math.max(0, this.clock.nowMs() - charge.startedAt.getTime());
     if (row.holdId !== charge.holdId || row.usageRecordId !== charge.usageRecordId)
       throw new Error('媒体结算缓存关联不一致');
-    const settled = await this.succeed(
-      charge,
-      actual,
-      actualKnown,
-      pending.mediaSettlement.freeSearchEngine,
-    );
+    const engine = pending.mediaSettlement.freeSearchEngine;
+    const settled = engine
+      ? await this.succeed(charge, actual, actualKnown, engine)
+      : await this.succeed(charge, actual, actualKnown);
     const complete = settled.ok
       ? { ok: true as const, value: { ...pending.value, ...settled.value } }
       : settled;

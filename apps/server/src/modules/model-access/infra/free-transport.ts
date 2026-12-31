@@ -19,11 +19,14 @@ export async function upstreamRequest(
   base: string,
   path: Endpoint,
   init: Options,
+  dispatched?: () => void,
 ): Promise<Response> {
   if (!isFreeGateway(base)) {
     if (new URL(base).hostname === host || path === '/search')
       throw new Error('Private endpoint required');
-    return fetch(base.replace(/\/+$/u, '') + path, init);
+    const response = fetch(base.replace(/\/+$/u, '') + path, init);
+    dispatched?.();
+    return response;
   }
   if ((path === '/models') !== (init.method === 'GET')) throw new Error('Invalid method');
   const ca = await readFile(root + '/server.crt');
@@ -70,5 +73,6 @@ export async function upstreamRequest(
     );
     req.on('error', () => reject(new Error('Private upstream unavailable')));
     req.end(init.body);
+    dispatched?.();
   });
 }
