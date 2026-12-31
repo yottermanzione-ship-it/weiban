@@ -56,6 +56,26 @@ describe('封闭聚合线路', () => {
       expect(body.messages[2]).toEqual(input.messages[2]);
     },
   );
+  it('专线准备失败时不产生请求已发送记录，观察器只能在传输层确认后触发', async () => {
+    const observe = vi.fn();
+    const stub = vi.spyOn(transport, 'upstreamRequest');
+    stub.mockRejectedValueOnce(new Error('local setup failed'));
+    const adapter = new OpenAiTextAdapter();
+    const args = { ...input, onRequestDispatched: observe };
+    expect((await adapter.generate(args)).ok).toBe(false);
+    expect(observe).not.toHaveBeenCalled();
+    stub.mockImplementationOnce(async (_base, _path, _init, dispatched) => {
+      expect(observe).not.toHaveBeenCalled();
+      dispatched?.();
+      return Response.json({}, { status: 502 });
+    });
+    await adapter.generate(args);
+    expect(observe).toHaveBeenCalledExactlyOnceWith({
+      protocol: 'openai',
+      body: JSON.parse(stub.mock.calls[1]![2].body!),
+    });
+    expect(JSON.stringify(observe.mock.calls)).not.toContain(input.apiKey);
+  });
   it('相似地址、错误模型名、缺少会话标识或试图拼接残片均不出网', async () => {
     const spy = vi.spyOn(transport, 'upstreamRequest').mockRejectedValue(new Error('no'));
     for (const override of [

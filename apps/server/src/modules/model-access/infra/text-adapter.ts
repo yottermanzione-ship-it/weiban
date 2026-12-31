@@ -539,25 +539,31 @@ export class OpenAiTextAdapter implements TextAdapter {
         ...(input.responseFormat === 'json' ? { response_format: { type: 'json_object' } } : {}),
       };
       const requestBody = JSON.stringify(body);
-      const pendingResponse = upstreamRequest(input.baseUrl, '/chat/completions', {
-        method: 'POST',
-        redirect: 'manual',
-        signal: obs.controller.signal,
-        headers: {
-          Authorization: `Bearer ${input.apiKey}`,
-          'Content-Type': 'application/json',
-          'Idempotency-Key': input.idempotencyKey,
-          ...(input.freeSessionId ? { 'X-Session-Id': input.freeSessionId } : {}),
+      const response = await upstreamRequest(
+        input.baseUrl,
+        '/chat/completions',
+        {
+          method: 'POST',
+          redirect: 'manual',
+          signal: obs.controller.signal,
+          headers: {
+            Authorization: `Bearer ${input.apiKey}`,
+            'Content-Type': 'application/json',
+            'Idempotency-Key': input.idempotencyKey,
+            ...(input.freeSessionId ? { 'X-Session-Id': input.freeSessionId } : {}),
+          },
+          body: requestBody,
         },
-        body: requestBody,
-      });
-      try {
-        if (!obs.controller.signal.aborted)
-          input.onRequestDispatched?.({ protocol: 'openai', body: JSON.parse(requestBody) });
-      } catch {
-        // Observability cannot change or interrupt a provider request.
-      }
-      const response = await pendingResponse;
+        () => {
+          // 在真正交给传输层之后再记录，避免将本机配置错误当作已发请求。
+          try {
+            if (!obs.controller.signal.aborted)
+              input.onRequestDispatched?.({ protocol: 'openai', body: JSON.parse(requestBody) });
+          } catch {
+            // Observability cannot change or interrupt a provider request.
+          }
+        },
+      );
       // 限制响应大小，避免异常供应商占满服务器内存；只提取结构化字段，不向外传播正文。
       obs.headers(response);
       if (!response.body) return { ok: false, category: 'provider_error', retryable: true };

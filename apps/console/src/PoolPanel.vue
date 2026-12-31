@@ -45,6 +45,21 @@ async function load() {
     if (valid()) status.value = result;
   }
 }
+async function activatePrepared() {
+  const preparedRevision = status.value?.preparedRevision;
+  if (!preparedRevision) return;
+  await action(async () => {
+    const result = FreeChatOverview.parse(
+      await backend.send('activatePreparedFreeChat', {
+        body: { preparedRevision },
+        signal: ac.signal,
+      }),
+    );
+    if (!valid()) return;
+    status.value = result;
+    flash('已核验并启用当前环境的线路', 'ok');
+  });
+}
 async function configure() {
   if (!key.value || !valid() || pending.value) return;
   const apiKey = key.value.value.trim();
@@ -53,7 +68,15 @@ async function configure() {
     problem.value = '请输入完整的聚合服务密钥';
     return;
   }
+  const prepared = status.value?.preparedRevision;
   await action(async () => {
+    if (prepared) {
+      await backend.send('prepareFreeChat', { body: { apiKey }, signal: ac.signal });
+      if (!valid()) return;
+      await load();
+      if (valid()) flash('已更新登记，线路仍处于停用状态', 'ok');
+      return;
+    }
     const result = FreeChatOverview.parse(
       await backend.send('provisionFreeChat', { body: { apiKey }, signal: ac.signal }),
     );
@@ -186,11 +209,21 @@ onBeforeUnmount(() => {
           普通角色单聊可发文字或图片。累计充值和购买会员满 5 元可选用。每次 0
           积分，不设每日次数上限。
         </p>
-        <p>
+        <p v-if="status.preparedRevision">
+          本环境已登记密钥。启用后，符合条件的用户可以自行选择 V1
+          Free，搜索也会优先使用免费线路。原有价格不变。
+        </p>
+        <p v-else>
           验证通过后启用本环境的免费模型和搜索优先线路。保留原有模型价格，不会替用户切换聊天模型。
         </p>
+        <div class="row" v-if="status.preparedRevision">
+          <button type="button" class="primary" :disabled="pending" @click="activatePrepared">
+            核验并启用已登记线路
+          </button>
+        </div>
         <label
-          >FreeLLMAPI 密钥<input
+          >{{ status.preparedRevision ? '更换密钥（可选）' : 'FreeLLMAPI 密钥'
+          }}<input
             ref="key"
             type="password"
             autocomplete="off"
@@ -200,9 +233,15 @@ onBeforeUnmount(() => {
             maxlength="500"
         /></label>
         <div class="row">
-          <button class="primary" :disabled="pending" @click="configure">验证并启用</button>
           <button
-            v-if="status.settings.modelKeys.length"
+            :class="status.preparedRevision ? 'btn' : 'primary'"
+            :disabled="pending"
+            @click="configure"
+          >
+            {{ status.preparedRevision ? '验证并更换密钥' : '验证并启用' }}
+          </button>
+          <button
+            v-if="status.settings.modelKeys.length && !status.preparedRevision"
             class="btn"
             :disabled="pending"
             @click="toggle"

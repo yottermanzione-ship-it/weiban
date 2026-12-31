@@ -6,6 +6,7 @@
  * - 数据库只有密文和掩码；任何返回值只有掩码；日志、审计、事件里都不出现密钥；
  * - 解密只在 withApiKey() 里发生（D-L0-09 的网关发请求那一刻用），用完即弃。
  */
+import { createHash } from 'node:crypto';
 import { FREE_GATEWAY_BASE, isFreeGateway } from '../domain/free-route.js';
 import { Inject, Injectable } from '@nestjs/common';
 import type { AdminAlertFacts, Upstream, UpstreamKind, UpstreamStatus } from '@weiban/contracts';
@@ -300,6 +301,13 @@ export class UpstreamService {
         (isFreeGateway(before.baseUrl) && (patch.kind ?? before.kind) !== 'openai_compatible')
       )
         throw new AppError('bad_request', '免费线路与外部线路的密钥不能混用，请独立登记');
+      if (
+        isFreeGateway(before.baseUrl) &&
+        ((patch.enabled === true && !before.enabled) ||
+          (patch.provider !== undefined && patch.provider !== 'freellmapi') ||
+          (baseUrl !== undefined && baseUrl !== before.baseUrl))
+      )
+        throw new AppError('conflict', '请从 V1 Free 入口启用专用线路');
       const set: Partial<UpstreamRow> = { updatedAt: this.clock.now() };
       if (patch.name !== undefined) set.name = patch.name;
       if (baseUrl !== undefined && baseUrl !== before.baseUrl) {
@@ -453,25 +461,101 @@ export class UpstreamService {
     return this.database.transaction((tx) => this.replaceChecked(tx, adminId, upstreamId, apiKey));
   }
 
-  /** 预检在事务外，返回的写入函数仅可在目录和当前价格已锁定时使用。 */
-  async verifyFreeBinding(adminId: string, rawKey: string) {
-    const apiKey = this.checkKey(rawKey);
-    const failure = await this.runProbe('openai_compatible', FREE_GATEWAY_BASE, apiKey);
+  private async benefitAccount(tx?: DbTx) {
+    const query = (tx ?? this.database).db
+      .select()
+      .from(upstreams)
+      .where(and(eq(upstreams.baseUrl, FREE_GATEWAY_BASE), isNull(upstreams.deletedAt)))
+      .limit(2);
+    const rows = await (tx ? query.for('update') : query);
+    const row = rows[0];
+    if (
+      rows.length > 1 ||
+      (row && (row.provider !== 'freellmapi' || row.kind !== 'openai_compatible'))
+    )
+      throw new AppError('conflict', '请先核对专用线路，现有设置已保留');
+    return row;
+  }
+
+  private bindingRevision(row: UpstreamRow) {
+    // 不向页面返回密钥或密文。即使同一毫秒换钥，两个版本仍然不同。
+    return createHash('sha256')
+      .update([row.id, row.updatedAt.toISOString(), row.status, row.enabled].join('/'))
+      .update(row.secretCiphertext)
+      .digest('hex');
+  }
+
+  async freeBinding() {
+    const row = await this.benefitAccount();
+    const configured = Boolean(row?.secretCiphertext.length);
+    return {
+      configured,
+      verified: configured && row?.status === 'active',
+      preparedRevision: row && configured && !row.enabled ? this.bindingRevision(row) : undefined,
+    };
+  }
+
+  /** 预检只发 GET /models，持锁后核对同一行、同一密钥和状态再写入。 */
+  async verifyFreeBinding(
+    adminId: string,
+    input: string | { preparedRevision: string },
+    prepareOnly = false,
+  ) {
+    const prior = await this.benefitAccount();
+    const previous = prior && this.bindingRevision(prior);
+    const apiKey = typeof input === 'string' ? this.checkKey(input) : null;
+    if (prepareOnly && (prior?.enabled || !apiKey))
+      throw new AppError('conflict', '线路已启用，请刷新后从 V1 Free 管理');
+    if (!prepareOnly && prior?.status === 'quota_exhausted')
+      throw new AppError('conflict', '专用线路额度待核对，原配置已保留');
+    if (
+      typeof input !== 'string' &&
+      (!prior || prior.enabled || input.preparedRevision !== previous)
+    )
+      throw new AppError('conflict', '登记信息已变更，请重新读取');
+    if (!prepareOnly && apiKey && prior && !prior.enabled)
+      throw new AppError('conflict', '已登记的线路需要单独确认启用');
+    const failure = apiKey
+      ? await this.runProbe('openai_compatible', FREE_GATEWAY_BASE, apiKey)
+      : await this.testCurrentKey(prior!);
     if (failure) throw testFailed(failure);
     return async (tx: DbTx, expectedId?: string) => {
-      const matches = await tx.db
-        .select()
-        .from(upstreams)
-        .where(and(eq(upstreams.baseUrl, FREE_GATEWAY_BASE), isNull(upstreams.deletedAt)))
-        .limit(2)
-        .for('update');
-      const row = matches[0];
+      const row = await this.benefitAccount(tx);
       if (
-        matches.length > 1 ||
-        row?.id !== expectedId ||
-        (row && (!row.enabled || row.provider !== 'freellmapi' || row.kind !== 'openai_compatible'))
+        (row && this.bindingRevision(row)) !== previous ||
+        (!prepareOnly && row?.id !== expectedId)
       )
         throw new AppError('conflict', '专用线路刚刚变更，原配置已保留');
+      if (!apiKey) {
+        if (!row || row.enabled || prepareOnly) throw new AppError('conflict', '登记信息已变更');
+        const now = this.clock.now();
+        await tx.db
+          .update(upstreams)
+          .set({
+            enabled: true,
+            updatedAt: now,
+            lastTestedAt: now,
+            cooldownUntil: null,
+            consecutiveFailures: 0,
+            lastError: null,
+          })
+          .where(eq(upstreams.id, row.id));
+        await this.applyStatus(tx, row, 'active', 'admin_test', null);
+        this.forgetKeyCheck(row.id);
+        await this.audit.record(
+          {
+            module: 'model_access',
+            action: 'upstream.updated',
+            actorType: 'admin',
+            actorId: adminId,
+            targetType: 'upstream',
+            targetId: row.id,
+            details: { enabled: true, fromPrepared: true },
+          },
+          tx,
+        );
+        return this.getIn(tx, row.id);
+      }
       if (row) return this.replaceChecked(tx, adminId, row.id, apiKey);
       return this.insertChecked(
         tx,
@@ -482,7 +566,7 @@ export class UpstreamService {
           provider: 'freellmapi',
           maxConcurrency: 4,
           rpmLimit: 60,
-          enabled: true,
+          enabled: !prepareOnly,
         },
         FREE_GATEWAY_BASE,
         apiKey,

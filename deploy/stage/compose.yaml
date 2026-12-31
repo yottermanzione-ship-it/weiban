@@ -98,7 +98,7 @@ services:
       # Only this isolated application may connect to the host-side private TLS socket.
       - type: bind
         source: ./sealed/free
-        target: /run/weiban-free
+        target: /run/weiban/free-chat
         read_only: true
         bind: { create_host_path: false }
       - ./data/releases/${WB_BUILD:?}/dist:/app/dist:ro

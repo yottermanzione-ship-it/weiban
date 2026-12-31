@@ -363,13 +363,41 @@ export class ModelAdminController {
 
   // ---------- 3.22 场景推荐模型 / 平台内部模型 ----------
 
-  @Post('free-chat/provision')
+  // 兼容预备版管理台。旧浏览器只能登记，不能因此开启服务。
+  @Get('free-chat/binding')
+  @RequireAuth(A.getFreeChatPool.auth)
+  freeLine() {
+    return this.freeChat.binding();
+  }
+  @Post('free-chat/binding')
   @HttpCode(200)
   @RequireAuth(A.provisionFreeChat.auth)
-  provision(
+  prepareFreeLine(
     @CurrentPrincipal() me: AuthPrincipal,
     @Body(new ContractPipe(schema(A.provisionFreeChat.body)))
     body: Out<typeof A.provisionFreeChat.body>,
+  ) {
+    return this.freeChat.prepare(me.userId, body.apiKey);
+  }
+
+  @Post('free-chat/activate')
+  @HttpCode(200)
+  @RequireAuth(A.activatePreparedFreeChat.auth)
+  activatePrepared(
+    @CurrentPrincipal() me: AuthPrincipal,
+    @Body(new ContractPipe(schema(A.activatePreparedFreeChat.body)))
+    body: Out<typeof A.activatePreparedFreeChat.body>,
+  ) {
+    return this.freeChat.provision(me.userId, body);
+  }
+
+  @Post('free-chat/provision')
+  @HttpCode(200)
+  @RequireAuth(A.provisionActiveFreeChat.auth)
+  provision(
+    @CurrentPrincipal() me: AuthPrincipal,
+    @Body(new ContractPipe(schema(A.provisionActiveFreeChat.body)))
+    body: Out<typeof A.provisionActiveFreeChat.body>,
   ) {
     return this.freeChat.provision(me.userId, body.apiKey);
   }
@@ -390,7 +418,7 @@ export class ModelAdminController {
   }
 
   @Get('free-chat')
-  @RequireAuth(A.getFreeChatPool.auth)
+  @RequireAuth(A.getFreeChatOverview.auth)
   getFreeChatPool() {
     return this.freeChat.overview();
   }

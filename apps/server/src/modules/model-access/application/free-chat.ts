@@ -27,7 +27,16 @@ export class FreeChatService {
   ) {}
 
   private provisioning = false;
-  async provision(actor: string, apiKey: string) {
+  async binding() {
+    const { configured, verified } = await this.upstreams.freeBinding();
+    return { configured, verified };
+  }
+  async prepare(actor: string, apiKey: string) {
+    const save = await this.upstreams.verifyFreeBinding(actor, apiKey, true);
+    await this.catalog.withCatalogWrite((tx) => save(tx));
+    return this.binding();
+  }
+  async provision(actor: string, apiKey: string | { preparedRevision: string }) {
     if (this.provisioning) throw new AppError('conflict', '刚才的设置正在保存，请稍等');
     this.provisioning = true;
     try {
@@ -38,7 +47,10 @@ export class FreeChatService {
       const old = matches[0];
       if (
         matches.length > 1 ||
-        (old && (old.kind !== 'openai_compatible' || old.provider !== 'freellmapi' || !old.enabled))
+        (old &&
+          (old.kind !== 'openai_compatible' ||
+            old.provider !== 'freellmapi' ||
+            (typeof apiKey === 'string' && !old.enabled)))
       )
         throw new AppError('conflict', '请先核对专用线路的停用状态和协议');
       const facts = (await this.catalog.fact(FREE_MODEL_KEY)).entry;
@@ -151,8 +163,16 @@ export class FreeChatService {
   }
 
   async overview(): Promise<FreeChatOverview> {
-    const [base, eligible] = await Promise.all([this.pool.read(), this.eligible()]);
-    return { ...base, eligible };
+    const [base, eligible, binding] = await Promise.all([
+      this.pool.read(),
+      this.eligible(),
+      this.upstreams.freeBinding(),
+    ]);
+    return {
+      ...base,
+      eligible,
+      ...(binding.preparedRevision ? { preparedRevision: binding.preparedRevision } : {}),
+    };
   }
   async configure(adminId: string, value: FreeChatSettings) {
     if (value.modelKeys.includes(FREE_MODEL_KEY) && value.modelKeys.length !== 1)

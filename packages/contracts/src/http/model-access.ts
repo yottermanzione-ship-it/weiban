@@ -469,6 +469,8 @@ export const FreeChatDecision = z
   })
   .strict();
 export const FreeChatOverview = z.object({
+  /** 仅向管理员返回。停用预备线路的版本号，切换线路或更换凭据后失效。 */
+  preparedRevision: z.string().min(1).max(90).optional(),
   settings: FreeChatSettings,
   used: z.number().int().nonnegative(),
   resetAt: Timestamp,
@@ -1394,8 +1396,41 @@ export const GatewayLimits = z.object({
 });
 export type GatewayLimits = z.infer<typeof GatewayLimits>;
 
+export const FreePoolBinding = z.object({ configured: z.boolean(), verified: z.boolean() });
+export type FreePoolBinding = z.infer<typeof FreePoolBinding>;
+
 export const ModelAccessAdminEndpoints = {
+  getFreeChatPool: defineEndpoint({
+    method: 'GET',
+    path: `${API_PREFIX}/admin/model/free-chat/binding`,
+    auth: 'admin',
+    response: FreePoolBinding,
+    summary: '查看聚合线路的登记状态，不触发上游访问',
+  }),
   provisionFreeChat: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/admin/model/free-chat/binding`,
+    auth: 'admin',
+    body: z
+      .object({
+        apiKey: z
+          .string()
+          .trim()
+          .regex(/^freellmapi-[a-zA-Z0-9._~-]{10,480}$/u),
+      })
+      .strict(),
+    response: FreePoolBinding,
+    summary: '只验证并保存聚合服务密钥，不上架模型或修改价格',
+  }),
+  activatePreparedFreeChat: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/admin/model/free-chat/activate`,
+    auth: 'admin',
+    body: z.object({ preparedRevision: z.string().min(1).max(90) }).strict(),
+    response: FreeChatOverview,
+    summary: '仅核验并启用当前环境已登记的专用线路，不取回密钥',
+  }),
+  provisionActiveFreeChat: defineEndpoint({
     method: 'POST',
     path: `${API_PREFIX}/admin/model/free-chat/provision`,
     auth: 'admin',
@@ -1427,7 +1462,7 @@ export const ModelAccessAdminEndpoints = {
     response: z.object({ eligible: z.boolean() }),
     summary: '仅确认指定人工记录的免费聊天资格金额，不变动余额。零元表示不计入',
   }),
-  getFreeChatPool: defineEndpoint({
+  getFreeChatOverview: defineEndpoint({
     method: 'GET',
     path: `${API_PREFIX}/admin/model/free-chat`,
     auth: 'admin',

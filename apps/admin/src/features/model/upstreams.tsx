@@ -1070,7 +1070,7 @@ function UpstreamDetail({ upstream, onClose }: { upstream: Upstream; onClose: ()
 }
 
 function FreeChatDrawer({ onClose }: { onClose: () => void }) {
-  const remote = useRemote(ModelAccessAdminEndpoints.getFreeChatPool);
+  const remote = useRemote(ModelAccessAdminEndpoints.getFreeChatOverview);
   const [form] = Form.useForm<FreeChatSettings>();
   const feedback = useFormFeedback(form);
   const [saving, setSaving] = useState(false);

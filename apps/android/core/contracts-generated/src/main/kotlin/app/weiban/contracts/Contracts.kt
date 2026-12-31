@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.21. Regenerate: pnpm android:generate
+// Contract 9.23. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.21"
+const val CONTRACT_VERSION: String = "9.23"
 
 @Serializable
 data class AccountAlias(
@@ -6755,6 +6755,7 @@ data class FreeChatManualReview(
 
 @Serializable
 data class FreeChatOverview(
+    @SerialName("preparedRevision") val `preparedRevision`: String? = null,
     @SerialName("settings") val `settings`: FreeChatSettings,
     @SerialName("used") val `used`: Long,
     @SerialName("resetAt") val `resetAt`: Timestamp,
@@ -6783,6 +6784,12 @@ data class FreeChatStatus(
     @SerialName("state") val `state`: String,
     @SerialName("remaining") val `remaining`: Long,
     @SerialName("resetAt") val `resetAt`: Timestamp,
+)
+
+@Serializable
+data class FreePoolBinding(
+    @SerialName("configured") val `configured`: Boolean,
+    @SerialName("verified") val `verified`: Boolean,
 )
 
 @Serializable
@@ -8107,6 +8114,11 @@ data class MessageSearchHit(
 typealias MessageStatus = String
 
 @Serializable
+data class ModelAccessAdminEndpointsActivatePreparedFreeChatBody(
+    @SerialName("preparedRevision") val `preparedRevision`: String,
+)
+
+@Serializable
 data class ModelAccessAdminEndpointsBatchUpstreamsResponse(
     @SerialName("items") val `items`: List<Upstream>,
 )
@@ -8190,6 +8202,11 @@ data class ModelAccessAdminEndpointsModelPageResponse(
 @Serializable
 data class ModelAccessAdminEndpointsModelSelectionResponse(
     @SerialName("items") val `items`: List<ModelAccessAdminEndpointsModelSelectionResponseItemsItem>,
+)
+
+@Serializable
+data class ModelAccessAdminEndpointsProvisionActiveFreeChatBody(
+    @SerialName("apiKey") val `apiKey`: String,
 )
 
 @Serializable

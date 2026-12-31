@@ -10,6 +10,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   PRIVATE_BLOCK_LIMIT,
+  PLATFORM_KEY_OWNER,
   TestClock,
   UPSTREAM_AUTH_REJECTED_ALERT,
 } from '../../../platform/index.js';
@@ -41,28 +42,42 @@ function upstreamService(results: UpstreamProbeResult[]) {
   };
   const transaction = vi.fn(async () => true);
   const logger = silentLogger();
+  // 自检直接使用已读取的那行，通用取钥入口不会参与专线探测。只替换最底层的密文解封。
+  const open = vi.fn(async () => Buffer.from('sk-self-check-test'));
   const service = new UpstreamService(
     { transaction } as never,
     clock,
-    {} as never,
+    { open } as never,
     {} as never,
     {} as never,
     probe,
     {} as never,
     logger as never,
   );
-  vi.spyOn(service, 'get').mockResolvedValue({
-    kind: 'openai_compatible',
-    baseUrl: 'https://provider.example/v1',
-  } as never);
-  vi.spyOn(service, 'withApiKey').mockImplementation(async (_id, fn) => fn('sk-self-check-test'));
-  return { service, probe, clock, transaction, logger };
+  vi.spyOn(service, 'get').mockImplementation(
+    async (id) =>
+      ({
+        id,
+        kind: 'openai_compatible',
+        baseUrl: 'https://provider.example/v1',
+        secretCiphertext: Buffer.from('synthetic:' + id),
+      }) as never,
+  );
+  return { service, probe, clock, transaction, logger, open };
 }
 
 describe('密钥自检：401 / 403 普通正文先确认密钥是否真的坏了', () => {
   it('自检通过 → 密钥没坏；探测与后台「测试」相同，传上游自己的协议、地址和密钥', async () => {
-    const { service, probe } = upstreamService([{ ok: true }]);
+    const { service, probe, open } = upstreamService([{ ok: true }]);
     expect(await service.keyStillWorks('up-1')).toBe(true);
+    expect(open).toHaveBeenCalledWith(
+      PLATFORM_KEY_OWNER,
+      'upstream:up-1',
+      Buffer.from('synthetic:up-1'),
+    );
+    const plain = await open.mock.results[0]!.value;
+    expect(plain.length).toBeGreaterThan(0);
+    expect(plain.every((byte: number) => byte === 0)).toBe(true);
     expect(probe.test).toHaveBeenCalledWith({
       kind: 'openai_compatible',
       baseUrl: 'https://provider.example/v1',
@@ -74,8 +89,9 @@ describe('密钥自检：401 / 403 普通正文先确认密钥是否真的坏了
     const failed = upstreamService([{ ok: false, reason: 'invalid_key' }]);
     expect(await failed.service.keyStillWorks('up-1')).toBe(false);
     const broken = upstreamService([]);
-    vi.spyOn(broken.service, 'withApiKey').mockRejectedValue(new Error('请先配置上游密钥'));
+    broken.open.mockRejectedValueOnce(new Error('请先配置上游密钥'));
     expect(await broken.service.keyStillWorks('up-1')).toBe(false);
+    expect(broken.probe.test).not.toHaveBeenCalled();
   });
 
   it('同一上游 60 秒内只自检一次（同时到达的请求共用一次），过期后重新自检；不同上游各自自检', async () => {
