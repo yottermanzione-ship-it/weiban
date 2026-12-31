@@ -1324,7 +1324,78 @@ export const GatewayLimits = z.object({
 });
 export type GatewayLimits = z.infer<typeof GatewayLimits>;
 
+export const FreeChatManualReview = z.object({
+  entryId: Id,
+  kind: z.enum(['recharge', 'membership']),
+  username: z.string(),
+  note: z.string().max(200),
+  userId: Id,
+  recordedFen: z.number().int().positive(),
+  creditedFen: z.number().int().nonnegative(),
+  createdAt: Timestamp,
+});
+export const FreeChatReviewQueue = z.object({ items: z.array(FreeChatManualReview) });
+export const FreeChatDecision = z
+  .object({
+    entryId: Id,
+    confirmedFen: z.number().int().min(0).max(100000000),
+  })
+  .strict();
+
+export const FreePoolBinding = z.object({
+  configured: z.boolean(),
+  verified: z.boolean(),
+  preparedRevision: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/u)
+    .optional(),
+});
+export type FreePoolBinding = z.infer<typeof FreePoolBinding>;
+
 export const ModelAccessAdminEndpoints = {
+  getFreeChatPool: defineEndpoint({
+    method: 'GET',
+    path: `${API_PREFIX}/admin/model/free-chat/binding`,
+    auth: 'admin',
+    response: FreePoolBinding,
+    summary: '查看聚合线路的登记状态，不触发上游访问',
+  }),
+  provisionFreeChat: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/admin/model/free-chat/binding`,
+    auth: 'admin',
+    body: z
+      .object({
+        apiKey: z
+          .string()
+          .trim()
+          .regex(/^freellmapi-[a-zA-Z0-9._~-]{10,480}$/u),
+        // 旧版首次登记可省略。已存在的凭据必须提交读取时的版本，防止覆盖另一页面刚换的密钥。
+        preparedRevision: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/u)
+          .optional(),
+      })
+      .strict(),
+    response: FreePoolBinding,
+    summary: '只验证并保存聚合服务密钥，不上架模型或修改价格',
+  }),
+  freeChatReviews: defineEndpoint({
+    method: 'GET',
+    path: `${API_PREFIX}/admin/model/free-chat/reviews`,
+    auth: 'admin',
+    response: FreeChatReviewQueue,
+    summary: '只列未达到门槛的待核人工入账，不含补偿、赠送和已核记录',
+  }),
+  decideFreeChatReview: defineEndpoint({
+    method: 'PUT',
+    path: `${API_PREFIX}/admin/model/free-chat/reviews`,
+    auth: 'admin',
+    body: FreeChatDecision,
+    response: z.object({ eligible: z.boolean() }),
+    summary: '仅确认指定人工记录的免费聊天资格金额，不变动余额。零元表示不计入',
+  }),
+
   getScenarioSettings: defineEndpoint({
     method: 'GET',
     path: `${API_PREFIX}/admin/model/scenario-settings`,

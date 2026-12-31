@@ -1,0 +1,15 @@
+[Unit]
+Description=Weiban admin private gateway socket
+RequiresMountsFor=/var/lib/weiban-beijing-prod/app-secrets/free
+
+[Socket]
+ListenStream=/var/lib/weiban-beijing-prod/app-secrets/free/relay.sock
+SocketUser=1000
+SocketGroup=1000
+SocketMode=0600
+Accept=no
+RemoveOnStop=yes
+Backlog=12
+
+[Install]
+WantedBy=sockets.target

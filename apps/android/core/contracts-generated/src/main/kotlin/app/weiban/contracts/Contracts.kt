@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.16. Regenerate: pnpm android:generate
+// Contract 9.22. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.16"
+const val CONTRACT_VERSION: String = "9.22"
 
 @Serializable
 data class AccountAlias(
@@ -6621,6 +6621,36 @@ data class ForwardedRecordContent(
 )
 
 @Serializable
+data class FreeChatDecision(
+    @SerialName("entryId") val `entryId`: Id,
+    @SerialName("confirmedFen") val `confirmedFen`: Long,
+)
+
+@Serializable
+data class FreeChatManualReview(
+    @SerialName("entryId") val `entryId`: Id,
+    @SerialName("kind") val `kind`: String,
+    @SerialName("username") val `username`: String,
+    @SerialName("note") val `note`: String,
+    @SerialName("userId") val `userId`: Id,
+    @SerialName("recordedFen") val `recordedFen`: Long,
+    @SerialName("creditedFen") val `creditedFen`: Long,
+    @SerialName("createdAt") val `createdAt`: Timestamp,
+)
+
+@Serializable
+data class FreeChatReviewQueue(
+    @SerialName("items") val `items`: List<FreeChatManualReview>,
+)
+
+@Serializable
+data class FreePoolBinding(
+    @SerialName("configured") val `configured`: Boolean,
+    @SerialName("verified") val `verified`: Boolean,
+    @SerialName("preparedRevision") val `preparedRevision`: String? = null,
+)
+
+@Serializable
 data class FulfillRoleRequest(
     @SerialName("character") val `character`: FulfillRoleRequestCharacter? = null,
     @SerialName("expectedRevision") val `expectedRevision`: Long? = null,
@@ -7867,6 +7897,11 @@ data class ModelAccessAdminEndpointsBatchUpstreamsResponse(
 )
 
 @Serializable
+data class ModelAccessAdminEndpointsDecideFreeChatReviewResponse(
+    @SerialName("eligible") val `eligible`: Boolean,
+)
+
+@Serializable
 data class ModelAccessAdminEndpointsDeleteModelsBody(
     @SerialName("modelKeys") val `modelKeys`: List<ModelKey>,
     @SerialName("expectedRevision") val `expectedRevision`: String? = null,
@@ -7940,6 +7975,12 @@ data class ModelAccessAdminEndpointsModelPageResponse(
 @Serializable
 data class ModelAccessAdminEndpointsModelSelectionResponse(
     @SerialName("items") val `items`: List<ModelAccessAdminEndpointsModelSelectionResponseItemsItem>,
+)
+
+@Serializable
+data class ModelAccessAdminEndpointsProvisionFreeChatBody(
+    @SerialName("apiKey") val `apiKey`: String,
+    @SerialName("preparedRevision") val `preparedRevision`: String? = null,
 )
 
 @Serializable

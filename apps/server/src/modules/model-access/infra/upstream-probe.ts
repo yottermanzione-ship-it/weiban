@@ -8,6 +8,7 @@
  * 安全：密钥只放在请求头；不跟随重定向（避免把密钥带到别的地址）；
  * 任何错误都只返回类别，不记录上游原文（security-and-privacy.md 第 4 节第 3 条）。
  */
+import { upstreamRequest } from './free-transport.js';
 import type { UpstreamProbe, UpstreamProbeResult } from '../tokens.js';
 import { classifyTestStatus, type UpstreamTestFailure } from '../domain/rules.js';
 import { anthropicHeaders, anthropicUrl, fetchAnthropicModels } from './anthropic-adapter.js';
@@ -26,7 +27,7 @@ export class OpenAiCompatibleProbe implements UpstreamProbe {
     if (input.kind === 'anthropic') return anthropicProbe(input, this.timeoutMs);
     let response: Response;
     try {
-      response = await fetch(`${input.baseUrl.replace(/\/+$/, '')}/models`, {
+      response = await upstreamRequest(input.baseUrl, '/models', {
         method: 'GET',
         headers: { Authorization: `Bearer ${input.apiKey}`, Accept: 'application/json' },
         redirect: 'manual',
@@ -93,7 +94,7 @@ export async function fetchUpstreamModels(input: {
   }
   let response: Response;
   try {
-    response = await fetch(`${input.baseUrl.replace(/\/+$/, '')}/models`, {
+    response = await upstreamRequest(input.baseUrl, '/models', {
       method: 'GET',
       headers: { Authorization: `Bearer ${input.apiKey}`, Accept: 'application/json' },
       redirect: 'manual',

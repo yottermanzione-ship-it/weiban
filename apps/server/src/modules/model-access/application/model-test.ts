@@ -8,6 +8,7 @@
  * 不扣用户、不写用量记录（避免污染账单与统计）；只写审计 `model.tested`。
  * 只支持文本类协议（OpenAI 兼容 / 百炼 / Anthropic）；图片、语音等模型返回 skipped。
  */
+import { isFreeGateway } from '../domain/free-route.js';
 import { Inject, Injectable } from '@nestjs/common';
 import { isRetiredDecisionModel } from '../domain/rules.js';
 import type { AdminModelTestResult, AdminModelTestRoute } from '@weiban/contracts';
@@ -177,7 +178,9 @@ export class ModelTestService {
       : [model];
     const unsupported = targets.find((t) => {
       if (isRetiredDecisionModel(t.upstreamModelId)) return true;
-      const kind = byId.get(t.upstreamId)?.kind;
+      const info = byId.get(t.upstreamId);
+      if (info && isFreeGateway(info.baseUrl)) return true;
+      const kind = info?.kind;
       return kind ? !TEXT_KINDS.has(kind) : true;
     });
     if (targets.length === 0 || unsupported)

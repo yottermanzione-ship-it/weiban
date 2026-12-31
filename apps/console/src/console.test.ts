@@ -26,8 +26,17 @@ describe('管理范围', () => {
     expect(label('unmatched')).toBe('未匹配');
     expect(format('lastOutcome', 'updated')).toBe('已更新');
     const keys = Object.keys(endpoints) as Op[];
-    expect(keys).toHaveLength(217);
-    expect(new Set(keys.map((k) => endpoints[k].method + ' ' + endpoints[k].path)).size).toBe(217);
+    expect(keys).toHaveLength(221);
+    for (const op of [
+      'getFreeChatPool',
+      'freeChatReviews',
+      'decideFreeChatReview',
+      'provisionFreeChat',
+    ] as const) {
+      expect(endpoints[op].auth).toBe('admin');
+      expect(endpoints[op].path).toMatch(/^\/api\/v1\/admin\/model\/free-chat(?:$|\/)/u);
+    }
+    expect(new Set(keys.map((k) => endpoints[k].method + ' ' + endpoints[k].path)).size).toBe(221);
     expect(endpoints.scanStatus).toBe(ScanPaymentEndpoints.options);
     expect(endpoints.scanStatus).toMatchObject({
       method: 'GET',

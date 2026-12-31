@@ -1,3 +1,4 @@
+import { isFreeGateway } from '../domain/free-route.js';
 import { participatesInTextArena } from '../domain/leaderboard.js';
 /**
  * 模型目录（billing.md 3.2）：管理员维护（模型键 → 上游 + 上游模型名、能力、标签、默认标记、启用 / 停用），
@@ -929,7 +930,7 @@ export class CatalogService {
         .for('update');
       const upstreamChanged = !before || before.upstreamId !== body.upstreamId;
       const [upstream] = await tx.db
-        .select({ status: upstreams.status })
+        .select({ status: upstreams.status, baseUrl: upstreams.baseUrl })
         .from(upstreams)
         .where(
           and(
@@ -939,6 +940,8 @@ export class CatalogService {
           ),
         )
         .for('share');
+      if (upstream && isFreeGateway(upstream.baseUrl))
+        throw new AppError('bad_request', '专用线路不支持通用模型', { status: 422 });
       if (!upstream && (body.enabled || upstreamChanged)) {
         throw new AppError('bad_request', '指定的上游不存在', { status: 422 });
       }
@@ -1426,7 +1429,7 @@ export class CatalogService {
         .where(and(eq(modelCatalog.modelKey, modelKey), isNull(modelCatalog.deletedAt)));
       if (!live) throw new AppError('not_found', '模型已经删除或不存在');
       const found = await tx.db
-        .select({ id: upstreams.id })
+        .select({ id: upstreams.id, baseUrl: upstreams.baseUrl })
         .from(upstreams)
         .where(
           and(
@@ -1437,6 +1440,8 @@ export class CatalogService {
         )
         .orderBy(upstreams.id)
         .for('share');
+      if (found.some((r) => isFreeGateway(r.baseUrl)))
+        throw new AppError('bad_request', '专用线路不能添加到通用路由', { status: 422 });
       if (found.length !== ids.length) {
         throw new AppError('bad_request', '路由里有不存在的上游账号', { status: 422 });
       }

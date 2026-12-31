@@ -6,6 +6,8 @@
  * - 数据库只有密文和掩码；任何返回值只有掩码；日志、审计、事件里都不出现密钥；
  * - 解密只在 withApiKey() 里发生（D-L0-09 的网关发请求那一刻用），用完即弃。
  */
+import { createHash } from 'node:crypto';
+import { FREE_GATEWAY_BASE, isFreeGateway } from '../domain/free-route.js';
 import { Inject, Injectable } from '@nestjs/common';
 import type { AdminAlertFacts, Upstream, UpstreamKind, UpstreamStatus } from '@weiban/contracts';
 import { and, asc, eq, gte, inArray, isNull, lt, ne, sql } from 'drizzle-orm';
@@ -200,6 +202,13 @@ export class UpstreamService {
   ): Promise<Upstream> {
     assertActiveProtocol(input.kind);
     const baseUrl = this.checkBaseUrl(input.baseUrl);
+    if (isFreeGateway(baseUrl) && input.kind !== 'openai_compatible')
+      throw new AppError('bad_request', '免费线路仅支持 OpenAI 兼容接口');
+    if (
+      isFreeGateway(baseUrl) &&
+      (input.enabled !== false || input.provider !== 'freellmapi' || input.saveOnTestFailure)
+    )
+      throw new AppError('bad_request', '预备线路只允许单独登记');
     const apiKey = this.checkKey(input.apiKey);
     const failure = await this.runProbe(input.kind, baseUrl, apiKey);
     if (failure && !input.saveOnTestFailure) {
@@ -218,6 +227,14 @@ export class UpstreamService {
     const mask = maskParts(apiKey);
     const initial = statusAfterTest(failure);
     return this.database.transaction(async (tx) => {
+      if (isFreeGateway(baseUrl)) {
+        await tx.query("SELECT pg_advisory_xact_lock(hashtextextended('weiban:pool-prep',0))");
+        const { rowCount } = await tx.query(
+          'SELECT id FROM model_access.upstreams WHERE base_url=$1 AND deleted_at IS NULL',
+          [baseUrl],
+        );
+        if (rowCount) throw new AppError('conflict', '专用线路已登记，请重新读取');
+      }
       const sealed = await this.crypto.seal(PLATFORM_KEY_OWNER, upstreamAad(id), apiKey, tx);
       const [row] = await tx.db
         .insert(upstreams)
@@ -279,7 +296,17 @@ export class UpstreamService {
     return this.database.transaction(async (tx) => {
       const before = await this.lock(tx, upstreamId);
       assertActiveProtocol(before.kind);
+      if (
+        isFreeGateway(before.baseUrl) &&
+        (patch.enabled === true || (patch.provider && patch.provider !== 'freellmapi'))
+      )
+        throw new AppError('conflict', '预备线路尚未开放');
       assertActiveProtocol(patch.kind);
+      if (
+        isFreeGateway(before.baseUrl) !== isFreeGateway(baseUrl ?? before.baseUrl) ||
+        (isFreeGateway(before.baseUrl) && (patch.kind ?? before.kind) !== 'openai_compatible')
+      )
+        throw new AppError('bad_request', '免费线路与外部线路的密钥不能混用，请独立登记');
       const set: Partial<UpstreamRow> = { updatedAt: this.clock.now() };
       if (patch.name !== undefined) set.name = patch.name;
       if (baseUrl !== undefined && baseUrl !== before.baseUrl) {
@@ -359,7 +386,7 @@ export class UpstreamService {
   /** v3.4：从账号拉取可用模型列表；失败 422 upstream_test_failed。 */
   async models(upstreamId: string): Promise<{ items: Array<{ id: string }> }> {
     const row = await this.get(upstreamId);
-    const result = await this.withApiKey(upstreamId, (apiKey) =>
+    const result = await this.openCurrentKey(row, (apiKey) =>
       fetchUpstreamModels({ kind: row.kind, baseUrl: row.baseUrl, apiKey }),
     );
     if (!result.ok) throw testFailed(result.reason);
@@ -413,8 +440,14 @@ export class UpstreamService {
   }
 
   /** 更换密钥：先用新密钥测试，成功才替换；失败 422，旧密钥不变。 */
-  async rotateKey(adminId: string, upstreamId: string, rawKey: string): Promise<Upstream> {
+  async rotateKey(
+    adminId: string,
+    upstreamId: string,
+    rawKey: string,
+    preparedRevision?: string,
+  ): Promise<Upstream> {
     const current = await this.get(upstreamId);
+    this.checkPreparedRevision(current, preparedRevision);
     const apiKey = this.checkKey(rawKey);
     const failure = await this.runProbe(current.kind as Kind, current.baseUrl, apiKey);
     if (failure) {
@@ -433,6 +466,7 @@ export class UpstreamService {
     this.forgetKeyCheck(upstreamId);
     return this.database.transaction(async (tx) => {
       const row = await this.lock(tx, upstreamId);
+      this.checkPreparedRevision(row, preparedRevision);
       const now = this.clock.now();
       const sealed = await this.crypto.seal(
         PLATFORM_KEY_OWNER,
@@ -511,9 +545,7 @@ export class UpstreamService {
   async test(adminId: string, upstreamId: string, quotaVerified = false): Promise<Upstream> {
     const startedAt = this.clock.nowMs();
     const row = await this.get(upstreamId);
-    const failure = await this.withApiKey(upstreamId, (apiKey) =>
-      this.runProbe(row.kind as Kind, row.baseUrl, apiKey),
-    );
+    const failure = await this.testCurrentKey(row);
     // 管理员刚测过：网关之前缓存的自检结论作废，下次遇到 401 / 403 重新自检。
     this.forgetKeyCheck(upstreamId);
     return this.database.transaction(async (tx) => {
@@ -632,6 +664,88 @@ export class UpstreamService {
    */
   async withApiKey<T>(upstreamId: string, fn: (apiKey: string) => Promise<T>): Promise<T> {
     const row = await this.get(upstreamId);
+    if (isFreeGateway(row.baseUrl)) throw new AppError('forbidden', '专用线路不能交给通用模型');
+    return this.openCurrentKey(row, fn);
+  }
+
+  private async testCurrentKey(row: UpstreamRow) {
+    return this.openCurrentKey(row, (apiKey) =>
+      this.runProbe(row.kind as Kind, row.baseUrl, apiKey),
+    );
+  }
+
+  private bindingRevision(row: UpstreamRow) {
+    return createHash('sha256')
+      .update([row.id, row.updatedAt.toISOString(), row.status, row.enabled].join('/'))
+      .update(row.secretCiphertext)
+      .digest('hex');
+  }
+
+  private checkPreparedRevision(row: UpstreamRow, preparedRevision?: string) {
+    if (!isFreeGateway(row.baseUrl) && preparedRevision === undefined) return;
+    if (
+      row.baseUrl !== FREE_GATEWAY_BASE ||
+      row.enabled ||
+      row.kind !== 'openai_compatible' ||
+      row.provider !== 'freellmapi' ||
+      this.bindingRevision(row) !== preparedRevision
+    )
+      throw new AppError('conflict', '请重新读取 V1 Free 当前登记，再更换密钥');
+  }
+
+  private preparing = false;
+  private async findBenefit() {
+    const rows = await this.database.db
+      .select()
+      .from(upstreams)
+      .where(and(eq(upstreams.baseUrl, FREE_GATEWAY_BASE), isNull(upstreams.deletedAt)))
+      .limit(2);
+    if (
+      rows.length > 1 ||
+      rows.some((u) => u.kind !== 'openai_compatible' || u.provider !== 'freellmapi' || u.enabled)
+    )
+      throw new AppError('conflict', '请核对预备线路，现有配置已保留');
+    return rows[0];
+  }
+  async freeBinding() {
+    const row = await this.findBenefit();
+    return {
+      configured: Boolean(row?.secretCiphertext.length),
+      verified: row?.status === 'active',
+      ...(row ? { preparedRevision: this.bindingRevision(row) } : {}),
+    };
+  }
+  /** 仅检查模型列表。登记账号保持禁用，不创建价格、模型或可用路由。 */
+  async prepareFreeBinding(actor: string, apiKey: string, preparedRevision?: string) {
+    if (this.preparing) throw new AppError('conflict', '正在核对服务，请稍后重试');
+    this.preparing = true;
+    try {
+      const old = await this.findBenefit();
+      if ((old && this.bindingRevision(old)) !== preparedRevision)
+        throw new AppError('conflict', '登记信息已变更，请重新读取');
+      if (old) await this.rotateKey(actor, old.id, apiKey, preparedRevision);
+      else
+        await this.create(actor, {
+          name: 'FreeLLMAPI · V1 Free',
+          apiKey,
+          baseUrl: FREE_GATEWAY_BASE,
+          kind: 'openai_compatible',
+          provider: 'freellmapi',
+          enabled: false,
+          maxConcurrency: 4,
+          rpmLimit: 60,
+        });
+      return this.freeBinding();
+    } finally {
+      this.preparing = false;
+    }
+  }
+
+  private async openCurrentKey<T>(
+    row: UpstreamRow,
+    fn: (apiKey: string) => Promise<T>,
+  ): Promise<T> {
+    const upstreamId = row.id;
     assertActiveProtocol(row.kind);
     if (!row.secretCiphertext.length) throw new AppError('bad_request', '请先配置上游密钥');
     const plain = await this.crypto.open(
@@ -726,10 +840,7 @@ export class UpstreamService {
     let result: UpstreamTestFailure | 'no_key' | 'ok';
     try {
       const row = await this.get(upstreamId);
-      result =
-        (await this.withApiKey(upstreamId, (apiKey) =>
-          this.runProbe(row.kind as Kind, row.baseUrl, apiKey),
-        )) ?? 'ok';
+      result = (await this.testCurrentKey(row)) ?? 'ok';
     } catch {
       result = 'no_key';
     }
@@ -941,6 +1052,8 @@ export class UpstreamService {
 
   private checkBaseUrl(raw: string): string {
     const url = checkBaseUrl(raw, this.config.nodeEnv === 'production');
+    if (url && new URL(url).hostname === 'free.weiban.internal' && !isFreeGateway(url))
+      throw new AppError('bad_request', '请选择受保护的免费线路地址');
     if (!url) {
       throw new AppError(
         'bad_request',
