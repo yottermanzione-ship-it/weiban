@@ -53,8 +53,15 @@ const ChatContext = createContext<ChatContextValue | null>(null);
  */
 const EMPTY_AVATARS: ReadonlyMap<string, string | null> = new Map();
 const CustomAvatarContext = createContext<ReadonlyMap<string, string | null>>(EMPTY_AVATARS);
-export function ChatProvider({ children }: { children: ReactNode }) {
-  const { session } = useAuth();
+export function ChatProvider({
+  children,
+  suspended = false,
+}: {
+  children: ReactNode;
+  suspended?: boolean;
+}) {
+  const auth = useAuth();
+  const session = suspended ? null : auth.session;
   const driver = useRef<ChatDriver | null>(null);
   const [view, setView] = useState<{ owner: string | null; state: LocalSyncState }>({
     owner: null,

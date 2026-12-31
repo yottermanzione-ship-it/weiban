@@ -94,11 +94,11 @@
 .free-chat-choice .switch-text {
   min-width: 0;
 }
-.free-chat-choice .switch-text small {
-  text-wrap: pretty;
-  line-height: 1.5;
+.selection-help .free-chat-state {
+  color: var(--wb-color-text-primary);
+  font-weight: 500;
 }
-.free-chat-choice a {
+.selection-help .free-chat-state a {
   white-space: nowrap;
   color: var(--wb-color-brand-primary);
 }

@@ -7,6 +7,7 @@ import {
   type ScenarioConfig,
 } from '@weiban/contracts';
 import { api } from '../data/client.js';
+import { isPreviewSite } from '../data/preview-site.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import { Dialog, showToast } from './toast.js';
 
@@ -68,6 +69,18 @@ export function ModelSetupGuide({
   const picks = config.scenarios.filter(
     (r) => r.scenario !== 'private' && !r.selection && r.recommendedModelKey,
   );
+  if (isPreviewSite && !picks.length)
+    return (
+      <Dialog
+        title="选择聊天模型"
+        actions={[
+          { label: '稍后', onClick: onClose },
+          { label: '去选择', tone: 'primary', onClick: () => navigate('/models') },
+        ]}
+      >
+        <p className="setup-guide-text">在「模型配置」中可找到 V1 Free，点问号查看使用条件。</p>
+      </Dialog>
+    );
   async function recommend() {
     if (pending) return;
     setPending(true);

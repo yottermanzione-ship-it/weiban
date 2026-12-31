@@ -90,6 +90,7 @@ services:
       MEDIA_DISK_ROOT: /app/.data/media
       BILLING_PLATFORM_DAILY_CAP_MICROS: 0
       PHONE_LOGIN_FILE: /run/sealed/phone.json
+      PHONE_BINDING_REQUIRED_AT: '2027-01-07T00:00:00+08:00'
       # Only a verified binding of the approved number may try V1 Free.
       PREVIEW_VERIFIED_FREE_CHAT: '1'
     depends_on:

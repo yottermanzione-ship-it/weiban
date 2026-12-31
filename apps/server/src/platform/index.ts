@@ -64,6 +64,7 @@ export { AUDIT_LOG, AuditLog, type AuditEntry, type AuditRecord } from './audit/
 
 export {
   RequireAuth,
+  AllowPendingBinding,
   RequireScope,
   SCOPE_ROLE_REQUESTS_COMPLETE,
   SCOPE_ROLE_REQUESTS_FULFILL,

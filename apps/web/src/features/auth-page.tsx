@@ -5,7 +5,7 @@
  * 注册 / 登录直接切换，不使用「更多」菜单；手机号登录依服务端配置显示。
  * 总经理 10-14 确认（Q12）：未登录先显示微信那种欢迎页——品牌 + 底部「登录」「注册」两个按钮；登录页左上 × 回到欢迎页。
  */
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { IdentityEndpoints } from '@weiban/contracts';
 import { ApiFailure } from '@weiban/client-core';
 import { useNavigate } from 'react-router-dom';
@@ -22,13 +22,28 @@ import { useRemote } from '../data/use-remote.js';
 import { PhonePassword } from './phone-password.js';
 import { PhoneLoginPage } from './phone-auth.js';
 import { CheckCircle, showComingSoon } from './shell-kit.js';
-import { showToast } from './toast.js';
+import { Dialog, showToast } from './toast.js';
 
 export function AuthPage() {
   const [welcome, setWelcome] = useState(true);
-  const [phone, setPhone] = useState(false);
+  const [phone, setPhone] = useState(true);
+  const [enroll, setEnroll] = useState<{ username: string; password: string } | null>(null);
+  useEffect(() => {
+    if (!enroll) return;
+    const clear = () => {
+      setEnroll(null);
+      setPhone(false);
+      setError('请重新输入微伴号和密码');
+    };
+    const timer = window.setTimeout(clear, 10 * 60 * 1000);
+    window.addEventListener('pagehide', clear);
+    return () => {
+      window.removeEventListener('pagehide', clear);
+      window.clearTimeout(timer);
+    };
+  }, [enroll]);
   const [recovery, setRecovery] = useState(false);
-  const phoneStatus = useRemote(IdentityEndpoints.phoneAccess, { networkOnly: true }, !welcome);
+  const phoneStatus = useRemote(IdentityEndpoints.phoneAccess, { networkOnly: true });
   const [register, setRegister] = useState(false);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
@@ -40,6 +55,8 @@ export function AuthPage() {
   const navigate = useNavigate();
   const switchMode = (next: boolean) => {
     setRegister(next);
+    setPhone(true);
+    setEnroll(null);
     setError('');
   };
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -66,6 +83,19 @@ export function AuthPage() {
       await auth.accept(result);
       navigate(result.user.profileCompleted ? '/chat' : '/profile', { replace: true });
     } catch (e) {
+      if (
+        !register &&
+        stage === 'request' &&
+        e instanceof ApiFailure &&
+        e.code === 'forbidden' &&
+        e.details?.reason === 'phone_binding_required' &&
+        phoneStatus.data &&
+        phoneStatus.data.mode !== 'off'
+      ) {
+        form.current?.reset();
+        setEnroll(body);
+        return;
+      }
       setError(authFailureMessage(e, stage));
       if (!(e instanceof ApiFailure)) runtimeLogs.captureAuth(stage, authFailureReason(e));
     } finally {
@@ -82,13 +112,72 @@ export function AuthPage() {
         }}
       />
     );
-  if (phone && phoneStatus.data && phoneStatus.data.mode !== 'off')
+  if (!welcome && phone && !phoneStatus.data && phoneStatus.error)
+    return (
+      <main className="auth-page wx-auth">
+        <div className="wx-auth-top">
+          <button
+            type="button"
+            className="nav-bar-icon"
+            aria-label="返回"
+            onClick={() => setWelcome(true)}
+          >
+            <OldIcon name="wechat/close" size={24} />
+          </button>
+        </div>
+        <h1 className="wx-auth-title">{register ? '手机号注册' : '手机号登录'}</h1>
+        <div className="wx-auth-form">
+          <p className="wx-auth-note" role="status">
+            暂时无法读取登录方式，请检查网络。
+          </p>
+          <button className="wx-auth-link" type="button" onClick={phoneStatus.refresh}>
+            重新加载
+          </button>
+          <button
+            className="wx-auth-link"
+            type="button"
+            onClick={() => {
+              switchMode(false);
+              setPhone(false);
+            }}
+          >
+            用微伴号登录
+          </button>
+        </div>
+      </main>
+    );
+  if (!welcome && phone && !phoneStatus.data && phoneStatus.loading)
+    return (
+      <main className="auth-page wx-auth">
+        <p className="empty" role="status">
+          正在打开…
+        </p>
+      </main>
+    );
+  if (
+    !welcome &&
+    phone &&
+    phoneStatus.data &&
+    phoneStatus.data.mode !== 'off' &&
+    (!register || phoneStatus.data.registration)
+  )
     return (
       <PhoneLoginPage
         access={phoneStatus.data}
-        key={register ? 'signup' : 'signin'}
+        key={enroll ? 'enroll' : register ? 'signup' : 'signin'}
         registering={register}
-        back={() => setPhone(false)}
+        enroll={enroll}
+        back={() => {
+          if (enroll) {
+            setEnroll(null);
+            setPhone(false);
+          } else setWelcome(true);
+        }}
+        passwordLogin={() => {
+          switchMode(false);
+          setPhone(false);
+        }}
+        recover={() => setRecovery(true)}
         switchPhoneMode={() => switchMode(!register)}
       />
     );
@@ -132,6 +221,7 @@ export function AuthPage() {
           type="button"
           className="nav-bar-icon"
           aria-label="返回"
+          disabled={pending}
           onClick={() => {
             form.current?.reset();
             setError('');
@@ -236,12 +326,24 @@ export function AuthPage() {
               找回密码
             </button>
             <i aria-hidden />
-            <button type="button" onClick={() => switchMode(!register)}>
+            <button type="button" disabled={pending} onClick={() => switchMode(!register)}>
               {register ? '已有账号，登录' : '注册'}
             </button>
           </p>
         </div>
       </form>
+      {enroll && (
+        <Dialog
+          manageFocus
+          title="请先绑定手机号"
+          actions={[
+            { label: '取消', onClick: () => setEnroll(null) },
+            { label: '去绑定', tone: 'primary', onClick: () => setPhone(true) },
+          ]}
+        >
+          <p>好友、聊天记录和积分都会保留。</p>
+        </Dialog>
+      )}
     </main>
   );
 }

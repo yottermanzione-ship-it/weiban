@@ -198,6 +198,14 @@ export const PhoneAccess = z.object({
   /** 旧服务端未返回时不展示手机号注册。 */
   registration: z.boolean().optional(),
   passwordReset: z.boolean().optional(),
+  /** 仅在已开通短信且配置了切换日期时下发。以服务端时间为准。 */
+  bindingPolicy: z
+    .object({
+      requiredAt: Timestamp,
+      required: z.boolean(),
+      secondsUntilRequired: z.number().int().nonnegative(),
+    })
+    .optional(),
 });
 export type PhoneAccess = z.infer<typeof PhoneAccess>;
 export const PhoneChallenge = z.object({
@@ -356,6 +364,22 @@ export const IdentityEndpoints = {
     body: phoneCheck.extend({ device: DeviceInfo }),
     response: AuthResponse,
     summary: '核验验证码并登录已绑定的用户账号，不创建管理会话',
+  }),
+  requestLoginBinding: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/auth/phone/bind-login/code`,
+    auth: 'none',
+    body: z.object({ username: Username, password: LoginPassword, phone: PhoneNumberCN }).strict(),
+    response: PhoneChallenge.extend({ ticket: passwordTicket.shape.ticket }),
+    summary: '老账号密码校验后申请绑定短信，只返回绑定凭证，不发登录会话',
+  }),
+  bindAndLogin: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/auth/phone/bind-login`,
+    auth: 'none',
+    body: phoneCheck.extend({ ticket: passwordTicket.shape.ticket, device: DeviceInfo }).strict(),
+    response: AuthResponse,
+    summary: '只为密码已验证的原账号绑定手机号并创建普通会话',
   }),
   getOnboardingGuides: defineEndpoint({
     method: 'GET',

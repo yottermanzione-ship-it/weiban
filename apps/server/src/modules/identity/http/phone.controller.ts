@@ -2,6 +2,7 @@ import { Body, Controller, Get, Header, HttpCode, Inject, Post, Req } from '@nes
 import { IdentityEndpoints as E, type DeviceInfo } from '@weiban/contracts';
 import type { Request } from 'express';
 import {
+  AllowPendingBinding,
   ContractPipe,
   CurrentPrincipal,
   RequireAuth,
@@ -32,12 +33,14 @@ export class PhoneController {
     return this.service.access();
   }
   @Get('me/phone')
+  @AllowPendingBinding()
   @RequireAuth('user')
   @Header('Cache-Control', 'no-store')
   binding(@CurrentPrincipal() user: AuthPrincipal) {
     return this.service.binding(user);
   }
   @Post('me/phone/code')
+  @AllowPendingBinding()
   @HttpCode(200)
   @RequireAuth('user')
   @Header('Cache-Control', 'no-store')
@@ -49,6 +52,7 @@ export class PhoneController {
     return this.service.issueBinding(user, body.phone, body.password, ip(req));
   }
   @Post('me/phone/bind')
+  @AllowPendingBinding()
   @HttpCode(200)
   @RequireAuth('user')
   @Header('Cache-Control', 'no-store')
@@ -131,6 +135,32 @@ export class PhoneController {
   ) {
     return this.service.updatePassword(body, actor);
   }
+  @Post('auth/phone/bind-login/code')
+  @HttpCode(200)
+  @RequireAuth('none')
+  @Header('Cache-Control', 'no-store')
+  requestLoginBinding(
+    @Req() req: Request,
+    @Body(new ContractPipe(E.requestLoginBinding.body!))
+    body: { username: string; password: string; phone: string },
+  ) {
+    return this.service.issueLoginBinding(body.username, body.password, body.phone, ip(req));
+  }
+  @Post('auth/phone/bind-login')
+  @HttpCode(200)
+  @RequireAuth('none')
+  @Header('Cache-Control', 'no-store')
+  bindAndLogin(
+    @Body(new ContractPipe(E.bindAndLogin.body!))
+    body: Proof & { ticket: string; device: DeviceInfo },
+  ) {
+    return this.service.bindAndLogin(
+      { phone: body.phone, code: body.code, id: body.challengeId },
+      body.ticket,
+      body.device,
+    );
+  }
+
   @Post('auth/phone/register/code')
   @HttpCode(200)
   @RequireAuth('none')

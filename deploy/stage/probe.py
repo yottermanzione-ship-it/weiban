@@ -57,7 +57,14 @@ def probe(secret,public=False):
     require(status==200 and json.loads(body).get('status')=='ok','API health')
     status,_,body=fetch('/api/v1/auth/phone/status',headers=verified)
     data=json.loads(body)
-    require(status==200 and data['environment']=='test' and data['mode']=='aliyun' and bool(data['signature']) and data.get('registration') is True and data.get('passwordReset') is True and set(data)=={'environment','mode','signature','registration','passwordReset'},'SMS config')
+    require(status==200 and data['environment']=='test' and data['mode']=='aliyun' and bool(data['signature'])
+            and data.get('registration') is True and data.get('passwordReset') is True
+            and set(data)=={'environment','mode','signature','registration','passwordReset','bindingPolicy'},'SMS config')
+    policy=data['bindingPolicy']
+    require(policy.get('requiredAt')=='2027-01-06T16:00:00.000Z'
+            and isinstance(policy.get('required'),bool) and type(policy.get('secondsUntilRequired')) is int
+            and policy['secondsUntilRequired']>=0
+            and policy['required']==(policy['secondsUntilRequired']==0),'binding deadline')
     require(fetch('/api/v1/me/phone',headers=verified)[0]==401,'access cookie must not grant a user session')
     require(fetch('/api/v1/characters?limit=50',headers=verified)[0]==401,'query must reach API without user privileges')
     require(fetch('/api/v1/characters?limit=50')[0]==403,'query must not bypass access')

@@ -33,6 +33,14 @@
   min-height: 44px;
   white-space: nowrap;
 }
+.wb-phone-settings .wx-auth-top .text-button {
+  margin-inline-start: var(--wb-space-3);
+  font-size: var(--wb-font-size-subhead);
+  color: var(--wb-color-text-link);
+}
+.wb-phone-form .wx-auth-note.wb-binding-intro {
+  margin: 0 0 var(--wb-space-4);
+}
 .wb-phone-settings .primary.wb-phone-unlink {
   background: var(--wb-color-text-danger);
 }

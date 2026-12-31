@@ -58,8 +58,14 @@ function settings(config: AppConfig): Settings | null {
 export class PhoneChannel {
   private readonly cfg: Settings | null;
   readonly previewTrialEnabled: boolean;
+  readonly bindingRequiredAt: number | null;
   constructor(@Inject(APP_CONFIG) config: AppConfig) {
     this.cfg = settings(config);
+    this.bindingRequiredAt = config.phoneBindingRequiredAt
+      ? Date.parse(config.phoneBindingRequiredAt)
+      : null;
+    if (this.bindingRequiredAt !== null && (!this.cfg || !Number.isFinite(this.bindingRequiredAt)))
+      throw new ConfigError(['PHONE_BINDING_REQUIRED_AT：请先配置短信通道和有效的切换日期']);
     this.previewTrialEnabled =
       config.previewVerifiedFreeChat === true &&
       config.nodeEnv === 'production' &&
@@ -73,11 +79,23 @@ export class PhoneChannel {
   matchesPreviewTester(numberMac: string) {
     return this.previewTrialEnabled && !!numberMac && numberMac === this.cfg?.allowedPhoneMac;
   }
-  access(): PhoneAccess {
+  requiresBinding(now: Date) {
+    return this.bindingRequiredAt !== null && now.getTime() >= this.bindingRequiredAt;
+  }
+  access(now?: Date): PhoneAccess {
     return {
       environment: this.cfg?.environment ?? 'live',
       mode: this.cfg?.mode ?? 'off',
       signature: this.cfg?.signature ?? null,
+      ...(now && this.bindingRequiredAt !== null
+        ? {
+            bindingPolicy: {
+              requiredAt: new Date(this.bindingRequiredAt).toISOString(),
+              required: this.requiresBinding(now),
+              secondsUntilRequired: Math.max(0, Math.ceil((this.bindingRequiredAt - +now) / 1000)),
+            },
+          }
+        : {}),
       ...(this.cfg ? { registration: true, passwordReset: true } : {}),
     };
   }

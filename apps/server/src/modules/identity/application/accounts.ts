@@ -26,6 +26,7 @@ import {
 import { passwordWeakness, throttleKey, isValidTimeZone } from '../domain/rules.js';
 import { profiles, users, loginAliases, loginThrottle } from '../infra/db/schema.js';
 import { LoginThrottle } from '../infra/login-throttle.js';
+import { PhoneChannel } from '../infra/phone-channel.js';
 import { PasswordHasher } from '../infra/password-hasher.js';
 import { invalidTimeZone, SettingsService } from './settings.js';
 import { SessionService, type CreatedSession } from './sessions.js';
@@ -75,6 +76,7 @@ export class AccountService {
     @Inject(PASSWORD_HASHER) private readonly hasher: PasswordHasher,
     @Inject(LOGIN_THROTTLE) private readonly throttle: LoginThrottle,
     @Inject(SessionService) private readonly sessions: SessionService,
+    @Inject(PhoneChannel) private readonly phone: PhoneChannel,
     @Inject(SettingsService) private readonly settings: SettingsService,
     @Inject(LOGGER) logger: Logger,
   ) {
@@ -91,6 +93,7 @@ export class AccountService {
     input: RegisterInput,
     ip: string,
   ): Promise<{ response: AuthResponse; created: boolean }> {
+    if (this.phone.bindingRequiredAt !== null) throw new AppError('forbidden', '请用手机号注册');
     await this.checkRegistration(input, ip);
 
     const passwordHash = await this.hasher.hash(input.password);
@@ -181,8 +184,7 @@ export class AccountService {
 
   // ---------- 登录 ----------
 
-  async login(input: LoginInput, ip: string): Promise<AuthResponse> {
-    if (!isValidTimeZone(input.device.timeZone)) throw invalidTimeZone('device.timeZone');
+  private async passwordUser(input: Pick<LoginInput, 'username' | 'password'>, ip: string) {
     const user = await this.findUserByUsername(this.database, input.username);
     const keys = [throttleKey('username', user?.username ?? input.username), throttleKey('ip', ip)];
     // 锁定期间连正确密码也不接受，也不去校验密码
@@ -202,11 +204,38 @@ export class AccountService {
       throw new AppError('invalid_credentials', '用户名或密码错误');
     }
     await this.throttle.clear(keys);
+    return user;
+  }
+
+  async verifyLoginForBinding(username: string, password: string, ip: string) {
+    const user = await this.passwordUser({ username, password }, ip);
+    if (user.role !== 'user' || user.bannedAt) throw new AppError('forbidden', '当前账号无法绑定');
+    return { userId: user.id, passwordHash: user.passwordHash };
+  }
+
+  async login(input: LoginInput, ip: string): Promise<AuthResponse> {
+    if (!isValidTimeZone(input.device.timeZone)) throw invalidTimeZone('device.timeZone');
+    const user = await this.passwordUser(input, ip);
     return this.database.transaction(async (tx) => {
       const current = await this.lockVerifiedUser(tx, user, input.password);
       if (!current) throw new AppError('invalid_credentials', '用户名或密码错误');
       if (input.kind === 'admin' && current.role !== 'admin') {
         throw new AppError('forbidden', '该账号不是管理员，不能登录管理后台');
+      }
+      if (
+        input.kind === 'app' &&
+        current.role === 'user' &&
+        !current.bannedAt &&
+        this.phone.requiresBinding(this.clock.now())
+      ) {
+        const binding = await tx.query(
+          'SELECT 1 FROM identity.phone_bindings WHERE user_id=$1 AND environment=$2',
+          [current.id, this.phone.access().environment],
+        );
+        if (!binding.rowCount)
+          throw new AppError('forbidden', '请先绑定手机号，再登录原账号', {
+            details: { reason: 'phone_binding_required' },
+          });
       }
       // 旧版微伴用 bcrypt 存密码：登录成功后静默升级为 argon2id，用户无感（迁移兼容）。
       if (this.hasher.needsRehash(current.passwordHash)) {

@@ -595,6 +595,12 @@ export class ChatDriver {
         void this.api.forgetIf(this.owner);
         return;
       }
+      if (event.code === WsCloseCode.phoneBindingRequired) {
+        // 旧会话仍可绑定和退出。只提示复查，不清库、不销毁登录凭据。
+        if (this.api.owns(this.owner)) window.dispatchEvent(new Event('weiban:phone-updated'));
+        this.scheduleReconnect();
+        return;
+      }
       if (event.code === WsCloseCode.clientTooOld) {
         this.observer.connection(false);
         this.observer.error('请更新微伴后继续', 'fatal');

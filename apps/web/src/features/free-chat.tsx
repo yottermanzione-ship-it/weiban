@@ -4,7 +4,7 @@ import { ModelAccessEndpoints, type FreeChatStatus } from '@weiban/contracts';
 import { api } from '../data/client.js';
 import { isPreviewSite } from '../data/preview-site.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
-import { MenuGroup, SwitchRow } from './shell-kit.js';
+import { MenuGroup, MenuRow, SwitchRow } from './shell-kit.js';
 import { SelectionHelp } from './selection-help.js';
 import { Dialog, showToast } from './toast.js';
 
@@ -65,6 +65,12 @@ export function FreeChatChoice({
   const owner = api.ownerKey();
   const busy = useRef(false);
   const data = remote.data;
+  if (!data && remote.error && isPreviewSite)
+    return (
+      <MenuGroup className="free-chat-choice">
+        <MenuRow label="V1 Free" value="重新加载" onClick={() => remote.refresh()} />
+      </MenuGroup>
+    );
   if (!data || (!isPreviewSite && data.state === 'closed' && !data.selected)) return null;
   const locked = data.state === 'payment_required';
   async function toggle(selected: boolean) {
@@ -101,6 +107,32 @@ export function FreeChatChoice({
             <span className="free-chat-name">
               V1 Free <span className="tag-recommend">免费</span>
               <SelectionHelp title="免费聊天说明" question>
+                <p className="free-chat-state">
+                  {isPreviewSite && data.state === 'closed' ? (
+                    data.previewVerified ? (
+                      '已获体验资格，等待线路开启'
+                    ) : (
+                      <>
+                        线路暂未开启，可先<Link to="/settings/phone">绑定测试手机号</Link>
+                      </>
+                    )
+                  ) : locked && isPreviewSite ? (
+                    <>
+                      无需充值，<Link to="/settings/phone">绑定测试手机号</Link>
+                    </>
+                  ) : locked ? (
+                    <>
+                      {freeChatLabel(data)} <Link to="/wallet/recharge">去充值</Link>
+                    </>
+                  ) : data.state !== 'ready' || data.selected ? (
+                    freeChatLabel(data)
+                  ) : (
+                    '普通单聊可发文字和图片'
+                  )}
+                </p>
+                {data.selected && data.state !== 'ready' && (
+                  <p>免费聊天已暂停，未切换到收费模型。</p>
+                )}
                 {isPreviewSite ? (
                   <p>
                     测试服用指定手机号注册或绑定即可试用，无需充值。解绑后体验资格失效，正式服资格不受影响。
@@ -108,12 +140,8 @@ export function FreeChatChoice({
                 ) : (
                   <p>累计充值或购买会员满 5 元就能使用。余额用完、会员到期都不影响资格。</p>
                 )}
-                <p>
-                  仅限普通单聊，每条最多附 4 张图片。私密模式、群聊、语音和朋友圈不使用这个模型。
-                </p>
-                <p>
-                  文字和图片会带着本次对话的上下文一起处理。服务商可能切换，回复速度、风格和质量会有波动。
-                </p>
+                <p>仅支持普通单聊，文字和图片都免费，每轮最多 4 张图。</p>
+                <p>切换服务商时会保留对话上下文。回复速度、风格和质量可能有波动。</p>
                 <p>免费资源用完或服务繁忙时会暂停，不会自动改用收费模型。</p>
               </SelectionHelp>
             </span>
@@ -121,36 +149,8 @@ export function FreeChatChoice({
           checked={data.selected}
           disabled={disabled || pending || (!data.selected && data.state !== 'ready')}
           onChange={(v) => setDialog(v ? 'on' : 'off')}
-          subtitle={
-            isPreviewSite && data.state === 'closed' ? (
-              data.previewVerified ? (
-                '已获体验资格，等待线路开启'
-              ) : (
-                <>
-                  线路暂未开启，可先<Link to="/settings/phone">绑定测试手机号</Link>
-                </>
-              )
-            ) : locked && isPreviewSite ? (
-              <>
-                无需充值，<Link to="/settings/phone">绑定测试手机号</Link>
-              </>
-            ) : locked ? (
-              <>
-                {freeChatLabel(data)} <Link to="/wallet/recharge">去充值</Link>
-              </>
-            ) : data.state !== 'ready' || data.selected ? (
-              freeChatLabel(data)
-            ) : (
-              '普通单聊可发文字和图片'
-            )
-          }
         />
       </MenuGroup>
-      {data.selected && data.state !== 'ready' && (
-        <p className="hint page-note" role="status">
-          免费聊天已暂停，未切换到收费模型。
-        </p>
-      )}
       {dialog && (
         <Dialog
           title={dialog === 'on' ? '使用 V1 Free' : '恢复原来的聊天模型？'}

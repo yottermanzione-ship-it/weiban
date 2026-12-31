@@ -17,6 +17,8 @@ import { preloadIcons } from './preload.js';
 import { ConversationListPage } from '../features/conversation-list.js';
 import { ConversationPage } from '../features/chat.js';
 import { AuthPage } from '../features/auth-page.js';
+import { PhoneSettingsPage as BindingRequired } from '../features/phone-auth.js';
+import { PhoneNotice, usePhonePolicy } from '../features/phone-notice.js';
 import { BootSplash } from '../features/splash.js';
 import { EcologyInsufficientNotice } from '../features/ecology-insufficient-notice.js';
 import { OnboardingGuidePage, OnboardingGuideProvider } from '../features/onboarding-guide.js';
@@ -417,7 +419,7 @@ export function TabBar({ hidden }: { hidden: boolean }) {
     </nav>
   );
 }
-function Shell() {
+function Shell({ phone }: { phone: ReturnType<typeof usePhonePolicy> }) {
   const auth = useAuth();
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -444,6 +446,19 @@ function Shell() {
         <AuthPage />
         <ToastHost />
         <SnackbarHost />
+      </>
+    );
+  if (phone.checking)
+    return (
+      <p className="empty" role="status">
+        正在核对账号…
+      </p>
+    );
+  if (phone.required)
+    return (
+      <>
+        <BindingRequired key={auth.session.session.sessionId} required />
+        <ToastHost />
       </>
     );
   const firstProfile = !auth.session.user.profileCompleted;
@@ -704,6 +719,9 @@ function Shell() {
           {!firstProfile && !onboarding && (
             <PermissionsOnboarding onActiveChange={setPermissionPromptActive} />
           )}
+          {!onboarding && showTabs && phone.notice && (
+            <PhoneNotice session={auth.session} deadline={phone.notice} />
+          )}
           {!firstProfile && <ReleaseCenter />}
           {!firstProfile && <RecapAutoShow />}
           <ToastHost />
@@ -727,15 +745,22 @@ function SessionProviders({ children }: PropsWithChildren) {
   );
 }
 export function App() {
+  return (
+    <AuthProvider>
+      <AuthenticatedApp />
+    </AuthProvider>
+  );
+}
+function AuthenticatedApp() {
+  const { session } = useAuth();
+  const phone = usePhonePolicy(session);
   // U8：启动页（index.html 里的绿色启动层）显示期间跑登录恢复与预加载，结束后卸载，不再订阅聊天状态。
   const [booting, setBooting] = useState(true);
   const bootDone = useCallback(() => setBooting(false), []);
   return (
-    <AuthProvider>
-      <ChatProvider>
-        <Shell />
-        {booting && <BootSplash onDone={bootDone} />}
-      </ChatProvider>
-    </AuthProvider>
+    <ChatProvider suspended={phone.required || phone.checking}>
+      <Shell phone={phone} />
+      {booting && <BootSplash onDone={bootDone} />}
+    </ChatProvider>
   );
 }

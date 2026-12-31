@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.24. Regenerate: pnpm android:generate
+// Contract 9.25. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.24"
+const val CONTRACT_VERSION: String = "9.25"
 
 @Serializable
 data class AccountAlias(
@@ -7095,6 +7095,15 @@ data class IdentityAdminEndpointsRetryDeletionParams(
 )
 
 @Serializable
+data class IdentityEndpointsBindAndLoginBody(
+    @SerialName("challengeId") val `challengeId`: Id,
+    @SerialName("phone") val `phone`: PhoneNumberCN,
+    @SerialName("code") val `code`: String,
+    @SerialName("ticket") val `ticket`: String,
+    @SerialName("device") val `device`: DeviceInfoInput,
+)
+
+@Serializable
 data class IdentityEndpointsBindPhoneBody(
     @SerialName("challengeId") val `challengeId`: Id,
     @SerialName("phone") val `phone`: PhoneNumberCN,
@@ -7140,6 +7149,22 @@ data class IdentityEndpointsRegisterWithPhoneBody(
 data class IdentityEndpointsRequestBindCodeBody(
     @SerialName("phone") val `phone`: PhoneNumberCN,
     @SerialName("password") val `password`: LoginPassword,
+)
+
+@Serializable
+data class IdentityEndpointsRequestLoginBindingBody(
+    @SerialName("username") val `username`: Username,
+    @SerialName("password") val `password`: LoginPassword,
+    @SerialName("phone") val `phone`: PhoneNumberCN,
+)
+
+@Serializable
+data class IdentityEndpointsRequestLoginBindingResponse(
+    @SerialName("challengeId") val `challengeId`: Id,
+    @SerialName("expiresInSeconds") val `expiresInSeconds`: Long,
+    @SerialName("resendAfterSeconds") val `resendAfterSeconds`: Long,
+    @SerialName("demoCode") val `demoCode`: String? = null,
+    @SerialName("ticket") val `ticket`: String,
 )
 
 @Serializable
@@ -9394,6 +9419,7 @@ data class PhoneAccess(
     @SerialName("signature") val `signature`: String?,
     @SerialName("registration") val `registration`: Boolean? = null,
     @SerialName("passwordReset") val `passwordReset`: Boolean? = null,
+    @SerialName("bindingPolicy") val `bindingPolicy`: PhoneAccessBindingPolicy? = null,
 )
 
 @Serializable
@@ -16312,6 +16338,13 @@ data class PetSpeciesWriteInputAppearancesItem(
     @SerialName("name") val `name`: String,
     @SerialName("imageMediaIds") val `imageMediaIds`: PetSpeciesWriteInputAppearancesItemImageMediaIds,
     @SerialName("listed") val `listed`: Boolean? = null,
+)
+
+@Serializable
+data class PhoneAccessBindingPolicy(
+    @SerialName("requiredAt") val `requiredAt`: Timestamp,
+    @SerialName("required") val `required`: Boolean,
+    @SerialName("secondsUntilRequired") val `secondsUntilRequired`: Long,
 )
 
 @Serializable

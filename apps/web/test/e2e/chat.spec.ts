@@ -74,14 +74,16 @@ test('共享免费池从后台开启，用户切换后只能发图文，暂停�
       const locked = unpaid.getByRole('switch', { name: 'V1 Free' });
       await expect(locked).toBeDisabled();
       await expect(locked).not.toBeChecked();
-      await expect(unpaid.getByText(/累计充值满 5 元解锁/)).toBeVisible();
+      await expect(unpaid.locator('.free-chat-choice small')).toHaveCount(0);
+      await expect(unpaid.getByText(/累计充值满 5 元解锁/)).not.toBeVisible();
       await expect(unpaid.getByText(/全站今日还可请求/)).toHaveCount(0);
       await expect(unpaid.locator('#boot-splash')).toHaveCount(0);
+      await unpaid.getByRole('button', { name: '免费聊天说明' }).click();
+      await expect(unpaid.getByText(/累计充值满 5 元解锁/)).toBeVisible();
       await expect(unpaid.getByRole('link', { name: '去充值' })).toHaveAttribute(
         'href',
         '/wallet/recharge',
       );
-      await unpaid.getByRole('button', { name: '免费聊天说明' }).click();
       await expect(unpaid.getByText(/回复速度、风格和质量/)).toBeVisible();
       await unpaid.getByRole('button', { name: '关闭', exact: true }).click();
       await unpaid.screenshot({ path: info.outputPath('pool-unpaid.png') });
@@ -125,6 +127,7 @@ test('共享免费池从后台开启，用户切换后只能发图文，暂停�
       await guide.getByRole('button', { name: '稍后' }).click();
       await single.getByRole('link', { name: '聊天信息', exact: true }).click();
       await single.getByRole('link', { name: /聊天模型/ }).click();
+      await expect(single.getByRole('switch', { name: 'V1 Free' })).toBeVisible();
       await single.getByRole('link', { name: /文本聊天/ }).click();
       const roleSwitch = single.getByRole('switch', { name: 'V1 Free' });
       await roleSwitch.click();
@@ -160,7 +163,11 @@ test('共享免费池从后台开启，用户切换后只能发图文，暂停�
     await expect(page.getByRole('dialog').getByText(/第三方模型/)).toBeVisible();
     await page.getByRole('button', { name: '使用免费模型' }).click();
     await expect(toggle).toBeChecked();
-    await expect(page.getByText(/图文单聊不扣积分/)).toBeVisible();
+    await expect(page.locator('.free-chat-choice small')).toHaveCount(0);
+    await expect(page.getByText(/图文单聊不扣积分/)).not.toBeVisible();
+    await page.getByRole('button', { name: '免费聊天说明' }).click();
+    await expect(page.getByRole('dialog').getByText(/图文单聊不扣积分/)).toBeVisible();
+    await page.getByRole('button', { name: '关闭', exact: true }).click();
     await expect(page.getByText('已选 V1 Free，图文聊天不扣积分', { exact: true })).toBeHidden();
     await expect(page.locator('#boot-splash')).toHaveCount(0);
     await page.screenshot({ path: info.outputPath('pool-choice.png') });

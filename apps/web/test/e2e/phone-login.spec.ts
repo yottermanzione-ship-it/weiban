@@ -31,7 +31,6 @@ test('手机号登录的窄屏大字、返回与重复点击', async ({ page }) 
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   await page.goto('/');
   await button('登录').click();
-  await button('用手机号登录').click();
   await expect(page.getByRole('heading', { name: '手机号登录' })).toBeVisible();
   await expect(button('返回')).toHaveCount(1);
   const phone = page.getByLabel('手机号', { exact: true });
@@ -107,13 +106,11 @@ test('注册入口使用独立的注册流程，手机号无需先绑微伴号�
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   await page.goto('/');
   await button('注册').click();
-  await expect(button('用手机号注册')).toBeVisible();
-  await expect(button('用手机号登录')).toHaveCount(0);
-  await button('用手机号注册').click();
+  await expect(button('用微伴号注册')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: '手机号注册' })).toBeVisible();
   await button('返回').click();
-  await expect(page.getByRole('heading', { name: '注册微伴号' })).toBeVisible();
-  await button('用手机号注册').click();
+  await button('注册').click();
+  await expect(page.getByRole('heading', { name: '手机号注册' })).toBeVisible();
   await page.getByLabel('手机号', { exact: true }).fill('19900004020');
   await expect(page.getByLabel('账号', { exact: true })).toHaveCount(0);
   await expect(button('同意并注册')).toBeDisabled();
@@ -147,5 +144,5 @@ test('未开放注册能力的旧站不能把手机号登录当作手机号注�
   await expect(page.getByRole('heading', { name: '注册微伴号' })).toBeVisible();
   await expect(page.getByRole('button', { name: /用手机号/ })).toHaveCount(0);
   await page.getByRole('button', { name: '已有账号，登录' }).click();
-  await expect(page.getByRole('button', { name: '用手机号登录' })).toBeEnabled();
+  await expect(page.getByRole('heading', { name: '手机号登录' })).toBeVisible();
 });

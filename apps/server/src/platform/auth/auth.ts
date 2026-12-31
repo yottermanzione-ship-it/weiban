@@ -23,6 +23,9 @@ import { AppError } from '../http/app-error.js';
 export const SESSION_VERIFIER = Symbol('weiban.platform.session-verifier');
 const AUTH_LEVEL_KEY = 'weiban:auth-level';
 const SCOPE_KEY = 'weiban:required-scope';
+const ENROLLMENT_KEY = 'weiban:allow-unbound-phone';
+/** 仅供现有普通会话查询绑定、申请和提交绑定及退出。不按网址猜测。 */
+export const AllowPendingBinding = () => SetMetadata(ENROLLMENT_KEY, true);
 
 /** 管理员 API key 的作用域（identity.admin_api_keys.scope 的取值）。 */
 export const SCOPE_ROLE_REQUESTS_COMPLETE = 'role-requests:complete' as const;
@@ -49,7 +52,11 @@ export interface AuthPrincipal {
 
 /** 由 identity 模块实现：校验令牌（只比对哈希）并返回身份；无效、过期、已作废返回 null。 */
 export interface SessionVerifier {
-  verify(token: string, level: Exclude<AuthLevel, 'none'>): Promise<AuthPrincipal | null>;
+  verify(
+    token: string,
+    level: Exclude<AuthLevel, 'none'>,
+    usage?: 'http' | 'binding' | 'realtime',
+  ): Promise<AuthPrincipal | null>;
 }
 
 /** 标注接口的登录要求（类或方法上均可，方法上的优先）。 */
@@ -91,7 +98,12 @@ export class AuthGuard implements CanActivate {
     const token = extractBearerToken(request.header('authorization'));
     if (!token) throw new AppError('unauthenticated', '请先登录');
     const verifier = this.resolveVerifier();
-    const principal = verifier ? await verifier.verify(token, level) : null;
+    const binding =
+      level === 'user' &&
+      this.reflector.get<boolean>(ENROLLMENT_KEY, context.getHandler()) === true;
+    const principal = verifier
+      ? await verifier.verify(token, level, binding ? 'binding' : 'http')
+      : null;
     if (!principal) throw new AppError('unauthenticated', '登录已失效，请重新登录');
     if (level === 'admin' && (principal.role !== 'admin' || !principal.adminSession)) {
       throw new AppError('forbidden', '需要管理员身份');

@@ -67,7 +67,7 @@ test('找回密码先验证绑定手机，再录入两遍新密码。凭证不�
     expect(saved).not.toContain(text);
   await field('确认密码').fill('sample-reset-1234');
   await button('确认修改').click();
-  await expect(page.getByRole('heading', { name: '微伴号登录' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '手机号登录' })).toBeVisible();
   await button('找回密码').click();
   await expect(field('手机号')).toHaveValue('');
   await expect(field('新密码')).toHaveCount(0);

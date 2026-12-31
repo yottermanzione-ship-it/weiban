@@ -623,6 +623,7 @@ export function CharacterModelPage() {
   return (
     <main className="model-directory">
       <NavBar title="TA 用的模型" fallback="/models" />
+      <FreeChatChoice remote={free} />
       <p className="hint page-note">{`「${title}」默认跟随你的场景设置。`}</p>
       <MenuGroup>
         {SCENARIOS.map((s) => {

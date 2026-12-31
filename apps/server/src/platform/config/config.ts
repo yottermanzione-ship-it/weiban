@@ -37,6 +37,7 @@ export const EnvSchema = z.object({
   /** 可选推送凭据文件；不配置时通道明确不可用，不生成虚假生产密钥。 */
   PUSH_CREDENTIALS_FILE: z.string().min(1).optional(),
   PHONE_LOGIN_FILE: z.string().min(1).optional(),
+  PHONE_BINDING_REQUIRED_AT: z.iso.datetime({ offset: true }).optional(),
   PREVIEW_VERIFIED_FREE_CHAT: z.enum(['0', '1']).optional(),
   MEDIA_STORAGE: z.enum(['disk', 's3']).default('disk'),
   MEDIA_DISK_ROOT: z.string().min(1).default('.data/media'),
@@ -184,6 +185,7 @@ export interface WeiboChannelConfig {
 
 export interface AppConfig {
   readonly phoneLoginFile?: string | null;
+  readonly phoneBindingRequiredAt?: string | null;
   readonly previewVerifiedFreeChat?: boolean;
   readonly imagePublicSearchEnabled?: boolean;
   readonly characterPublicPictureSearchEnabled?: boolean;
@@ -286,6 +288,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   return {
     push: { credentialsFile: e.PUSH_CREDENTIALS_FILE ?? null },
     phoneLoginFile: e.PHONE_LOGIN_FILE ?? null,
+    phoneBindingRequiredAt: e.PHONE_BINDING_REQUIRED_AT ?? null,
     previewVerifiedFreeChat: e.PREVIEW_VERIFIED_FREE_CHAT === '1',
     media: {
       driver: e.MEDIA_STORAGE,

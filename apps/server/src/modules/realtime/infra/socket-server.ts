@@ -168,7 +168,15 @@ export class SocketServer implements OnApplicationBootstrap, OnModuleDestroy {
       .then(async () => {
         if (c.ws.readyState === WebSocket.OPEN) await action();
       })
-      .catch(() => {
+      .catch((error: unknown) => {
+        if (
+          error instanceof AppError &&
+          error.code === 'forbidden' &&
+          error.details?.reason === 'phone_binding_required'
+        ) {
+          c.ws.close(WsCloseCode.phoneBindingRequired, 'Phone binding required');
+          return;
+        }
         c.ws.close(1011, 'Service unavailable');
       })
       .finally(() => {
@@ -204,7 +212,7 @@ export class SocketServer implements OnApplicationBootstrap, OnModuleDestroy {
         c.ws.close(WsCloseCode.clientTooOld, 'Unsupported contract');
         return;
       }
-      const principal = await this.verifier.verify(frame.data.token, 'user');
+      const principal = await this.verifier.verify(frame.data.token, 'user', 'realtime');
       if (!principal) {
         c.ws.close(WsCloseCode.unauthenticated, 'Invalid session');
         return;
@@ -285,7 +293,7 @@ export class SocketServer implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   private async sessionValid(c: Connection): Promise<boolean> {
-    const principal = c.token ? await this.verifier.verify(c.token, 'user') : null;
+    const principal = c.token ? await this.verifier.verify(c.token, 'user', 'realtime') : null;
     if (!principal || principal.sessionId !== c.principal?.sessionId) {
       c.ws.close(WsCloseCode.unauthenticated, 'Session expired');
       return false;

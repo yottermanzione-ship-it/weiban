@@ -31,6 +31,11 @@ interface Challenge {
   phone: string;
   code: string;
 }
+interface LoginBinding {
+  userId: string;
+  passwordHash: string;
+  ticket: string;
+}
 interface Issue {
   id: string;
   purpose: PhonePurpose;
@@ -38,6 +43,7 @@ interface Issue {
   mac: string;
   ipMac: string;
   actor?: AuthPrincipal;
+  loginBinding?: LoginBinding;
   passwordHash?: string;
 }
 interface Target {
@@ -64,7 +70,7 @@ export class PhoneLoginService implements IdentityPreviewTrialPort {
     @Inject(SessionService) private readonly sessions: SessionService,
   ) {}
   access() {
-    return this.channel.access();
+    return this.channel.access(this.clock.now());
   }
   // 仅检查真实存在的绑定。登录名、短信请求和已失效的验证凭证都不能授予体验资格。
   async isVerifiedTester(userId: string, tx?: Tx): Promise<boolean> {
@@ -99,7 +105,10 @@ export class PhoneLoginService implements IdentityPreviewTrialPort {
       "SELECT password_hash FROM identity.users WHERE id=$1 AND status='active' AND role='user' AND banned_at IS NULL FOR UPDATE",
       [actor.userId],
     );
-    if (!rows[0] || !(await this.sessions.isActiveAppSession(actor.userId, actor.sessionId, tx)))
+    if (
+      !rows[0] ||
+      !(await this.sessions.isActiveAppSession(actor.userId, actor.sessionId, tx, true))
+    )
       throw new AppError('unauthenticated', '登录已失效');
     return rows[0].password_hash;
   }
@@ -154,6 +163,62 @@ export class PhoneLoginService implements IdentityPreviewTrialPort {
       passwordHash,
     });
   }
+  // 验证码只绑定原来的普通账号。ticket 不是会话，库中只保存与密码版本关联的校验值。
+  async issueLoginBinding(username: string, password: string, phone: string, ip: string) {
+    if (!this.channel.requiresBinding(this.clock.now()))
+      throw new AppError('forbidden', '请先登录，再到账号与安全绑定手机号');
+    const owner = await this.accounts.verifyLoginForBinding(username, password, ip);
+    const ticket = randomBytes(32).toString('hex');
+    const proof = await this.issue({
+      id: newId(),
+      purpose: 'bind',
+      phone,
+      mac: this.channel.number(phone),
+      ipMac: this.channel.mac('ip', ip),
+      loginBinding: { ...owner, ticket },
+    });
+    return { ...proof, ticket };
+  }
+  private async lockLoginBinding(tx: DbTx, link: LoginBinding) {
+    const current = await tx.query(
+      "SELECT 1 FROM identity.users WHERE id=$1 AND password_hash=$2 AND role='user' AND status='active' AND banned_at IS NULL FOR UPDATE",
+      [link.userId, link.passwordHash],
+    );
+    if (!current.rowCount || !this.channel.requiresBinding(this.clock.now())) throw changed();
+    if (
+      (await tx.query('SELECT 1 FROM identity.phone_bindings WHERE user_id=$1', [link.userId]))
+        .rowCount
+    )
+      throw new AppError('conflict', '该账号已绑定手机号，请重新登录');
+  }
+  private loginStamp(id: string, mac: string, link: LoginBinding) {
+    return this.channel.mac('bind-login', id, mac, link.userId, link.passwordHash, link.ticket);
+  }
+  async bindAndLogin(req: Challenge, ticket: string, device: DeviceInfo) {
+    if (!this.channel.requiresBinding(this.clock.now())) throw changed();
+    if (!isValidTimeZone(device.timeZone)) throw new AppError('bad_request', '设备时区无效');
+    const number = this.channel.number(req.phone);
+    const {
+      rows: [current],
+    } = await this.db.query<{ user_id: string; password_hash: string; state_mac: string }>(
+      `SELECT c.user_id,u.password_hash,c.state_mac FROM identity.phone_challenges c
+       JOIN identity.users u ON u.id=c.user_id WHERE c.id=$1 AND c.number_mac=$2
+        AND c.purpose='bind' AND c.ready AND NOT c.closed AND c.expires_at>$3
+        AND u.role='user' AND u.status='active' AND u.banned_at IS NULL`,
+      [req.id, number, this.clock.now()],
+    );
+    if (!current) throw badCode();
+    const link = { userId: current.user_id, passwordHash: current.password_hash, ticket };
+    if (this.loginStamp(req.id, number, link) !== current.state_mac) throw badCode();
+    const { mac, stamp } = await this.verify(req, 'bind', undefined, link);
+    return this.db.transaction(async (tx) => {
+      await this.lockLoginBinding(tx, link);
+      if (this.loginStamp(req.id, mac, link) !== stamp) throw changed();
+      await this.attach(tx, req, 'bind', link.userId, mac, stamp);
+      return this.accounts.issuePhoneSession(tx, link.userId, device);
+    });
+  }
+
   // The public response and its short cooldown depend on the request, never on
   // a lookup result. Unknown numbers consume no SMS units. Use a separate
   // counter so a second endpoint cannot reveal whether delivery was attempted.
@@ -183,7 +248,7 @@ export class PhoneLoginService implements IdentityPreviewTrialPort {
   private async issue(req: Issue): Promise<PhoneChallenge> {
     if (req.actor || this.channel.access().mode !== 'aliyun') return this.issueReserved(req);
     await this.publicAttempt(req);
-    if (req.purpose === 'register') return this.issueReserved(req);
+    if (req.purpose === 'register' || req.loginBinding) return this.issueReserved(req);
     // Never await the SMS provider on a public lookup. Requests have already
     // passed the common throttle. The provider call is bounded and cannot retry.
     // Keep the same short response window for both paths, including rejection.
@@ -201,8 +266,10 @@ export class PhoneLoginService implements IdentityPreviewTrialPort {
     await Promise.allSettled(this.pendingDeliveries);
   }
   private async issueReserved(req: Issue): Promise<PhoneChallenge> {
-    const { id, purpose, phone, mac, actor } = req;
+    const { id, purpose, phone, mac, actor, loginBinding } = req;
+    const requestingUser = actor?.userId ?? loginBinding?.userId ?? null;
     const authorized = await this.db.transaction(async (tx) => {
+      if (loginBinding) await this.lockLoginBinding(tx, loginBinding);
       if (actor) {
         const hash = await this.actorHash(tx, actor);
         if (purpose === 'bind' && hash !== req.passwordHash) throw changed();
@@ -225,7 +292,7 @@ export class PhoneLoginService implements IdentityPreviewTrialPort {
        OR count(*) FILTER (WHERE number_mac=$2 AND created_at>$1::timestamptz-interval '24 hours')>=10
        OR count(*) FILTER (WHERE number_mac=$2 AND created_at>$1::timestamptz-interval '60 seconds')>0 AS blocked
        FROM identity.phone_challenges WHERE created_at>=$1::timestamptz-interval '24 hours'`,
-        [now, mac, req.ipMac, this.channel.limit, actor?.userId ?? null],
+        [now, mac, req.ipMac, this.channel.limit, requestingUser],
       );
       if (budget.rows[0]?.blocked !== false) throw over();
       if (
@@ -260,23 +327,25 @@ export class PhoneLoginService implements IdentityPreviewTrialPort {
               existing.password_hash,
               actor?.sessionId ?? '',
             )
-          : actor
-            ? this.channel.mac('bind', id, mac, actor.userId, actor.sessionId, req.passwordHash!)
-            : purpose === 'register'
-              ? this.channel.mac('register', id, mac, bindingId ?? '')
-              : this.channel.mac(
-                  'login',
-                  id,
-                  mac,
-                  existing?.id ?? '',
-                  existing?.password_hash ?? '',
-                );
+          : loginBinding
+            ? this.loginStamp(id, mac, loginBinding)
+            : actor
+              ? this.channel.mac('bind', id, mac, actor.userId, actor.sessionId, req.passwordHash!)
+              : purpose === 'register'
+                ? this.channel.mac('register', id, mac, bindingId ?? '')
+                : this.channel.mac(
+                    'login',
+                    id,
+                    mac,
+                    existing?.id ?? '',
+                    existing?.password_hash ?? '',
+                  );
       // 登录和注册共用短信模板。发新码后即使原请求已在等云端核验，旧码也不能再生效。
       await tx.query(
         `UPDATE identity.phone_challenges SET closed=true,ready=false,state_mac=''
         WHERE (purpose=$1 OR (purpose IN ('login','register') AND $1 IN ('login','register')))
          AND (number_mac=$2 OR ($3::uuid IS NOT NULL AND user_id=$3))`,
-        [purpose, mac, actor?.userId ?? null],
+        [purpose, mac, requestingUser],
       );
       await tx.query(
         `INSERT INTO identity.phone_challenges
@@ -287,7 +356,7 @@ export class PhoneLoginService implements IdentityPreviewTrialPort {
           mac,
           req.ipMac,
           purpose,
-          actor?.userId ?? null,
+          requestingUser,
           stamp,
           bindingId ?? null,
           now,
@@ -311,8 +380,14 @@ export class PhoneLoginService implements IdentityPreviewTrialPort {
       ...(demoCode ? { demoCode } : {}),
     };
   }
-  private async verify(req: Challenge, purpose: PhonePurpose, actor?: AuthPrincipal) {
-    if (purpose !== 'reset' && (purpose === 'bind') !== !!actor) throw badCode();
+  private async verify(
+    req: Challenge,
+    purpose: PhonePurpose,
+    actor?: AuthPrincipal,
+    loginBinding?: LoginBinding,
+  ) {
+    if (loginBinding && (purpose !== 'bind' || actor)) throw badCode();
+    if (purpose !== 'reset' && (purpose === 'bind') !== !!(actor || loginBinding)) throw badCode();
     if (actor) this.user(actor);
     const { phone, id, code } = req,
       mac = this.channel.number(phone);
@@ -346,8 +421,16 @@ export class PhoneLoginService implements IdentityPreviewTrialPort {
       `UPDATE identity.phone_challenges
      SET checking=true,attempts=attempts+1 WHERE id=$1 AND number_mac=$2 AND purpose=$3
      AND user_id IS NOT DISTINCT FROM $4::uuid AND ready AND NOT closed AND NOT checking AND attempts<5 AND expires_at>$5
+     AND ($6::text IS NULL OR state_mac=$6)
      RETURNING state_mac,binding_id`,
-      [id, mac, purpose, actor?.userId ?? null, this.clock.now()],
+      [
+        id,
+        mac,
+        purpose,
+        actor?.userId ?? loginBinding?.userId ?? null,
+        this.clock.now(),
+        loginBinding ? this.loginStamp(id, mac, loginBinding) : null,
+      ],
     );
     const record = rows[0];
     if (!record) throw badCode();
