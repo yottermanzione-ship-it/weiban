@@ -333,7 +333,7 @@ function CustomVoice({ characterId }: { characterId: string }) {
           <section className="panel private-voice" aria-label="自定义音色">
             <div className="private-voice-line">
               <span className="my-voice-name">
-                {sample ? '我的自定义音色' : '我的录音'}
+                我的录音
                 {selected && <CheckSlot checked />}
               </span>
               {sample ? (
@@ -388,10 +388,9 @@ function CustomVoice({ characterId }: { characterId: string }) {
             )}
             {!sample && !candidate && !unavailable && (
               <p>
-                <span className="phrase">上传 3 至 20 秒清晰人声，</span>
-                <span className="phrase">保存后可免费试听合成效果。</span>
+                <span className="phrase">选择 3 至 20 秒清晰人声。</span>
                 <span className="voice-replace-note">
-                  <span className="phrase">单角色限一条，仅你可用。</span>
+                  <span className="phrase">每个角色限一条，仅你可用。</span>
                 </span>
               </p>
             )}
@@ -407,9 +406,7 @@ function CustomVoice({ characterId }: { characterId: string }) {
               <div className="private-voice-preview">
                 <p className="voice-preview-duration">
                   <span className="phrase">原录音试听 · {candidate.seconds.toFixed(1)} 秒</span>
-                  <span className="phrase">
-                    {unavailable ? '（仅本机播放）' : '（原声，尚未上传）'}
-                  </span>
+                  {unavailable && <span className="phrase">（仅本机播放）</span>}
                 </p>
                 {localUrl && (
                   <audio
@@ -423,8 +420,8 @@ function CustomVoice({ characterId }: { characterId: string }) {
                 {!unavailable && (
                   <>
                     <p className="voice-preview-note">
-                      <span className="phrase">此处为录音原声，</span>
-                      <span className="phrase">保存后可试听小米 MIMO 合成效果。</span>
+                      <span className="phrase">尚未上传。</span>
+                      <span className="phrase">保存后可试听合成效果。</span>
                     </p>
                     <label className="voice-consent">
                       <input
@@ -437,11 +434,11 @@ function CustomVoice({ characterId }: { characterId: string }) {
                       <span className="voice-consent-copy">
                         <span>
                           <span className="phrase">这是我成年后的录音，</span>
-                          <span className="phrase">或录音中的成年人已明确授权我使用。</span>
+                          <span className="phrase">或已获成年说话人授权。</span>
                         </span>
                         <span>
                           <span className="phrase">同意加密保存录音，</span>
-                          <span className="phrase">合成试听与语音消息将发给小米 MIMO。</span>
+                          <span className="phrase">并交给小米 MIMO 合成。</span>
                         </span>
                       </span>
                     </label>
@@ -475,8 +472,6 @@ function CustomVoice({ characterId }: { characterId: string }) {
                   <span className="phrase numeric">
                     已保存 {(sample.durationMs / 1000).toFixed(1)} 秒
                   </span>
-                  {' · '}
-                  <span className="phrase numeric">{Math.ceil(sample.sizeBytes / 1024)} KB</span>
                   {selected && (
                     <>
                       {' · '}
@@ -485,7 +480,7 @@ function CustomVoice({ characterId }: { characterId: string }) {
                   )}
                 </p>
                 <p className="voice-replace-note">
-                  <span className="phrase">更换录音前请先删除现有音色。</span>
+                  <span className="phrase">更换前请先删除原录音。</span>
                 </p>
                 {stage === 'previewing' && (
                   <p role="status" className="voice-synth-status">
@@ -497,10 +492,7 @@ function CustomVoice({ characterId }: { characterId: string }) {
                 )}
                 {activeSynth && (
                   <div className="private-voice-preview voice-synth-box">
-                    <p className="voice-preview-duration">
-                      <span className="phrase">合成效果试听</span>
-                      <span className="phrase">（固定短句 · 小米 MIMO）</span>
-                    </p>
+                    <p className="voice-preview-duration">合成效果试听</p>
                     <audio
                       ref={synthAudio}
                       controls
@@ -558,12 +550,11 @@ function CustomVoice({ characterId }: { characterId: string }) {
           {!unavailable && (
             <div className="hint voice-usage">
               <p>
-                <span className="phrase">试听与保存免费，</span>
-                <span className="phrase">语音消息固定由小米 MIMO 合成，</span>
+                <span className="phrase">保存和试听免费。</span>
+                <span className="phrase">语音消息由 MIMO 合成，</span>
                 <span className="phrase">按量计费。</span>
               </p>
               <p>
-                <span className="phrase">不影响已选语音模型，</span>
                 <span className="phrase">通话沿用原音色。</span>
               </p>
             </div>
