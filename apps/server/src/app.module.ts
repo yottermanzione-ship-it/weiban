@@ -341,10 +341,10 @@ class PushCompositionModule {}
       provide: MEDIA_VOICE_SCOPE,
       inject: [ModuleRef],
       useFactory: (ref: ModuleRef): MediaVoiceScope => ({
-        voiceScope: (characterId, ids, tx) =>
+        voiceScope: (characterId, ids, tx, checkUnassignedLegacy) =>
           ref
             .get<MediaVoiceScope>(CHARACTER_VOICE_READ_PORT, { strict: false })
-            .voiceScope(characterId, ids, tx),
+            .voiceScope(characterId, ids, tx, checkUnassignedLegacy),
       }),
     },
     {

@@ -120,7 +120,26 @@ describe('voice binding cannot override selected scenario/character model', () =
   it('uses the approved platform reference with MiMo, never the Qwen key or an untrusted route', async () => {
     const modelKey = 'xiaomi/mimo-v2.5-tts-voiceclone';
     const model = 'mimo-v2.5-tts-voiceclone';
-    const { gateway, run, fact } = setup('qwen-audio-3.0-tts-plus', modelKey);
+    const { gateway, run, pick } = setup('qwen-audio-3.0-tts-plus', modelKey);
+    const route = {
+      modelKey,
+      upstreamId: 'xiaomi',
+      upstreamModelId: model,
+      baseUrl: 'https://api.xiaomimimo.com/v1',
+      billingBounds: { tts: { maxTextBytes: 8000, counting: 'codepoints' } },
+    };
+    const personalVoiceRoute = vi.fn().mockResolvedValue(route);
+    const isPlatformReferenceSelected = vi.fn().mockResolvedValue(true);
+    const startPersonalVoice = vi.fn(
+      async (
+        _route: unknown,
+        confirm: (tx: object) => Promise<boolean>,
+        send: () => Promise<unknown>,
+      ) => ((await confirm({})) ? send() : null),
+    );
+    Object.assign(gateway, {
+      scenarios: { pick, personalVoiceRoute, isPlatformReferenceSelected, startPersonalVoice },
+    });
     const messageVoiceId = vi.fn().mockResolvedValue(null);
     const sampleMediaId = '00000000-0000-4000-8000-000000000004';
     const readBytes = vi
@@ -140,21 +159,21 @@ describe('voice binding cannot override selected scenario/character model', () =
       },
       media: { readBytes },
     });
-    fact.mockResolvedValue({
-      modelKey,
-      upstreamStatus: 'active',
-      entry: {
-        modelKey,
-        upstreamId: 'xiaomi',
-        upstreamModelId: model,
-        enabled: true,
-        capabilities: ['voice_output'],
-        scenarios: ['voice_message'],
-      },
-    });
     expect(await gateway.speechSynthesisReady(base)).toBe(false);
     expect(readBytes).not.toHaveBeenCalled();
     messageVoiceId.mockResolvedValue(voiceId);
+    for (const invalid of [null, { ...route, baseUrl: 'https://example.com/v1' }]) {
+      personalVoiceRoute.mockResolvedValue(invalid);
+      expect(await gateway.speechSynthesisReady(base)).toBe(false);
+      expect((await gateway.synthesizeSpeech({ ...base, format: 'ogg_opus' })).ok).toBe(false);
+    }
+    personalVoiceRoute.mockResolvedValue(route);
+    isPlatformReferenceSelected.mockResolvedValue(false);
+    expect(await gateway.speechSynthesisReady(base)).toBe(false);
+    expect((await gateway.synthesizeSpeech({ ...base, format: 'ogg_opus' })).ok).toBe(false);
+    expect(readBytes).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+    isPlatformReferenceSelected.mockResolvedValue(true);
     expect(await gateway.speechSynthesisReady(base)).toBe(true);
     await gateway.synthesizeSpeech({ ...base, format: 'ogg_opus' });
     expect(run.mock.calls[0]?.[1]).toMatchObject({ modelKey, upstreamModelId: model });
@@ -163,6 +182,11 @@ describe('voice binding cannot override selected scenario/character model', () =
     await invoke({ model, baseUrl: 'https://example.com/v1' }, { synthesize });
     expect(synthesize).not.toHaveBeenCalled();
     const target = { model, baseUrl: 'https://api.xiaomimimo.com/v1' };
+    isPlatformReferenceSelected.mockResolvedValueOnce(false);
+    await invoke(target, { synthesize });
+    messageVoiceId.mockResolvedValueOnce(null);
+    await invoke(target, { synthesize });
+    expect(synthesize).not.toHaveBeenCalled();
     await invoke(target, { synthesize });
     expect(synthesize).toHaveBeenCalledWith(
       target,

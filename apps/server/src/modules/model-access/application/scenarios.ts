@@ -166,6 +166,36 @@ export class ScenarioService {
       : null;
   }
 
+  /** 已登记的千问样音转作平台 MiMo 参考前，必须仍然明确选择了复刻模型。 */
+  async isPlatformReferenceSelected(userId: string, characterId: string, tx?: DbTx) {
+    if (!tx)
+      return (await this.selectedKey(userId, 'voice_message', characterId))?.key === PERSONAL_MODEL;
+    await this.lockVoiceSelection(userId, tx);
+    const [specific] = await tx.db
+      .select({ key: characterScenarioOverrides.modelKey })
+      .from(characterScenarioOverrides)
+      .where(
+        and(
+          eq(characterScenarioOverrides.userId, userId),
+          eq(characterScenarioOverrides.characterId, characterId),
+          eq(characterScenarioOverrides.scenario, 'voice_message'),
+        ),
+      )
+      .for('share');
+    if (specific) return specific.key === PERSONAL_MODEL;
+    const [general] = await tx.db
+      .select({ key: scenarioSelections.modelKey })
+      .from(scenarioSelections)
+      .where(
+        and(
+          eq(scenarioSelections.userId, userId),
+          eq(scenarioSelections.scenario, 'voice_message'),
+        ),
+      )
+      .for('share');
+    return general?.key === PERSONAL_MODEL;
+  }
+
   /** 只覆盖发起请求的瞬间。锁内只核验数据库和同步启动请求，绝不等供应商回包。 */
   async startPersonalVoice<T>(
     expected: PersonalVoiceRoute,

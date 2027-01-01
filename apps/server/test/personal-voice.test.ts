@@ -270,6 +270,40 @@ describeDb('专属音色：真实 PG、授权、并发、加密、删除，流�
     ]);
     await db.query('DELETE FROM media.voices WHERE id=ANY($1::uuid[])', [voices.map((v) => v[0])]);
   });
+  it('只在用户仍选择 MiMo 复刻时允许转换旧样音，角色优先，清空偏好后失效', async () => {
+    const scenarios = app.get(ScenarioService);
+    const key = 'xiaomi/mimo-v2.5-tts-voiceclone';
+    const check = async (expected: boolean) => {
+      expect(await scenarios.isPlatformReferenceSelected(a.id, characterId)).toBe(expected);
+      expect(
+        await db.transaction((tx) => scenarios.isPlatformReferenceSelected(a.id, characterId, tx)),
+      ).toBe(expected);
+    };
+    await check(false);
+    try {
+      await db.query(
+        "INSERT INTO model_access.scenario_selections(user_id,scenario,model_key,updated_at) VALUES($1,'voice_message',$2,now())",
+        [a.id, key],
+      );
+      await check(true);
+      await db.query(
+        "INSERT INTO model_access.character_scenario_overrides(user_id,character_id,scenario,model_key,updated_at) VALUES($1,$2,'voice_message','qwen',now())",
+        [a.id, characterId],
+      );
+      await check(false);
+    } finally {
+      await db.query(
+        "DELETE FROM model_access.character_scenario_overrides WHERE user_id=$1 AND scenario='voice_message'",
+        [a.id],
+      );
+      await db.query(
+        "DELETE FROM model_access.scenario_selections WHERE user_id=$1 AND scenario='voice_message'",
+        [a.id],
+      );
+    }
+    await check(false);
+  });
+
   it('只有千问绑定的旧角色可用本角色唯一的平台样音交给 MiMo，不跨角色或复用已停用项', async () => {
     const assets = app.get(MediaAssetService);
     const sample = await app
@@ -293,11 +327,39 @@ describeDb('专属音色：真实 PG、授权、并发、加密、删除，流�
       expect(await assets.messageVoiceId(characterId, qwen, key)).toBe(qwen);
       expect(await assets.messageVoiceId(otherId, qwen, key)).toBeNull();
       expect(await assets.messageVoiceId(characterId, qwen, 'xiaomi/mimo-v2.5-tts')).toBeNull();
+      await db.query(
+        'INSERT INTO characters.default_voices (character_id,voice_id,updated_at) VALUES($1,$2,now())',
+        [otherId, qwen],
+      );
+      expect(await assets.messageVoiceId(characterId, qwen, key)).toBeNull();
+      expect(await assets.messageVoiceId(otherId, qwen, key)).toBeNull();
+      await db.query('DELETE FROM characters.default_voices WHERE character_id=$1', [otherId]);
+      expect(
+        await assets.messageVoiceId(characterId, qwen, key, undefined, randomUUID()),
+      ).toBeNull();
+      await db.query("UPDATE media.objects SET state='pending' WHERE id=$1", [sample.mediaId]);
+      expect(await assets.messageVoiceId(characterId, qwen, key)).toBeNull();
+      await db.query("UPDATE media.objects SET state='ready',size_bytes=7340033 WHERE id=$1", [
+        sample.mediaId,
+      ]);
+      expect(await assets.messageVoiceId(characterId, qwen, key)).toBeNull();
+      await db.query('UPDATE media.objects SET size_bytes=$2 WHERE id=$1', [
+        sample.mediaId,
+        wave(3600).length,
+      ]);
+      expect(
+        await db.transaction((tx) =>
+          assets.messageVoiceId(characterId, qwen, key, tx, sample.mediaId),
+        ),
+      ).toBe(qwen);
       await insert(other, false);
       expect(await assets.messageVoiceId(characterId, qwen, key)).toBeNull();
       expect(await assets.messageVoiceId(characterId, qwen, 'qwen-audio-3.0-tts-plus')).toBe(qwen);
     } finally {
-      await db.query('DELETE FROM characters.default_voices WHERE character_id=$1', [characterId]);
+      await db.query('DELETE FROM characters.default_voices WHERE character_id IN ($1,$2)', [
+        characterId,
+        otherId,
+      ]);
       await db.query('DELETE FROM media.voices WHERE id IN ($1,$2)', [qwen, other]);
     }
   });

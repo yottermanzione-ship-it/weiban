@@ -139,7 +139,7 @@ const PREVIEW_TEXT = '你好，很高兴见到你。';
 type PreviewInput = Parameters<NonNullable<ModelGatewayMediaPort['previewPersonalVoice']>>[0];
 type MessageVoice = NonNullable<Awaited<ReturnType<MediaAssetReadPort['getVoice']>>> & {
   personal?: PersonalVoiceRoute;
-  platformReference?: true;
+  platformReference?: PersonalVoiceRoute;
 };
 interface Resolved {
   modelKey: string;
@@ -303,13 +303,22 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
         input.characterId,
         input.voiceId,
         PERSONAL_MODEL,
+        undefined,
+        normal.sampleMediaId,
       );
       if (reference !== input.voiceId) return null;
+      const route = await this.scenarios?.personalVoiceRoute();
+      if (
+        !route ||
+        !trustedPersonalVoiceTarget(route.baseUrl, route.upstreamModelId) ||
+        !(await this.scenarios?.isPlatformReferenceSelected(input.userId, input.characterId))
+      )
+        return null;
       return {
         ...normal,
         modelKey: PERSONAL_MODEL,
         providerVoiceKey: 'mimo-reference:' + normal.sampleMediaId,
-        platformReference: true,
+        platformReference: route,
       };
     }
     if (normal) return normal;
@@ -452,8 +461,9 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
         (input.purpose !== 'voice' || input.billingOwner !== 'user' || !input.characterId)
       )
         return { ok: false, error: 'bad_request' };
-      const model = voice.personal
-        ? { ok: true as const, value: { ...voice.personal, fake: false } }
+      const pinned = voice.personal ?? voice.platformReference;
+      const model = pinned
+        ? { ok: true as const, value: { ...pinned, fake: false } }
         : await this.resolve(
             'speech_synthesis',
             voice.modelKey,
@@ -483,12 +493,49 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
               text,
               format,
             });
-          } else {
+          } else if (voice.platformReference) {
+            const route = voice.platformReference;
+            const { userId, characterId, voiceId } = input;
+            const sampleId = voice.sampleMediaId;
+            const scenarios = this.scenarios;
+            const denied = { ok: false, category: 'bad_request', zeroCost: true } as const;
             if (
-              voice.platformReference &&
+              !characterId ||
+              !sampleId ||
+              !scenarios ||
+              target.baseUrl !== route.baseUrl ||
+              target.model !== route.upstreamModelId ||
               !trustedPersonalVoiceTarget(target.baseUrl, target.model)
             )
-              return { ok: false, category: 'bad_request', zeroCost: true };
+              return denied;
+            const encoder =
+              format === 'ogg_opus' ? await adapter.reservePersonalEncoder?.() : undefined;
+            if (encoder && !encoder.ok) return denied;
+            try {
+              const started = await scenarios.startPersonalVoice(
+                route,
+                async (tx) =>
+                  (await scenarios.isPlatformReferenceSelected(userId, characterId, tx)) &&
+                  (await this.assets.messageVoiceId?.(
+                    characterId,
+                    voiceId,
+                    PERSONAL_MODEL,
+                    tx,
+                    sampleId,
+                  )) === voiceId,
+                () => {
+                  const payload = { text, voice: providerVoice, format } as const;
+                  return encoder?.ok
+                    ? adapter.synthesize(target, payload, encoder.lease)
+                    : adapter.synthesize(target, payload);
+                },
+              );
+              if (!started) return denied;
+              result = started;
+            } finally {
+              if (encoder?.ok) encoder.lease.release();
+            }
+          } else {
             result = await adapter.synthesize(target, { text, voice: providerVoice, format });
           }
           if (!result.ok) return result;
@@ -746,7 +793,7 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
     if (!Id.safeParse(input.voiceId).success) return false;
     const voice = await this.messageVoice(input).catch(() => null);
     if (!voice || !voice.enabled) return false;
-    if (voice.personal) return true;
+    if (voice.personal || voice.platformReference) return true;
     const model = await this.resolve(
       'speech_synthesis',
       voice.modelKey,

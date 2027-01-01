@@ -116,6 +116,7 @@ export interface CharacterVoiceReadPort {
     characterId: string | null,
     candidateIds: string[],
     tx?: Tx,
+    checkUnassignedLegacy?: boolean,
   ): Promise<{
     defaultKey: string | null;
     /** 只有未指定媒体主键的旧预设，才允许按供应商键兼容查询。 */

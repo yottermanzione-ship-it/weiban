@@ -206,7 +206,7 @@ export class MediaAiService {
     @Optional() @Inject(ChatPhotoService) private readonly photos?: ChatPhotoService,
     @Optional() @Inject(GROWTH_SERVICE) private readonly growth?: GrowthService,
     @Optional() @Inject(PersonalVoiceStore) private readonly personalVoices?: PersonalVoiceStore,
-    @Inject(MODEL_GATEWAY_PORT) private readonly gateway?: ModelGatewayPort,
+    @Optional() @Inject(MODEL_GATEWAY_PORT) private readonly gateway?: ModelGatewayPort,
   ) {}
 
   private async canOfferSticker(

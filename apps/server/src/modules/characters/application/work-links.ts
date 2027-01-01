@@ -332,7 +332,12 @@ export class CharacterWorkLinkService
     return (await this.voiceScope(characterId, [])).defaultKey;
   }
 
-  async voiceScope(characterId: string | null, candidateIds: string[], tx?: Tx) {
+  async voiceScope(
+    characterId: string | null,
+    candidateIds: string[],
+    tx?: Tx,
+    checkUnassignedLegacy = false,
+  ) {
     const db = tx ? asDbTx(tx).db : this.database.db;
     const rows = await db
       .select({ characterId: defaultVoices.characterId, voiceId: defaultVoices.voiceId })
@@ -356,7 +361,7 @@ export class CharacterWorkLinkService
     // 只投影尚未建立显式绑定的旧预设音色字段。无须读取其人设或其他资料。
     // 明确绑定的常规选音和只读默认键的流程不走这一步。
     const legacyElsewhere = new Set<string>();
-    if (candidateIds.length && (legacyKey || !characterId)) {
+    if (candidateIds.length && (legacyKey || !characterId || checkUnassignedLegacy)) {
       const unassigned = await db
         .select({
           id: characters.id,
