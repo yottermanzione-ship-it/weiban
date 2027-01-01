@@ -81,7 +81,7 @@ export class PersonalVoiceStore {
       })
       .onConflictDoNothing()
       .returning(meta);
-    if (!v) throw new AppError('conflict', '每个角色只能保存一个专属音色，请先删除旧音色');
+    if (!v) throw new AppError('conflict', '请先删除原录音');
     return { ...v, createdAt: v.createdAt.toISOString() };
   }
   /** 只有在陪伴设置中显式选中才能用于语音消息，切到别的音色后拒绝迟到请求。 */

@@ -101,7 +101,7 @@ export async function encodePersonalVoice(wav: Buffer, executable = ffmpeg) {
       const chunks: Buffer[] = [];
       let total = 0;
       const fail = () =>
-        reject(new AppError('service_unavailable', '专属音色暂不可用，请稍后再试'));
+        reject(new AppError('service_unavailable', '自定义音色暂不可用，请稍后再试'));
       child.on('error', fail);
       child.stdin.on('error', () => {
         child.kill('SIGKILL');
