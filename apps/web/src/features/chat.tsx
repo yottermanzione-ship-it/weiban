@@ -620,6 +620,8 @@ function ConversationView({
   const modelGate = useModelSetupGate(() => status.refresh());
   const free = useFreeChat(role?.refId, !group && !!role?.refId);
   const freeOnly = free.data?.selected === true;
+  // 单个角色可能独立选了免费模型。查询完成前不显示普通模型的配置或余额提示。
+  const showModelNotices = !freeOnly && !free.loading;
   // 10-25（会员 v6）：群聊只对 PRO+ 开放。免费用户可以打开旧群、看历史消息，但不能在群里发新消息；
   // 服务端在发送入口按同一条规则返回 403 membership_required，这里只提前引导，不作为唯一防线。
   const membership = useRemote(MembershipEndpoints.get);
@@ -1942,20 +1944,8 @@ function ConversationView({
           )
         }
       />
-      {free.data?.selected && (
-        <p className="notice-bar" role="status">
-          {group
-            ? '免费畅聊不支持群聊'
-            : privateMode
-              ? '请先切回普通单聊'
-              : 'V1 Free · ' + freeChatLabel(free.data)}
-          <Link to={role?.refId ? `/characters/${role.refId}/model/chat` : '/models'}>
-            模型设置 ›
-          </Link>
-        </p>
-      )}
-      {!freeOnly && modelGate.element}
-      {!freeOnly && modelGate.needsSetup && (
+      {showModelNotices && modelGate.element}
+      {showModelNotices && !modelGate.element && modelGate.needsSetup && (
         <p className="notice-bar">
           还没选文本聊天模型，选好后才能发消息
           <Link to="/models">去配置 ›</Link>
@@ -1966,12 +1956,15 @@ function ConversationView({
           网络暂不可用，消息保存在本机，联网后继续发送
         </p>
       )}
-      {privateMode && platformPrivate.data && !platformPrivate.data.model?.available && (
-        <p className="notice-bar" role="status">
-          私密模型暂时不可用，当前消息仍保留在私密范围。请在「+ › 情景预设」里手动切换到其他模式。
-        </p>
-      )}
-      {!freeOnly && status.data && !status.data.available && !modelGate.needsSetup && (
+      {!freeOnly &&
+        privateMode &&
+        platformPrivate.data &&
+        !platformPrivate.data.model?.available && (
+          <p className="notice-bar" role="status">
+            私密模型暂时不可用，当前消息仍保留在私密范围。请在「+ › 情景预设」里手动切换到其他模式。
+          </p>
+        )}
+      {showModelNotices && status.data && !status.data.available && !modelGate.needsSetup && (
         <p className="notice-bar">
           {status.data.reason === 'insufficient_balance'
             ? free.data?.state === 'ready'
@@ -2125,6 +2118,16 @@ function ConversationView({
         group={group}
         freeOnly={freeOnly}
         freeBlocked={freeBlocked}
+        freeBlockMessage={
+          freeBlocked && free.data
+            ? group
+              ? '免费聊天不支持群聊'
+              : privateMode
+                ? '请切回普通聊天'
+                : freeChatLabel(free.data)
+            : undefined
+        }
+        freeSettingsPath={role?.refId ? `/characters/${role.refId}/model/chat` : '/models'}
         groupLocked={groupLocked}
         selecting={selecting}
         privateMode={privateMode}

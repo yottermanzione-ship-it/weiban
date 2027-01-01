@@ -175,6 +175,7 @@ export function Dialog({
   onDismiss,
   manageFocus = false,
   initialFocus = 'action',
+  descriptionId,
 }: {
   title?: string;
   children?: ReactNode;
@@ -183,6 +184,7 @@ export function Dialog({
   onDismiss?(): void;
   manageFocus?: boolean;
   initialFocus?: 'action' | 'dialog';
+  descriptionId?: string;
 }) {
   const titleId = useId();
   const dialog = useRef<HTMLDivElement>(null);
@@ -228,6 +230,7 @@ export function Dialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby={title ? titleId : undefined}
+        aria-describedby={descriptionId}
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
           if (!manageFocus || event.key !== 'Tab') return;
@@ -272,6 +275,43 @@ export function Dialog({
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * 可逆设置的简短确认。标题写动作，正文只写一个直接后果，规则放到设置里的说明。
+ * 统一沿用 Dialog 的键盘焦点、两侧等宽操作和大字布局。
+ */
+export function ShortConfirm({
+  title,
+  message,
+  confirmLabel,
+  onConfirm,
+  onCancel,
+}: {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  onConfirm(): void;
+  onCancel(): void;
+}) {
+  const descriptionId = useId();
+  return (
+    <Dialog
+      title={title}
+      descriptionId={descriptionId}
+      manageFocus
+      initialFocus="dialog"
+      onDismiss={onCancel}
+      actions={[
+        { label: '取消', onClick: onCancel },
+        { label: confirmLabel, tone: 'primary', onClick: onConfirm },
+      ]}
+    >
+      <p className="dialog-copy short-confirm" id={descriptionId}>
+        {message}
+      </p>
+    </Dialog>
   );
 }
 

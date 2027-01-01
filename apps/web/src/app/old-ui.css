@@ -528,6 +528,22 @@ label.check:has(input[type='radio']) {
 .dialog .dialog-copy.centered {
   text-align: center;
 }
+/* 短确认的断行按完整短句处理。极窄屏或系统额外放大时保留自然换行。 */
+.dialog.titled:has(.short-confirm) .dialog-body {
+  gap: var(--wb-space-3);
+  padding-block: 24px;
+}
+.dialog.titled .dialog-body p.short-confirm {
+  text-wrap: balance;
+  line-break: strict;
+}
+.dialog[data-focus-dialog]:focus {
+  outline: none;
+}
+.dialog[data-focus-dialog] .dialog-actions button:focus-visible {
+  outline-offset: -4px;
+  border-radius: var(--wb-radius-md);
+}
 .dialog .reset-scope {
   gap: var(--wb-space-3);
 }

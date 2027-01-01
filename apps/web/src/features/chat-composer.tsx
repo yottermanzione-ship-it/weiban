@@ -39,6 +39,8 @@ export interface ChatComposerProps {
   groupLocked: boolean;
   freeOnly?: boolean;
   freeBlocked?: boolean;
+  freeBlockMessage?: string;
+  freeSettingsPath?: string;
   selecting: boolean;
   privateMode: boolean;
   prefill?: string;
@@ -72,6 +74,8 @@ export const ChatComposer = memo(function ChatComposer({
   groupLocked,
   freeOnly = false,
   freeBlocked = false,
+  freeBlockMessage,
+  freeSettingsPath = '/models',
   selecting,
   privateMode,
   prefill,
@@ -308,9 +312,9 @@ export const ChatComposer = memo(function ChatComposer({
       )}
       {!selecting &&
         (freeBlocked && !privateMode ? (
-          <div className="wx-input-bar wx-group-locked" role="status">
-            <span>免费畅聊已暂停，未切换到收费模型。</span>
-            <Link to="/models">查看设置</Link>
+          <div className="wx-input-bar wx-group-locked free-chat-blocked" role="status">
+            <span>{freeBlockMessage}</span>
+            <Link to={freeSettingsPath}>模型设置</Link>
           </div>
         ) : groupLocked ? (
           <div className="wx-input-bar wx-group-locked" role="status">
@@ -345,7 +349,11 @@ export const ChatComposer = memo(function ChatComposer({
                 <OldIcon name="wechat/keyboard" size={28} />
               )}
             </button>
-            {mode === 'voice' && !freeOnly ? (
+            {freeBlocked ? (
+              <span role="status" className="free-chat-private">
+                {freeBlockMessage}
+              </span>
+            ) : mode === 'voice' && !freeOnly ? (
               <HoldToTalk
                 onRecorded={onSendVoice}
                 onError={(error) => setMicProblem(microphoneProblem(error))}

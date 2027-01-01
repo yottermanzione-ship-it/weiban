@@ -4,6 +4,7 @@
  */
 export {
   AlertDialog,
+  ShortConfirm,
   Dialog,
   InlineAlert,
   showSnackbar,

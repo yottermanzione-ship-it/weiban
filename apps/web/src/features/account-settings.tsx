@@ -26,7 +26,15 @@ import {
   type Scheme,
 } from '../data/display-prefs.js';
 import { OldIcon } from './old-icons.js';
-import { ComingSoonRow, GroupHeader, MenuGroup, MenuRow, NavBar, SwitchRow } from './shell-kit.js';
+import {
+  ComingSoonRow,
+  GroupHeader,
+  MenuGroup,
+  MenuRow,
+  NavBar,
+  Sheet,
+  SwitchRow,
+} from './shell-kit.js';
 import { ChoiceSheet } from './settings.js';
 import { AlertDialog, showToast } from './toast.js';
 import { TimeField } from './wheel-picker.js';
@@ -143,6 +151,7 @@ const sharingHints = {
 } as const;
 
 export function PrivacySettingsPage() {
+  const [modelInfo, setModelInfo] = useState(false);
   const [direct, setDirect] = useState(() => directPhotosEnabled(api.ownerKey()));
   const remote = useRemote(IdentityEndpoints.getNotificationSettings);
   const sharing = useRemote(MemorySharingEndpoints.get);
@@ -177,6 +186,7 @@ export function PrivacySettingsPage() {
     <main>
       <NavBar title="隐私" fallback="/settings" />
       <MenuGroup>
+        <MenuRow label="聊天数据与模型" onClick={() => setModelInfo(true)} />
         <MicrophoneSettingsRow />
         {hasNativePhotoSupport() && (
           <SwitchRow
@@ -222,6 +232,15 @@ export function PrivacySettingsPage() {
           />
         ))}
       </MenuGroup>
+      {modelInfo && (
+        <Sheet title="聊天数据与模型" onClose={() => setModelInfo(false)}>
+          <div className="selection-help model-data">
+            <p>
+              使用外部模型时，无论免费或付费，微伴都会将回复所需的文字、图片和相关对话发送给模型服务商。
+            </p>
+          </div>
+        </Sheet>
+      )}
       {(error || remote.error || sharing.error) && (
         <p role="alert" className="notice-bar">
           {error || remote.error || sharing.error}

@@ -32,13 +32,6 @@
   gap: var(--wb-space-2);
   padding-block: 26px 24px;
 }
-.dialog[data-focus-dialog]:focus {
-  outline: none;
-}
-.dialog[data-focus-dialog] .dialog-actions button:focus-visible {
-  outline-offset: -4px;
-  border-radius: var(--wb-radius-md);
-}
 .wb-phone-settings .primary.wb-phone-unlink {
   background: var(--wb-color-text-danger);
 }

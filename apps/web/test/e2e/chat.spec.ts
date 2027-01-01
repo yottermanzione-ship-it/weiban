@@ -75,16 +75,16 @@ test('共享免费池从后台开启，用户切换后只能发图文，暂停�
       await expect(locked).toBeDisabled();
       await expect(locked).not.toBeChecked();
       await expect(unpaid.locator('.free-chat-choice small')).toHaveCount(0);
-      await expect(unpaid.getByText(/累计充值满 5 元解锁/)).not.toBeVisible();
+      await expect(unpaid.getByText(/累计满 5 元解锁/)).not.toBeVisible();
       await expect(unpaid.getByText(/全站今日还可请求/)).toHaveCount(0);
       await expect(unpaid.locator('#boot-splash')).toHaveCount(0);
       await unpaid.getByRole('button', { name: '免费聊天说明' }).click();
-      await expect(unpaid.getByText(/累计充值满 5 元解锁/)).toBeVisible();
+      await expect(unpaid.getByText(/累计满 5 元解锁/)).toBeVisible();
       await expect(unpaid.getByRole('link', { name: '去充值' })).toHaveAttribute(
         'href',
         '/wallet/recharge',
       );
-      await expect(unpaid.getByText(/回复速度、风格和质量/)).toBeVisible();
+      await expect(unpaid.getByText(/回复速度和风格/)).toBeVisible();
       await unpaid.getByRole('button', { name: '关闭', exact: true }).click();
       await unpaid.screenshot({ path: info.outputPath('pool-unpaid.png') });
     } finally {
@@ -131,12 +131,15 @@ test('共享免费池从后台开启，用户切换后只能发图文，暂停�
       await single.getByRole('link', { name: /文本聊天/ }).click();
       const roleSwitch = single.getByRole('switch', { name: 'V1 Free' });
       await roleSwitch.click();
-      await single.getByRole('button', { name: '使用免费模型' }).click();
+      await expect(
+        single.getByRole('dialog', { name: '开启 V1 Free？' }),
+      ).toHaveAccessibleDescription('图文单聊不扣积分。');
+      await single.getByRole('button', { name: '开启', exact: true }).click();
       await expect(roleSwitch).toBeChecked();
       await single.goto('/models');
       await expect(roleSwitch).not.toBeChecked();
       await single.goto(roleUrl);
-      await expect(single.getByText(/V1 Free · 图文单聊不扣积分/)).toBeVisible();
+      await expectFreeChatReady(single);
       await expect(guide).not.toBeVisible();
       await expect(single.locator('#boot-splash')).toHaveCount(0);
       const receipt = single.waitForResponse(
@@ -152,6 +155,26 @@ test('共享免费池从后台开启，用户切换后只能发图文，暂停�
       ]);
       // 失败气泡跨过暂停、上传中停用和恢复。只允许最后一次手动重发入队。
       await checkFreeImageRetry(single);
+      // 私密情景仍应可从加号切回普通单聊。草稿不能盖住阻断原因，也不能误发。
+      await single.route('**/api/v1/characters/*/companion-settings', async (route) => {
+        const response = await route.fetch();
+        return route.fulfill({
+          response,
+          json: { ...(await response.json()), scenarioMode: 'adult' },
+        });
+      });
+      await single.getByLabel('消息', { exact: true }).fill('未发出的草稿');
+      await single.reload();
+      await expect(single.getByText('请切回普通聊天', { exact: true })).toBeVisible();
+      await expect(single.getByLabel('消息', { exact: true })).toHaveCount(0);
+      await expect(single.getByRole('button', { name: '发送', exact: true })).toHaveCount(0);
+      await single.getByRole('button', { name: '更多功能' }).click();
+      await single.getByRole('button', { name: '情景预设' }).click();
+      await expect(single.getByRole('dialog', { name: '情景预设' })).toBeVisible();
+      await single.unroute('**/api/v1/characters/*/companion-settings');
+      await single.reload();
+      await expectFreeChatReady(single);
+      await expect(single.getByLabel('消息', { exact: true })).toHaveValue('未发出的草稿');
     } finally {
       await single.close();
     }
@@ -160,15 +183,25 @@ test('共享免费池从后台开启，用户切换后只能发图文，暂停�
     await page.goto('/models');
     const toggle = page.getByRole('switch', { name: 'V1 Free' });
     await toggle.click();
-    await expect(page.getByRole('dialog').getByText(/第三方模型/)).toBeVisible();
-    await page.getByRole('button', { name: '使用免费模型' }).click();
+    const confirm = page.getByRole('dialog', { name: '开启 V1 Free？' });
+    await expect(confirm).toHaveAccessibleDescription('图文单聊不扣积分。');
+    await expect(confirm).not.toContainText(/第三方|服务商|速度|质量|资源/);
+    await confirm.getByRole('button', { name: '取消' }).click();
+    await expect(toggle).not.toBeChecked();
+    await toggle.click();
+    await confirm.getByRole('button', { name: '开启', exact: true }).click();
     await expect(toggle).toBeChecked();
     await expect(page.locator('.free-chat-choice small')).toHaveCount(0);
     await expect(page.getByText(/图文单聊不扣积分/)).not.toBeVisible();
     await page.getByRole('button', { name: '免费聊天说明' }).click();
-    await expect(page.getByRole('dialog').getByText(/图文单聊不扣积分/)).toBeVisible();
+    const freeHelp = page.getByRole('dialog', { name: '免费聊天说明' });
+    await expect(freeHelp.getByText(/图文单聊不扣积分/)).toBeVisible();
+    await expect(freeHelp).toContainText('TA 只回文字');
+    await expect(freeHelp).toContainText('主动消息、语音合成和记忆整理可能另计费');
+    await expect(freeHelp).toContainText('额度用完即停，不自动转付费');
+    await page.screenshot({ path: info.outputPath('pool-help.png'), animations: 'disabled' });
     await page.getByRole('button', { name: '关闭', exact: true }).click();
-    await expect(page.getByText('已选 V1 Free，图文聊天不扣积分', { exact: true })).toBeHidden();
+    await expect(page.getByText(/已选 V1 Free/)).toHaveCount(0);
     await expect(page.locator('#boot-splash')).toHaveCount(0);
     await page.screenshot({ path: info.outputPath('pool-choice.png') });
     await page.goto('/models/scenario/chat');
@@ -180,7 +213,7 @@ test('共享免费池从后台开启，用户切换后只能发图文，暂停�
     await expect(toggle).toBeChecked();
     await page.screenshot({ path: info.outputPath('pool-role.png') });
     await page.goto(chatUrl);
-    await expect(page.getByText(/V1 Free · 图文单聊不扣积分/)).toBeVisible();
+    await expectFreeChatReady(page);
     await expect(page.getByRole('button', { name: '切换到按住说话' })).toHaveCount(0);
     const sent = page.waitForResponse(
       (r) => r.url().endsWith('/message-batches') && r.request().method() === 'POST',
@@ -218,14 +251,24 @@ test('共享免费池从后台开启，用户切换后只能发图文，暂停�
     await admin.getByLabel('开放免费畅聊').click();
     await save();
     await page.reload();
-    await expect(page.getByText(/V1 Free · 免费池已暂停/)).toBeVisible();
+    await expect(page.getByText('免费聊天已暂停', { exact: true })).toBeVisible();
+    await expect(page.locator('.wx-input-bar[role="status"]')).toHaveCount(1);
+    await expect(
+      page.locator('.wx-chat > .notice-bar').filter({ hasText: /V1 Free|免费|模型设置/ }),
+    ).toHaveCount(0);
+    await expect(page.getByRole('link', { name: '模型设置', exact: true })).toHaveAttribute(
+      'href',
+      /model\/chat$/,
+    );
     await expect(page.getByLabel('消息', { exact: true })).toHaveCount(0);
     await expect(page.locator('#boot-splash')).toHaveCount(0);
     await page.screenshot({ path: info.outputPath('pool-paused.png') });
     await page.goto('/models');
     await expect(toggle).toBeChecked();
     await toggle.click();
-    await page.getByRole('button', { name: '恢复原模型', exact: true }).click();
+    const restore = page.getByRole('dialog', { name: '恢复原模型？' });
+    await expect(restore).toHaveAccessibleDescription('新回复按原模型计费。');
+    await restore.getByRole('button', { name: '恢复', exact: true }).click();
     await expect(toggle).not.toBeAttached();
     await expect(page.getByText('按场景', { exact: true })).toBeVisible();
   } finally {
@@ -241,10 +284,23 @@ test('共享免费池从后台开启，用户切换后只能发图文，暂停�
   }
 });
 
+async function expectFreeChatReady(page: Page) {
+  const input = page.getByLabel('消息', { exact: true });
+  await expect(input).toBeVisible();
+  await expect(input).toBeEnabled();
+  await expect(page.locator('.wx-chat .wx-input-icon[aria-label="表情"]')).toHaveAttribute(
+    'hidden',
+    '',
+  );
+  await expect(
+    page.locator('.wx-chat > .notice-bar').filter({ hasText: /V1 Free|免费|模型设置/ }),
+  ).toHaveCount(0);
+  await expect(page.getByText('免费聊天已暂停', { exact: true })).toHaveCount(0);
+}
+
 async function checkFreeImageRetry(page: Page) {
   const failed = page.getByRole('button', { name: '发送失败', exact: true });
-  const ready = page.getByText(/V1 Free · 图文单聊不扣积分/);
-  const pause = page.getByText(/V1 Free · 免费池已暂停/);
+  const pause = page.getByText('免费聊天已暂停', { exact: true });
   const retry = async () => {
     await failed.click();
     await page.getByRole('menuitem', { name: '重发', exact: true }).click();
@@ -282,7 +338,8 @@ async function checkFreeImageRetry(page: Page) {
   const refresh = async (paused: boolean) => {
     closed = paused;
     await page.evaluate(() => window.dispatchEvent(new Event('weiban:free-model-changed')));
-    await expect(paused ? pause : ready).toBeVisible();
+    if (paused) await expect(pause).toBeVisible();
+    else await expectFreeChatReady(page);
   };
   await refresh(true);
   await retry();

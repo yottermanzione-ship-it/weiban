@@ -77,9 +77,7 @@ export function ModelSetupGuide({
           { label: '稍后', onClick: onClose },
           { label: '去选择', tone: 'primary', onClick: () => navigate('/models') },
         ]}
-      >
-        <p className="setup-guide-text">在「模型配置」中可找到 V1 Free，点问号查看使用条件。</p>
-      </Dialog>
+      />
     );
   async function recommend() {
     if (pending) return;

@@ -6,18 +6,18 @@ import { isPreviewSite } from '../data/preview-site.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import { MenuGroup, MenuRow, SwitchRow } from './shell-kit.js';
 import { SelectionHelp } from './selection-help.js';
-import { Dialog, showToast } from './toast.js';
+import { ShortConfirm, showToast } from './toast.js';
 
 export function freeChatLabel(data: FreeChatStatus) {
   switch (data.state) {
     case 'payment_required':
-      return isPreviewSite ? '请先绑定指定的测试手机号' : '累计充值满 5 元解锁';
+      return isPreviewSite ? '请先绑定指定的测试手机号' : '累计满 5 元解锁';
     case 'closed':
-      return '免费池已暂停';
+      return '免费聊天已暂停';
     case 'exhausted':
-      return '今日免费额度已用完，北京时间零点恢复';
+      return '今日免费额度已用完';
     case 'unavailable':
-      return '线路暂时繁忙，稍后再试';
+      return '免费线路暂时繁忙';
     case 'ready':
       return data.unlimited
         ? '图文单聊不扣积分'
@@ -88,7 +88,6 @@ export function FreeChatChoice({
       if (api.ownerKey() !== owner) return;
       remote.reconcile(() => result);
       window.dispatchEvent(new Event('weiban:free-model-changed'));
-      showToast(result.selected ? '已选 V1 Free，图文聊天不扣积分' : '已恢复原来的聊天模型');
     } catch (e) {
       if (api.ownerKey() !== owner) return;
       showToast(friendlyError(e));
@@ -124,25 +123,29 @@ export function FreeChatChoice({
                     <>
                       {freeChatLabel(data)} <Link to="/wallet/recharge">去充值</Link>
                     </>
-                  ) : data.state !== 'ready' || data.selected ? (
-                    freeChatLabel(data)
                   ) : (
-                    '普通单聊可发文字和图片'
+                    freeChatLabel(data)
                   )}
                 </p>
-                {data.selected && data.state !== 'ready' && (
-                  <p>免费聊天已暂停，未切换到收费模型。</p>
-                )}
+                {data.state === 'exhausted' && <p>北京时间零点恢复。</p>}
                 {isPreviewSite ? (
-                  <p>
-                    测试服用指定手机号注册或绑定即可试用，无需充值。解绑后体验资格失效，正式服资格不受影响。
-                  </p>
+                  !locked && <p>测试服无需充值，解绑后失效。</p>
                 ) : (
-                  <p>累计充值或购买会员满 5 元就能使用。余额用完、会员到期都不影响资格。</p>
+                  <p>
+                    <span className="phrase">充值与会费合计满 5 元可用。</span>
+                    <span className="phrase">余额用完或会员到期仍有效。</span>
+                  </p>
                 )}
-                <p>仅支持普通单聊，文字和图片都免费，每轮最多 4 张图。</p>
-                <p>切换服务商时会保留对话上下文。回复速度、风格和质量可能有波动。</p>
-                <p>免费资源用完或服务繁忙时会暂停，不会自动改用收费模型。</p>
+                <p>
+                  <span className="phrase">普通单聊每轮最多发 4 张图，</span>
+                  <span className="phrase">TA 只回文字。</span>
+                </p>
+                <p>
+                  <span className="phrase">主动消息、语音合成</span>
+                  <span className="phrase">和记忆整理可能另计费。</span>
+                </p>
+                <p>回复速度和风格因线路而异。</p>
+                <p>额度用完即停，不自动转付费。</p>
               </SelectionHelp>
             </span>
           }
@@ -152,23 +155,13 @@ export function FreeChatChoice({
         />
       </MenuGroup>
       {dialog && (
-        <Dialog
-          title={dialog === 'on' ? '使用 V1 Free' : '恢复原来的聊天模型？'}
-          actions={[
-            { label: '取消', onClick: () => setDialog(null) },
-            {
-              label: dialog === 'on' ? '使用免费模型' : '恢复原模型',
-              tone: 'primary',
-              onClick: () => void toggle(dialog === 'on'),
-            },
-          ]}
-        >
-          <p>
-            {dialog === 'on'
-              ? '普通单聊的文字、图片和相关上下文会交给第三方模型处理。回复速度和质量可能波动，免费资源用完会暂停，不会扣积分。'
-              : '后续回复按原模型计费，已发送的免费消息不会补扣积分。'}
-          </p>
-        </Dialog>
+        <ShortConfirm
+          title={dialog === 'on' ? '开启 V1 Free？' : '恢复原模型？'}
+          message={dialog === 'on' ? '图文单聊不扣积分。' : '新回复按原模型计费。'}
+          confirmLabel={dialog === 'on' ? '开启' : '恢复'}
+          onCancel={() => setDialog(null)}
+          onConfirm={() => void toggle(dialog === 'on')}
+        />
       )}
     </>
   );
@@ -184,22 +177,16 @@ export function useFreeChatReplacement(remote: Choice) {
   }
   const dialog =
     confirm && confirm.owner === owner ? (
-      <Dialog
+      <ShortConfirm
         title="切换聊天模型？"
-        actions={[
-          { label: '取消', onClick: () => setConfirm(null) },
-          {
-            label: '确认切换',
-            tone: 'primary',
-            onClick: () => {
-              setConfirm(null);
-              if (owner === api.ownerKey()) confirm.choose();
-            },
-          },
-        ]}
-      >
-        <p>切换后，新的回复按所选模型计费。已经发送的免费消息不补扣积分。</p>
-      </Dialog>
+        message="新回复按所选模型计费。"
+        confirmLabel="切换"
+        onCancel={() => setConfirm(null)}
+        onConfirm={() => {
+          setConfirm(null);
+          if (owner === api.ownerKey()) confirm.choose();
+        }}
+      />
     ) : null;
   return { active, dialog, select };
 }
