@@ -264,6 +264,66 @@ describeDb('年度来信，真实鉴权、加密、PostgreSQL 和模拟角色', 
     expect(updated.pastLetters).toHaveLength(0);
     revoked = false;
   });
+  it('三次截断后自动补写，预算恢复后只交付一次，旧点击不会重复生成', async () => {
+    const id = randomUUID(),
+      first = randomUUID(),
+      start = mock.mock.calls.length;
+    for (const key of [first, randomUUID(), randomUUID()]) {
+      mock.mockResolvedValueOnce({ ok: false, error: 'provider_unavailable' });
+      const failed = await send(id, key).expect(200);
+      expect(failed.body.failure.retryable).toBe(true);
+    }
+    expect((await send(id, first).expect(200)).body.status).toBe('failed');
+    await service.retryPending();
+    expect(mock.mock.calls.length).toBe(start + 3);
+    const due = () =>
+      db.query(
+        "UPDATE recap.annual_letters SET retry_at=$2 WHERE character_id=$1 AND status='failed'",
+        [id, clock.now()],
+      );
+    await due();
+    mock.mockResolvedValueOnce({ ok: false, error: 'insufficient_balance' });
+    await Promise.all([service.retryPending(), service.retryPending()]);
+    expect(mock.mock.calls.length).toBe(start + 4);
+    expect((await api(id).expect(200)).body.failure.code).toBe('insufficient_balance');
+    await service.retryPending();
+    expect(mock.mock.calls.length).toBe(start + 4);
+    await due();
+    await Promise.all([service.retryPending(), service.retryPending()]);
+    expect((await api(id).expect(200)).body.status).toBe('ready');
+    await send(id, first).expect(200);
+    await service.retryPending();
+    expect(mock.mock.calls.length).toBe(start + 5);
+    const row = await db.query(
+      'SELECT attempt_count,charged_micros::text AS charged,retry_at FROM recap.annual_letters WHERE character_id=$1',
+      [id],
+    );
+    expect(row.rows).toEqual([{ attempt_count: 4, charged: '0', retry_at: null }]);
+  });
+  it('手动第 4 次成功，保留较早请求键和超过旧上限的完整正文', async () => {
+    const id = randomUUID(),
+      first = randomUUID(),
+      start = mock.mock.calls.length;
+    for (const key of [first, randomUUID(), randomUUID()]) {
+      mock.mockResolvedValueOnce({ ok: false, error: 'output_guard_rejected' });
+      await send(id, key).expect(200);
+    }
+    const long = '一封完整的长信。'.repeat(1100) + '最后一行。';
+    mock.mockImplementationOnce(async (input) => {
+      const value = await write(input);
+      if (value.ok) value.value.body = long;
+      return value;
+    });
+    const ready = await send(id, randomUUID()).expect(200);
+    expect(ready.body.currentLetter.body).toBe(long);
+    expect((await send(id, first).expect(200)).body.status).toBe('ready');
+    expect(mock.mock.calls.length).toBe(start + 4);
+    const result = await db.query(
+      'SELECT cardinality(request_keys) AS n,retry_at FROM recap.annual_letters WHERE character_id=$1',
+      [id],
+    );
+    expect(result.rows).toEqual([{ n: 4, retry_at: null }]);
+  });
   it('占位后平台配置撤下或预算不足，释放名额并为恢复后的真实写信使用新业务号', async () => {
     const id = randomUUID();
     const keys: string[] = [];
@@ -294,7 +354,7 @@ describeDb('年度来信，真实鉴权、加密、PostgreSQL 和模拟角色', 
     expect(state.rows[0]).toMatchObject({ attempt_count: 1, used: 1 });
   });
 
-  it('失败 A、B 后重放 A，不会消耗最后一次机会', async () => {
+  it('失败 A、B 后重放 A，不会重复写信', async () => {
     const id = randomUUID(),
       a = randomUUID(),
       b = randomUUID();

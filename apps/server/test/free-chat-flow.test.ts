@@ -287,6 +287,37 @@ describeDb('免费畅聊真实消息链路', () => {
         .set('Authorization', 'Bearer ' + signed.session.token)
         .send({ apiKey: key })
         .expect(403);
+      // 获得免费聊天资格之前，也可以由平台发起年度来信。重放同一次写信不重复发送。
+      const letter = {
+        userId,
+        characterId: character.characterId,
+        conversationId: newId(),
+        purpose: 'annual_letter' as const,
+        modelRole: 'background' as const,
+        meta: { conversationKind: 'direct' as const },
+        idempotencyKey: newId(),
+        messages: [{ role: 'user' as const, content: '今年看海的回忆' }],
+      };
+      const letterGateway = app.get(ModelGateway);
+      expect(await pool.canUseFreeChat(userId)).toBe(false);
+      expect(await letterGateway.canWriteAnnualLetter(userId, character.characterId)).toBe(true);
+      for (let i = 0; i < 2; i++)
+        expect(await letterGateway.tryFreeAnnualLetter(letter)).toMatchObject({
+          ok: true,
+          value: { modelKey: 'weiban/v1-free', chargedMicros: 0 },
+        });
+      expect(requests).toHaveLength(1);
+      const letterRequest = requests.pop()!;
+      expect(letterRequest.session).toMatch(/^[a-f0-9]{64}$/u);
+      expect(letterRequest.body.max_tokens).toBe(4096);
+      expect(await pool.canUseFreeChat(userId)).toBe(false);
+      expect((await letterGateway.tryFreeAnnualLetter({ ...letter, modelRole: 'adult' }))?.ok).toBe(
+        false,
+      );
+      expect((await letterGateway.generateText({ ...letter, billingOwner: 'user' })).ok).toBe(
+        false,
+      );
+      expect(requests).toHaveLength(0);
       await app.get(BillingAdminService).adjust(adminId, userId, {
         direction: 'grant',
         amountMicros: 5000000,

@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   ANNUAL_LETTER_GENERATING_TIMEOUT_MS,
-  ANNUAL_LETTER_MAX_ATTEMPTS,
   annualLetterCutoffNote,
   isGeneratingStale,
   isRegisteredOverOneCalendarMonth,
@@ -187,7 +186,6 @@ describe('年度来信时间窗口与时区规则', () => {
       isGeneratingStale(start, new Date(start.getTime() + ANNUAL_LETTER_GENERATING_TIMEOUT_MS)),
     ).toBe(true);
 
-    expect(ANNUAL_LETTER_MAX_ATTEMPTS).toBe(3);
     expect(mapWriteErrorToFailure('insufficient_balance')).toMatchObject({
       code: 'insufficient_balance',
       retryable: true,
@@ -197,8 +195,8 @@ describe('年度来信时间窗口与时区规则', () => {
       retryable: true,
     });
     expect(mapWriteErrorToFailure('attempt_limit_reached')).toMatchObject({
-      code: 'attempt_limit_reached',
-      retryable: false,
+      code: 'provider_unavailable',
+      retryable: true,
     });
     expect(mapWriteErrorToFailure('policy_denied')).toMatchObject({
       code: 'policy_denied',

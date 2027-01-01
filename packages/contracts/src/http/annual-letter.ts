@@ -112,7 +112,7 @@ export const AnnualLetter = z.object({
   characterId: Id,
   characterName: z.string().min(1).max(64),
   /** 完整信件正文（只含角色来信本身，不含分析过程、评分或技术说明）。 */
-  body: z.string().min(1).max(6000),
+  body: z.string().min(1),
   windowStart: Timestamp,
   windowEnd: Timestamp,
   timeZone: TimeZone,

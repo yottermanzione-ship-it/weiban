@@ -7,7 +7,7 @@
  * - 拒绝（declined）是该年度该角色的终态：落库 status = 'declined' 并递增 version、清空 started_at，
  *   之后聊天页 showInChatPrompt = false，不再打扰，且任何迟到的旧生成任务都不能覆盖终态；
  * - 仅用户主动点按「一键给我写封信」后才推进生成；事务咨询锁 + request_key 持久去重保证同一请求键
- *   （含失败后重放）绝不重复执行；单角色每年最多尝试 ANNUAL_LETTER_MAX_ATTEMPTS 次（平台承担，防无限重试）；
+ *   （含失败后重放）绝不重复执行；平台承担，技术失败退避排队，成功或拒绝后停止；
  * - 生成写回前与历史展示/预览前保守重检所有证据（撤回、隐藏、清空、删除记忆/经历、接触重置、拦截表），
  *   任意边界查询异常一律保守阻断，撤回事件同步失效受影响的来信；
  * - 写回与删除全部使用严格 CAS 条件（status='generating'、attempt_count、contact_epoch、version、started_at），
@@ -60,7 +60,6 @@ import {
 } from '../../identity/index.js';
 import { SYNC_PORT } from '../../realtime/index.js';
 import {
-  ANNUAL_LETTER_MAX_ATTEMPTS,
   isGeneratingStale,
   isRegisteredOverOneCalendarMonth,
   mapWriteErrorToFailure,
@@ -484,17 +483,17 @@ export class AnnualLetterService implements OnModuleInit {
     }
     const eligibilityReason = 'ok';
 
-    // 失败或上次生成异常超时：提供清晰失败说明；达到本年度尝试上限时禁止继续重试。
+    // 失败或上次生成异常超时，旧版本用尽次数的请求同样可以重试。
     if (
       currentRow?.status === 'failed' ||
       (currentRow?.status === 'generating' && isGeneratingStale(currentRow.started_at, now))
     ) {
-      const limitReached = currentRow.attempt_count >= ANNUAL_LETTER_MAX_ATTEMPTS;
-      const failureCode: AnnualLetterFailureCode = limitReached
-        ? 'attempt_limit_reached'
-        : ((currentRow.failure_code ?? 'unknown') as AnnualLetterFailureCode);
+      const legacy = currentRow.failure_code === 'attempt_limit_reached';
+      const failureCode = (
+        legacy ? 'provider_unavailable' : (currentRow.failure_code ?? 'unknown')
+      ) as AnnualLetterFailureCode;
       const fallback = mapWriteErrorToFailure(failureCode);
-      const isTimeout = currentRow.status === 'generating' && !limitReached;
+      const isTimeout = currentRow.status === 'generating';
       return AnnualLetterStateResponse.parse({
         characterId,
         targetYear: window.targetYear,
@@ -503,16 +502,16 @@ export class AnnualLetterService implements OnModuleInit {
         status: 'failed',
         eligibilityReason,
         showInChatPrompt: true,
-        invitation: limitReached ? null : prepared.invitation,
+        invitation: prepared.invitation,
         currentLetter: null,
         failure: {
           code: isTimeout ? 'provider_unavailable' : failureCode,
-          message: limitReached
+          message: legacy
             ? fallback.message
             : isTimeout
               ? '上次写信意外中断，本次未保存成品且未扣费，你可以重新发起一次。'
               : (currentRow.failure_message ?? fallback.message),
-          retryable: limitReached ? false : isTimeout ? true : fallback.retryable,
+          retryable: isTimeout || fallback.retryable,
           failedAt: currentRow.updated_at.toISOString(),
         },
         pastLetters,
@@ -536,17 +535,56 @@ export class AnnualLetterService implements OnModuleInit {
     });
   }
 
+  /** 只接续已经主动请求过的行。取出时先短租，掉线可恢复，写信时不持有表锁。 */
+  async retryPending(): Promise<void> {
+    const now = this.clock.now();
+    const { rows } = await this.db.query<
+      Pick<
+        AnnualLetterRow,
+        'id' | 'user_id' | 'character_id' | 'year' | 'version' | 'contact_epoch' | 'conversation_id'
+      >
+    >(
+      `WITH due AS (
+         SELECT id FROM recap.annual_letters
+          WHERE status IN ('failed','generating') AND request_key IS NOT NULL AND retry_at <= $1
+            AND year BETWEEN $2::int-1 AND $2::int
+          ORDER BY retry_at,id LIMIT 4 FOR UPDATE SKIP LOCKED
+       )
+       UPDATE recap.annual_letters AS l
+          SET retry_at=$1::timestamptz + interval '10 minutes'
+         FROM due WHERE due.id=l.id
+        RETURNING l.id,l.user_id,l.character_id,l.year,l.version,l.contact_epoch,l.conversation_id`,
+      [now, now.getUTCFullYear()],
+    );
+    // 避免把免费聊天的全部并发都占住。锁定后仍须逐封重新检查授权、会话、年份与版本。
+    for (const entry of rows) {
+      try {
+        await this.requestLetter(
+          entry.user_id,
+          entry.character_id,
+          { year: entry.year, clientRequestId: newId() },
+          entry,
+        );
+      } catch (error) {
+        // 撤回、过季、封禁等情况不得改用其他用户或角色的资料重试。
+        if (!(error instanceof AppError))
+          this.logger.warn({ year: entry.year }, '年度来信补写暂时未完成');
+      }
+    }
+  }
+
   /**
-   * 只有用户主动点按「一键给我写封信」后才会调用。
+   * 仅响应用户主动发起的写信请求，或继续尚未完成的请求。
    * - 同一 clientRequestId 持久去重（即使上次失败，重放同键也不会再次调用模型）；
    * - 拒绝（declined）是终态，不再重新开启；
-   * - 单角色每年度最多尝试 ANNUAL_LETTER_MAX_ATTEMPTS 次，禁止无限重试；
+   * - 技术故障和预算不足按退避时间重排，终态不再写作；
    * - 写回前重检证据与租约期限，严格 CAS 写回并仅在更新成功时通知。
    */
   async requestLetter(
     userId: string,
     characterId: string,
     rawBody: unknown,
+    retry?: Pick<AnnualLetterRow, 'id' | 'version' | 'contact_epoch' | 'conversation_id'>,
   ): Promise<AnnualLetterStateResponse> {
     parseContract(Id, userId);
     parseContract(Id, characterId);
@@ -617,7 +655,7 @@ export class AnnualLetterService implements OnModuleInit {
     if (!prepared?.modelConfigured || !prepared.hasGroundedHistory || !prepared.invitation)
       return this.getState(userId, characterId);
 
-    // 第一段事务：咨询锁串行化并做幂等/终态/上限检查后占位 generating。
+    // 第一段事务：咨询锁串行化并做幂等/终态/重试版本检查后占位 generating。
     const claim = await this.db.transaction(async (tx) => {
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
         `recap:annual-letter:${userId}:${characterId}:${window.targetYear}`,
@@ -630,6 +668,18 @@ export class AnnualLetterService implements OnModuleInit {
         [userId, characterId, window.targetYear],
       );
       const current = rows[0];
+      if (
+        retry &&
+        (!current ||
+          current.id !== retry.id ||
+          current.version !== retry.version ||
+          current.contact_epoch !== retry.contact_epoch ||
+          current.conversation_id !== retry.conversation_id ||
+          epoch.version !== retry.contact_epoch ||
+          contact.conversationId !== retry.conversation_id ||
+          !['failed', 'generating'].includes(current.status))
+      )
+        return { kind: 'superseded' as const };
       if (current?.status === 'ready') {
         return { kind: 'already_ready' as const };
       }
@@ -648,24 +698,6 @@ export class AnnualLetterService implements OnModuleInit {
       if (current?.status === 'generating' && !isGeneratingStale(current.started_at, now)) {
         return { kind: 'already_generating' as const };
       }
-      // 硬次数上限：防止通过无限更换 clientRequestId 持续消耗平台算力。
-      if ((current?.attempt_count ?? 0) >= ANNUAL_LETTER_MAX_ATTEMPTS) {
-        if (current && current.failure_code !== 'attempt_limit_reached') {
-          const limitFailure = mapWriteErrorToFailure('attempt_limit_reached');
-          await tx.query(
-            `UPDATE recap.annual_letters
-                SET status = 'failed',
-                    failure_code = $3::text,
-                    failure_message = $4::text,
-                    updated_at = $5::timestamptz,
-                    version = version + 1
-              WHERE id = $1::uuid AND version = $2::int`,
-            [current.id, current.version, limitFailure.code, limitFailure.message, now],
-          );
-        }
-        return { kind: 'attempt_limit_reached' as const };
-      }
-
       const attempt = (current?.attempt_count ?? 0) + 1;
       const nextVersion = (current?.version ?? 0) + 1;
       const letterId = current?.id ?? newId();
@@ -677,7 +709,8 @@ export class AnnualLetterService implements OnModuleInit {
                   status = 'generating',
                   attempt_count = $4::int,
                   request_key = $5::uuid,
-                  request_keys = array_append(request_keys, $5::uuid),
+                  request_keys = CASE WHEN $9::boolean THEN request_keys ELSE array_append(request_keys, $5::uuid) END,
+                  retry_at = $6::timestamptz + interval '3 minutes',
                   failure_code = NULL,
                   failure_message = NULL,
                   declined_at = NULL,
@@ -694,15 +727,16 @@ export class AnnualLetterService implements OnModuleInit {
             now,
             nextVersion,
             current.version,
+            !!retry,
           ],
         );
       } else {
         await tx.query(
           `INSERT INTO recap.annual_letters
              (id, user_id, character_id, year, contact_epoch, conversation_id, status,
-              attempt_count, request_key, request_keys, started_at, created_at, updated_at, version)
+              attempt_count, request_key, request_keys, started_at, created_at, updated_at, version, retry_at)
            VALUES ($1::uuid, $2::uuid, $3::uuid, $4::int, $5::uuid, $6::uuid, 'generating',
-                   $7::int, $8::uuid, ARRAY[$8::uuid], $9::timestamptz, $9::timestamptz, $9::timestamptz, 1)`,
+                   $7::int, $8::uuid, ARRAY[$8::uuid], $9::timestamptz, $9::timestamptz, $9::timestamptz, 1, $9::timestamptz + interval '3 minutes')`,
           [
             letterId,
             userId,
@@ -824,7 +858,7 @@ export class AnnualLetterService implements OnModuleInit {
       await this.db.transaction(async (tx) => {
         const res = await tx.query(
           `UPDATE recap.annual_letters
-              SET status = 'ready',
+              SET status = 'ready', retry_at=NULL,
                   conversation_id = $6::uuid,
                   payload_ciphertext = $7::bytea,
                   usage_record_id = $8::uuid,
@@ -861,12 +895,14 @@ export class AnnualLetterService implements OnModuleInit {
       });
     } else if (written.error === 'not_configured' || written.error === 'insufficient_balance') {
       // 预检后平台撤下配置或拒绝预算时，没有发出模型请求，释放本次名额。
-      // 仅撤销仍属于该请求的占位，保留前两次真实失败的去重键和拒收状态。
+      // 保留旧请求的去重信息和拒收状态；预算恢复或免费线路恢复后继续。
       const failure = mapWriteErrorToFailure(written.error);
       await this.db.transaction(async (tx) => {
         const res = await tx.query(
           `UPDATE recap.annual_letters SET status='failed', attempt_count=attempt_count-1,
            request_keys=array_remove(request_keys,request_key),failure_code=$6,failure_message=$7,
+           retry_round=retry_round+1,
+           retry_at=$8::timestamptz + make_interval(mins => least(180, 5*(1 << least(retry_round,6)))),
            updated_at=$8,version=version+1
            WHERE id=$1 AND status='generating' AND attempt_count=$2 AND contact_epoch=$3
              AND version=$4 AND started_at=$5`,
@@ -919,8 +955,7 @@ export class AnnualLetterService implements OnModuleInit {
       );
       throw new AppError('not_found', '该角色不在你的好友列表中');
     } else {
-      const limitReached = claim.attempt >= ANNUAL_LETTER_MAX_ATTEMPTS;
-      const mapped = mapWriteErrorToFailure(limitReached ? 'attempt_limit_reached' : written.error);
+      const mapped = mapWriteErrorToFailure(written.error);
       await this.commitFailureCas(
         claim,
         mapped.code,
@@ -981,7 +1016,7 @@ export class AnnualLetterService implements OnModuleInit {
       if (current) {
         const res = await tx.query(
           `UPDATE recap.annual_letters
-              SET status = 'declined',
+              SET status = 'declined', retry_at=NULL,
                   declined_at = $2::timestamptz,
                   started_at = NULL,
                   failure_code = NULL,
@@ -1115,6 +1150,10 @@ export class AnnualLetterService implements OnModuleInit {
             SET status = 'failed',
                 failure_code = $6::text,
                 failure_message = $7::text,
+                retry_round = retry_round+1,
+                retry_at = CASE WHEN $6::text IN ('model_unavailable','provider_unavailable','unknown')
+                  THEN $8::timestamptz + make_interval(mins => least(180,1 << least(retry_round,8)))
+                  ELSE NULL END,
                 updated_at = $8::timestamptz,
                 version = version + 1
           WHERE id = $1::uuid

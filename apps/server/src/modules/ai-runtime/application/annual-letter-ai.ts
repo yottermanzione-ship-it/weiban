@@ -5,8 +5,7 @@
  * - prepareInvitation：只读人设与可见统计摘要，绝不调模型、绝不扣费；费用明示面向注册满一个自然月以上的账号免费开放、由平台承担（0 积分）；
  * - writeAnnualLetter：仅在用户主动点按后调用；只读取本用户本角色本年度已核验可见的普通私聊、
  *   有可见来源支撑的本年度记忆与单角色共同经历（均按早/中/晚三段分层采样）；任意边界查询异常一律保守阻断，绝不放行未核验素材；
- *   经平台可信通道（MODEL_PLATFORM_GATEWAY_PORT, purpose = 'annual_letter'）单次调用，不扣用户积分、不误用 BYOK、
- *   不暗中二次调用放大成本；经确定性证据事实核验与安全守卫后返回正文及完整证据溯源清单；
+ *   先走平台专属免费线路，技术失败时重新读取并核验素材再由平台 DeepSeek 补写。所有成品都要经过同一事实与安全检查；
  * - verifyEvidence：落盘前与历史展示前保守重检（接触版本、消息可见性、清空线、删除屏障、拦截表、记忆/经历存续）。
  */
 import { Inject, Injectable, Optional } from '@nestjs/common';
@@ -77,7 +76,6 @@ import { MemoryTierService } from './memory-tier.js';
 import { CompanionSettingsService } from './settings.js';
 import { AI_CHARACTER_READ, supplementBlock } from './supplemented-character-read.js';
 
-const MAX_OUTPUT_TOKENS = 2000;
 const MAX_MEMORIES_SCAN = 200;
 
 const EpisodePayload = z.object({
@@ -229,7 +227,7 @@ export class AnnualLetterAiService implements AnnualLetterWriterPort {
       lastDate: evidence.lastDate,
     });
     const configured = await this.platformGateway
-      ?.canWriteAnnualLetter?.(input.userId, input.characterId, MAX_OUTPUT_TOKENS)
+      ?.canWriteAnnualLetter?.(input.userId, input.characterId)
       .catch(() => false);
     const { cost, modelConfigured } = this.platformBenefitDisclosure(configured === true);
     const invitation = hasGroundedHistory
@@ -261,6 +259,13 @@ export class AnnualLetterAiService implements AnnualLetterWriterPort {
 
   async writeAnnualLetter(
     input: AnnualLetterWriteInput,
+  ): Promise<PortResult<AnnualLetterWriteOutput, AnnualLetterWriteError>> {
+    return this.composeLetter(input, true);
+  }
+
+  private async composeLetter(
+    input: AnnualLetterWriteInput,
+    tryFree: boolean,
   ): Promise<PortResult<AnnualLetterWriteOutput, AnnualLetterWriteError>> {
     parseContract(Id, input.userId);
     parseContract(Id, input.characterId);
@@ -490,8 +495,8 @@ export class AnnualLetterAiService implements AnnualLetterWriterPort {
       },
     );
 
-    // 单次可信平台通道调用：面向注册满一个自然月以上的全部账号免费开放，由平台承担，绝不扣用户积分、绝不误用 BYOK，也不在单次点击内隐式二次调用。
-    const generated = await this.platformGateway.generatePlatformText({
+    // 只交付完整、通过证据校验的正文。重新取材后独立补写，不转交另一供应商的半成品。
+    const request: Parameters<NonNullable<ModelGatewayPlatformPort['tryFreeAnnualLetter']>>[0] = {
       userId: input.userId,
       characterId: input.characterId,
       conversationId: loaded.conversationId,
@@ -500,7 +505,6 @@ export class AnnualLetterAiService implements AnnualLetterWriterPort {
       countAsBackground: false,
       ecologyTask: false,
       responseFormat: 'text',
-      maxOutputTokens: MAX_OUTPUT_TOKENS,
       idempotencyKey: input.idempotencyKey.slice(0, 200),
       meta: {
         personaVersion: loaded.personaVersion,
@@ -509,7 +513,21 @@ export class AnnualLetterAiService implements AnnualLetterWriterPort {
         scenarioMode: loaded.scenarioMode,
       },
       messages,
-    });
+    };
+    const free = tryFree
+      ? await this.platformGateway.tryFreeAnnualLetter?.(request).catch(() => ({
+          ok: false as const,
+          error: 'provider_unavailable' as const,
+          message: undefined,
+        }))
+      : null;
+    if (
+      free &&
+      !free.ok &&
+      !['content_rejected', 'policy_denied', 'model_not_allowed'].includes(free.error)
+    )
+      return this.composeLetter(input, false);
+    const generated = free ?? (await this.platformGateway.generatePlatformText(request));
 
     if (!generated.ok) {
       return {
@@ -533,6 +551,21 @@ export class AnnualLetterAiService implements AnnualLetterWriterPort {
     });
 
     if (!checked.ok) {
+      // 格式或证据不合格的初稿作废，重新取材。审核拒绝或隐私问题不能通过切换供应商绕过。
+      if (
+        free &&
+        checked.reasons.every((reason) =>
+          [
+            'invalid_evidence_citation',
+            'ungrounded_memory_claim',
+            'ungrounded_letter',
+            'ungrounded_citation',
+            'short_relationship_exaggeration',
+            'too_short',
+          ].includes(reason),
+        )
+      )
+        return this.composeLetter(input, false);
       return {
         ok: false,
         error: 'output_guard_rejected',

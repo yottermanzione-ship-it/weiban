@@ -276,7 +276,16 @@ function createAiHarness(options?: {
     platformGateway,
   );
 
-  return { service, gatewayCalls, userGatewayCalls, evidenceInputs, recalled, db };
+  return {
+    service,
+    gatewayCalls,
+    userGatewayCalls,
+    evidenceInputs,
+    recalled,
+    db,
+    platformGateway,
+    defaultReply,
+  };
 }
 
 const BASE_WRITE_INPUT = {
@@ -619,5 +628,64 @@ describe('年度来信 AI 写作器（AnnualLetterAiService）', () => {
     expect(shortMsgs[0]?.content).toContain('——苏小满');
     expect(shortMsgs[0]?.content).toContain('绝不补写证据外的时间、地点、物件、天气或线下同行');
     expect(shortMsgs[1]).toEqual(base[1]);
+  });
+});
+
+describe('年度来信平台免费优先与平台补写', () => {
+  it('免费直达时不调用 DeepSeek，不设置额外输出限制', async () => {
+    const h = createAiHarness();
+    let calls = 0;
+    h.platformGateway.tryFreeAnnualLetter = async (input) => {
+      calls++;
+      expect(input.maxOutputTokens).toBeUndefined();
+      expect(input.purpose).toBe('annual_letter');
+      return {
+        ok: true,
+        value: {
+          modelKey: 'weiban/v1-free',
+          text: h.defaultReply,
+          usage: { inputTokens: 127, cachedInputTokens: 0, outputTokens: 219, estimated: false },
+          chargedMicros: 0,
+          latencyMs: 300,
+          usageRecordId: USAGE,
+        },
+      };
+    };
+    expect(await h.service.writeAnnualLetter(BASE_WRITE_INPUT)).toMatchObject({
+      ok: true,
+      value: { modelKey: 'weiban/v1-free', chargedMicros: 0 },
+    });
+    expect(calls).toBe(1);
+    expect(h.gatewayCalls).toHaveLength(0);
+    expect(h.userGatewayCalls).toHaveLength(0);
+  });
+  it('免费技术故障后重新取材补写，不把半成品交给后备线路', async () => {
+    const h = createAiHarness();
+    let calls = 0;
+    h.platformGateway.tryFreeAnnualLetter = async () => {
+      calls++;
+      return { ok: false, error: 'provider_unavailable', message: '故障中的半截信' };
+    };
+    expect(await h.service.writeAnnualLetter(BASE_WRITE_INPUT)).toMatchObject({
+      ok: true,
+      value: { chargedMicros: 0 },
+    });
+    expect(calls).toBe(1);
+    expect(h.gatewayCalls).toHaveLength(1);
+    expect(h.gatewayCalls[0]?.maxOutputTokens).toBeUndefined();
+    expect(h.gatewayCalls[0]?.billingOwner).toBe('platform');
+    expect(h.evidenceInputs).toHaveLength(2);
+    expect(JSON.stringify(h.gatewayCalls[0]?.messages)).not.toContain('故障中的半截信');
+    expect(h.userGatewayCalls).toHaveLength(0);
+  });
+  it('明确的安全拒绝不得切换供应商重试', async () => {
+    const h = createAiHarness();
+    h.platformGateway.tryFreeAnnualLetter = async () => ({ ok: false, error: 'content_rejected' });
+    expect(await h.service.writeAnnualLetter(BASE_WRITE_INPUT)).toMatchObject({
+      ok: false,
+      error: 'content_rejected',
+    });
+    expect(h.gatewayCalls).toHaveLength(0);
+    expect(h.userGatewayCalls).toHaveLength(0);
   });
 });

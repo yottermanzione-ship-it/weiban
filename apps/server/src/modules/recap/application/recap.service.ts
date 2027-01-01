@@ -73,6 +73,7 @@ import {
 } from '../domain/recap-rules.js';
 import { AnnualLetterService } from './annual-letter.service.js';
 
+const LETTER_DELIVERY_JOB = 'recap.annual_letter_delivery';
 export const RECAP_YEAR_END_JOB = 'recap.year_end';
 export const RECAP_YEAR_END_RETRY_JOB = 'recap.year_end_retry';
 /** 一次取多少个候选用户；按 user id 升序翻页，配合唯一键可安全重跑。 */
@@ -125,6 +126,12 @@ export class RecapService implements OnModuleInit, UserDataOwner {
     this.registry.register(this);
     await this.jobs.work(RECAP_YEAR_END_JOB, () => this.runYearEnd(false));
     await this.jobs.work(RECAP_YEAR_END_RETRY_JOB, () => this.runYearEnd(true));
+    if (this.annualLetters) {
+      await this.jobs.work(LETTER_DELIVERY_JOB, async () => {
+        await this.annualLetters!.retryPending();
+      });
+      await this.jobs.schedule(LETTER_DELIVERY_JOB, '* * * 1,12 *', { tz: 'Asia/Shanghai' });
+    }
     // 北京零点结算本地用户，随后分批覆盖晚于北京跨年的时区。20 点时 UTC−12 也已跨年。
     await this.jobs.schedule(RECAP_YEAR_END_JOB, '0 0,3,6,9,12,15,18,20 1 1 *', {
       tz: 'Asia/Shanghai',

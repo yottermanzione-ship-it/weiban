@@ -4,7 +4,7 @@
  * - 日期与用户时区边界（12-25 开放、跨年 1-15 宽限、平时关闭）；
  * - 既有 PRO+ 资格与到期后已生成来信持续可读；
  * - 拒绝（declined）是终态：不再打扰、不再重启，迟到生成任务严禁覆盖终态且不得发误通知；
- * - 同一 clientRequestId 持久去重（含失败后重放不二次执行），硬尝试上限 3 次防无限重试；
+ * - 同一 clientRequestId 持久去重（含失败后重放不二次执行），技术失败不锁死；
  * - 生成写回前与历史展示/预览前实时证据重检，撤回/删记忆/重置后立即失效，查询异常保守阻断；
  * - 往年历史来信保留；注销与重置清理；既有 RecapService 兼容。
  */
@@ -20,7 +20,6 @@ import type {
   UserUpdatePayload,
 } from '@weiban/contracts';
 import { AppError, TestClock } from '../../../platform/index.js';
-import { ANNUAL_LETTER_MAX_ATTEMPTS } from '../domain/annual-letter-rules.js';
 import { AnnualLetterService } from './annual-letter.service.js';
 import { RecapService } from './recap.service.js';
 
@@ -803,7 +802,7 @@ describe('年度来信服务（AnnualLetterService）', () => {
     expect(h.updates.length).toBe(updatesBeforeRelease);
   });
 
-  it('P0 失败同键重放幂等与次数上限：重放相同失败 clientRequestId 不重跑，达 3 次上限禁止无限重试', async () => {
+  it('P0 同键重放不重跑，三次失败后仍能再次请求', async () => {
     const calls: string[] = [];
     const h = createHarness({
       writer: {
@@ -830,15 +829,13 @@ describe('年度来信服务（AnnualLetterService）', () => {
     expect(calls).toHaveLength(2);
     const fail3 = await h.service.requestLetter(USER_A, CHAR_1, { clientRequestId: REQ_3 });
     expect(fail3.status).toBe('failed');
-    expect(fail3.failure?.code).toBe('attempt_limit_reached');
-    expect(fail3.failure?.retryable).toBe(false);
-    expect(calls).toHaveLength(ANNUAL_LETTER_MAX_ATTEMPTS);
-
-    // 第 4 次新请求键被硬上限阻断，不再触发模型调用
-    const blocked4 = await h.service.requestLetter(USER_A, CHAR_1, { clientRequestId: REQ_4 });
-    expect(blocked4.status).toBe('failed');
-    expect(blocked4.failure?.retryable).toBe(false);
-    expect(calls).toHaveLength(ANNUAL_LETTER_MAX_ATTEMPTS);
+    expect(fail3.failure?.code).toBe('output_guard_rejected');
+    expect(fail3.failure?.retryable).toBe(true);
+    expect(calls).toHaveLength(3);
+    const fourth = await h.service.requestLetter(USER_A, CHAR_1, { clientRequestId: REQ_4 });
+    expect(fourth.failure?.retryable).toBe(true);
+    await h.service.requestLetter(USER_A, CHAR_1, { clientRequestId: REQ_1 });
+    expect(calls).toHaveLength(4);
   });
 
   it('重复点击幂等（不二次调用），标记已读后聊天页不再提醒', async () => {

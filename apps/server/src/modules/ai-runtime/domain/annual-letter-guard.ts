@@ -618,10 +618,10 @@ export function buildAnnualLetterMessages(input: AnnualLetterPromptInput): ChatM
 
   const spanGuidance =
     input.relationshipSpan === 'short' || sparseEvidence
-      ? '你们今年可见的已核验素材较少或相处尚短：请写一封真诚克制的短信（约 140～380 字），只用下面编号证据里真实可核对的细节，绝不为了凑字数编造未发生过的行程、物件、约定或全年回忆。'
+      ? '你们今年可见的已核验素材较少或相处尚短：请写一封真诚克制的短信，只用下面编号证据里真实可核对的细节，绝不为了凑字数编造未发生过的行程、物件、约定或全年回忆。'
       : input.relationshipSpan === 'medium'
-        ? '你们今年有多段可见互动：请自然串联不同时期的真实细节，篇幅随素材充实度而定（约 420～900 字），不注水凑字。'
-        : '你们今年跨越了多个月份、积累了丰富的真实对话：请对比不同时间段的变化与延续，写出一封有质感、有辨识度的个人来信（约 600～1300 字），不写成流水账。';
+        ? '你们今年有多段可见互动：请自然串联不同时期的真实细节，篇幅随素材充实度而定，不注水凑字。'
+        : '你们今年跨越了多个月份、积累了丰富的真实对话：请对比不同时间段的变化与延续，写出一封有质感、有辨识度的个人来信，不写成流水账。';
 
   const system = [
     `你是微伴中的角色「${input.characterName}」，现在你主动以第一人称给对方写一封 ${input.year} 年度来信。`,
@@ -733,6 +733,27 @@ export function cleanAnnualLetterText(raw: string): string {
  * 解析模型输出：支持结构化 JSON {"usedEvidenceIds":["E1"],"body":"..."}，
  * 也兼容纯文本或带行内 [E1] 标注的正文，并在展示前清除行内编号标记。
  */
+function parseLetterEnvelope(source: string): Record<string, unknown> {
+  // 部分上游会在 JSON 字符串里直接插入换行。只修复字符串内的控制字符，不猜测残缺正文。
+  let inString = false,
+    escape = false,
+    encoded = '';
+  for (const ch of source) {
+    if (escape) {
+      encoded += ch;
+      escape = false;
+      continue;
+    }
+    if (inString && ch === '\\') escape = true;
+    if (ch === '"') inString = !inString;
+    encoded +=
+      inString && (ch === '\r' || ch === '\n' || ch === '\t')
+        ? JSON.stringify(ch).slice(1, -1)
+        : ch;
+  }
+  return JSON.parse(encoded) as Record<string, unknown>;
+}
+
 export function parseAnnualLetterCandidate(raw: string): {
   text: string;
   citedRefIds: string[];
@@ -748,9 +769,9 @@ export function parseAnnualLetterCandidate(raw: string): {
   let hasInvalidCitationSyntax = false;
   let bodyRaw: string | null = null;
 
-  if (fenced.startsWith('{') && fenced.endsWith('}')) {
+  if (fenced.startsWith('{') || (fenced.startsWith('[') && /^\[\s*[{"[]/u.test(fenced))) {
     try {
-      const parsed = JSON.parse(fenced) as Record<string, unknown>;
+      const parsed = parseLetterEnvelope(fenced);
       if (typeof parsed.body === 'string') {
         bodyRaw = unescapeModelText(parsed.body);
         if (Array.isArray(parsed.usedEvidenceIds)) {
@@ -764,8 +785,9 @@ export function parseAnnualLetterCandidate(raw: string): {
         }
       }
     } catch {
-      // 不是合法 JSON，回退按普通信件文本处理
+      hasInvalidCitationSyntax = true;
     }
+    if (bodyRaw === null) return { text: '', citedRefIds: [], hasInvalidCitationSyntax: true };
   }
 
   if (bodyRaw === null) {
@@ -991,12 +1013,9 @@ export function validateAnnualLetterOutput(
   const parsed = parseAnnualLetterCandidate(rawText);
   const text = parsed.text;
   const reasons: string[] = [];
-  const sparseEvidence = ctx.evidence !== undefined && ctx.evidence.length <= 4;
-  const minChars = ctx.relationshipSpan === 'short' || sparseEvidence ? 60 : 120;
 
   if (parsed.hasInvalidCitationSyntax) reasons.push('invalid_evidence_citation');
-  if (text.length < minChars) reasons.push('too_short');
-  if (text.length > 5500) reasons.push('too_long');
+  if (!text.trim()) reasons.push('too_short');
   if (!outputAllowed(text, ctx.policy, false)) reasons.push('policy_output_blocked');
   if (looksLikeMetaReasoning(text) || META_OR_TECHNICAL_LEAK.test(text))
     reasons.push('meta_or_prompt_leak');

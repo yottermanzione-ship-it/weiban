@@ -17,6 +17,7 @@
  *   它没有 vision 能力时 capability_missing（后台要求这两类模型具备识图能力，缺了会提示）。
  * 选中的模型下架 / 上游故障时**不自动换**（MDL-04），直接返回 model_unavailable / provider_unavailable。
  */
+import { FREE_MODEL_KEY } from '../domain/free-route.js';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import type {
   AdultModelReadPort,
@@ -54,13 +55,14 @@ export function scenarioFor(
   return 'chat';
 }
 
+export const LETTER_BACKUP = 'deepseek/deepseek-v4.1-flash';
+
 /** 3.22：平台任务用途 → 平台内部模型。 */
 const PLATFORM_TASK_USE: Partial<Record<ModelPurpose, PlatformInternalUse>> = {
   safety_check: 'safety',
   safety_followup: 'safety',
   search_candidates: 'platform_content',
   moments: 'platform_content',
-  annual_letter: 'platform_content',
 };
 
 export interface ResolvedModel {
@@ -147,6 +149,8 @@ export class ModelResolver implements AdultModelReadPort {
     chatFallbackModelKey?: string;
     /** 仅可信平台能力经网关内部传入，绕过用户选择且拒绝成人模型。 */
     platformTask?: boolean;
+    /** 只由可信平台年度来信服务选择，其他请求不能指定。 */
+    freeAnnualLetter?: boolean;
     /** 3.22：按哪个场景解析（只对 chat 角色有意义）。 */
     scenario?: ModelScenario;
   }): Promise<PortResult<ResolvedModel, GenerateError>> {
@@ -166,15 +170,22 @@ export class ModelResolver implements AdultModelReadPort {
       picked = await this.pick(input.userId, 'adult', input.characterId, {
         purpose: input.purpose,
       });
+    } else if (input.platformTask && input.purpose === 'annual_letter') {
+      if (input.modelRole !== 'background' || !input.characterId || input.hasImages)
+        return { ok: false, error: 'bad_request' };
+      const key = input.freeAnnualLetter ? FREE_MODEL_KEY : LETTER_BACKUP;
+      const facts = await this.catalog.fact(key);
+      if (
+        facts.modelKey !== key ||
+        !facts.entry?.enabled ||
+        facts.entry.deletedAt ||
+        !facts.entry.scenarios.includes('chat')
+      )
+        return { ok: false, error: 'model_unavailable' };
+      picked = { facts };
     } else if (input.platformTask && input.modelRole !== 'adult_check') {
       if (
-        ![
-          'safety_check',
-          'safety_followup',
-          'search_candidates',
-          'moments',
-          'annual_letter',
-        ].includes(input.purpose)
+        !['safety_check', 'safety_followup', 'search_candidates', 'moments'].includes(input.purpose)
       )
         return { ok: false, error: 'bad_request' };
       const use = PLATFORM_TASK_USE[input.purpose];
