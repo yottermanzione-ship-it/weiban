@@ -1332,6 +1332,13 @@
       "when": 1798778580000,
       "tag": "0208_chat_free_source",
       "breakpoints": true
+    },
+    {
+      "idx": 209,
+      "version": "7",
+      "when": 1798782480000,
+      "tag": "0209_summary_free_scan",
+      "breakpoints": true
     }
   ]
 }

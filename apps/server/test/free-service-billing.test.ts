@@ -25,9 +25,17 @@ import { ContactsCommands } from '../src/modules/contacts/testing.js';
 import { IdentityCommands } from '../src/modules/identity/index.js';
 import { MembershipService } from '../src/modules/identity/testing.js';
 import { MODEL_GATEWAY_PORT } from '../src/modules/model-access/index.js';
-import { EVENT_BUS, JOB_QUEUE, type EventBus, type JobQueue } from '../src/platform/index.js';
+import {
+  ENVELOPE_CRYPTO,
+  EVENT_BUS,
+  JOB_QUEUE,
+  type EnvelopeCrypto,
+  type EventBus,
+  type JobQueue,
+} from '../src/platform/index.js';
 import { describeDb } from './support/db.js';
 import { makeIsolatedApp } from './support/isolated-app.js';
+import { fixtureMemoryUsage } from './support/memory-usage.js';
 
 describeDb('免费图文单聊与独立服务', () => {
   let qa: Awaited<ReturnType<typeof makeIsolatedApp>>;
@@ -400,6 +408,133 @@ describeDb('免费图文单聊与独立服务', () => {
     expect(prompt).toContain('跨页以后的普通内容');
     expect(prompt).not.toContain('跨页免费内容');
   }, 30000);
+
+  it('旧免费消息达到 5000 条扫描上限不写空版本，跨范围继续扫描，合并进来的普通消息单独整理', async () => {
+    const { userId, first: characterId, pool } = await fixture('qa_free_scan');
+    const reader = qa.app.get<ChatReadPort>(CHAT_READ_PORT);
+    const { conversationId, participants } = (await reader.findDirectConversation(
+      userId,
+      characterId,
+    ))!;
+    const sender = participants.find((p) => p.kind === 'user')!.participantId;
+    const memory = qa.app.get(MemoryService);
+    const summaries = memory.chatSummaries!;
+    await qa.app
+      .get(CompanionSettingsService)
+      .update(userId, characterId, { memoryMode: 'recent_summary' });
+    await pool.choose(userId, true, characterId);
+    // 一次写入真实加密的旧记录。第 5001、5003 个序号属于另一范围。
+    const ids = Array.from({ length: 5003 }, () => randomUUID());
+    const sealed = await qa.app.get<EnvelopeCrypto>(ENVELOPE_CRYPTO).sealMany(
+      userId,
+      ids.map((id) => ({
+        aad: 'chat:message:' + id,
+        plaintext: JSON.stringify({ type: 'text', text: '保留免费长对话' }),
+      })),
+    );
+    const floor = await qa.db.transaction(async (tx) => {
+      const { rows } = await tx.query<{ start: number }>(
+        'UPDATE chat.conversations SET last_seq=last_seq+$2 WHERE id=$1 RETURNING (last_seq-$2)::int AS start',
+        [conversationId, ids.length],
+      );
+      const start = rows[0]!.start;
+      await tx.query(
+        `INSERT INTO chat.messages(id,conversation_id,seq,sender_participant_id,sender_kind,client_msg_id,scope,content_type,content_ciphertext,created_at)
+         SELECT mid,$1,$3::bigint+n,$2,'user',mid::text,CASE WHEN n IN (5001,5003) THEN 'adult' ELSE 'normal' END,'text',body,$6
+         FROM unnest($4::uuid[],$5::bytea[]) WITH ORDINALITY t(mid,body,n)`,
+        [conversationId, sender, start, ids, sealed, qa.clock.now()],
+      );
+      await tx.query(
+        `INSERT INTO billing.free_chat_sources(user_id,conversation_id,first_seq,last_seq)
+        SELECT $1,$2,seq,seq FROM chat.messages WHERE conversation_id=$2 AND seq>$3 AND scope='normal'`,
+        [userId, conversationId, start],
+      );
+      return start;
+    });
+    const recent = await memory.recentContext(userId, characterId, 'normal');
+    const request = (target: number) =>
+      summaries.request(recent.parent, 'normal', target, [], floor, 'recent_summary');
+    const state = async () =>
+      (
+        await qa.db.query<{
+          id: string;
+          covered: number;
+          target: number;
+          version: number;
+          scan: number | null;
+        }>(
+          "SELECT id,covered_seq::int AS covered,target_seq::int AS target,version,free_scan_seq::int AS scan FROM ai_runtime.chat_summary_states WHERE parent_id=$1 AND memory_mode='recent_summary' AND scope='normal'",
+          [recent.parent.id],
+        )
+      ).rows[0]!;
+    generateText.mockClear();
+    await request(floor + 4999);
+    const { id } = await state();
+    await summaries.run(id);
+    expect(await state()).toMatchObject({ covered: floor, target: floor, version: 0 });
+    for (const end of [5001, 5003]) {
+      await request(floor + end);
+      await summaries.run(id);
+      expect(await state()).toMatchObject({
+        covered: floor,
+        target: floor + end,
+        version: 0,
+        scan: floor + 5000,
+      });
+      expect((await memory.recentContext(userId, characterId, 'normal')).rawFromSeq).toBe(
+        recent.rawFromSeq,
+      );
+      await summaries.run(id);
+      expect(await state()).toMatchObject({
+        covered: floor,
+        target: floor,
+        version: 0,
+        scan: null,
+      });
+    }
+    expect(generateText).not.toHaveBeenCalled();
+    await request(floor + 5001);
+    await summaries.run(id);
+    await pool.choose(userId, false, characterId);
+    const { message } = await qa.app
+      .get<ChatUserPort>(CHAT_USER_PORT)
+      .sendMessage(userId, conversationId, {
+        clientMsgId: randomUUID(),
+        content: {
+          type: 'text',
+          text: '长对话末尾新付费内容，今天在公园散步时发现小路两侧的松树已经长出新芽。',
+        },
+      });
+    await request(message.seq);
+    generateText.mockImplementationOnce(async (input) => {
+      const source = JSON.parse(input.messages[1]!.content) as { messages: { id: string }[] };
+      return {
+        ok: true,
+        value: {
+          text: JSON.stringify({
+            items: [{ text: '松树发芽', sourceIds: source.messages.map((m) => m.id) }],
+          }),
+          modelKey: 'test/model',
+          usage: { inputTokens: 40, cachedInputTokens: 0, outputTokens: 5, estimated: false },
+          chargedMicros: 1,
+          latencyMs: 1,
+          usageRecordId: await fixtureMemoryUsage(qa.db, qa.clock, input),
+        },
+      };
+    });
+    await summaries.run(id);
+    expect(await state()).toMatchObject({
+      covered: message.seq,
+      target: message.seq,
+      version: 1,
+      scan: null,
+    });
+    await summaries.run(id);
+    expect(generateText).toHaveBeenCalledOnce();
+    const prompt = JSON.stringify(generateText.mock.calls[0]![0].messages);
+    expect(prompt).toContain('长对话末尾新付费内容');
+    expect(prompt).not.toContain('保留免费长对话');
+  }, 60000);
 
   it('17 轮免费问答切回普通不补扣摘要，延迟回复、旧版和跨页都按实际来源识别', async () => {
     const { userId, first: characterId, pool } = await fixture('qa_billed_mixed');

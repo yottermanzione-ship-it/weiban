@@ -621,14 +621,14 @@ function ConversationView({
   const freeOnly = free.data?.selected === true;
   const choiceError = !group && !!role?.refId && !free.data && !!free.error;
   const choicePending = !group && !!role?.refId && !free.data && free.loading;
+  const textAndImagesOnly = freeOnly || choicePending || choiceError;
   // 普通模型可按角色单独指定。只在当前角色也未配置时显示全局选择引导。
   const modelGate = useModelSetupGate(
     () => status.refresh(),
-    group ||
-      (!freeOnly && !choiceError && !choicePending && status.data?.reason === 'not_configured'),
+    group || (!textAndImagesOnly && status.data?.reason === 'not_configured'),
   );
   // 单个角色可能独立选了免费模型。查询完成前不显示普通模型的配置或余额提示。
-  const showModelNotices = !freeOnly && !choicePending && !choiceError;
+  const showModelNotices = !textAndImagesOnly;
   // 10-25（会员 v6）：群聊只对 PRO+ 开放。免费用户可以打开旧群、看历史消息，但不能在群里发新消息；
   // 服务端在发送入口按同一条规则返回 403 membership_required，这里只提前引导，不作为唯一防线。
   const membership = useRemote(MembershipEndpoints.get);
@@ -1418,7 +1418,7 @@ function ConversationView({
     .find((m) => m.senderKind === 'user' && m.status === 'normal');
   // 3.27（H1）：拍一拍。双击对方头像（或长按菜单）拍 TA，双击自己的头像拍自己；服务器盖上被拍者的后缀。
   function nudge(target: Participant | undefined) {
-    if (!target || freeOnly || choiceError || choicePending) return;
+    if (!target || textAndImagesOnly) return;
     void chat
       .sendContent(id, { type: 'nudge', targetParticipantId: target.participantId })
       .catch((e) => setError(friendlyError(e)));
@@ -1863,14 +1863,17 @@ function ConversationView({
   }, [panel]);
 
   type StickerPick = Omit<Extract<UserSendableContent, { type: 'sticker' }>, 'type'>;
+  function sendSticker(sticker: StickerPick) {
+    if (textAndImagesOnly || blockSend()) return;
+    void chat
+      .sendContent(id, { type: 'sticker', ...sticker })
+      .catch((e) => setError(friendlyError(e)));
+  }
   const composerActionsRef = useRef({
     edit: () => chat.edit(id),
     send: (value: string, quoteMessageId?: string, mentioned?: string[]) =>
       chat.send(id, value, quoteMessageId, mentioned, freeOnly),
-    sendSticker: (sticker: StickerPick) =>
-      void chat
-        .sendContent(id, { type: 'sticker', ...sticker })
-        .catch((e) => setError(friendlyError(e))),
+    sendSticker,
     sendVoice,
     modelGateBlock: blockSend,
     userType: () => {
@@ -1881,10 +1884,7 @@ function ConversationView({
     edit: () => chat.edit(id),
     send: (value: string, quoteMessageId?: string, mentioned?: string[]) =>
       chat.send(id, value, quoteMessageId, mentioned, freeOnly),
-    sendSticker: (sticker: StickerPick) =>
-      void chat
-        .sendContent(id, { type: 'sticker', ...sticker })
-        .catch((e) => setError(friendlyError(e))),
+    sendSticker,
     sendVoice,
     modelGateBlock: blockSend,
     userType: () => {
@@ -2130,7 +2130,7 @@ function ConversationView({
         conversationId={id}
         ownerKey={ownerKey}
         group={group}
-        freeOnly={freeOnly}
+        freeOnly={textAndImagesOnly}
         freeBlocked={freeBlocked || choiceError}
         retryModel={choiceError ? free.refresh : undefined}
         freeBlockMessage={
@@ -2195,7 +2195,7 @@ function ConversationView({
           onClose={() => setAvatarMenu(null)}
           items={[
             // 拍一拍也是一条群消息：免费用户在群里不能发，先不给入口。
-            ...(groupLocked || freeOnly || choiceError || choicePending
+            ...(groupLocked || textAndImagesOnly
               ? []
               : [{ label: '拍一拍', onClick: () => nudge(avatarMenu) }]),
             ...(canMention(avatarMenu)

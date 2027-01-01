@@ -512,7 +512,7 @@ export class CompanionSettingsService {
       ) {
         // Keep the last adopted summary for a later switch back, stop any outstanding paid catch-up.
         await tx.query(
-          `UPDATE ai_runtime.chat_summary_states s SET target_seq=s.covered_seq, lease_id=NULL,
+          `UPDATE ai_runtime.chat_summary_states s SET target_seq=s.covered_seq, free_scan_seq=NULL, lease_id=NULL,
              lease_until=NULL, prepared_ciphertext=NULL, attempts=0, retry_after=NULL, last_failure=NULL
            FROM ai_runtime.memory_states p WHERE s.parent_id=p.id AND p.user_id=$1
              AND p.character_id=$2 AND s.memory_mode='recent_summary'`,

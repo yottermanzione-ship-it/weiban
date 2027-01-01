@@ -24,6 +24,10 @@ async function openChat(page: Page, username = 'browser_user') {
 }
 test('全局免费且只给一位角色选付费时，单聊仍可发送，复查失败保留草稿', async ({ page }) => {
   let fail = false;
+  let finishCheck!: () => void;
+  const checking = new Promise<void>((resolve) => {
+    finishCheck = resolve;
+  });
   let posts = 0;
   await openChat(page);
   await page.route('**/api/v1/model/scenarios', async (route) => {
@@ -42,7 +46,10 @@ test('全局免费且只给一位角色选付费时，单聊仍可发送，复�
   });
   await page.route('**/api/v1/model/free-chat?characterId=*', async (route) => {
     const characterId = new URL(route.request().url()).searchParams.get('characterId');
-    if (fail) return route.fulfill({ status: 503, json: {} });
+    if (fail) {
+      await checking;
+      return route.fulfill({ status: 503, json: {} });
+    }
     return route.fulfill({
       json: {
         selected: false,
@@ -88,7 +95,18 @@ test('全局免费且只给一位角色选付费时，单聊仍可发送，复�
   expect(result.request().postDataJSON().items[0].freeChatOnly).not.toBe(true);
   await text.fill('未发草稿保留');
   fail = true;
-  await page.reload();
+  const pending = page.waitForRequest((r) => r.url().includes('/model/free-chat?characterId='));
+  const sticker = page.getByRole('button', { name: '表情', exact: true });
+  const voice = page.getByRole('button', { name: '切换到按住说话' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  try {
+    await pending;
+    await expect(text).toHaveValue('未发草稿保留');
+    await expect(sticker).toHaveCount(0);
+    await expect(voice).toHaveCount(0);
+  } finally {
+    finishCheck();
+  }
   await expect(page.locator('#boot-splash')).toHaveCount(0);
   await expect(guide).toHaveCount(0);
   const retry = page.getByRole('button', { name: '重新核对模型' });
@@ -99,6 +117,8 @@ test('全局免费且只给一位角色选付费时，单聊仍可发送，复�
   fail = false;
   await retry.click();
   await expect(text).toHaveValue('未发草稿保留');
+  await expect(sticker).toBeVisible();
+  await expect(voice).toBeVisible();
   await expect(guide).toHaveCount(0);
   expect(posts).toBe(1);
 });

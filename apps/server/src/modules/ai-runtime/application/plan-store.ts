@@ -121,6 +121,8 @@ export class ReplyPlanStore {
     conversationId: string,
     triggerIds: string[],
   ) {
+    const batches = new Map<string, { firstSeq: number | null; lastSeq: number }>();
+    if (!triggerIds.length) return batches;
     const rows = await asDbTx(tx)
       .db.select({
         id: replyPlans.triggerId,
@@ -137,7 +139,8 @@ export class ReplyPlanStore {
           inArray(replyPlans.triggerId, triggerIds),
         ),
       );
-    return new Map(rows.map((r) => [r.id, { firstSeq: r.first, lastSeq: r.last }]));
+    for (const row of rows) batches.set(row.id, { firstSeq: row.first, lastSeq: row.last });
+    return batches;
   }
 
   constructor(
