@@ -292,8 +292,7 @@ export class CompanionSettingsService {
     if (!epoch) throw new AppError('not_found', '好友不存在');
     if (!samples || (await this.personalState(userId, characterId)) === 'unavailable')
       throw new AppError('service_unavailable', '自定义音色暂不可用');
-    if (await samples.info(userId, characterId))
-      throw new AppError('conflict', '请先删除原录音');
+    if (await samples.info(userId, characterId)) throw new AppError('conflict', '请先删除原录音');
     const encoded = await samples.encode(bytes);
     return this.db.transaction(async (tx) => {
       await this.lock(tx, userId);

@@ -306,7 +306,8 @@ export const VoiceEndpoints = {
     auth: 'user',
     params: personalVoiceParams,
     response: z.object({ items: z.array(Voice), dedicatedVoiceId: Id.nullable().optional() }),
-    summary: '仅限当前好友。dedicatedVoiceId 为角色专属音色代表项，无专属时为空。items 保留旧版兼容',
+    summary:
+      '仅限当前好友。dedicatedVoiceId 为角色专属音色代表项，无专属时为空。items 保留旧版兼容',
   }),
   personalVoice: defineEndpoint({
     method: 'GET',

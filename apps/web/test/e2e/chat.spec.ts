@@ -1609,21 +1609,29 @@ test('好友声音通用项不冒充专属，有专属可试听，自定义子�
   for (let i = 44; i < synthWav.length; i += 2)
     synthWav.writeInt16LE(Math.round(2200 * Math.sin(i * 0.05)), i);
 
+  let voiceResponse: { items: Array<{ voiceId: string }> } | undefined;
   await page.route('**/api/v1/characters/*/voices', async (route) => {
-    const response = await route.fetch();
-    const body = (await response.json()) as { items: Array<{ voiceId: string }> };
-    dedicatedId = body.items[0]?.voiceId ?? '';
-    await route.fulfill({ response, json: { ...body, dedicatedVoiceId: dedicatedId || null } });
+    if (!voiceResponse) {
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      voiceResponse = (await response.json()) as { items: Array<{ voiceId: string }> };
+      dedicatedId = voiceResponse.items[0]?.voiceId ?? '';
+      expect(dedicatedId).not.toBe('');
+    }
+    await route.fulfill({ json: { ...voiceResponse, dedicatedVoiceId: dedicatedId } });
   });
   let baseSettings: Record<string, unknown> | undefined;
   const releaseChoice = Promise.withResolvers<void>();
   await page.route('**/api/v1/characters/*/companion-settings', async (route) => {
     // 录音来自本地夹具，不把虚拟编号写入真实测试库，也不覆盖服务端的错误状态。
     if (route.request().method() === 'GET') {
-      const response = await route.fetch();
-      expect(response.ok()).toBe(true);
-      baseSettings = (await response.json()) as Record<string, unknown>;
-      await route.fulfill({ response, json: { ...baseSettings, voiceId: currentVoiceId } });
+      // 首次取回真实设置，之后只回放这个测试角色的选择，避免退出时还有外部读取。
+      if (!baseSettings) {
+        const response = await route.fetch();
+        expect(response.ok()).toBe(true);
+        baseSettings = (await response.json()) as Record<string, unknown>;
+      }
+      await route.fulfill({ json: { ...baseSettings, voiceId: currentVoiceId } });
       return;
     }
     expect(route.request().method()).toBe('PATCH');
@@ -1739,4 +1747,5 @@ test('好友声音通用项不冒充专属，有专属可试听，自定义子�
   await panel.getByRole('button', { name: '删除', exact: true }).click();
   await page.getByRole('button', { name: '删除音色', exact: true }).click();
   await expect(panel.getByRole('button', { name: '选择录音', exact: true })).toBeVisible();
+  await page.unrouteAll({ behavior: 'wait' });
 });
