@@ -140,6 +140,21 @@ it('通用列表、退役旧键、停用或冲突的旧卡没有专属代表，�
   expect(messageVoiceId(catalog.items, qwen.id, mimo.modelKey)).toBeNull();
 });
 
+it('显式绑定的系统默认音色仍能播放，不显示成角色专属音色', () => {
+  const stock = {
+    ...spare,
+    tags: ['legacy'],
+    modelKey: 'xiaomi/mimo-v2.5-tts',
+    providerVoiceKey: 'mimo_default',
+  };
+  for (const assignedElsewhere of [[], [stock.id]]) {
+    expect(voiceCatalog([stock], { ...first, defaultKey: stock.id, assignedElsewhere })).toEqual({
+      items: [stock],
+      dedicatedVoiceId: null,
+    });
+  }
+});
+
 it('对端停用、缺旧库标记、样音或引用不同、同模型有多个候选时均不猜测', () => {
   for (const peers of [
     [{ ...mimo, enabled: false }],

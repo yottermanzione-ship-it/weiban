@@ -108,6 +108,9 @@ export function voiceCatalog<T extends VoiceEntry>(
   );
   // 旧卡线索不能覆盖其他角色的归属，显式共用的预设只保留管理员指定的那一条。
   if (conflict && scope.legacyKey) return { items: [], dedicatedVoiceId: null };
+  // 旧库把系统默认音色也登记为角色默认。保留播放兼容性，不将它显示为专属音色。
+  if (primary.modelKey === 'xiaomi/mimo-v2.5-tts' && primary.providerVoiceKey === 'mimo_default')
+    return { items: [primary], dedicatedVoiceId: null };
   if (conflict || !sample || !primary.enabled)
     return { items: [primary], dedicatedVoiceId: primary.enabled ? primary.id : null };
   // 旧库的一部分千问与 MIMO 复用同一个样音。没有新的绑定时只补齐确切匹配的对端。
