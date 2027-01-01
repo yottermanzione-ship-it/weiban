@@ -78,6 +78,7 @@ import {
 import { CatalogService, type ModelFacts } from './catalog.js';
 import {
   ScenarioService,
+  PERSONAL_MODEL,
   trustedPersonalVoiceTarget,
   type PersonalVoiceRoute,
 } from './scenarios.js';
@@ -138,6 +139,7 @@ const PREVIEW_TEXT = '你好，很高兴见到你。';
 type PreviewInput = Parameters<NonNullable<ModelGatewayMediaPort['previewPersonalVoice']>>[0];
 type MessageVoice = NonNullable<Awaited<ReturnType<MediaAssetReadPort['getVoice']>>> & {
   personal?: PersonalVoiceRoute;
+  platformReference?: true;
 };
 interface Resolved {
   modelKey: string;
@@ -288,6 +290,28 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
     voiceId: string;
   }): Promise<MessageVoice | null> {
     const normal = await this.assets.getVoice(input.voiceId, input.characterId);
+    if (
+      normal?.enabled &&
+      input.characterId &&
+      normal.modelKey === 'qwen-audio-3.0-tts-plus' &&
+      normal.tags?.includes('legacy') &&
+      normal.sampleMediaId &&
+      (await this.scenarios?.pick(input.userId, 'voice_message', input.characterId))?.facts
+        .modelKey === PERSONAL_MODEL
+    ) {
+      const reference = await this.assets.messageVoiceId?.(
+        input.characterId,
+        input.voiceId,
+        PERSONAL_MODEL,
+      );
+      if (reference !== input.voiceId) return null;
+      return {
+        ...normal,
+        modelKey: PERSONAL_MODEL,
+        providerVoiceKey: 'mimo-reference:' + normal.sampleMediaId,
+        platformReference: true,
+      };
+    }
     if (normal) return normal;
     const { userId, characterId, voiceId } = input;
     if (!characterId || !(await this.samples?.selected(userId, characterId, voiceId))) return null;
@@ -460,6 +484,11 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
               format,
             });
           } else {
+            if (
+              voice.platformReference &&
+              !trustedPersonalVoiceTarget(target.baseUrl, target.model)
+            )
+              return { ok: false, category: 'bad_request', zeroCost: true };
             result = await adapter.synthesize(target, { text, voice: providerVoice, format });
           }
           if (!result.ok) return result;
@@ -1227,10 +1256,16 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
           picked = await this.catalog.recommendedModel(scenario);
       }
     }
-    // Migrated character voices carry their own supplier/model identity. Use exactly that
-    // registered model (and its billing rates), never send a Qwen key to MiMo or vice versa.
-    // Ordinary manually selected voices retain the strict scenario-matching behavior below.
+    // 旧卡仅在没有场景偏好时默认使用自己的登记模型。选音到合成之间若模型
+    // 已变化，不能用旧绑定覆盖新选择。通话仍按原有组件模型处理。
     if (service === 'speech_synthesis' && legacyVoice && preferredModelKey) {
+      if (
+        !callComponent &&
+        base.purpose === 'voice' &&
+        picked &&
+        picked.modelKey !== preferredModelKey
+      )
+        return { ok: false, error: 'model_unavailable' };
       const legacy = await this.catalog.fact(preferredModelKey);
       if (
         !legacy.entry?.capabilities.includes('voice_output') ||

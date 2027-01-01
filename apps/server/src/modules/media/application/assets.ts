@@ -690,8 +690,37 @@ export class MediaAssetService
 
   async messageVoiceId(characterId: string, voiceId: string, modelKey: string) {
     // 另一侧可能与不同样音共用供应商键，配对时按完整目录检查占用。
-    const { items } = await this.allowedVoices(characterId);
-    return messageVoiceId(items, voiceId, modelKey);
+    const { items, dedicatedVoiceId } = await this.allowedVoices(characterId);
+    const existing = messageVoiceId(items, voiceId, modelKey);
+    if (existing || modelKey !== 'xiaomi/mimo-v2.5-tts-voiceclone') return existing;
+    // 只有千问槽位的旧角色可以直接用自己的平台样音。存在其他绑定（包括停用项）
+    // 时不能绕过正常的同源匹配和归属检查。这里不写入音色，也不读取私人录音。
+    const [source] = items;
+    if (
+      !source ||
+      items.length !== 1 ||
+      dedicatedVoiceId !== voiceId ||
+      source.id !== voiceId ||
+      !source.enabled ||
+      source.modelKey !== 'qwen-audio-3.0-tts-plus' ||
+      !source.tags.includes('legacy') ||
+      !source.sampleMediaId
+    )
+      return null;
+    const [sample] = await this.database.db
+      .select({ id: objects.id })
+      .from(objects)
+      .where(
+        and(
+          eq(objects.id, source.sampleMediaId),
+          isNull(objects.ownerId),
+          eq(objects.purpose, 'voice_sample'),
+          inArray(objects.mimeType, ['audio/mpeg', 'audio/wav']),
+          sql`NOT EXISTS (SELECT 1 FROM ${voices} WHERE ${voices.sampleMediaId} = ${objects.id} AND ${voices.id} <> ${source.id})`,
+        ),
+      )
+      .limit(1);
+    return sample ? source.id : null;
   }
 
   async listUserVoices(

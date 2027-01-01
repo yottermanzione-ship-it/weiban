@@ -104,7 +104,7 @@ export interface MediaAssetReadPort {
     userId: string,
     characterId?: string | null,
   ): Promise<{ items: Voice[]; dedicatedVoiceId?: string | null }>;
-  /** 语音消息仅可使用本角色已核准的原音色或同源配对项，按登记模型精确匹配。 */
+  /** 只返回本角色已核准的音色。MiMo 复刻也可引用角色唯一的旧平台样音。 */
   messageVoiceId?(characterId: string, voiceId: string, modelKey: string): Promise<string | null>;
   /** 仅供管理端绑定与回显，不返回合成信息。 */
   getVoiceForBinding(voiceId: string): Promise<{ name: string; enabled: boolean } | null>;

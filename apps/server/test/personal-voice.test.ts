@@ -11,6 +11,7 @@ import { configureHttpApp } from '../src/main.js';
 import { PersonalVoiceStore } from '../src/modules/media/index.js';
 import {
   MediaService,
+  MediaAssetService,
   encodePersonalVoice,
   personalVoicePcm,
 } from '../src/modules/media/testing.js';
@@ -268,6 +269,37 @@ describeDb('专属音色：真实 PG、授权、并发、加密、删除，流�
       otherId,
     ]);
     await db.query('DELETE FROM media.voices WHERE id=ANY($1::uuid[])', [voices.map((v) => v[0])]);
+  });
+  it('只有千问绑定的旧角色可用本角色唯一的平台样音交给 MiMo，不跨角色或复用已停用项', async () => {
+    const assets = app.get(MediaAssetService);
+    const sample = await app
+      .get(MediaService)
+      .upload(a.id, 'voice_sample', { buffer: wave(3600), mimetype: 'audio/wav' }, { admin: true });
+    const qwen = randomUUID(),
+      other = randomUUID(),
+      key = 'xiaomi/mimo-v2.5-tts-voiceclone';
+    const insert = (id: string, enabled: boolean) =>
+      db.query(
+        `INSERT INTO media.voices (id,name,tags,sample_media_id,provider_voice_key,model_key,enabled,created_at,updated_at)
+      VALUES ($1,'测试音色','["legacy"]',$2,$3,'qwen-audio-3.0-tts-plus',$4,now(),now())`,
+        [id, sample.mediaId, 'platform-' + id, enabled],
+      );
+    await insert(qwen, true);
+    await db.query(
+      'INSERT INTO characters.default_voices (character_id,voice_id,updated_at) VALUES($1,$2,now())',
+      [characterId, qwen],
+    );
+    try {
+      expect(await assets.messageVoiceId(characterId, qwen, key)).toBe(qwen);
+      expect(await assets.messageVoiceId(otherId, qwen, key)).toBeNull();
+      expect(await assets.messageVoiceId(characterId, qwen, 'xiaomi/mimo-v2.5-tts')).toBeNull();
+      await insert(other, false);
+      expect(await assets.messageVoiceId(characterId, qwen, key)).toBeNull();
+      expect(await assets.messageVoiceId(characterId, qwen, 'qwen-audio-3.0-tts-plus')).toBe(qwen);
+    } finally {
+      await db.query('DELETE FROM characters.default_voices WHERE character_id=$1', [characterId]);
+      await db.query('DELETE FROM media.voices WHERE id IN ($1,$2)', [qwen, other]);
+    }
   });
   it.each(['qwen', 'mimo'])(
     '旧卡从 %s 找同源音色时，重复键、异角占用都拒绝列表和写入',

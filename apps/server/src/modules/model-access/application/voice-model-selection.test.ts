@@ -84,7 +84,7 @@ describe('voice binding cannot override selected scenario/character model', () =
   });
 
   it('uses the migrated voice own registered model and its rates instead of sending its key elsewhere', async () => {
-    const { gateway, run, fact } = setup('legacy-qwen');
+    const { gateway, run, fact } = setup('legacy-qwen', null);
     Object.assign(gateway, {
       assets: {
         getVoice: async () => ({
@@ -115,6 +115,75 @@ describe('voice binding cannot override selected scenario/character model', () =
       expect.anything(),
       expect.any(Function),
     );
+  });
+
+  it('uses the approved platform reference with MiMo, never the Qwen key or an untrusted route', async () => {
+    const modelKey = 'xiaomi/mimo-v2.5-tts-voiceclone';
+    const model = 'mimo-v2.5-tts-voiceclone';
+    const { gateway, run, fact } = setup('qwen-audio-3.0-tts-plus', modelKey);
+    const messageVoiceId = vi.fn().mockResolvedValue(null);
+    const sampleMediaId = '00000000-0000-4000-8000-000000000004';
+    const readBytes = vi
+      .fn()
+      .mockResolvedValue({ bytes: Buffer.from([1, 2, 3]), mimeType: 'audio/mpeg' });
+    Object.assign(gateway, {
+      assets: {
+        getVoice: async () => ({
+          voiceId,
+          enabled: true,
+          modelKey: 'qwen-audio-3.0-tts-plus',
+          tags: ['legacy'],
+          sampleMediaId,
+          providerVoiceKey: 'existing-qwen-slot',
+        }),
+        messageVoiceId,
+      },
+      media: { readBytes },
+    });
+    fact.mockResolvedValue({
+      modelKey,
+      upstreamStatus: 'active',
+      entry: {
+        modelKey,
+        upstreamId: 'xiaomi',
+        upstreamModelId: model,
+        enabled: true,
+        capabilities: ['voice_output'],
+        scenarios: ['voice_message'],
+      },
+    });
+    expect(await gateway.speechSynthesisReady(base)).toBe(false);
+    expect(readBytes).not.toHaveBeenCalled();
+    messageVoiceId.mockResolvedValue(voiceId);
+    expect(await gateway.speechSynthesisReady(base)).toBe(true);
+    await gateway.synthesizeSpeech({ ...base, format: 'ogg_opus' });
+    expect(run.mock.calls[0]?.[1]).toMatchObject({ modelKey, upstreamModelId: model });
+    const invoke = run.mock.calls[0]![3] as (target: object, adapter: object) => Promise<unknown>;
+    const synthesize = vi.fn().mockResolvedValue({ ok: false, category: 'provider_error' });
+    await invoke({ model, baseUrl: 'https://example.com/v1' }, { synthesize });
+    expect(synthesize).not.toHaveBeenCalled();
+    const target = { model, baseUrl: 'https://api.xiaomimimo.com/v1' };
+    await invoke(target, { synthesize });
+    expect(synthesize).toHaveBeenCalledWith(
+      target,
+      expect.objectContaining({ voice: 'data:audio/mpeg;base64,AQID' }),
+    );
+  });
+
+  it('refuses stale legacy binding after the selected model changes', async () => {
+    const { gateway, run } = setup('legacy-qwen', 'other');
+    Object.assign(gateway, {
+      assets: {
+        getVoice: async () => ({
+          enabled: true,
+          modelKey: 'legacy-qwen',
+          providerVoiceKey: 'qwen-existing',
+          tags: ['legacy'],
+        }),
+      },
+    });
+    expect((await gateway.synthesizeSpeech({ ...base, format: 'ogg_opus' })).ok).toBe(false);
+    expect(run).not.toHaveBeenCalled();
   });
 
   it('loads encrypted MiMo sample bytes for each request, and rejects a mismatched sample id before billing', async () => {
