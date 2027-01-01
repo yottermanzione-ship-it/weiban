@@ -186,7 +186,7 @@ async function provider(sdk, settings, call, check) {
     phoneNumber: call.phone,
     countryCode: '86',
     outId: call.id.replaceAll('-', ''),
-    schemeName: 'wb-test-' + call.purpose,
+    schemeName: (settings.environment === 'live' ? 'wb-live-' : 'wb-test-') + call.purpose,
   };
   const options = new RuntimeOptions({
     autoretry: false,
@@ -231,6 +231,11 @@ function createRelay(input, file, stub, report = (line) => process.stderr.write(
   const config = validate(input),
     sdk = stub ?? client(config),
     reserve = limiter(file);
+  return smsServer(config, sdk, reserve, acceptRequest, report);
+}
+
+// 复用固定供应商适配和小型 HTTP 协议。两个入口分别校验环境、请求和额度。
+function smsServer(config, sdk, reserve, accepts, report) {
   return http.createServer(
     { maxHeaderSize: 4096, headersTimeout: 5000, requestTimeout: 10000 },
     async (req, res) => {
@@ -260,7 +265,7 @@ function createRelay(input, file, stub, report = (line) => process.stderr.write(
         } catch {
           return reply(400);
         }
-        if (!acceptRequest(req.headers.authorization, config, call, check)) return reply(403);
+        if (!accepts(req.headers.authorization, config, call, check)) return reply(403);
         const finish = reserve(call, check);
         if (!finish) return check ? reply(200, false) : reply(429);
         let ok;
@@ -289,4 +294,4 @@ if (import.meta.main) {
     process.exitCode = 1;
   }
 }
-export { createRelay, limiter, client };
+export { createRelay, limiter, client, smsServer };
