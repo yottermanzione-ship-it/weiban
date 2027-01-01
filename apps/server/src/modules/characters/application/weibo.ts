@@ -1,31 +1,53 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import {
   AdminCharacterWrite,
+  Id,
   type MuseWeiboBindingPage,
   type WeiboPublicationPort,
 } from '@weiban/contracts';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, lte, ne, or, sql } from 'drizzle-orm';
 import {
   asDbTx,
   CLOCK,
+  DATABASE,
   ENVELOPE_CRYPTO,
   PLATFORM_KEY_OWNER,
   newId,
   type Clock,
+  type Database,
   type DbTx,
   type EnvelopeCrypto,
 } from '../../../platform/index.js';
-import { characters, publicUpdates } from '../infra/db/schema.js';
+import { characters, eligibilityChanges, publicUpdates } from '../infra/db/schema.js';
 import { parseLegacyCard } from '../domain/legacy-card.js';
 
 const BINDING_SCAN_SIZE = 100;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const WEIBO_UID_RE = /^\d{5,20}$/;
+const normalizeNickname = (value: string) => value.normalize('NFKC').trim().toLowerCase();
 const publicPreset = and(
   eq(characters.kind, 'preset'),
   eq(characters.status, 'published'),
   sql`coalesce(${characters.eligibilityOverride}->>'realPersonKind', ${characters.realPersonKind})
       IS DISTINCT FROM 'private_person'`,
 );
+const verifiedPublicWeiboPreset = () =>
+  and(
+    eq(characters.kind, 'preset'),
+    sql`${characters.ownerId} IS NULL`,
+    eq(characters.status, 'published'),
+    eq(characters.everPrivatePerson, false),
+    sql`${characters.realPersonKind} IS DISTINCT FROM 'private_person'`,
+    sql`coalesce(${characters.eligibilityOverride}->>'realPersonKind', ${characters.realPersonKind})
+        IS DISTINCT FROM 'private_person'`,
+    sql`NOT EXISTS (
+      SELECT 1 FROM ${eligibilityChanges}
+      WHERE ${eligibilityChanges.characterId} = ${characters.id}
+      AND (${eligibilityChanges.beforeOverride}->>'realPersonKind'='private_person'
+        OR ${eligibilityChanges.afterOverride}->>'realPersonKind'='private_person')
+    )`,
+  );
 const bindingColumns = {
   id: characters.id,
   legacyCard: characters.legacyCard,
@@ -41,6 +63,7 @@ export class WeiboPublication implements WeiboPublicationPort {
   constructor(
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(ENVELOPE_CRYPTO) private readonly crypto: EnvelopeCrypto,
+    @Optional() @Inject(DATABASE) private readonly database?: Database,
   ) {}
   async sourceMatches(
     transaction: Parameters<WeiboPublicationPort['sourceMatches']>[0],
@@ -85,7 +108,7 @@ export class WeiboPublication implements WeiboPublicationPort {
   }
 
   private async publicBinding(
-    tx: DbTx,
+    tx: DbTx | undefined,
     role: BindingRow,
   ): Promise<MuseWeiboBindingPage['items'][number] | null> {
     if (role.legacyCard) {
@@ -119,6 +142,90 @@ export class WeiboPublication implements WeiboPublicationPort {
     } finally {
       plain.fill(0);
     }
+  }
+  async verifyPublicPosts(
+    transaction: Parameters<NonNullable<WeiboPublicationPort['verifyPublicPosts']>>[0],
+    input: Parameters<NonNullable<WeiboPublicationPort['verifyPublicPosts']>>[1],
+  ): Promise<string[]> {
+    if (!Id.safeParse(input.characterId).success || !DATE_RE.test(input.asOfDate)) return [];
+    const unique = new Map<
+      string,
+      { updateId: string; authorNickname: string; authorWeiboId: string }
+    >();
+    for (const candidate of input.candidates) {
+      if (
+        !Id.safeParse(candidate.updateId).success ||
+        !WEIBO_UID_RE.test(candidate.authorWeiboId) ||
+        !candidate.authorNickname.trim() ||
+        unique.has(candidate.updateId)
+      )
+        continue;
+      unique.set(candidate.updateId, candidate);
+      if (unique.size >= 50) break;
+    }
+    if (!unique.size) return [];
+    const tx = transaction ? asDbTx(transaction) : undefined;
+    const runner = tx?.db ?? this.database?.db;
+    if (!runner) return [];
+    const roleQuery = runner
+      .select(bindingColumns)
+      .from(characters)
+      .where(and(eq(characters.id, input.characterId), verifiedPublicWeiboPreset()));
+    const [role] = await (tx ? roleQuery.for('share') : roleQuery);
+    if (!role) return [];
+    const binding = await this.publicBinding(tx, role).catch(() => null);
+    if (!binding?.authorNickname.trim()) return [];
+
+    const candidates = [...unique.values()];
+    let matched: typeof candidates;
+    if (binding.authorWeiboId) {
+      matched = candidates.filter((c) => c.authorWeiboId === binding.authorWeiboId);
+    } else {
+      const targetNick = normalizeNickname(binding.authorNickname);
+      const byNick = candidates.filter((c) => normalizeNickname(c.authorNickname) === targetNick);
+      if (!byNick.length) return [];
+      // 旧卡未填写 UID 时，若其它已上架预设角色存在同名微博昵称，或显式绑定了该 UID，则拒绝归属避免重名混淆。
+      const peers = await runner
+        .select(bindingColumns)
+        .from(characters)
+        .where(
+          and(
+            ne(characters.id, input.characterId),
+            eq(characters.kind, 'preset'),
+            sql`${characters.ownerId} IS NULL`,
+            eq(characters.status, 'published'),
+            or(
+              sql`(${characters.legacyCard} IS NOT NULL AND (${characters.legacyCard} ? 'weibo_profile_json' OR ${characters.legacyCard} ? 'weibo_nickname'))`,
+              sql`${characters.publishedCiphertext} IS NOT NULL`,
+            ),
+          ),
+        );
+      const claimedWeiboIds = new Set<string>();
+      for (const peer of peers) {
+        const peerBinding = await this.publicBinding(tx, peer).catch(() => null);
+        if (!peerBinding) continue;
+        if (normalizeNickname(peerBinding.authorNickname) === targetNick) return [];
+        if (peerBinding.authorWeiboId) claimedWeiboIds.add(peerBinding.authorWeiboId);
+      }
+      matched = byNick.filter((c) => !claimedWeiboIds.has(c.authorWeiboId));
+    }
+    if (!matched.length) return [];
+    const updateIds = matched.map((c) => c.updateId);
+    const updatesQuery = runner
+      .select({ id: publicUpdates.id })
+      .from(publicUpdates)
+      .where(
+        and(
+          eq(publicUpdates.characterId, input.characterId),
+          inArray(publicUpdates.id, updateIds),
+          eq(publicUpdates.source, 'weibo_sync'),
+          eq(publicUpdates.status, 'effective'),
+          lte(publicUpdates.effectiveDate, input.asOfDate),
+          lte(publicUpdates.startDate, input.asOfDate),
+        ),
+      );
+    const effectiveRows = await (tx ? updatesQuery.for('share') : updatesQuery);
+    return effectiveRows.map((row) => row.id);
   }
   async isEffective(
     transaction: Parameters<WeiboPublicationPort['isEffective']>[0],

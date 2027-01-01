@@ -172,20 +172,31 @@ test('重新安装后的空白浏览器登录同一账号不再自动引导，�
 
 test('旧版只记中途退出的记录导入账号，重载后不再次引导', async ({ page }) => {
   await page.route(/\/me\/membership$/, (route) => route.fulfill({ json: membership('pro_plus') }));
+  const readAccount = () =>
+    page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/me/onboarding-guides') && response.request().method() === 'GET',
+    );
+  const initial = readAccount();
   const auth = await login(page, 'browser_guide_legacy');
-  await page.evaluate(
-    (id) =>
-      localStorage.setItem(
-        `weiban:guided-tour:v1:${id}`,
-        JSON.stringify({ completed: [], paused: 'ecology' }),
-      ),
-    auth.user.userId,
-  );
+  expect((await (await initial).json()).seen).toEqual([]);
+  // 只在下次启动前放入旧记录，避免当前页面先同步成功、刷新时丢掉回执。
+  const legacy = await page.addInitScript((id) => {
+    if (window !== window.top) return;
+    localStorage.setItem(
+      `weiban:guided-tour:v1:${id}`,
+      JSON.stringify({ completed: [], paused: 'ecology' }),
+    );
+  }, auth.user.userId);
   const imported = page.waitForResponse(
     (response) =>
       response.url().endsWith('/me/onboarding-guides') && response.request().method() === 'POST',
   );
-  await page.reload();
+  try {
+    await page.reload();
+  } finally {
+    await legacy.dispose();
+  }
   expect((await (await imported).json()).seen).toContain('ecology');
   await page.goto('/services');
   await expectNoGuide(page);
@@ -193,7 +204,9 @@ test('旧版只记中途退出的记录导入账号，重载后不再次引导',
     (id) => localStorage.removeItem(`weiban:guided-tour:v1:${id}`),
     auth.user.userId,
   );
+  const restored = readAccount();
   await page.reload();
+  expect((await (await restored).json()).seen).toContain('ecology');
   await expectNoGuide(page);
 });
 

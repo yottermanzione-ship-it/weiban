@@ -362,3 +362,55 @@ export const membershipChanges = identitySchema.table(
     index('membership_changes_created_idx').on(t.createdAt),
   ],
 );
+// 手机只保留当前环境的带密钥索引和掩码，既不保存原号码，也不保存短信正文。
+export const phoneBindings = identitySchema.table(
+  'phone_bindings',
+  {
+    id: uuid('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .unique()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    numberMac: text('number_mac').notNull().unique(),
+    maskedPhone: text('masked_phone').notNull(),
+    environment: text('environment').notNull(),
+    createdAt: tz('created_at').notNull(),
+  },
+  (t) => [check('phone_bindings_environment_check', sql`${t.environment} in ('test','live')`)],
+);
+export const phonePublicRequests = identitySchema.table(
+  'phone_public_requests',
+  {
+    numberMac: text('number_mac').notNull(),
+    ipMac: text('ip_mac').notNull(),
+    createdAt: tz('created_at').notNull(),
+  },
+  (t) => [index('phone_public_request_time').on(t.createdAt)],
+);
+export const phoneChallenges = identitySchema.table(
+  'phone_challenges',
+  {
+    id: uuid('id').primaryKey(),
+    numberMac: text('number_mac').notNull(),
+    ipMac: text('ip_mac').notNull(),
+    purpose: text('purpose').notNull(),
+    userId: uuid('user_id').references(() => users.id, { onDelete: 'set null' }),
+    stateMac: text('state_mac').notNull(),
+    bindingId: uuid('binding_id'),
+    createdAt: tz('created_at').notNull(),
+    expiresAt: tz('expires_at').notNull(),
+    ready: boolean('ready').notNull().default(false),
+    checking: boolean('checking').notNull().default(false),
+    attempts: integer('attempts').notNull().default(0),
+    closed: boolean('closed').notNull().default(false),
+  },
+  (t) => [
+    check(
+      'phone_challenges_purpose_check',
+      sql`${t.purpose} in ('bind','login','register','reset')`,
+    ),
+    index('phone_challenge_number_time').on(t.numberMac, t.createdAt),
+    index('phone_challenge_user_time').on(t.userId, t.createdAt),
+    index('phone_challenge_created').on(t.createdAt),
+  ],
+);

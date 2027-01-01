@@ -50,8 +50,24 @@ export const FamiliarityEventType = z.enum([
 ]);
 export type FamiliarityEventType = z.infer<typeof FamiliarityEventType>;
 
+/** 阶段门槛由服务端配置，更新门槛后既得等级不回退。 */
+export const FamiliarityStageThresholds = z
+  .array(z.number().int().nonnegative().max(1_000_000))
+  .length(6)
+  .refine((v) => v[0] === 0, { message: '第一阶段的阈值必须是 0' })
+  .refine((v) => v.every((n, i) => i === 0 || n > v[i - 1]!), { message: '阈值必须逐级递增' });
+
 export const FamiliarityInfo = z.object({
   characterId: Id,
+  progressRules: z
+    .object({
+      thresholds: FamiliarityStageThresholds,
+      messagePoints: z.number().int().positive(),
+      dailyCap: z.number().int().positive(),
+      minChars: z.number().int().positive(),
+      intervalSeconds: z.number().int().positive(),
+    })
+    .optional(),
   /** 当前阶段（3.25 起 1–6，名称见 FAMILIARITY_STAGE_NAMES）。被卡住时为卡住后的阶段。 */
   level: FamiliarityLevel,
   /** 当前阶段已积累点数。 */
@@ -154,6 +170,22 @@ export type UpdateAnniversaryRequest = z.infer<typeof UpdateAnniversaryRequest>;
 // ---------- 接口定义 ----------
 
 export const GrowthEndpoints = {
+  restartChat: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/growth/:characterId/restart-chat`,
+    auth: 'user',
+    params: z.object({ characterId: Id }),
+    body: z
+      .object({
+        conversationId: Id,
+        throughSeq: z.number().int().nonnegative().safe(),
+        confirm: z.literal('chat_and_familiarity'),
+      })
+      .strict(),
+    response: z.null(),
+    summary:
+      '只清空本人的当前私聊和好感度，保留人设、聊天偏好、记忆和其他成果。若出现新消息则拒绝。',
+  }),
   getFamiliarity: defineEndpoint({
     method: 'GET',
     path: `${API_PREFIX}/growth/:characterId/familiarity`,
@@ -215,17 +247,6 @@ export const GrowthEndpoints = {
 } as const;
 
 // ---------- 3.25：后台调整阶段阈值 ----------
-
-/**
- * 3.25：好感度六阶段的累计点数阈值（下标 = level - 1）：第一项固定 0，严格递增。默认 [0, 100, 400, 500, 600, 700]
- * ——点数规则（16 号 §11：每条有效消息 +4、每日上限等）不变，只把原来的满级 700 映射到六阶段，
- * 约 100 条有效消息到「亲密好友」。后台改阈值后，已达到的阶段不回落（只升不降）。
- */
-export const FamiliarityStageThresholds = z
-  .array(z.number().int().nonnegative().max(1_000_000))
-  .length(6)
-  .refine((v) => v[0] === 0, { message: '第一阶段的阈值必须是 0' })
-  .refine((v) => v.every((n, i) => i === 0 || n > v[i - 1]!), { message: '阈值必须逐级递增' });
 
 export const FamiliarityStageSettings = z.object({
   thresholds: FamiliarityStageThresholds,

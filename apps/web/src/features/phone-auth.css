@@ -1,0 +1,61 @@
+.wb-phone-form .wx-auth-field > span,
+.wb-phone-form .wb-code-line > label {
+  width: 4.2em;
+  flex: none;
+}
+.wb-phone-form .wb-code-send {
+  background: transparent;
+  color: var(--wb-color-text-link);
+  font-size: var(--wb-font-size-footnote);
+  min-height: 44px;
+  border: 0;
+  padding: 0 0 0 var(--wb-space-2);
+  flex: none;
+  white-space: nowrap;
+}
+.wb-phone-form .wb-code-send:disabled {
+  color: var(--wb-color-text-secondary);
+}
+.wb-phone-form .wb-password-pair .wx-auth-field > span {
+  width: 5em;
+}
+.wb-phone-form .wx-auth-link {
+  margin-top: var(--wb-space-2);
+  min-height: 44px;
+}
+.wb-phone-settings .wx-auth-top .text-button {
+  margin-inline-start: var(--wb-space-3);
+  font-size: var(--wb-font-size-subhead);
+  color: var(--wb-color-text-link);
+}
+.dialog.titled:has(.wb-bind-notice) .dialog-body {
+  gap: var(--wb-space-2);
+  padding-block: 26px 24px;
+}
+.wb-phone-settings .primary.wb-phone-unlink {
+  background: var(--wb-color-text-danger);
+}
+.wb-phone-form .wx-auth-field {
+  min-height: 56px;
+  height: auto;
+}
+.wb-phone-form .wx-auth-field input {
+  min-height: 52px;
+}
+.wb-phone-form .wb-code-line {
+  flex-wrap: wrap;
+}
+.wb-phone-form .wb-code-line input {
+  min-width: 4.25em;
+}
+.wb-phone-form .wb-code-send {
+  margin-left: auto;
+}
+@media (max-width: 359px) {
+  .wb-phone-form.wx-auth-form {
+    padding: 0 var(--wb-space-4);
+  }
+  .wb-phone-form .wx-auth-field input::placeholder {
+    font-size: var(--wb-font-size-subhead);
+  }
+}

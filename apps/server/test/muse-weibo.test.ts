@@ -595,6 +595,118 @@ describeDb('Muse 公开微博：HTTP、PostgreSQL、朋友圈', () => {
     }
   });
 
+  it('近期恋人卡占正常私人动态时段一次，其他角色、其他用户与互评队列都收不到', async () => {
+    const before = clock.now();
+    clock.set('2026-12-03T14:00:00Z');
+    const owner = await account();
+    const id = randomUUID();
+    const cardId = randomUUID();
+    await db.query(
+      `INSERT INTO characters.characters
+        (id,owner_id,kind,status,name,search_text,basis,age_setting,child_appearance,
+        child_features_detected,checks,legacy_card,created_at,updated_at)
+        SELECT $1,$2,'custom','active','手作家','手作家','original','adult',false,false,
+          checks,$3,$4,$4 FROM characters.characters WHERE id=$5`,
+      [
+        id,
+        owner.id,
+        JSON.stringify({
+          display_name: '手作家',
+          core_persona: '做手作',
+          moment_profile_json: { frequency_per_week: [7, 7] },
+        }),
+        clock.now(),
+        role,
+      ],
+    );
+    await contact(owner.id, id);
+    await contact(owner.id, role);
+    await db.query(
+      'INSERT INTO identity.memberships(user_id,pro_plus_until,updated_at) VALUES($1,$2,$3)',
+      [owner.id, new Date(clock.nowMs() + 14 * 86400000), clock.now()],
+    );
+    await request(url)
+      .patch('/api/v1/me/ecology')
+      .set('Authorization', 'Bearer ' + owner.token)
+      .send({ enabled: true, actions: [{ key: 'private_moments', enabled: true }] })
+      .expect(200);
+    await db.query(
+      `INSERT INTO growth.familiarity(id,user_id,character_id,total_points,level,daily_points_date,updated_at,romance_paused)
+      VALUES($1,$2,$3,1700,5,'2026-12-03',$4,true)`,
+      [randomUUID(), owner.id, id, clock.now()],
+    );
+    await db.query(
+      `INSERT INTO growth.cards(id,user_id,character_id,kind,serial_no,title,line,obtained_on,idempotency_key,created_at)
+      VALUES($1,$2,$3,'familiarity',1,'恋人','恋人','2026-12-03','familiarity:5',$4)`,
+      [cardId, owner.id, id, clock.now()],
+    );
+    const billing = vi
+      .spyOn(app.get<BillingReadPort>(BILLING_READ_PORT), 'getSpendStatus')
+      .mockResolvedValue({
+        availableMicros: 200000,
+        depleted: false,
+        insufficient: false,
+        backgroundRemainingTodayMicros: 100000,
+      });
+    const planner = vi.spyOn(app.get(PlannerService), 'decide').mockResolvedValue({
+      choice: 'post_at:9',
+      confidence: 1,
+      reason: 'test',
+      implementation: 'rules',
+      fallback: null,
+      usageRecordId: null,
+    });
+    const ai = app.get(MomentsAiService);
+    const gateway = vi
+      .spyOn(app.get<ModelGatewayPort>(MODEL_GATEWAY_PORT), 'generateText')
+      .mockRejectedValue(new Error('不应请求模型'));
+    const noSource = vi
+      .spyOn(ai as unknown as { pickSource(): Promise<null> }, 'pickSource')
+      .mockResolvedValue(null);
+    try {
+      await ai.maybePost(owner.id, id);
+      expect(await feed(owner.token)).toHaveLength(0);
+      await db.query(
+        'UPDATE growth.familiarity SET romance_paused=false WHERE user_id=$1 AND character_id=$2',
+        [owner.id, id],
+      );
+      await Promise.all([ai.maybePost(owner.id, id), ai.maybePost(owner.id, id)]);
+      const first = await feed(owner.token);
+      expect(first).toHaveLength(1);
+      expect(first[0]).toMatchObject({
+        onlyForYou: true,
+        forwardedPublic: false,
+        images: [],
+        link: null,
+      });
+      const post = first[0]!.postId;
+      const moments = app.get(MomentsService);
+      expect(await moments.getPostVisibleToCharacter(owner.id, post, id)).toMatchObject({
+        onlyForYou: true,
+      });
+      expect(await moments.getPostVisibleToCharacter(owner.id, post, role)).toBeNull();
+      expect(await moments.getPost(friend.id, post)).toBeNull();
+      expect(
+        (
+          await db.query(
+            `SELECT 1 FROM platform.outbox WHERE event_type='moments.post_created' AND event->'payload'->>'postId'=$1`,
+            [post],
+          )
+        ).rows,
+      ).toHaveLength(0);
+      clock.advance(86400000);
+      await ai.maybePost(owner.id, id);
+      expect(await feed(owner.token)).toHaveLength(1);
+      expect(gateway).not.toHaveBeenCalled();
+    } finally {
+      clock.set(before);
+      noSource.mockRestore();
+      gateway.mockRestore();
+      planner.mockRestore();
+      billing.mockRestore();
+    }
+  });
+
   it('纯图片微博送出原帖卡片，角色临时下架时留下回执等恢复', async () => {
     const result = await submit(key, {
       characterId: role,

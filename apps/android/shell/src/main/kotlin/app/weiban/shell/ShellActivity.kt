@@ -138,7 +138,7 @@ class ShellActivity : ComponentActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView() {
-        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG && !ShellPolicy.preview)
         with(webView.settings) {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -152,7 +152,7 @@ class ShellActivity : ComponentActivity() {
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
         downloads.attach(webView)
-        appUpdates.attach(webView)
+        if (!ShellPolicy.preview) appUpdates.attach(webView)
         notices.attach(webView)
         device.attach(webView)
         webView.webViewClient = navigationClient()
@@ -225,7 +225,11 @@ class ShellActivity : ComponentActivity() {
                 request: WebResourceRequest,
                 response: WebResourceResponse,
             ) {
-                if (request.isForMainFrame && response.statusCode >= 400) showErrorPanel()
+                if (request.isForMainFrame && response.statusCode >= 400 &&
+                    !ShellPolicy.entrance(request.url.toString(), response.statusCode)
+                ) {
+                    showErrorPanel()
+                }
             }
 
             override fun onReceivedSslError(

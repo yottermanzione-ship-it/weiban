@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ChatCircle, Megaphone } from './old-icons.js';
+import { DotsThree } from './old-icons.js';
 import {
   EcologyEndpoints,
   type EcologySettings,
@@ -15,11 +15,12 @@ import { useChat } from '../app/chat.js';
 import { api } from '../data/client.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import { CharacterName } from './chat.js';
-import { KindIcon } from './while-away.js';
-import { EmptyState, NavBar } from './shell-kit.js';
+import { ActionSheet, NavBar } from './shell-kit.js';
+import { CharacterAvatar } from './character-avatar.js';
 import { AlertDialog } from './toast.js';
 import { useAuth } from '../app/auth.js';
 import { PublicActivityList } from './public-highlights.js';
+import './timeline.css';
 
 /** 页面内部统一的条目形状：优先来自时间线列表接口（契约 3.0），服务器未提供时退回日常事件接口。 */
 interface Item {
@@ -27,7 +28,6 @@ interface Item {
   date: string;
   time: string;
   summary: string;
-  kind: string;
   source: 'daily_event' | 'character_interaction' | 'public_update' | 'shared_episode' | 'other';
   withCharacterIds: string[];
   ref: TimelineEntry['ref'];
@@ -47,7 +47,6 @@ function fromEntry(entry: TimelineEntry): Item {
         ? ''
         : at.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
     summary: entry.summary,
-    kind: entry.kind ?? '',
     source: known.includes(entry.source) ? (entry.source as Item['source']) : 'other',
     withCharacterIds: entry.withCharacterIds,
     ref: entry.ref,
@@ -59,7 +58,6 @@ function fromDailyEvent(event: DailyEvent): Item {
     date: event.eventDate,
     time: event.eventTime ?? '',
     summary: event.summary,
-    kind: '',
     source: event.source === 'public_feed' ? 'public_update' : 'daily_event',
     withCharacterIds: event.withCharacterId ? [event.withCharacterId] : [],
     ref: null,
@@ -111,10 +109,41 @@ function dayLabel(date: string): string {
   return `${m} 月 ${d} 日 星期${week}`;
 }
 
-function SourceIcon({ item }: { item: Item }) {
-  if (item.source === 'character_interaction') return <ChatCircle size={16} aria-hidden />;
-  if (item.source === 'public_update') return <Megaphone size={16} aria-hidden />;
-  return <KindIcon kind={item.kind} />;
+/** 按实际排版判断是否有第五行，字号和屏宽变化时重新计算。 */
+function ActivityText({ summary, children }: { summary: string; children: ReactNode }) {
+  const ref = useRef<HTMLParagraphElement>(null);
+  const [canExpand, setCanExpand] = useState(false);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const node = ref.current;
+    if (!node || open) return;
+    const check = () => setCanExpand(node.scrollHeight > node.clientHeight + 1);
+    check();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(check);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [summary, open]);
+  return (
+    <>
+      <p ref={ref} className={open ? '' : 'clamp-4'}>
+        {summary}
+      </p>
+      <div className="activity-actions">
+        {(canExpand || open) && (
+          <button
+            type="button"
+            className="plain activity-expand"
+            aria-expanded={open}
+            onClick={() => setOpen(!open)}
+          >
+            {open ? '收起' : '展开'}
+          </button>
+        )}
+        {children}
+      </div>
+    </>
+  );
 }
 
 function TimelineItem({
@@ -126,47 +155,62 @@ function TimelineItem({
   onAsk?(text: string): void;
   onRemove?(item: Item): void;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [more, setMore] = useState(false);
+  const episode = item.source === 'shared_episode' ? item : undefined;
+  const time = item.time;
+  const source =
+    item.source === 'public_update'
+      ? '公开资料'
+      : item.source === 'shared_episode'
+        ? '我们一起'
+        : '';
   return (
-    <li className="timeline-item">
-      <span className="timeline-dot" aria-hidden />
-      <div className="timeline-content">
-        <small className="timeline-time">
-          {item.time} <SourceIcon item={item} />
-        </small>
-        <p className={expanded ? '' : 'clamp-4'}>{item.summary}</p>
-        {item.summary.length > 80 && !expanded && (
-          <button className="text-button" onClick={() => setExpanded(true)}>
-            展开
-          </button>
-        )}
-        <div className="timeline-actions">
-          {item.source === 'shared_episode' && (
-            <>
-              <span className="tag">我们一起</span>
-              <button className="text-button danger" onClick={() => onRemove?.(item)}>
-                删除并忘记
-              </button>
-            </>
-          )}
-          {item.withCharacterIds.map((id) => (
-            <Link key={id} to={`/characters/${id}`}>
-              <CharacterName id={id} />
-            </Link>
-          ))}
-          {item.source === 'public_update' && <span className="tag">公开资料</span>}
-          {item.source === 'public_update' && item.ref?.kind === 'url' && (
+    <li className="activity-item">
+      <div className="timeline-meta">
+        {time && <time>{time}</time>}
+        {source && <span>{source}</span>}
+        {item.withCharacterIds.map((id) => (
+          <Link key={id} to={`/characters/${id}`}>
+            <CharacterName id={id} />
+          </Link>
+        ))}
+      </div>
+      <ActivityText summary={item.summary}>
+        {item.source === 'public_update' &&
+          item.ref?.kind === 'url' &&
+          item.ref.id.startsWith('https://') && (
             <a href={item.ref.id} target="_blank" rel="noreferrer noopener">
-              来源
+              查看出处
             </a>
           )}
-          {onAsk && (
-            <button className="text-button" onClick={() => onAsk(`${item.summary}是怎么回事？`)}>
-              问问 TA ›
-            </button>
-          )}
-        </div>
-      </div>
+        {onAsk && (
+          <button
+            type="button"
+            className="plain"
+            onClick={() => onAsk(`${item.summary}是怎么回事？`)}
+          >
+            问问 TA
+          </button>
+        )}
+        {episode && (
+          <button
+            type="button"
+            className="plain activity-more"
+            aria-label="更多操作"
+            aria-haspopup="menu"
+            onClick={() => setMore(true)}
+          >
+            <DotsThree size={20} aria-hidden />
+          </button>
+        )}
+      </ActivityText>
+      {episode && more && (
+        <ActionSheet
+          title="这段共同经历"
+          onClose={() => setMore(false)}
+          items={[{ label: '删除并忘记', danger: true, onClick: () => onRemove?.(episode) }]}
+        />
+      )}
     </li>
   );
 }
@@ -193,10 +237,6 @@ function TimelineEcologyNotice({
   } else return null;
   return (
     <section className="inline-tip timeline-daily-note" aria-label="TA 的日常">
-      <div>
-        <strong>TA 的日常</strong>
-        <Link to={to}>查看生态设置</Link>
-      </div>
       <p>
         {message.map((phrase) => (
           <span className="phrase" key={phrase}>
@@ -204,6 +244,7 @@ function TimelineEcologyNotice({
           </span>
         ))}
       </p>
+      <Link to={to}>查看生态设置</Link>
     </section>
   );
 }
@@ -369,12 +410,24 @@ export function TimelinePage() {
     ? (text: string) => navigate(`/chat/${contact.conversationId}`, { state: { prefill: text } })
     : undefined;
   return (
-    <main>
+    <main className="character-activity">
       <NavBar title="TA 的动态" fallback={`/characters/${characterId}`} />
-      <h2 className="timeline-friend">
-        <CharacterName id={characterId} fallback={contact?.remark} />
-      </h2>
+      <div className="timeline-owner">
+        <CharacterAvatar id={characterId} size={40} radius={6} />
+        <h2>
+          <CharacterName id={characterId} fallback={contact?.remark} />
+        </h2>
+      </div>
       {!!recent?.items?.length && <PublicActivityList data={recent} onAsk={ask} />}
+      {highlights.error && contact && highlights.errorCode !== 'not_found' && (
+        <div className="panel public-state" role="alert">
+          <span>作品与公开活动加载失败</span>
+          <button type="button" className="plain" onClick={refreshHighlights}>
+            重试
+          </button>
+        </div>
+      )}
+      <h2 className="activity-heading">日常记录</h2>
       {ecology.data && !ecology.error && (
         <TimelineEcologyNotice
           settings={ecology.data}
@@ -395,13 +448,15 @@ export function TimelinePage() {
           <button onClick={() => void load()}>重试</button>
         </div>
       )}
-      {items.length === 0 && !pinned.size && !loading && !error && done && (
-        <EmptyState icon="wechat/finder" title="TA 的动态会出现在这里" />
+      {!groups.length && !loading && !error && done && (
+        <p className="hint center activity-empty">近 90 天没有日常记录</p>
       )}
       {groups.map(([date, list]) => (
-        <section key={date}>
-          <h2 className="group-label">{dayLabel(date)}</h2>
-          <ul className="timeline">
+        <section key={date} className="activity-day">
+          <h3>
+            <time dateTime={date}>{dayLabel(date)}</time>
+          </h3>
+          <ul>
             {list.map((item) => (
               <TimelineItem
                 key={item.id}
@@ -421,7 +476,7 @@ export function TimelinePage() {
           加载失败，点击重试
         </button>
       )}
-      {items.length > 0 && done && <p className="hint center">只保留最近 90 天</p>}
+      {groups.length > 0 && done && <p className="hint center">仅显示最近 90 天的日常记录</p>}
       {!done && <div ref={sentinel} className="timeline-sentinel" aria-hidden />}
       {items.length > 0 && loading && <p role="status">正在读取…</p>}
       {removing && (
@@ -429,7 +484,7 @@ export function TimelinePage() {
           title="删除这段共同经历？"
           message={
             <>
-              <p>TA 将不再通过共同经历想起这件事，旧任务也不会重新写回。</p>
+              <p>TA 将不再通过共同经历想起这件事。</p>
               {removeError && <p role="alert">{removeError}</p>}
             </>
           }

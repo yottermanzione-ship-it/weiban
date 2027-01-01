@@ -63,12 +63,14 @@ export const CompanionSettings = z.object({
   updatedAt: Timestamp,
   /** 可选响应字段维持2.2客户端兼容，服务端始终返回实际值。 */
   personaFit: z.number().int().min(1).max(5).optional(),
+  /** 仅私聊文字可使用一处简短动作，默认关。 */
+  actionNarration: z.boolean().optional(),
   scenarioMode: ScenarioMode.optional(),
   proactiveMessages: z.boolean().optional(),
   proactiveFrequency: ProactiveFrequency.optional(),
   proactiveCalls: z.boolean().optional(),
   dailyLife: z.boolean().optional(),
-  /** 3.0：该角色发语音、通话用的音色（MED-03 第 1 条，音色库见 GET /voices）；null = 用预设角色默认音色或平台默认。 */
+  /** 3.0：该角色发语音、通话用的音色（MED-03 第 1 条，好友可选音色见 GET /characters/:characterId/voices）；null = 用预设角色默认音色或平台默认。 */
   voiceId: Id.nullable().optional(),
   scenarioPresetId: ScenarioPresetId.nullable().optional(),
   scenarioPresetName: z.string().optional(),

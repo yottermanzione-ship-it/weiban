@@ -1,4 +1,5 @@
 import type { LinkPreview, MediaObject, MediaPurpose } from '../http/media.js';
+import type { Voice } from '../http/assets.js';
 import type { Tx } from './common.js';
 
 /** 媒体元数据（不含短期下载链接；事务内校验与写路径按此读取，不签发无用链接）。 */
@@ -99,7 +100,26 @@ export interface MediaAssetReadPort {
   listStickersForCharacter(
     characterId: string,
   ): Promise<Array<{ stickerId: string; mediaId: string; description: string; tags?: string[] }>>;
-  getVoice(voiceId: string): Promise<{
+  listUserVoices(
+    userId: string,
+    characterId?: string | null,
+  ): Promise<{ items: Voice[]; dedicatedVoiceId?: string | null }>;
+  /** 只返回本角色已核准的音色。MiMo 复刻也可引用角色唯一的旧平台样音。 */
+  messageVoiceId?(
+    characterId: string,
+    voiceId: string,
+    modelKey: string,
+    tx?: Tx,
+    expectedSampleId?: string,
+  ): Promise<string | null>;
+  /** 仅供管理端绑定与回显，不返回合成信息。 */
+  getVoiceForBinding(voiceId: string): Promise<{ name: string; enabled: boolean } | null>;
+  /** 不传角色时仅匹配通用音色。 */
+  getVoice(
+    voiceId: string,
+    characterId?: string | null,
+    tx?: Tx,
+  ): Promise<{
     voiceId: string;
     name: string;
     providerVoiceKey: string;
@@ -114,7 +134,10 @@ export interface MediaAssetReadPort {
    * 按供应商音色键找已启用的媒体音色。旧卡角色的 voice_json / qwen_voice_id 存的是供应商
    * 音色 id，不是 media.voices 的主键；音色解析先按主键找，找不到再按这个键找。
    */
-  findEnabledVoiceByProviderKey?(providerVoiceKey: string): Promise<{ voiceId: string } | null>;
+  findEnabledVoiceByProviderKey?(
+    providerVoiceKey: string,
+    characterId?: string | null,
+  ): Promise<{ voiceId: string } | null>;
   listCardTemplates(
     kind: string,
     portraitFreeOnly: boolean,

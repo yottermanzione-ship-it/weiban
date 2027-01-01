@@ -1,0 +1,37 @@
+[Unit]
+Description=Weiban production isolated TLS gateway
+Requires=weiban-free-production.socket
+After=weiban-free-production.socket
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -IB /opt/weiban-free-production/relay.py
+LoadCredential=server.crt:/var/lib/weiban-beijing-prod/app-secrets/free-chat/server.crt
+LoadCredential=server.key:/etc/weiban-free-production/server.key
+DynamicUser=yes
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+CapabilityBoundingSet=
+LimitNOFILE=64
+LimitCORE=0
+TasksMax=10
+MemoryMax=192M
+CPUQuota=40%
+StandardOutput=null
+StandardError=null

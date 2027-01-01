@@ -12,9 +12,11 @@
  *   同一用户同时进行的付费调用有上限（满了前台排队几秒、后台直接拒绝）；结算按实际用量全额扣，余额可以变负。
  *   余额为负后 available ≤ 0，后续一切付费调用在这里被拒，直到充值。平台账户不受影响。
  */
+import { FreeChatPool } from './free-chat.js';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   ModelPurpose,
+  ReplyService,
   type BillingReservationPort,
   type IdentityReadPort,
   type ReserveResult,
@@ -102,6 +104,7 @@ export class ReservationService implements BillingReservationPort {
     @Inject(APP_CONFIG) config: AppConfig,
     @Inject(LOGGER) logger: Logger,
     @Inject(PostpaidSettingsService) private readonly postpaid: PostpaidSettingsService,
+    @Inject(FreeChatPool) private readonly freeChat: FreeChatPool,
   ) {
     this.log = logger.child({ module: 'billing' });
     void config; // 旧透支环境配置不再赋予权限。
@@ -119,6 +122,15 @@ export class ReservationService implements BillingReservationPort {
     if (!validUsage(input.estimate)) throw new BillingUsageError('估算用量必须是非负数');
     const kind = input.account.kind;
     const userId = input.account.kind === 'user' ? input.account.userId : null;
+    if (
+      input.replyService !== undefined &&
+      (!ReplyService.safeParse(input.replyService).success ||
+        input.purpose !== 'chat_reply' ||
+        !userId ||
+        !input.characterId ||
+        input.freeChatLease !== undefined)
+    )
+      return fail('price_missing', '独立服务不能使用免费聊天线路');
     // 读用户时区放在事务外（不在持有行锁时等别的查询）
     const timeZone = userId
       ? safeTimeZone((await this.identity.getProfile(userId))?.timeZone)
@@ -177,12 +189,29 @@ export class ReservationService implements BillingReservationPort {
         account = { ...account, timeZone };
       }
 
+      if (
+        !(await this.freeChat.permits(
+          tx,
+          userId,
+          input.modelKey,
+          input.freeChatLease,
+          input.characterId,
+          input.purpose === 'chat_reply' && input.replyService === undefined,
+        )) ||
+        (input.freeChatLease && (input.purpose !== 'chat_reply' || kind !== 'user' || background))
+      )
+        return fail('price_missing', '该调用不在免费畅聊范围内');
       // 幂等：同一个键返回同一个冻结（加锁之后再查，并发的同键请求排队后能看到前一个）
       const [existing] = await tx.db
         .select()
         .from(holds)
         .where(eq(holds.idempotencyKey, input.idempotencyKey));
       if (existing) {
+        if (
+          existing.riskSnapshot?.freeChatLease !== input.freeChatLease ||
+          existing.riskSnapshot?.replyService !== input.replyService
+        )
+          return fail('price_missing', '免费畅聊请求不能更换计费方式');
         if (existing.accountId !== account.id) {
           throw new BillingUsageError('同一个幂等键被用于不同的账户');
         }
@@ -237,6 +266,14 @@ export class ReservationService implements BillingReservationPort {
       if (version.status !== 'active' && version.status !== 'retired')
         return fail('price_missing', '不能按未生效价目表调用');
       const rows = await this.prices.modelPrices(tx, version.id, input.modelKey);
+      if (
+        input.freeChatLease &&
+        (rows.some((r) => r.priceMicros !== 0 || r.costMicros !== 0) ||
+          Object.values(input.routeCostRates ?? {}).some((v) => v !== 0) ||
+          input.ceiling?.pricingModels?.some((k) => k !== input.modelKey) ||
+          version.status !== 'active')
+      )
+        return fail('price_missing', '免费池要求所有价格和线路成本均为零');
       if (rows.length === 0) return fail('price_missing', '当前价目表没有该模型的价格');
       if (!input.ceiling || !input.ceiling.evidence.trim() || !validUsage(input.ceiling.usage))
         return fail('price_missing', '需配置并验证计费上限');
@@ -376,6 +413,8 @@ export class ReservationService implements BillingReservationPort {
         releaseSnapshot: null,
         riskSnapshot: {
           phase: 'reserved',
+          ...(input.replyService ? { replyService: input.replyService } : {}),
+          ...(input.freeChatLease ? { freeChatLease: input.freeChatLease } : {}),
           costUpperMicros: reservedCost,
           uncertainMicros: 0,
           ...(input.routeCostRates ? { routeCostRates: input.routeCostRates } : {}),
@@ -400,7 +439,7 @@ export class ReservationService implements BillingReservationPort {
     const initial = await this.findHold(input.holdId);
     const limits = initial.postpaid ? await this.postpaid.limits() : null;
     return this.database.transaction(async (tx) => {
-      await this.ledger.lockAccountById(tx, initial.accountId);
+      const owner = await this.ledger.lockAccountById(tx, initial.accountId);
       const hold = await this.lockHold(tx, input.holdId);
       if (
         hold.status !== 'active' ||
@@ -417,6 +456,28 @@ export class ReservationService implements BillingReservationPort {
         )
           return false;
       }
+      const service = hold.riskSnapshot.replyService;
+      if (
+        service !== undefined &&
+        (!ReplyService.safeParse(service).success ||
+          hold.purpose !== 'chat_reply' ||
+          !owner.userId ||
+          !hold.characterId ||
+          hold.riskSnapshot.freeChatLease !== undefined)
+      )
+        return false;
+      if (
+        !(await this.freeChat.authorizeSend(
+          tx,
+          owner.userId,
+          hold.modelKey,
+          hold.priceVersionId,
+          hold.riskSnapshot.freeChatLease,
+          hold.characterId,
+          hold.purpose === 'chat_reply' && service === undefined,
+        ))
+      )
+        return false;
       // 3.26（G3-2）：同一路由有「成本待核」的旧调用时不再拒绝新调用（总经理确认：缺用量不暂停线路）。
       // 待核风险照常记在平台预算与对账里，由后台核实；这里只保留锁，和写入待核风险串行。
       await this.lockCallRoute(tx, input.upstreamId, input.upstreamModelId);
@@ -504,7 +565,21 @@ export class ReservationService implements BillingReservationPort {
           : 0;
       const previousAbsorbed = hold.status === 'released' ? (hold.absorbedCostMicros ?? 0) : 0;
       // 已人工核实的供应商成本不被极迟响应/价目表推算重新覆盖。
-      const verifiedCost = hold.riskSnapshot?.resolution?.costMicros;
+      if (
+        input.freeSearchEngine !== undefined &&
+        (!['parallel-search', 'keenable-search'].includes(input.freeSearchEngine) ||
+          account.kind !== 'platform' ||
+          !actualKnown ||
+          input.actualEstimated ||
+          !['admin_public_update_search', 'web_search', 'search_candidates'].includes(
+            hold.purpose,
+          ) ||
+          input.actual.searchCalls !== 1 ||
+          Object.keys(input.actual).length !== 1)
+      )
+        throw new BillingUsageError('免费搜索标记与实际业务不符');
+      const verifiedCost =
+        hold.riskSnapshot?.resolution?.costMicros ?? (input.freeSearchEngine ? 0 : undefined);
       const costKnown =
         verifiedCost !== undefined || (actualKnown && priced.unpricedUnits.length === 0);
       const knownCost =
@@ -573,6 +648,7 @@ export class ReservationService implements BillingReservationPort {
         });
       }
       const output: SettleOutput = {
+        ...(input.freeSearchEngine ? { freeSearchEngine: input.freeSearchEngine } : {}),
         ledgerEntryId: entry.id,
         amountMicros: amount,
         costMicros: knownCost,

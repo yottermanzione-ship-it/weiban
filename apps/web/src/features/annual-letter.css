@@ -1,0 +1,622 @@
+/*
+ * 微伴年度来信（2026-12）：克制、有温度的聊天页年末轻条与纸信阅读排版。
+ * 遵循微伴令牌（--wb-* / --ui-*），不堆卡片、不用厚重拟物阴影与装饰图标；
+ * 完整支持浅色、暗色（跟随系统与手动 data-scheme）、字号缩放（--wb-font-scale）与 360px 窄屏。
+ */
+
+:root {
+  --al-page-bg: #f3f1ec;
+  --al-paper-bg: #fcfbf7;
+  --al-strip-bg: #faf8f3;
+  --al-hairline: rgba(45, 38, 28, 0.1);
+  --al-ink: #1f1c18;
+  --al-ink-secondary: #5c554c;
+  --al-ink-muted: #766e63;
+  --al-error-ink: #c83e3b;
+  --al-input-bg: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-scheme='light']) {
+    --al-page-bg: var(--wb-color-bg-page);
+    --al-paper-bg: #1c1b19;
+    --al-strip-bg: #1a1917;
+    --al-hairline: rgba(255, 248, 236, 0.09);
+    --al-ink: rgba(244, 239, 231, 0.88);
+    --al-ink-secondary: rgba(226, 219, 209, 0.64);
+    --al-ink-muted: rgba(212, 204, 193, 0.48);
+    --al-error-ink: #ff8585;
+    --al-input-bg: #232220;
+  }
+}
+
+:root[data-scheme='dark'] {
+  --al-page-bg: var(--wb-color-bg-page);
+  --al-paper-bg: #1c1b19;
+  --al-strip-bg: #1a1917;
+  --al-hairline: rgba(255, 248, 236, 0.09);
+  --al-ink: rgba(244, 239, 231, 0.88);
+  --al-ink-secondary: rgba(226, 219, 209, 0.64);
+  --al-ink-muted: rgba(212, 204, 193, 0.48);
+  --al-error-ink: #ff8585;
+  --al-input-bg: #232220;
+}
+
+/* ---------- 聊天页顶部年末轻条（全宽细线，无厚阴影、无叠卡） ---------- */
+
+.al-chat-banner {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 12px 16px;
+  background: var(--al-strip-bg);
+  border-bottom: 1px solid var(--al-hairline);
+  color: var(--al-ink);
+  flex-shrink: 0;
+}
+
+.al-strip-invite {
+  display: grid;
+  gap: 6px;
+}
+
+.al-strip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wb-space-4);
+  min-width: 0;
+}
+
+.al-strip-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.al-strip-kicker {
+  margin: 0;
+  font-size: var(--wb-font-size-caption1);
+  color: var(--al-ink-muted);
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+}
+
+.al-strip-greeting {
+  margin: 0;
+  font-family: var(--wb-font-family-serif);
+  font-size: var(--wb-font-size-callout);
+  line-height: 1.65;
+  color: var(--al-ink);
+  word-break: break-word;
+}
+
+.al-strip-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--wb-font-size-subhead);
+  font-weight: var(--wb-font-weight-medium);
+  color: var(--al-ink);
+  line-height: 1.45;
+}
+
+.al-strip-preview {
+  margin: 0;
+  font-family: var(--wb-font-family-serif);
+  font-size: var(--wb-font-size-subhead);
+  line-height: 1.5;
+  color: var(--al-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.al-strip-note {
+  margin: 0;
+  font-size: var(--wb-font-size-caption1);
+  line-height: 1.5;
+  color: var(--al-ink-muted);
+  word-break: break-word;
+}
+
+.al-strip-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--wb-space-4);
+  margin-top: 4px;
+}
+
+/* ---------- 按钮与克制文字动作 ---------- */
+
+.al-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 6px 16px;
+  border: 0;
+  border-radius: var(--wb-radius-md);
+  background: var(--ui-button-primary-bg);
+  color: var(--ui-button-primary-text);
+  font-size: var(--wb-font-size-subhead);
+  font-weight: var(--wb-font-weight-medium);
+  text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: opacity var(--wb-motion-duration-fast) var(--ui-ease-out);
+}
+
+.al-btn-primary.al-btn-compact {
+  min-height: 36px;
+  padding: 6px 16px;
+}
+
+.al-btn-primary:active:not(:disabled) {
+  background: var(--ui-button-primary-bg-pressed);
+}
+
+.al-btn-primary:disabled {
+  background: var(--ui-button-disabled-bg);
+  color: var(--ui-button-disabled-text);
+  cursor: default;
+}
+
+.al-text-action,
+.al-text-muted-btn,
+.al-text-muted-link,
+.al-meta-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  font-size: var(--wb-font-size-subhead);
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.al-text-action {
+  color: var(--ui-text-action);
+  font-weight: var(--wb-font-weight-medium);
+  flex-shrink: 0;
+}
+
+.al-text-muted-btn,
+.al-text-muted-link {
+  color: var(--al-ink-muted);
+}
+
+.al-text-muted-btn:disabled {
+  opacity: var(--wb-opacity-disabled);
+  cursor: default;
+}
+
+.al-meta-link {
+  font-size: var(--wb-font-size-caption1);
+  color: var(--al-ink-muted);
+}
+
+.al-inline-error {
+  margin: 0;
+  font-size: var(--wb-font-size-footnote);
+  line-height: 1.55;
+  color: var(--al-error-ink);
+  word-break: break-word;
+}
+
+/* 写信中呼吸小圆点：轻声提示仍在写，不抢注意力。 */
+.al-ink-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--wb-radius-full);
+  background: var(--ui-button-primary-bg);
+  flex-shrink: 0;
+  animation: al-breathe 1.8s ease-in-out infinite;
+}
+
+@keyframes al-breathe {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* ---------- 独立纸信阅读与邀请页 ---------- */
+
+.al-page {
+  min-height: 100dvh;
+  background: var(--al-page-bg);
+  color: var(--al-ink);
+  padding-bottom: calc(var(--wb-space-8) + env(safe-area-inset-bottom, 0px));
+}
+
+.al-container {
+  max-width: 600px;
+  margin: 0 auto;
+  padding: var(--wb-space-5) var(--wb-space-4);
+  display: grid;
+  gap: var(--wb-space-5);
+}
+
+.al-year-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--wb-space-6);
+  border-bottom: 1px solid var(--al-hairline);
+  padding: 0 2px;
+}
+
+.al-year-tab {
+  position: relative;
+  min-height: 40px;
+  padding: 6px 2px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--al-ink-muted);
+  font-size: var(--wb-font-size-subhead);
+  cursor: pointer;
+}
+
+.al-year-tab[aria-selected='true'] {
+  color: var(--al-ink);
+  font-weight: var(--wb-font-weight-semibold);
+}
+
+.al-year-tab[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--al-ink);
+  opacity: 0.72;
+}
+
+.al-season-quiet-note {
+  margin: 0;
+  font-size: var(--wb-font-size-caption1);
+  line-height: 1.6;
+  color: var(--al-ink-muted);
+}
+
+.al-reading-wrap {
+  display: grid;
+  gap: var(--wb-space-5);
+}
+
+/* 纸信正文主纸张：干净、通透、细边无阴影 */
+.al-letter-sheet,
+.al-sheet-state {
+  background: var(--al-paper-bg);
+  border: 1px solid var(--al-hairline);
+  border-radius: var(--wb-radius-md);
+  padding: 28px 24px 32px;
+  color: var(--al-ink);
+}
+
+.al-letter-sheet {
+  animation: al-unfold var(--wb-motion-duration-slow) var(--ui-ease-out);
+}
+
+@keyframes al-unfold {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.al-sheet-masthead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--wb-space-3);
+  padding-bottom: 14px;
+  margin-bottom: 24px;
+  border-bottom: 1px solid var(--al-hairline);
+  font-size: var(--wb-font-size-caption1);
+  color: var(--al-ink-muted);
+  letter-spacing: 0.03em;
+}
+
+.al-sheet-masthead span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.al-letter-body {
+  font-family: var(--wb-font-family-serif);
+  font-size: var(--wb-font-size-body-small);
+  line-height: 2;
+  letter-spacing: 0.025em;
+  color: var(--al-ink);
+  word-break: break-word;
+}
+
+.al-salutation {
+  margin: 0 0 18px;
+  text-indent: 0;
+  font-size: var(--wb-font-size-body);
+  font-weight: var(--wb-font-weight-medium);
+  line-height: 1.7;
+  color: var(--al-ink);
+}
+
+.al-letter-paragraphs {
+  display: grid;
+  gap: 1.05em;
+}
+
+.al-letter-paragraphs p {
+  margin: 0;
+  text-indent: 2em;
+  white-space: pre-wrap;
+}
+
+.al-signoff {
+  margin-top: 32px;
+  text-align: right;
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+}
+
+.al-closing-note {
+  margin: 0 0 4px;
+  text-indent: 0;
+  font-size: var(--wb-font-size-body-small);
+  color: var(--al-ink-secondary);
+}
+
+.al-signature {
+  margin: 0;
+  text-indent: 0;
+  font-size: var(--wb-font-size-body-small);
+  color: var(--al-ink);
+}
+
+.al-letter-date {
+  font-family: var(--wb-font-family-sans);
+  font-size: var(--wb-font-size-caption1);
+  letter-spacing: 0.04em;
+  color: var(--al-ink-muted);
+}
+
+/* ---------- 读完自然回聊天 ---------- */
+
+.al-reply-bridge {
+  display: flex;
+  align-items: center;
+  gap: var(--wb-space-3);
+  padding: 6px 6px 6px 14px;
+  background: var(--al-input-bg);
+  border: 1px solid var(--al-hairline);
+  border-radius: var(--wb-radius-md);
+  transition: border-color var(--wb-motion-duration-fast) var(--ui-ease-out);
+}
+
+.al-reply-bridge:focus-within {
+  border-color: var(--wb-color-border-focus);
+}
+
+.al-reply-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--al-ink);
+  font-family: var(--wb-font-family-sans);
+  font-size: var(--wb-font-size-subhead);
+  line-height: 1.45;
+  outline: none;
+}
+
+.al-reply-input::placeholder {
+  color: var(--al-ink-muted);
+}
+
+.al-reading-tools {
+  display: grid;
+  gap: 6px;
+  padding: 0 4px;
+}
+
+.al-tools-row {
+  display: flex;
+  align-items: center;
+  gap: var(--wb-space-5);
+}
+
+.al-sheet-footer {
+  display: grid;
+  gap: 6px;
+  font-size: var(--wb-font-size-caption1);
+  color: var(--al-ink-muted);
+  line-height: 1.65;
+}
+
+.al-sheet-footer summary {
+  min-height: 32px;
+  line-height: 32px;
+  cursor: pointer;
+  color: var(--al-ink-muted);
+}
+
+.al-sheet-footer span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 非成信状态（写信中 / 邀请 / 失败 / 拒绝 / 不可用） ---------- */
+
+.al-state-body {
+  display: grid;
+  gap: var(--wb-space-4);
+}
+
+.al-writing-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--wb-font-size-callout);
+  font-weight: var(--wb-font-weight-medium);
+  color: var(--al-ink);
+  line-height: 1.5;
+}
+
+.al-state-letter {
+  margin: 0;
+  font-family: var(--wb-font-family-serif);
+  font-size: var(--wb-font-size-body-small);
+  line-height: 1.9;
+  color: var(--al-ink);
+  word-break: break-word;
+}
+
+.al-state-note {
+  margin: 0;
+  font-size: var(--wb-font-size-footnote);
+  line-height: 1.65;
+  color: var(--al-ink-secondary);
+  word-break: break-word;
+}
+
+.al-sheet-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--wb-space-5);
+  margin-top: 4px;
+}
+
+/* ---------- 历年来信（安静细线列表，无厚边框叠卡） ---------- */
+
+.al-history-section {
+  display: grid;
+  gap: var(--wb-space-2);
+}
+
+.al-history-heading {
+  margin: 0;
+  padding: 0 4px;
+  font-size: var(--wb-font-size-caption1);
+  font-weight: var(--wb-font-weight-regular);
+  color: var(--al-ink-muted);
+}
+
+.al-history-list {
+  background: var(--al-paper-bg);
+  border-top: 1px solid var(--al-hairline);
+  border-bottom: 1px solid var(--al-hairline);
+  display: grid;
+}
+
+.al-history-item {
+  width: 100%;
+  text-align: left;
+  display: grid;
+  gap: 4px;
+  padding: 14px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--al-hairline);
+  background: transparent;
+  color: var(--al-ink);
+  cursor: pointer;
+}
+
+.al-history-item:last-child {
+  border-bottom: 0;
+}
+
+.al-history-item[aria-current='true'] strong {
+  color: var(--ui-text-action);
+}
+
+.al-history-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wb-space-3);
+  font-size: var(--wb-font-size-subhead);
+}
+
+.al-history-status {
+  font-size: var(--wb-font-size-caption1);
+  color: var(--al-ink-muted);
+}
+
+.al-history-item p {
+  margin: 0;
+  font-family: var(--wb-font-family-serif);
+  font-size: var(--wb-font-size-footnote);
+  line-height: 1.5;
+  color: var(--al-ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 响应式与减少动态效果 ---------- */
+
+@media (min-width: 520px) {
+  .al-letter-sheet,
+  .al-sheet-state {
+    padding: 40px 40px 42px;
+  }
+}
+
+@media (max-width: 380px) {
+  .al-chat-banner {
+    padding: 11px 14px;
+  }
+  .al-strip-row {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: var(--wb-space-3);
+  }
+  .al-strip-copy {
+    width: 100%;
+  }
+  .al-container {
+    padding: var(--wb-space-3);
+  }
+  .al-letter-sheet,
+  .al-sheet-state {
+    padding: 22px 18px 26px;
+  }
+  .al-reply-bridge {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 8px 10px 10px;
+  }
+  .al-reply-bridge .al-btn-primary {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .al-letter-sheet,
+  .al-ink-dot {
+    animation: none;
+  }
+}

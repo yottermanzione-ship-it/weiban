@@ -266,6 +266,7 @@ export class PlayAiService {
       characterId: t.characterId,
       conversationId: t.conversationId,
       purpose: input.purpose,
+      ...(input.purpose === 'chat_reply' ? { replyService: 'play' as const } : {}),
       billingOwner: 'user',
       modelRole: 'chat',
       countAsBackground: input.background,

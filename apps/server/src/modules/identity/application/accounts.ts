@@ -1,6 +1,8 @@
 /**
  * 账号：开放注册、登录、退出、注销申请；邀请码及新增赠分按11 C8停用。
  */
+import { randomBytes } from 'node:crypto';
+import { invalidatePhoneProofs } from './phone-revocation.js';
 import { Inject, Injectable } from '@nestjs/common';
 import type { AuthResponse, CurrentUser, DeviceInfo, SessionKind } from '@weiban/contracts';
 import { and, eq, or, sql } from 'drizzle-orm';
@@ -22,8 +24,9 @@ import {
   type Outbox,
 } from '../../../platform/index.js';
 import { passwordWeakness, throttleKey, isValidTimeZone } from '../domain/rules.js';
-import { profiles, users, loginAliases } from '../infra/db/schema.js';
+import { profiles, users, loginAliases, loginThrottle } from '../infra/db/schema.js';
 import { LoginThrottle } from '../infra/login-throttle.js';
+import { PhoneChannel } from '../infra/phone-channel.js';
 import { PasswordHasher } from '../infra/password-hasher.js';
 import { invalidTimeZone, SettingsService } from './settings.js';
 import { SessionService, type CreatedSession } from './sessions.js';
@@ -73,6 +76,7 @@ export class AccountService {
     @Inject(PASSWORD_HASHER) private readonly hasher: PasswordHasher,
     @Inject(LOGIN_THROTTLE) private readonly throttle: LoginThrottle,
     @Inject(SessionService) private readonly sessions: SessionService,
+    @Inject(PhoneChannel) private readonly phone: PhoneChannel,
     @Inject(SettingsService) private readonly settings: SettingsService,
     @Inject(LOGGER) logger: Logger,
   ) {
@@ -89,13 +93,8 @@ export class AccountService {
     input: RegisterInput,
     ip: string,
   ): Promise<{ response: AuthResponse; created: boolean }> {
-    if (!isValidTimeZone(input.device.timeZone)) throw invalidTimeZone('device.timeZone');
-    const ipKey = throttleKey('ip', ip);
-    if (await this.throttle.isLocked([ipKey])) {
-      throw new AppError('rate_limited', '尝试次数太多，请 15 分钟后再试');
-    }
-    const weakness = passwordWeakness(input.password, input.username);
-    if (weakness) throw new AppError('password_too_weak', weakness);
+    if (this.phone.bindingRequiredAt !== null) throw new AppError('forbidden', '请用手机号注册');
+    await this.checkRegistration(input, ip);
 
     const passwordHash = await this.hasher.hash(input.password);
 
@@ -118,40 +117,74 @@ export class AccountService {
         }
         if (existing) throw new AppError('username_taken', '用户名已被占用');
 
-        const userId = newId();
-        await tx.db.insert(users).values({
-          id: userId,
-          username: input.username,
-          passwordHash,
-          role: 'user',
-          status: 'active',
-          createdAt: now,
-          updatedAt: now,
-        });
-        await this.settings.createDefaults(tx, userId, input.device.timeZone);
-        await tx.db
-          .insert(loginAliases)
-          .values({ alias: input.username.toLowerCase(), userId, createdAt: now });
-        const session = await this.sessions.create(tx, userId, 'app', input.device);
-        await this.outbox.publish(tx, 'identity.user_registered', 'identity', {
-          userId,
-        });
-        const [user] = await tx.db.select().from(users).where(eq(users.id, userId));
-        this.log.info({ userId }, '新用户注册');
-        return { response: await this.authResponse(tx, user as UserRow, session), created: true };
+        const response = await this.createAccount(tx, input, passwordHash, now);
+        return { response, created: true };
       });
     } catch (error) {
       // 两个请求同时注册同一个用户名：后到的撞上唯一索引
       if (isUniqueViolation(error)) throw new AppError('username_taken', '用户名已被占用');
       throw error;
     }
+    if (outcome.created) this.log.info({ userId: outcome.response.user.userId }, '新用户注册');
     return outcome;
+  }
+
+  private async checkRegistration(input: RegisterInput, ip: string) {
+    if (!isValidTimeZone(input.device.timeZone)) throw invalidTimeZone('device.timeZone');
+    const ipKey = throttleKey('ip', ip);
+    if (await this.throttle.isLocked([ipKey])) {
+      throw new AppError('rate_limited', '尝试次数太多，请 15 分钟后再试');
+    }
+    const weakness = passwordWeakness(input.password, input.username);
+    if (weakness) throw new AppError('password_too_weak', weakness);
+  }
+
+  private async createAccount(tx: DbTx, input: RegisterInput, passwordHash: string, now: Date) {
+    const userId = newId();
+    await tx.db.insert(users).values({
+      id: userId,
+      username: input.username,
+      passwordHash,
+      role: 'user',
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    });
+    await this.settings.createDefaults(tx, userId, input.device.timeZone);
+    await tx.db
+      .insert(loginAliases)
+      .values({ alias: input.username.toLowerCase(), userId, createdAt: now });
+    const session = await this.sessions.create(tx, userId, 'app', input.device);
+    await this.outbox.publish(tx, 'identity.user_registered', 'identity', {
+      userId,
+    });
+    const [user] = await tx.db.select().from(users).where(eq(users.id, userId));
+    return this.authResponse(tx, user as UserRow, session);
+  }
+
+  /** 手机注册不走用户名重试分支，不给已有账号换绑。校验短信时不持有数据库连接。 */
+  async registerByPhone(
+    password: string,
+    device: DeviceInfo,
+    ip: string,
+    prove: () => Promise<(tx: DbTx, userId: string) => Promise<void>>,
+  ): Promise<AuthResponse> {
+    const input = { username: 'wb_' + randomBytes(8).toString('hex'), password, device };
+    await this.checkRegistration(input, ip);
+    const attach = await prove();
+    const hash = await this.hasher.hash(password);
+    const response = await this.database.transaction(async (tx) => {
+      const result = await this.createAccount(tx, input, hash, this.clock.now());
+      await attach(tx, result.user.userId);
+      return result;
+    });
+    this.log.info({ userId: response.user.userId }, '新用户注册');
+    return response;
   }
 
   // ---------- 登录 ----------
 
-  async login(input: LoginInput, ip: string): Promise<AuthResponse> {
-    if (!isValidTimeZone(input.device.timeZone)) throw invalidTimeZone('device.timeZone');
+  private async passwordUser(input: Pick<LoginInput, 'username' | 'password'>, ip: string) {
     const user = await this.findUserByUsername(this.database, input.username);
     const keys = [throttleKey('username', user?.username ?? input.username), throttleKey('ip', ip)];
     // 锁定期间连正确密码也不接受，也不去校验密码
@@ -171,11 +204,38 @@ export class AccountService {
       throw new AppError('invalid_credentials', '用户名或密码错误');
     }
     await this.throttle.clear(keys);
+    return user;
+  }
+
+  async verifyLoginForBinding(username: string, password: string, ip: string) {
+    const user = await this.passwordUser({ username, password }, ip);
+    if (user.role !== 'user' || user.bannedAt) throw new AppError('forbidden', '当前账号无法绑定');
+    return { userId: user.id, passwordHash: user.passwordHash };
+  }
+
+  async login(input: LoginInput, ip: string): Promise<AuthResponse> {
+    if (!isValidTimeZone(input.device.timeZone)) throw invalidTimeZone('device.timeZone');
+    const user = await this.passwordUser(input, ip);
     return this.database.transaction(async (tx) => {
       const current = await this.lockVerifiedUser(tx, user, input.password);
       if (!current) throw new AppError('invalid_credentials', '用户名或密码错误');
       if (input.kind === 'admin' && current.role !== 'admin') {
         throw new AppError('forbidden', '该账号不是管理员，不能登录管理后台');
+      }
+      if (
+        input.kind === 'app' &&
+        current.role === 'user' &&
+        !current.bannedAt &&
+        this.phone.requiresBinding(this.clock.now())
+      ) {
+        const binding = await tx.query(
+          'SELECT 1 FROM identity.phone_bindings WHERE user_id=$1 AND environment=$2',
+          [current.id, this.phone.access().environment],
+        );
+        if (!binding.rowCount)
+          throw new AppError('forbidden', '请先绑定手机号，再登录原账号', {
+            details: { reason: 'phone_binding_required' },
+          });
       }
       // 旧版微伴用 bcrypt 存密码：登录成功后静默升级为 argon2id，用户无感（迁移兼容）。
       if (this.hasher.needsRehash(current.passwordHash)) {
@@ -206,6 +266,65 @@ export class AccountService {
       );
       return this.authResponse(tx, current, session);
     });
+  }
+
+  /** 手机登录只复用普通应用会话，授权证明在同一事务中由电话服务消费。 */
+  async issuePhoneSession(tx: DbTx, userId: string, device: DeviceInfo): Promise<AuthResponse> {
+    if (!isValidTimeZone(device.timeZone)) throw invalidTimeZone('device.timeZone');
+    const [user] = await tx.db.select().from(users).where(eq(users.id, userId)).for('update');
+    if (!user || user.status !== 'active' || user.role !== 'user' || user.bannedAt)
+      throw new AppError('invalid_credentials', '无法使用手机号登录，请使用微伴号');
+    return this.authResponse(tx, user, await this.sessions.create(tx, userId, 'app', device));
+  }
+  async confirmPhonePassword(userId: string, password: string, ip: string) {
+    const [user] = await this.database.db.select().from(users).where(eq(users.id, userId));
+    if (!user || user.status !== 'active' || user.bannedAt || user.role !== 'user')
+      throw new AppError('forbidden', '当前账号不能绑定手机号');
+    const keys = [throttleKey('username', user.username), throttleKey('ip', ip)];
+    if (await this.throttle.isLocked(keys))
+      throw new AppError('account_locked', '尝试次数过多，请稍后再试');
+    if (!(await this.hasher.verify(user.passwordHash, password))) {
+      await this.throttle.recordFailure(keys);
+      throw new AppError('invalid_credentials', '微伴号密码错误', { status: 403 });
+    }
+    return user.passwordHash;
+  }
+
+  async replaceVerifiedPassword(tx: DbTx, userId: string, password: string, previousHash: string) {
+    const [user] = await tx.db.select().from(users).where(eq(users.id, userId)).for('update');
+    if (
+      !user ||
+      user.status !== 'active' ||
+      user.bannedAt ||
+      user.role !== 'user' ||
+      user.passwordHash !== previousHash
+    )
+      throw new AppError('conflict', '账号已变化，请重新验证');
+    const weak = passwordWeakness(password, user.username);
+    if (weak) throw new AppError('password_too_weak', weak);
+    if (await this.hasher.verify(user.passwordHash, password))
+      throw new AppError('password_too_weak', '新密码不能与原密码相同');
+    const passwordHash = await this.hasher.hash(password);
+    await tx.db
+      .update(users)
+      .set({ passwordHash, updatedAt: this.clock.now() })
+      .where(eq(users.id, userId));
+    await invalidatePhoneProofs(tx, userId);
+    await this.sessions.revokeAll(tx, userId, 'revoked');
+    await tx.db
+      .delete(loginThrottle)
+      .where(eq(loginThrottle.key, throttleKey('username', user.username)));
+    await this.audit.record(
+      {
+        module: 'identity',
+        action: 'password.reset',
+        actorType: 'user',
+        actorId: userId,
+        targetType: 'user',
+        targetId: userId,
+      },
+      tx,
+    );
   }
 
   // ---------- 退出 ----------
@@ -296,6 +415,7 @@ export class AccountService {
           ? new AppError('unauthenticated', '登录已失效')
           : new AppError('not_found', '账号不存在或已在注销中');
       await this.sessions.revokeAll(tx, userId, 'account_deleting');
+      await invalidatePhoneProofs(tx, userId, 'delete');
       await this.crypto.destroyKey(userId, tx);
       await this.outbox.publish(tx, 'identity.user_deletion_requested', 'identity', {
         userId,

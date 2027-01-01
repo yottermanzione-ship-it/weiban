@@ -405,6 +405,10 @@
   border-top: 0.5px solid var(--wb-color-border-hairline);
   background: var(--wb-color-bg-surface);
 }
+/* 编辑时随表单滚动，避免与同在底部的角色操作栏重叠。 */
+.plaza-comment-bar.composing {
+  position: static;
+}
 .plaza-comment-bar .message-composer {
   margin-top: 0;
 }

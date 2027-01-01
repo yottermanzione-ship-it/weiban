@@ -1,9 +1,12 @@
 /**
- * 年度回忆（10-25 会员 v6，PRO+ 权益）。
+ * 年度回忆（10-25 起；2026-12-28 规则更正：面向注册满一个自然月以上的全部用户，不限会员、不消耗积分）。
  *
- * 产品边界（总经理裁定）：
- * - 服务端在每年 12 月 31 日 22:00（北京时间）自动生成一次，统计窗口固定为当年 1 月 1 日 00:00 至
- *   12 月 31 日 22:00（含头不含尾）；页面与推送都明示这个截止时刻，不宣称包含最后一秒。
+ * 产品边界：
+ * - 服务端按每个用户的个人时区在当地年终完整结算（次年 1 月 1 日 00:00 后才落盘，1 月 1–7 日补跑漏单），
+ *   绝不在 12 月 31 日提前冻结，完整覆盖当年 12 月 31 日最后两小时（22:00–24:00）；
+ * - 仅面向按真实注册时间和个人时区在当地年终时刻严格大于一个自然月的用户（跨月月底截到月底，刚好满月仍不满足）；
+ * - 每用户的统计窗口按个人时区取 [max(当年 1 月 1 日 00:00, 真实注册时刻), 次年 1 月 1 日 00:00)，
+ *   绝不含注册前与次年消息，页面与推送均明示实际起止口径。
  * - **没有手动生成、年度列表、按年份查询的入口**。客户端只能拉「服务器已经生成、我还没看过」的那一份
  *   （GET /me/recap/pending），看完确认后不再自动弹出；提前把手机日期改到明年也看不到，因为服务端只认
  *   自己生成过的行。
@@ -17,7 +20,7 @@ import { API_PREFIX, Id, LocalDate, NoContent, Timestamp, defineEndpoint } from 
 /** 夜间口径：22:00 至次日 06:00；凌晨的消息在比较时算前一晚，展示仍用真实发送日期与时刻。 */
 export const RECAP_NIGHT_START_HOUR = 22 as const;
 export const RECAP_NIGHT_END_HOUR = 6 as const;
-/** 生成时刻：12 月 31 日 22:00（北京时间），也是统计窗口的截止点。 */
+/** @deprecated 保留旧常量以兼容既有引用；年度回忆现按用户时区完整结算至当地次年 1 月 1 日 00:00（含 12-31 22:00–24:00）。 */
 export const RECAP_CUTOFF_HOUR = 22 as const;
 
 /** 一条夜间消息。date / time 都是真实发送时间，不表示「这一晚」的日期。 */
@@ -42,7 +45,7 @@ export const RecapStats = z.object({
   directMessages: z.number().int().nonnegative(),
   /** 私聊里聊过的角色数（按会话去重）。 */
   characterCount: z.number().int().nonnegative(),
-  /** 有「你」发言的北京日期数。 */
+  /** 按个人时区统计有「你」发言的日期数。 */
   activeDays: z.number().int().nonnegative(),
   /** 1～12 月各月「你」发的消息数，缺月为 0。 */
   monthlyUserMessages: z
@@ -78,7 +81,7 @@ export const RecapStats = z.object({
   latestNight: RecapNightMessage.nullable(),
   /** 有「你」在夜间发言的晚数（按自然夜去重）。 */
   nightCount: z.number().int().nonnegative(),
-  /** 最长连续活跃天数（按北京日期）。 */
+  /** 最长连续活跃天数（按用户当地日期）。 */
   streak: z
     .object({
       days: z.number().int().positive(),
@@ -98,7 +101,7 @@ export const AnnualRecap = z.object({
   /** 统计窗口，含头不含尾。 */
   windowStart: Timestamp,
   windowEnd: Timestamp,
-  /** 给人看的口径与截止说明（含「统计截至 12 月 31 日 22:00」）。 */
+  /** 给人看的口径与范围说明（按用户个人时区完整覆盖至当年 12 月 31 日 24:00，不含注册前与次年消息）。 */
   cutoffNote: z.string().max(400),
   /** 确定性文字回顾（服务端生成，只含真实数字）。 */
   lines: z.array(z.string().max(200)).max(20),

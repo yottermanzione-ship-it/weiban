@@ -4,6 +4,7 @@ import { and, eq, gt, lte, or, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type {
   ChatMemoryMode,
+  ChatHistoryMessage,
   ChatReadPort,
   ContactsReadPort,
   ModelGatewayPort,
@@ -225,6 +226,7 @@ export class ChatSummaryService {
         `UPDATE ai_runtime.chat_summary_states
             SET target_seq=greatest(target_seq,$3),
                 covered_seq=greatest(covered_seq,$4),
+                free_scan_seq = CASE WHEN covered_seq < $4 THEN NULL ELSE free_scan_seq END,
                 ciphertext = CASE WHEN covered_seq < $4 THEN NULL ELSE ciphertext END,
                 partial_offset = CASE WHEN covered_seq < $4 THEN 0 ELSE partial_offset END,
                 partial_message_id = CASE WHEN covered_seq < $4 THEN NULL ELSE partial_message_id END,
@@ -378,6 +380,10 @@ export class ChatSummaryService {
       return { ...s, attempts, attemptGeneration };
     });
     if (!claimed) return;
+    const scanStart = Math.max(
+      claimed.coveredSeq,
+      Math.min(claimed.freeScanSeq ?? 0, claimed.targetSeq),
+    );
     let chargedUsageId: string | null = null;
     let acceptedUsageId: string | null = null;
     let stage = 'summary_prepare_failed';
@@ -394,7 +400,7 @@ export class ChatSummaryService {
         modelRole: scope === 'adult' ? 'adult' : 'background',
         purpose: 'memory',
       });
-      if (this.gateway.getContextBudget && !budget) throw new Error('summary_model_unavailable');
+      const budgetUnavailable = this.gateway.getContextBudget && !budget;
       let prepared: z.infer<typeof Prepared>;
       if (claimed.preparedCiphertext)
         prepared = await this.open(
@@ -419,38 +425,88 @@ export class ChatSummaryService {
           : 80;
         // Recover in bounded pages as well as bounded prompt bytes.
         const maxMessages = claimed.attempts > 1 ? Math.min(initialLimit, 200) : initialLimit;
-        const history: Message[] = [];
-        let afterSeq = claimed.coveredSeq;
-        while (history.length < maxMessages && afterSeq < targetSeq) {
+        const history: ChatHistoryMessage[] = [];
+        let afterSeq = scanStart;
+        let sawFree = scanStart > claimed.coveredSeq;
+        let reachedTarget = afterSeq >= targetSeq;
+        let remaining = maxMessages;
+        // 免费消息不挤占本批整理名额。只在发现免费来源后跳过已标记的行，
+        // 旧数据照常核对，单次读取总量仍有上限。
+        while (remaining > 0 && afterSeq < targetSeq && history.length < 5000) {
+          // 如果只差一个可整理条目，也按整页跳过旧免费记录，避免逐条回查。
+          const limit = Math.min(200, sawFree ? 200 : remaining, 5000 - history.length);
           const page = await this.chat.readMessages({
             conversationId: row.p.conversationId,
+            memorySourcesForUserId: row.p.userId,
+            ...(sawFree ? { skipKnownFree: true } : {}),
             scopes: [scope],
             afterSeq,
-            limit: Math.min(200, maxMessages - history.length),
+            limit,
           });
-          if (!page.length) break;
+          const previousSeq = afterSeq;
           for (const message of page) {
-            if (message.seq > targetSeq) break;
+            if (message.seq > targetSeq) {
+              reachedTarget = true;
+              break;
+            }
+            afterSeq = message.seq;
             history.push(message);
-            if (history.length >= maxMessages) break;
+            if (message.freeChatOnly) sawFree = true;
+            else if (--remaining === 0) break;
           }
-          const next = page.at(-1)?.seq ?? afterSeq;
-          if (next <= afterSeq) break;
-          afterSeq = next;
-          if (page.length < 200) break;
+          // 两个范围共用序号，末条可能在另一范围。本范围读尽同样算到达目标。
+          reachedTarget ||=
+            afterSeq >= targetSeq ||
+            (page.length < limit && afterSeq === (page.at(-1)?.seq ?? previousSeq));
+          if (reachedTarget || afterSeq <= previousSeq) break;
         }
+        const eligible = history.filter((m) => !m.freeChatOnly);
+        if (
+          sawFree &&
+          !eligible.some(
+            (m) =>
+              m.senderKind !== 'system' &&
+              m.status === 'normal' &&
+              !m.labels?.some((x) => ['health', 'quirk_draft'].includes(x)),
+          )
+        ) {
+          // 已核对过来源不代表已总结。读到扫描上限只记续查位置，下一次由待处理任务继续。
+          // 本范围读尽才撤回旧目标；并发追加的目标留给下轮处理。
+          await this.db.db
+            .update(chatSummaryStates)
+            .set({
+              freeScanSeq: reachedTarget ? null : afterSeq,
+              ...(reachedTarget
+                ? {
+                    targetSeq: sql`CASE WHEN ${chatSummaryStates.targetSeq} = ${targetSeq} THEN ${chatSummaryStates.coveredSeq} ELSE ${chatSummaryStates.targetSeq} END`,
+                  }
+                : {}),
+              leaseId: null,
+              leaseUntil: null,
+              partialOffset: 0,
+              partialMessageId: null,
+              attempts: 0,
+              retryAfter: null,
+              lastFailure: null,
+              retryCharLimit: null,
+              updatedAt: this.clock.now(),
+            })
+            .where(and(eq(chatSummaryStates.id, id), eq(chatSummaryStates.leaseId, lease)));
+          return;
+        }
+        if (budgetUnavailable) throw new Error('summary_model_unavailable');
         const loaded =
-          (await this.captions?.forMessages(row.p.userId, history, [scope]).catch(() => null)) ??
+          (await this.captions?.forMessages(row.p.userId, eligible, [scope]).catch(() => null)) ??
           NO_CAPTIONS;
         const captions = new Map([...loaded].filter(([, value]) => captionForMemory(value)));
-        const voiced = await withVoiceTranscripts(history, this.transcripts);
+        const voiced = await withVoiceTranscripts(eligible, this.transcripts);
         const textById = new Map(
           voiced.map((m) => [m.messageId, readableMessageText(m, captions)]),
         );
         // T-20261103j：被上游安全策略拦过的消息不交给模型（与敏感消息一样跳过、序号照常推进）。
         const blockedRows = await this.db.query<{ seq: string }>(
           'SELECT seq FROM ai_runtime.model_blocked_messages WHERE conversation_id=$1 AND seq>$2 AND seq<=$3',
-          [row.p.conversationId, claimed.coveredSeq, targetSeq],
+          [row.p.conversationId, scanStart, targetSeq],
         );
         const blocked = new Set(blockedRows.rows.map((v) => Number(v.seq)));
         const messages: z.infer<typeof Prepared>['messages'] = [];
@@ -469,12 +525,13 @@ export class ChatSummaryService {
         let remainingBytes =
           payloadBytes - Buffer.byteLength(JSON.stringify({ previous, messages: [] }), 'utf8');
         let chars = 0,
-          toSeq = claimed.coveredSeq,
+          toSeq = scanStart,
           offset = 0,
           partialMessageId: string | null = null;
         for (const m of history) {
           const text = textById.get(m.messageId) ?? '';
           if (
+            m.freeChatOnly ||
             m.status !== 'normal' ||
             m.senderKind === 'system' ||
             !text ||
@@ -508,9 +565,8 @@ export class ChatSummaryService {
           toSeq = m.seq;
           if (chars >= maxChars) break;
         }
-        if (!messages.length && history.length && toSeq === claimed.coveredSeq)
+        if (!messages.length && history.length && toSeq === scanStart)
           throw new Error('summary_source_too_large');
-        const reachedTarget = (history.at(-1)?.seq ?? claimed.coveredSeq) >= claimed.targetSeq;
         if (!history.length || (reachedTarget && toSeq === history.at(-1)?.seq && offset === 0))
           toSeq = claimed.targetSeq;
         prepared = {
@@ -537,11 +593,12 @@ export class ChatSummaryService {
       }
       let items = prepared.previous;
       if (prepared.messages.length) {
+        if (budgetUnavailable) throw new Error('summary_model_unavailable');
         if (claimed.preparedCiphertext) {
           if (epoch.version !== prepared.epoch || row.p.barrierSeq !== prepared.barrier)
             throw Error('summary_source_changed');
           await this.db.transaction((tx) =>
-            this.checkSources(tx, row.p, scope, prepared, claimed.targetSeq),
+            this.checkSources(tx, row.p, scope, prepared, claimed.targetSeq, scanStart),
           );
         }
         const submission = summarySubmission(prepared);
@@ -614,7 +671,7 @@ export class ChatSummaryService {
           throw new Error('summary_contact_changed');
         if (scope === 'adult' && !(await this.policy.checkAdultGeneration(row.p, tx)).allowed)
           throw new Error('summary_permission_changed');
-        await this.checkSources(tx, row.p, scope, prepared, claimed.targetSeq);
+        await this.checkSources(tx, row.p, scope, prepared, claimed.targetSeq, scanStart);
         const ciphertext = await this.crypto.seal(
           row.p.userId,
           `ai:chat-summary:${id}`,
@@ -642,6 +699,7 @@ export class ChatSummaryService {
           .update(chatSummaryStates)
           .set({
             coveredSeq: prepared.toSeq,
+            freeScanSeq: null,
             partialOffset: prepared.offset,
             partialMessageId: prepared.partialMessageId,
             version,
@@ -766,6 +824,7 @@ export class ChatSummaryService {
     scope: Scope,
     prepared: z.infer<typeof Prepared>,
     target: number,
+    scanStart: number,
   ) {
     const expected = new Map(prepared.fingerprints.map((source) => [source.id, source.hash]));
     const pieces = new Map(prepared.messages.map((m) => [m.messageId, m]));
@@ -773,14 +832,16 @@ export class ChatSummaryService {
     if (!expected.size) return;
     const blockedRows = await tx.query<{ seq: string }>(
       'SELECT seq FROM ai_runtime.model_blocked_messages WHERE conversation_id=$1 AND seq>$2 AND seq<=$3',
-      [parent.conversationId, prepared.fromSeq, end],
+      [parent.conversationId, scanStart, end],
     );
     const blocked = new Set(blockedRows.rows.map((row) => Number(row.seq)));
-    let after = prepared.fromSeq;
+    let after = scanStart;
     while (expected.size && after < end) {
       const page = await this.chat.readMessages(
         {
           conversationId: parent.conversationId,
+          memorySourcesForUserId: parent.userId,
+          skipKnownFree: true,
           scopes: [scope],
           afterSeq: after,
           limit: Math.min(200, end - after),
@@ -814,7 +875,7 @@ export class ChatSummaryService {
         if (message.seq > end) break;
         const hash = expected.get(message.messageId);
         if (!hash) continue;
-        if (blocked.has(message.seq) || fingerprint(message) !== hash)
+        if (message.freeChatOnly || blocked.has(message.seq) || fingerprint(message) !== hash)
           throw Error('summary_source_changed');
         expected.delete(message.messageId);
       }

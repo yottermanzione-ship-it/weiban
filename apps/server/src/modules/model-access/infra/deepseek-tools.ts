@@ -20,7 +20,7 @@ const Results = z.object({ results: z.array(z.unknown()).max(50) });
 const toolClock = new SystemClock();
 export type SearchRequestGate = (kind: 'search' | 'fetch', host?: string) => Promise<boolean>;
 
-async function readJson(response: Response): Promise<unknown> {
+export async function readSearchJson(response: Response): Promise<unknown> {
   if (!response.body) throw new Error('empty response');
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -72,7 +72,7 @@ async function request(
     }
     if (response.status === 200) {
       try {
-        return { ok: true, value: await readJson(response) };
+        return { ok: true, value: await readSearchJson(response) };
       } catch {
         return { ok: false, category: 'provider_error' };
       }

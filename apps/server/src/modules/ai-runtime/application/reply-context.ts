@@ -36,8 +36,9 @@ import {
 import { CHAT_ADMIN_PORT, CHAT_READ_PORT } from '../../chat/index.js';
 import { CONTACTS_READ_PORT } from '../../contacts/index.js';
 import { CHARACTER_TRIAL_READ_PORT, PUBLIC_UPDATE_READ_PORT } from '../../characters/index.js';
-import { activityIntent } from '../domain/role-activity.js';
 import { legacyPublicRole, publicPersona } from './public-persona.js';
+import { PublicWeiboService } from './public-weibo.js';
+import { WEIBO_QUERY_MAX_ITEMS } from '../domain/role-weibo.js';
 import { healthPrivate } from '../domain/memory.js';
 import { IDENTITY_READ_PORT, IDENTITY_USER_STATUS_PORT } from '../../identity/index.js';
 import { userStatusLine } from '../domain/user-status.js';
@@ -118,6 +119,8 @@ import {
 } from '../domain/recall.js';
 import { keepChattingCase, keepChattingHint } from '../domain/keep-chatting.js';
 import { PhotoOffer } from '../domain/photo-marker.js';
+import { voiceIntent } from '../domain/voice-request.js';
+import { quoteChoices, quoteHint } from '../domain/dialogue-cues.js';
 import { sinceDay } from '../domain/memory-tier.js';
 import {
   MAX_BLOCKED_PER_REPLY,
@@ -183,6 +186,7 @@ export const ReplySnapshot = z.object({
   ),
   personaVersion: z.number().int(),
   memoryRevision: z.number().int().nonnegative().default(0),
+  freeHistory: z.literal(true).optional(),
   scenarioMode: ScenarioMode.default('daily'),
   /** 情景预设本轮实际风格（自动按规则判断；docs/refactor/03 第 4 节）。 */
   effectiveStyle: z.enum(['daily', 'treehole', 'cheer', 'tsundere']).default('daily'),
@@ -238,8 +242,16 @@ export const ReplySnapshot = z.object({
   stablePrefixChars: z.number().int().nonnegative().default(0),
   /** T-20261103g：这轮提示里给模型分享的那张素材照片（模型写「[照片]」才发）；没有为 null。 */
   photoOffer: PhotoOffer.nullable().default(null),
+  actionNarration: z.boolean().optional(),
+  quoteChoices: z
+    .array(z.object({ messageId: z.uuid(), seq: z.number().int().positive() }))
+    .max(5)
+    .optional(),
   activitySources: z
     .object({ day: z.iso.date(), ids: z.array(z.uuid()).min(1).max(10) })
+    .optional(),
+  weiboSources: z
+    .object({ day: z.iso.date(), ids: z.array(z.uuid()).min(1).max(WEIBO_QUERY_MAX_ITEMS) })
     .optional(),
   /**
    * T-20261103j：这次回复针对的用户消息序号（本轮：上一条角色消息之后的用户消息）。
@@ -263,6 +275,7 @@ type ContextRequest = Omit<
   'kind'
 > & {
   kind: ReplyPlan['kind'] | 'call';
+  freeChat?: boolean;
   manualRequested?: boolean;
   failure?: string | null;
   batchFirstSeq?: number | null;
@@ -307,6 +320,7 @@ export class ReplyContext {
     /** H3：图片描述存档。 */
     @Optional() @Inject(ImageCaptionStore) readonly captions?: ImageCaptionStore,
     @Optional() @Inject(PUBLIC_UPDATE_READ_PORT) readonly activities?: PublicUpdateReadPort,
+    @Optional() @Inject(PublicWeiboService) readonly publicWeibo?: PublicWeiboService,
   ) {}
   async buildCall(input: CallContextInput): Promise<ReplySnapshot | null> {
     return this.build(
@@ -342,7 +356,7 @@ export class ReplyContext {
     if (!conversation || conversation.type !== 'direct' || !role || !policy || !profile)
       return null;
     // 通话没有私密线路；切换范围后不得把成人上下文交给普通实时供应商。
-    if (voiceCall && conversation.contentScope !== 'normal') return null;
+    if ((voiceCall || row.freeChat) && conversation.contentScope !== 'normal') return null;
     // 旧卡角色：世界书 / 示例对话来自旧库附属表；新卡角色保持现有逻辑。
     const legacyContext = role.legacyCard
       ? await this.characters.getLegacyContext?.(row.characterId).catch(() => null)
@@ -399,6 +413,7 @@ export class ReplyContext {
       characterId: row.characterId,
       modelRole: privateScope ? 'adult' : 'chat',
       purpose: 'chat_reply',
+      ...(!voiceCall && row.freeChat ? { freeChat: true } : {}),
       ...(voiceCall ? { scenario: 'voice_call' as const, maxOutputTokens: 200 } : {}),
     });
     const textBudget = !voiceCall ? modelBudget : null;
@@ -439,6 +454,7 @@ export class ReplyContext {
       row.kind === 'message' && !privateScope && !voiceCall ? row.userId : undefined,
       short?.rawFromSeqByScope,
       row.batchFirstSeq ?? undefined,
+      row.userId,
     );
     const uncovered = short
       ? read.messages.filter(
@@ -479,11 +495,14 @@ export class ReplyContext {
     )
       return null;
     if (row.kind === 'greeting' && latest?.senderKind === 'character') return null;
-    if (short) {
+    if (short && !row.freeChat) {
+      const eligible = earlier.filter((m) => !m.freeChatOnly);
       const cutoff = recentSummaryCutoff(
-        earlier,
-        contextTokens(earlier.map((m) => ({ content: readableMessageText(m) }))),
-        unreadThrough !== null && unreadThrough > short.rawFromSeq,
+        eligible,
+        contextTokens(eligible.map((m) => ({ content: readableMessageText(m) }))),
+        eligible.length === earlier.length &&
+          unreadThrough !== null &&
+          unreadThrough > short.rawFromSeq,
       );
       if (cutoff !== null)
         for (const scope of historyScopes) {
@@ -718,19 +737,29 @@ export class ReplyContext {
           })
         : { prompt: null, healthUsed: false };
     // 公开补充跟随角色卡，不依赖用户是否开启长期记忆、生态或说了关键词。
-    const publicRole = policy.isRealPerson || legacyPublicRole(role);
-    const activity =
-      publicRole &&
+    const callCare =
+      voiceCall &&
+      callTurns.some((turn) => turn.role === 'user' && highRisk(turn.content) === 'high');
+    const safeForPublic =
       conversation.contentScope === 'normal' &&
       !inCare &&
+      !callCare &&
       risk === 'none' &&
       !healthHint.healthUsed &&
       !healthPrivate(userText) &&
-      role.profile.characterId === row.characterId
+      role.profile.characterId === row.characterId;
+    const publicRole = policy.isRealPerson || legacyPublicRole(role);
+    const activity =
+      publicRole && safeForPublic
         ? await publicPersona(this.activities, row.userId, role, userText)
+        : undefined;
+    const weibo =
+      safeForPublic && role.profile.kind === 'preset'
+        ? await this.publicWeibo?.forChat(row.userId, role, userText).catch(() => undefined)
         : undefined;
     const { head, context: brainContext } = brainPromptParts({
       publicPersona: activity?.profile,
+      publicWeibo: weibo?.profile,
       name: role.profile.name,
       card,
       legacyCard: legacy,
@@ -831,14 +860,7 @@ export class ReplyContext {
             characterId: row.characterId,
             userText,
             timeZone: profile.timeZone,
-            weiboOnly: publicRole,
-            skipPublic:
-              privateScope ||
-              risk !== 'none' ||
-              inCare ||
-              healthHint.healthUsed ||
-              healthPrivate(userText) ||
-              (publicRole && activityIntent(userText) !== 'none'),
+            skipPublic: true,
             greeting: row.kind === 'greeting',
           })
           .catch(() => [] as string[]);
@@ -934,11 +956,22 @@ export class ReplyContext {
     // T-20261103d：表情包由写回复的模型自己决定——这轮能配时告诉它可选的情绪和标记写法
     // （与发送阶段同一套硬规则；日常范围的普通回复才有，私密、关怀、树洞、涉及健康时不给）。
     const mediaHints =
+      !row.freeChat &&
       row.kind === 'message' &&
       !inCare &&
       conversation.contentScope === 'normal' &&
       style !== 'treehole' &&
       !healthHint.healthUsed;
+    const speak = voiceIntent(userText) === 'request';
+    const actionNarration =
+      settings.actionNarration === true &&
+      !voiceCall &&
+      !inCare &&
+      !speak &&
+      !healthHint.healthUsed &&
+      row.kind === 'message';
+    const choices =
+      mediaHints && !voiceCall && !speak ? quoteChoices(recent, batchFirst ?? row.triggerSeq) : [];
     const stickerHint = mediaHints
       ? await this.mediaAi.stickerPrompt({ ctx: mediaCtx, history, userText }).catch(() => '')
       : '';
@@ -956,7 +989,7 @@ export class ReplyContext {
           .catch(() => null)
       : null;
     const voiceHint =
-      row.kind === 'message'
+      !row.freeChat && row.kind === 'message'
         ? await this.mediaAi.voiceReplyPrompt({
             ctx: mediaCtx,
             userText,
@@ -996,12 +1029,14 @@ export class ReplyContext {
       ...brainContext,
       { title: '刚刚一起经历的', text: episodes.recent },
       { title: '公开作品和活动', text: activity?.turn ?? '' },
+      { title: '近期微博引用', text: weibo?.turn ?? '' },
       { title: '相关经历', text: episodes.relevant },
       {
         title: '私聊场景',
         // T-20261103h（总经理 2026-11-03）：文字气泡上限 4 → 6。开着拆条时告诉模型每行发一条、最多几条，
         // 并强调短话照样一两条（拆几条由内容决定，不为凑条数硬拆）；关着拆条时整段只发一条，不提条数。
         text: replySceneInstruction({
+          actionNarration,
           voiceCall,
           splitBubbles: settings.splitBubbles,
           privateMode: privateScope && !inCare,
@@ -1011,6 +1046,7 @@ export class ReplyContext {
       { title: '表情包', text: stickerHint },
       { title: '本轮语音能力', text: voiceHint },
       { title: '分享照片', text: photo?.text ?? '' },
+      { title: '接着旧话聊', text: quoteHint(choices, recent) },
       {
         title: '这轮可能用得上的记忆',
         text: retrieved.length
@@ -1125,14 +1161,14 @@ export class ReplyContext {
     const promptTokens = (messages: ReplySnapshot['messages']) =>
       voiceCall && !includeLiveHistory
         ? contextTokens([{ content: realtimeCallInstructions(messages) }])
-        : contextTokens(messages);
+        : contextTokens(messages, row.freeChat ? modelBudget?.modelKey : undefined);
     // 免费档只在 7 天窗口内摘要；窗口外不生成、不扣费。PRO+（summaryDays = null）保持全量。
     const summaryFloor = bounds.minimumFloor;
     const recoveryTrigger =
       !row.manualRequested && source?.conversationId === row.conversationId && isCurrent(source)
         ? source
         : undefined;
-    if (!short && this.memory.chatSummaries) {
+    if (!row.freeChat && !short && this.memory.chatSummaries) {
       for (let pass = 0; pass < 2; pass++) {
         const historyGap =
           unreadThrough !== null && unreadThrough > remembered.rawFromSeq ? unreadThrough : null;
@@ -1143,10 +1179,17 @@ export class ReplyContext {
         if (withinContext && historyGap === null) break;
         const visible = history.filter(
           (m) =>
+            !m.freeChatOnly &&
             m.senderKind !== 'system' &&
             m.status === 'normal' &&
             m.seq > (remembered.rawFromSeqByScope?.[m.scope] ?? remembered.rawFromSeq),
         );
+        // 免费旧文仅参与本轮上下文，不能单独触发后台付费整理。
+        if (
+          history.some((m) => m.freeChatOnly) &&
+          !visible.some((m) => batchFirst === undefined || m.seq < batchFirst)
+        )
+          break;
         let tokens = 0,
           users = 0,
           kept = 0,
@@ -1289,6 +1332,7 @@ export class ReplyContext {
       messages,
       personaVersion: role.personaVersion,
       memoryRevision: remembered.revision,
+      ...(history.some((m) => m.freeChatOnly) ? { freeHistory: true } : {}),
       scenarioMode: settings.scenarioMode ?? 'daily',
       effectiveStyle: style,
       promptTemplateVersion: privateScope
@@ -1323,7 +1367,10 @@ export class ReplyContext {
       habits,
       repeatedOpening,
       photoOffer: photo?.offer ?? null,
+      actionNarration,
+      quoteChoices: choices,
       ...(activity?.sources ? { activitySources: activity.sources } : {}),
+      ...(weibo?.sources ? { weiboSources: weibo.sources } : {}),
       turnUserSeqs: turnUserSeqs(history),
     });
   }
@@ -1405,6 +1452,7 @@ export class ReplyContext {
     replyStartsForUserId?: string,
     shortFloors?: Record<ContentScope, number>,
     batchFirst?: number,
+    memorySourcesForUserId?: string,
   ): Promise<{ messages: ChatHistoryMessage[]; unreadThrough: number | null }> {
     const pages: ChatHistoryMessage[][] = [];
     let foundReplyStarts = 0;
@@ -1427,6 +1475,7 @@ export class ReplyContext {
       const rows = await this.chat.readMessages({
         conversationId,
         scopes,
+        ...(memorySourcesForUserId ? { memorySourcesForUserId } : {}),
         ...(replyStartsForUserId && foundReplyStarts < REPLY_OPENING_HISTORY_TURNS
           ? { replyStartsForUserId }
           : {}),
@@ -1486,12 +1535,24 @@ export class ReplyContext {
     }
     return { messages: pages.reverse().flat(), unreadThrough };
   }
-  async activityCurrent(row: Pick<ReplyPlan, 'characterId'>, snapshot: ReplySnapshot, tx?: Tx) {
+  async activityCurrent(
+    row: Pick<ReplyPlan, 'userId' | 'characterId'>,
+    snapshot: Pick<ReplySnapshot, 'activitySources' | 'weiboSources'>,
+    tx?: Tx,
+  ) {
     const refs = snapshot.activitySources;
-    if (!refs) return true;
-    return (
-      (await this.activities?.highlightsCurrent?.(row.characterId, refs.day, refs.ids, tx)) === true
-    );
+    if (
+      refs &&
+      (await this.activities?.highlightsCurrent?.(row.characterId, refs.day, refs.ids, tx)) !== true
+    )
+      return false;
+    const weibo = snapshot.weiboSources;
+    if (
+      weibo &&
+      (await this.publicWeibo?.isCurrent(row.userId, row.characterId, weibo, tx)) !== true
+    )
+      return false;
+    return true;
   }
   async currentEpoch(
     row: ReplyPlan,

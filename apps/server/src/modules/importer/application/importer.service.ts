@@ -412,7 +412,7 @@ export class ImporterService implements OnModuleInit {
       if (current.status !== 'completed' || current.mergedIntoJobId)
         throw new AppError('conflict', '这个导入任务不能编辑');
       if (result.kind === 'new_character' && result.editorFields?.voiceId) {
-        const voice = await this.assets.getVoice(result.editorFields.voiceId);
+        const voice = await this.assets.getVoice(result.editorFields.voiceId, null, tx);
         if (!voice?.enabled) {
           let previousVoiceId: string | null = null;
           if (current.resultCiphertext) {

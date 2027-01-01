@@ -1,4 +1,5 @@
 /** 回收不确定在途冻结、恢复已保存结果的结算、清除24h结果、探测临时故障上游。 */
+import { isFreeGateway } from '../domain/free-route.js';
 import { Inject, Injectable, Optional, type OnModuleInit } from '@nestjs/common';
 import type { BillingReservationPort } from '@weiban/contracts';
 import { and, asc, eq, gt, inArray, lt, ne, or, type SQL } from 'drizzle-orm';
@@ -447,13 +448,15 @@ export class GatewayMaintenance implements OnModuleInit {
       if (!upstream.enabled || upstream.kind === 'jev') continue;
       if (upstream.cooldownUntil && upstream.cooldownUntil.getTime() > this.clock.nowMs()) continue;
       try {
-        const result = await this.upstreamService.withApiKey(upstream.id, (apiKey) =>
-          this.probe.test({
-            kind: upstream.kind as Parameters<UpstreamProbe['test']>[0]['kind'],
-            baseUrl: upstream.baseUrl,
-            apiKey,
-          }),
-        );
+        const result = isFreeGateway(upstream.baseUrl)
+          ? await this.upstreamService.probeDedicated(upstream.id)
+          : await this.upstreamService.withApiKey(upstream.id, (apiKey) =>
+              this.probe.test({
+                kind: upstream.kind as Parameters<UpstreamProbe['test']>[0]['kind'],
+                baseUrl: upstream.baseUrl,
+                apiKey,
+              }),
+            );
         await this.database.db
           .update(upstreams)
           .set({ lastTestedAt: this.clock.now() })

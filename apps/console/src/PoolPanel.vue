@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, shallowRef, onMounted, onBeforeUnmount } from 'vue';
-import { FreePoolBinding, FreeChatReviewQueue } from '@weiban/contracts';
+import { FreeChatOverview, FreeChatReviewQueue } from '@weiban/contracts';
 import { useRuntime } from './runtime';
 import Layer from './Layer.vue';
 import { formatTime } from './presentation';
@@ -10,7 +10,7 @@ const { backend, flash, managerId } = useRuntime();
 const owner = managerId();
 const pending = ref(false);
 const key = ref<HTMLInputElement>();
-const status = shallowRef<FreePoolBinding>();
+const status = shallowRef<FreeChatOverview>();
 const items = shallowRef<ReturnType<typeof FreeChatReviewQueue.parse>['items']>([]);
 const selected = ref('');
 const amount = ref('');
@@ -40,11 +40,26 @@ async function load() {
     );
     if (valid()) items.value = result.items;
   } else {
-    const result = FreePoolBinding.parse(
+    const result = FreeChatOverview.parse(
       await backend.send('getFreeChatPool', { signal: ac.signal }),
     );
     if (valid()) status.value = result;
   }
+}
+async function activatePrepared() {
+  const preparedRevision = status.value?.preparedRevision;
+  if (!preparedRevision) return;
+  await action(async () => {
+    const result = FreeChatOverview.parse(
+      await backend.send('activatePreparedFreeChat', {
+        body: { preparedRevision },
+        signal: ac.signal,
+      }),
+    );
+    if (!valid()) return;
+    status.value = result;
+    flash('已核验并启用当前环境的线路', 'ok');
+  });
 }
 async function configure() {
   if (!key.value || !valid() || pending.value) return;
@@ -54,16 +69,44 @@ async function configure() {
     problem.value = '请输入完整的聚合服务密钥';
     return;
   }
+  const prepared = status.value?.preparedRevision;
+  const activeRevision = status.value?.activeRevision;
   await action(async () => {
-    const result = FreePoolBinding.parse(
+    if (prepared) {
+      await backend.send('prepareFreeChat', {
+        body: { apiKey, preparedRevision: prepared },
+        signal: ac.signal,
+      });
+      if (!valid()) return;
+      await load();
+      if (valid()) flash('已更新登记，线路仍处于停用状态', 'ok');
+      return;
+    }
+    const result = FreeChatOverview.parse(
       await backend.send('provisionFreeChat', {
-        body: { apiKey, preparedRevision: status.value?.preparedRevision },
+        body: { apiKey, activeRevision },
         signal: ac.signal,
       }),
     );
     if (!valid()) return;
     status.value = result;
-    flash('已验证并保存。正式站尚未开放免费模型', 'ok');
+    flash(
+      activeRevision ? '密钥已更换，免费聊天开关保持原状' : '已保存，当前环境的免费聊天已开启',
+      'ok',
+    );
+  });
+}
+async function toggle() {
+  const current = status.value?.settings;
+  if (!current) return;
+  await action(async () => {
+    const result = FreeChatOverview.parse(
+      await backend.send('setFreeChatPool', {
+        body: { ...current, enabled: !current.enabled, dailyLimit: 0 },
+        signal: ac.signal,
+      }),
+    );
+    if (valid()) status.value = result;
   });
 }
 function start(entryId: string) {
@@ -169,22 +212,56 @@ onBeforeUnmount(() => {
         </article>
       </template>
       <template v-else-if="status">
-        <strong>{{
-          status.configured ? (status.verified ? '已验证并保存' : '已登记，待核验') : '待绑定'
-        }}</strong>
-        <p>此处只验证密钥并加密保存。正式用户暂时看不到该模型，现有定价和收款不变。</p>
+        <strong
+          >{{ status.settings.enabled ? '已开启' : '未开启' }} · 今日调用
+          {{ status.used }} 次</strong
+        >
+        <p>
+          普通角色单聊可发文字或图片。累计充值和购买会员满 5 元可选用。每次 0
+          积分，不设每日次数上限。
+        </p>
+        <p v-if="status.preparedRevision">
+          本环境已登记密钥。启用后，符合条件的用户可以自行选择 V1
+          Free，搜索也会优先使用免费线路。原有价格不变。
+        </p>
+        <p v-else-if="status.activeRevision">
+          更换密钥不会改变免费聊天开关。线路暂停时，请单独点击恢复。
+        </p>
+        <p v-else>
+          验证通过后启用本环境的免费模型和搜索优先线路。保留原有模型价格，不会替用户切换聊天模型。
+        </p>
+        <div class="row" v-if="status.preparedRevision">
+          <button type="button" class="primary" :disabled="pending" @click="activatePrepared">
+            核验并启用已登记线路
+          </button>
+        </div>
         <label
-          >FreeLLMAPI 密钥<input
+          >{{ status.preparedRevision ? '更换密钥（可选）' : 'FreeLLMAPI 密钥'
+          }}<input
             ref="key"
             type="password"
             autocomplete="off"
             autocapitalize="off"
             spellcheck="false"
-            placeholder="保存后不回显"
+            placeholder="只用于当前环境，保存后不回显"
             maxlength="500"
         /></label>
         <div class="row">
-          <button class="primary" :disabled="pending" @click="configure">验证并保存</button>
+          <button
+            :class="status.preparedRevision ? 'btn' : 'primary'"
+            :disabled="pending"
+            @click="configure"
+          >
+            {{ status.preparedRevision || status.activeRevision ? '验证并更换密钥' : '验证并启用' }}
+          </button>
+          <button
+            v-if="status.settings.modelKeys.length && !status.preparedRevision"
+            class="btn"
+            :disabled="pending"
+            @click="toggle"
+          >
+            {{ status.settings.enabled ? '暂停免费聊天' : '恢复免费聊天' }}
+          </button>
         </div>
       </template>
       <p v-if="problem" role="alert">{{ problem }}</p>

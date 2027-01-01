@@ -478,6 +478,8 @@ export type Conversation = z.infer<typeof Conversation>;
 // ---------- 请求 ----------
 
 export const SendMessageRequest = z.object({
+  /** 离线队列保留只免费发送约束，服务端另行核对账号选择。 */
+  freeChatOnly: z.boolean().optional(),
   clientMsgId: ClientMsgId,
   content: UserSendableContent,
   quoteMessageId: Id.nullable().optional(),

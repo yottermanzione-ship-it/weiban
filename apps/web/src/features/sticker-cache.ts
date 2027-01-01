@@ -1,3 +1,4 @@
+import { previewFetch } from '../data/preview-site.js';
 import { api } from '../data/client.js';
 import { readSignedPicture, signedMediaId } from './avatar-cache.js';
 
@@ -168,7 +169,7 @@ async function loadCover(packId: string, updatedAt: string, url: string | null):
   if (!url) return false;
   try {
     const read = async (src: string) => {
-      const response = await fetch(src, { credentials: 'omit' });
+      const response = await previewFetch(src);
       return response.ok ? response.blob() : null;
     };
     const mediaId = signedMediaId(url);

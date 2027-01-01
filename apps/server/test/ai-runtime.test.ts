@@ -28,6 +28,7 @@ import {
   type JobQueue,
   type EventDispatcher,
 } from '../src/platform/index.js';
+import { GROWTH_SERVICE, type GrowthService } from '../src/modules/growth/index.js';
 import { IdentityCommands } from '../src/modules/identity/index.js';
 import {
   CharacterService,
@@ -1618,6 +1619,65 @@ RETURNING seq::text AS seq, message_id`;
         .expect(200);
     }
   });
+  it('保留人设重置：生成中的招呼、租约和未领取消息都不能混入或阻塞新聊天', async () => {
+    const identity = app.get(IdentityCommands);
+    const uid = await identity.createAdmin('restart_user', 'correct horse battery');
+    await identity.setRole('restart_user', 'user');
+    const contacts = app.get(ContactsCommands);
+    await contacts.add(uid, { characterId, greeting: 'GREETING_BEFORE_RESTART' });
+    const contact = (await new ContactsTestQueries(db).row(uid, characterId))!;
+    clock.advance(contact.accept_after.getTime() - clock.nowMs());
+    await contacts.accept({ userId: uid, characterId, requestId: contact.request_id });
+    const chat = app.get<ChatReadPort>(CHAT_READ_PORT);
+    const conversationId = (await chat.findDirectConversation(uid, characterId))!.conversationId;
+    const growth = app.get<GrowthService>(GROWTH_SERVICE);
+    const reset = async () =>
+      growth.restartChat(uid, characterId, {
+        conversationId,
+        throughSeq: (await chat.getConversation(conversationId))!.lastSeq,
+        confirm: 'chat_and_familiarity',
+      });
+    await dispatch();
+    const g = (await plans()).find((x) => x.userId === uid && x.kind === 'greeting')!;
+    expect(g.triggerSeq).toBeGreaterThan(0);
+    clock.advance(5000);
+    const before = calls.length;
+    let release = () => {};
+    generationGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const waiting = engine.run(g.id);
+    try {
+      await vi.waitFor(() => expect(calls.length).toBe(before + 1), { timeout: 8000 });
+      expect(JSON.stringify(calls.at(-1))).toContain('GREETING_BEFORE_RESTART');
+      await reset();
+    } finally {
+      generationGate = null;
+      release();
+      await waiting;
+    }
+    await finish(g.id);
+    expect((await store.get(g.id))?.status).toBe('cancelled');
+    expect((await chat.getConversation(conversationId))?.lastSeq).toBe(1);
+    const pending = await user('准备好之后再回来', uid, conversationId);
+    clock.advance(5000);
+    expect((await store.claim(pending.id))?.status).toBe('generating');
+    await reset();
+    expect(await store.get(pending.id)).toMatchObject({
+      status: 'cancelled',
+      leaseUntil: null,
+      leaseId: null,
+    });
+    const queued = await user('旧的未处理那一条', uid, conversationId);
+    await reset();
+    const fresh = await user('我们去散步吧', uid, conversationId);
+    expect(fresh.id).not.toBe(queued.id);
+    expect(fresh.batchFirstSeq).toBe(fresh.triggerSeq);
+    clock.advance(6000);
+    await finish(fresh.id);
+    expect((await store.get(fresh.id))?.status).toBe('done');
+    expect(JSON.stringify(calls.at(-1))).not.toMatch(/GREETING_BEFORE_RESTART|旧的未处理那一条/);
+  }, 45000);
   it('生成中删除好友；旧计划不得在恢复的同一会话发言；物理清除与账号清单', async () => {
     const row = await user('再见');
     clock.advance(5000);

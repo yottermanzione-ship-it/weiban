@@ -2,6 +2,7 @@
  * 3.21（10-20 批 E2）：后台「用户列表」—— 账号资料、会员状态、封禁 / 解封、会员概况。
  * 余额与流水在 billing（后台按 userId 合并）；管理员替用户注销见 AccountService.adminRequestDeletion。
  */
+import { invalidatePhoneProofs } from './phone-revocation.js';
 import { Inject, Injectable } from '@nestjs/common';
 import type {
   AdminUserFilter,
@@ -237,6 +238,7 @@ export class AdminUsersService implements IdentityAdminDirectoryPort {
         })
         .where(eq(users.id, userId));
       await this.sessions.revokeAll(tx, userId, 'revoked');
+      await invalidatePhoneProofs(tx, userId);
       await this.audit.record(
         {
           module: 'identity',

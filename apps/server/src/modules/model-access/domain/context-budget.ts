@@ -1,12 +1,19 @@
 import type { ChatMessageForModel, ModelContextBudget } from '@weiban/contracts';
 
+import { FREE_MODEL_KEY } from './free-route.js';
+/** 专线发送前缩放至最长边 1024，再按每图 4096 个输入令牌预留。其余线路仍按原图估算。 */
+export const FREE_CHAT_IMAGE_EDGE = 1024;
 /** 输入保护与计费估算分开：保守按 UTF-8 两字节一 token，附图额外预留。 */
 export function contextTokens(
   messages: readonly Pick<ChatMessageForModel, 'content' | 'images'>[],
+  modelKey?: string,
 ): number {
   return messages.reduce(
     (n, m) =>
-      n + Math.ceil(Buffer.byteLength(m.content, 'utf8') / 2) + 12 + (m.images?.length ?? 0) * 8192,
+      n +
+      Math.ceil(Buffer.byteLength(m.content, 'utf8') / 2) +
+      12 +
+      (m.images?.length ?? 0) * (modelKey === FREE_MODEL_KEY ? 4096 : 8192),
     0,
   );
 }

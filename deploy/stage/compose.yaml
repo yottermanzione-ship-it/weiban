@@ -1,0 +1,225 @@
+name: weiban-preprod
+x-small: &small
+  init: true
+  restart: unless-stopped
+  security_opt: ['no-new-privileges:true']
+  cap_drop: [ALL]
+  read_only: true
+  pids_limit: 96
+  logging:
+    driver: local
+    options: { max-size: '1m', max-file: '2' }
+  pull_policy: never
+services:
+  pg:
+    <<: *small
+    image: ${WB_PG_IMAGE:?}
+    user: '999:999'
+    mem_limit: 176m
+    memswap_limit: 176m
+    cpus: 0.32
+    shm_size: 32m
+    environment:
+      POSTGRES_DB: weiban_stage
+      POSTGRES_USER: wb_stage
+      POSTGRES_PASSWORD_FILE: /run/sealed/db
+      POSTGRES_INITDB_ARGS: '--auth-host=scram-sha-256'
+    command:
+      [
+        'postgres',
+        '-c',
+        'max_connections=40',
+        '-c',
+        'shared_buffers=24MB',
+        '-c',
+        'work_mem=1MB',
+        '-c',
+        'maintenance_work_mem=16MB',
+        '-c',
+        'autovacuum_max_workers=1',
+        '-c',
+        'max_parallel_workers=0',
+        '-c',
+        'max_wal_size=160MB',
+        '-c',
+        'min_wal_size=48MB',
+        '-c',
+        'log_min_error_statement=panic',
+        '-c',
+        'log_parameter_max_length_on_error=0',
+      ]
+    volumes:
+      - type: bind
+        source: ./data/pg
+        target: /var/lib/postgresql
+        bind: { create_host_path: false }
+      - ./sealed/pg:/run/sealed:ro
+    tmpfs:
+      [
+        '/var/run/postgresql:rw,noexec,nosuid,size=2m,uid=999,gid=999',
+        '/tmp:rw,noexec,nosuid,size=8m',
+      ]
+    networks: [data]
+    healthcheck:
+      test: [CMD, pg_isready, '-U', wb_stage, '-d', weiban_stage]
+      interval: 20s
+      timeout: 4s
+      start_period: 20s
+      retries: 4
+  app:
+    <<: *small
+    image: ${WB_APP_IMAGE:?}
+    user: '1000:1000'
+    mem_limit: 388m
+    memswap_limit: 388m
+    cpus: 0.58
+    pids_limit: 150
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: '--max-old-space-size=248'
+      APP_ROLE: all
+      HOST: '0.0.0.0'
+      PORT: '3000'
+      HTTP_TRUST_PROXY: '1'
+      LOG_LEVEL: warn
+      DATABASE_URL_FILE: /run/sealed/url
+      DATABASE_POOL_MAX: 5
+      PLATFORM_KEK_FILE: /run/sealed/kek
+      MEDIA_PUBLIC_BASE_URL: https://test.weiban.online
+      MEDIA_STORAGE: disk
+      MEDIA_DISK_ROOT: /app/.data/media
+      BILLING_PLATFORM_DAILY_CAP_MICROS: 0
+      PHONE_LOGIN_FILE: /run/sealed/phone.json
+      PHONE_BINDING_REQUIRED_AT: '2027-01-07T00:00:00+08:00'
+      # Only a verified binding of the approved number may try V1 Free.
+      PREVIEW_VERIFIED_FREE_CHAT: '1'
+    depends_on:
+      pg: { condition: service_healthy }
+      sms: { condition: service_started }
+    volumes:
+      - ./sealed/app:/run/sealed:ro
+      # Only this isolated application may connect to the host-side private TLS socket.
+      - type: bind
+        source: ./sealed/free
+        target: /run/weiban/free-chat
+        read_only: true
+        bind: { create_host_path: false }
+      - ./data/releases/${WB_BUILD:?}/dist:/app/dist:ro
+      - ./data/releases/${WB_BUILD:?}/drizzle:/app/drizzle:ro
+      - ./data/releases/${WB_BUILD:?}/tools/bundled-photos:/app/assets/public-moments:ro
+      - type: bind
+        source: ./data/media
+        target: /app/.data/media
+        bind: { create_host_path: false }
+    tmpfs: ['/tmp:rw,noexec,nosuid,size=24m,uid=1000,gid=1000']
+    networks:
+      data:
+      internal:
+        aliases: [weiban-preview-api]
+      phone:
+  sms:
+    <<: *small
+    image: ${WB_APP_IMAGE:?}
+    user: '1000:1000'
+    mem_limit: 88m
+    memswap_limit: 88m
+    cpus: 0.16
+    working_dir: /gateway
+    command: ['node', '--max-old-space-size=48', 'relay.mjs']
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "require('http').get('http://127.0.0.1:9080/ready',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))",
+        ]
+      interval: 20s
+      start_period: 15s
+      timeout: 5s
+      retries: 2
+    volumes:
+      - ./sealed/sms:/run/sealed:ro
+      - ./data/releases/${WB_BUILD:?}/tools/sms:/gateway:ro
+      - type: bind
+        source: ./data/quota
+        target: /quota
+        bind: { create_host_path: false }
+    networks: [phone, outbound]
+  gate:
+    <<: *small
+    image: ${WB_APP_IMAGE:?}
+    user: '1000:1000'
+    mem_limit: 60m
+    memswap_limit: 60m
+    cpus: 0.12
+    working_dir: /door
+    command: ['node', '--max-old-space-size=24', 'gate.mjs']
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "require('http').get('http://127.0.0.1:9081/check',r=>process.exit(r.statusCode===403?0:1)).on('error',()=>process.exit(1))",
+        ]
+      start_period: 12s
+      interval: 2m
+      timeout: 6s
+      retries: 2
+    volumes:
+      - ./sealed/gate:/run/sealed:ro
+      - ./data/releases/${WB_BUILD:?}/tools/door:/door:ro
+    networks:
+      guard:
+        aliases: [weiban-preview-door]
+  edge:
+    <<: *small
+    image: ${WB_EDGE_IMAGE:?}
+    # 镜像自带的 Caddy 文件声明此能力。仅保留该项并继续使用普通用户和 no-new-privileges。
+    cap_add: [NET_BIND_SERVICE]
+    user: '1000:1000'
+    mem_limit: 48m
+    memswap_limit: 48m
+    cpus: 0.15
+    environment:
+      GOMEMLIMIT: 32MiB
+      GOMAXPROCS: 1
+    volumes:
+      - ./data/releases/${WB_BUILD:?}/web:/srv/web:ro
+      - ./data/releases/${WB_BUILD:?}/tools/Caddyfile:/etc/caddy/Caddyfile:ro
+    tmpfs:
+      [
+        '/config:rw,noexec,nosuid,size=1m,uid=1000,gid=1000',
+        '/data:rw,noexec,nosuid,size=1m,uid=1000,gid=1000',
+      ]
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'wget',
+          '-q',
+          '-O',
+          '/dev/null',
+          '--header',
+          'Host: test.weiban.online',
+          'http://127.0.0.1:8080/__preview/entrance.css',
+        ]
+      start_period: 15s
+      interval: 45s
+      timeout: 6s
+      retries: 2
+    depends_on: [app, gate]
+    networks:
+      internal:
+      guard:
+      front:
+        aliases: [weiban-preview-edge]
+networks:
+  data: { internal: true }
+  internal: { internal: true }
+  guard: { internal: true }
+  phone: { internal: true }
+  outbound: {}
+  # This bridge contains just the preview edge and, only after approval, the public ingress.
+  front: { internal: true }

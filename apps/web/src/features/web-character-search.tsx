@@ -23,6 +23,7 @@ import { useAuth } from '../app/auth.js';
 import { CharacterAvatar } from './character-avatar.js';
 import { OldIcon } from './old-icons.js';
 import { MenuGroup, MenuRow } from './shell-kit.js';
+import { InlineAction } from './inline-action.js';
 import {
   allowWebSearch,
   refineWebQuery,
@@ -148,9 +149,9 @@ function CandidateSearch({
               aria-label="补充作品或职业"
               onChange={(event) => setExtra(event.target.value)}
             />
-            <button type="submit" disabled={busy || !refined}>
+            <InlineAction tone="neutral" type="submit" disabled={busy || !refined}>
               {busy ? '正在查找…' : '再查一次'}
-            </button>
+            </InlineAction>
           </div>
         </form>
       )}

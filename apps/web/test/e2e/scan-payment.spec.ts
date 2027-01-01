@@ -1,6 +1,7 @@
 import { generateKeyPairSync, sign, randomBytes, randomUUID, createHash } from 'node:crypto';
 import { expect, test } from './fixtures.js';
 import { BillingEndpoints, ScanOrder, pointsToMicros } from '@weiban/contracts';
+import { loginUser } from './persona-ui.js';
 import { setAdminVisibility } from './admin-visibility.js';
 
 test('扫码收款：后台配置、手机签名到账、积分和会员页面显示真实结果', async ({ page, request }) => {
@@ -51,6 +52,9 @@ test('扫码收款：后台配置、手机签名到账、积分和会员页面�
     await (await request.get('http://127.0.0.1:3000/api/v1/me/membership', { headers })).json()
   ).checkedAt as string;
   expect(now).toMatch(/^2026-/);
+  // The browser fixture server uses a fixed TestClock. Compare payment expiry against
+  // that clock, not the workstation's calendar. Timers continue polling as usual.
+  await page.clock.setFixedTime(new Date(now));
   const heartbeat = {
     deviceId: pair.deviceId,
     requestTime: now,
@@ -416,4 +420,64 @@ test('扫码收款：后台配置、手机签名到账、积分和会员页面�
   await expect(page.getByText('最近付款记录', { exact: true })).toBeVisible();
   await expect(page.getByRole('button').filter({ hasText: '积分充值 ¥' }).first()).toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test('5 元扫码档先说明区间，再展示本笔准确金额和保底积分，付款前可退出', async ({ page }, info) => {
+  await page.setViewportSize({ width: 320, height: 680 });
+  await loginUser(page, 'browser_other');
+  await page.route('**/api/v1/billing/scan/options', (route) =>
+    route.fulfill({ json: { enabled: true, monitorOnline: true, channels: ['wechat', 'alipay'] } }),
+  );
+  let cents = 490;
+  const sent: number[] = [];
+  await page.route('**/api/v1/billing/scan/orders*', async (route) => {
+    if (route.request().method() !== 'POST')
+      return route.fulfill({ json: { items: [], nextCursor: null } });
+    sent.push(route.request().postDataJSON().purchase.amountFen);
+    const order: ScanOrder = {
+      id: randomUUID(),
+      userId: null,
+      kind: 'recharge',
+      baseFen: 500,
+      amountFen: cents,
+      points: Math.max(500, cents),
+      title: '积分充值',
+      channel: 'alipay',
+      status: 'pending',
+      qr: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEUAAACnej3aAAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==',
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 900000).toISOString(),
+      paidAt: null,
+    };
+    return route.fulfill({ status: 201, json: order });
+  });
+  for (const amount of [490, 498, 510]) {
+    cents = amount;
+    await page.goto('/wallet/recharge');
+    await page.getByRole('button', { name: '自定义金额' }).click();
+    await page.getByPlaceholder('最低5元').fill('5');
+    await page.getByRole('button', { name: '扫码充值', exact: true }).click();
+    await expect(page.getByText(/4.90～5.10 元/)).toBeVisible();
+    await page.getByRole('button', { name: '支付宝扫码付款' }).click();
+    await expect(page.getByText('¥' + (amount / 100).toFixed(2), { exact: true })).toBeVisible();
+    await expect(
+      page.getByText('到账 ' + Math.max(500, amount) + ' 积分', { exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByText(amount > 500 ? /多付 0.10 元，多得 10 积分/ : /仍到账 500 积分/),
+    ).toBeVisible();
+    await expect(page.getByRole('button', { name: '尚未付款，取消订单' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '复制金额' })).toBeVisible();
+    expect(
+      await page.locator('.scan-checkout').evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+    ).toBe(true);
+    await page.screenshot({ path: info.outputPath('rush-' + amount + '.png') });
+  }
+  expect(sent).toEqual([500, 500, 500]);
+  await page.clock.setFixedTime(new Date(Date.now() + 901000));
+  await expect(page.getByText(/付款时间已到/)).toBeVisible();
+  await expect(page.getByAltText('支付宝收款码')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '复制金额' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '保存收款码' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '查询到账' })).toBeVisible();
 });

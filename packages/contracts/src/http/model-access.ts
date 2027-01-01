@@ -412,7 +412,11 @@ export const ScenarioConfig = z.object({
 });
 export type ScenarioConfig = z.infer<typeof ScenarioConfig>;
 
-export const UpdateScenarioConfigRequest = z.object({ selections: ScenarioRefs });
+export const UpdateScenarioConfigRequest = z.object({
+  selections: ScenarioRefs,
+  /** 仅用户明确选择普通聊天模型或恢复跟随时，原子切换计费模式。 */
+  replaceFreeChat: z.boolean().optional(),
+});
 
 /** 3.22：某角色逐场景的单独设置；selection = null 表示跟随场景设置，effective = 实际会用的模型。 */
 export const CharacterScenarioConfig = z.object({
@@ -427,7 +431,82 @@ export const CharacterScenarioConfig = z.object({
 });
 export type CharacterScenarioConfig = z.infer<typeof CharacterScenarioConfig>;
 
+/** dailyLimit 为 0 表示只统计，不截断。上游忙时暂停免费模型，绝不转为收费。 */
+export const FreeChatSettings = z
+  .object({
+    enabled: z.boolean(),
+    dailyLimit: z.number().int().min(0).max(10000000),
+    modelKeys: z.array(CanonicalModelKey).max(20),
+  })
+  .strict();
+export type FreeChatSettings = z.infer<typeof FreeChatSettings>;
+export const FreeChatStatus = z.object({
+  selected: z.boolean(),
+  /** 仅体验站当前本人通过测试手机号验证、线路未开启时返回。不能凭此字段申请权限。 */
+  previewVerified: z.boolean().optional(),
+  unlimited: z.boolean().optional(),
+  inherited: z.boolean().optional(),
+  globalSelected: z.boolean().optional(),
+  characterId: Id.optional(),
+  state: z.enum(['closed', 'ready', 'exhausted', 'unavailable', 'payment_required']),
+  remaining: z.number().int().nonnegative(),
+  resetAt: Timestamp,
+});
+export type FreeChatStatus = z.infer<typeof FreeChatStatus>;
+export const FreeChatManualReview = z.object({
+  entryId: Id,
+  kind: z.enum(['recharge', 'membership']),
+  username: z.string(),
+  note: z.string().max(200),
+  userId: Id,
+  recordedFen: z.number().int().positive(),
+  creditedFen: z.number().int().nonnegative(),
+  createdAt: Timestamp,
+});
+export const FreeChatReviewQueue = z.object({ items: z.array(FreeChatManualReview) });
+export const FreeChatDecision = z
+  .object({
+    entryId: Id,
+    confirmedFen: z.number().int().min(0).max(100000000),
+  })
+  .strict();
+export const FreeChatOverview = z.object({
+  /** 仅管理员可见，已启用专线的凭据版本。更换时原样提交。 */
+  activeRevision: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/u)
+    .optional(),
+  /** 仅向管理员返回。停用预备线路的版本号，切换线路或更换凭据后失效。 */
+  preparedRevision: z.string().min(1).max(90).optional(),
+  settings: FreeChatSettings,
+  used: z.number().int().nonnegative(),
+  resetAt: Timestamp,
+  eligible: z.array(z.object({ modelKey: CanonicalModelKey, displayName: z.string() })),
+});
+export type FreeChatOverview = z.infer<typeof FreeChatOverview>;
 export const ModelAccessEndpoints = {
+  getFreeChat: defineEndpoint({
+    method: 'GET',
+    path: `${API_PREFIX}/model/free-chat`,
+    auth: 'user',
+    query: z.object({ characterId: Id.optional() }).strict(),
+    response: FreeChatStatus,
+    summary: '查看免费图文单聊资格与默认或角色选择',
+  }),
+  setFreeChat: defineEndpoint({
+    method: 'PUT',
+    path: `${API_PREFIX}/model/free-chat`,
+    auth: 'user',
+    body: z
+      .object({
+        selected: z.boolean(),
+        characterId: Id.optional(),
+        inherit: z.boolean().optional(),
+      })
+      .strict(),
+    response: FreeChatStatus,
+    summary: '切换仅使用免费图文单聊，保留原模型选择',
+  }),
   getLeaderboardInfo: defineEndpoint({
     method: 'GET',
     path: `${API_PREFIX}/model/leaderboard-info`,
@@ -1324,24 +1403,6 @@ export const GatewayLimits = z.object({
 });
 export type GatewayLimits = z.infer<typeof GatewayLimits>;
 
-export const FreeChatManualReview = z.object({
-  entryId: Id,
-  kind: z.enum(['recharge', 'membership']),
-  username: z.string(),
-  note: z.string().max(200),
-  userId: Id,
-  recordedFen: z.number().int().positive(),
-  creditedFen: z.number().int().nonnegative(),
-  createdAt: Timestamp,
-});
-export const FreeChatReviewQueue = z.object({ items: z.array(FreeChatManualReview) });
-export const FreeChatDecision = z
-  .object({
-    entryId: Id,
-    confirmedFen: z.number().int().min(0).max(100000000),
-  })
-  .strict();
-
 export const FreePoolBinding = z.object({
   configured: z.boolean(),
   verified: z.boolean(),
@@ -1380,6 +1441,35 @@ export const ModelAccessAdminEndpoints = {
     response: FreePoolBinding,
     summary: '只验证并保存聚合服务密钥，不上架模型或修改价格',
   }),
+  activatePreparedFreeChat: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/admin/model/free-chat/activate`,
+    auth: 'admin',
+    body: z.object({ preparedRevision: z.string().min(1).max(90) }).strict(),
+    response: FreeChatOverview,
+    summary: '仅核验并启用当前环境已登记的专用线路，不取回密钥',
+  }),
+  provisionActiveFreeChat: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/admin/model/free-chat/provision`,
+    auth: 'admin',
+    body: z
+      .object({
+        apiKey: z
+          .string()
+          .trim()
+          .min(20)
+          .max(500)
+          .regex(/^freellmapi-[a-zA-Z0-9._~-]+$/u),
+        activeRevision: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/u)
+          .optional(),
+      })
+      .strict(),
+    response: FreeChatOverview,
+    summary: '验证并绑定内部聚合服务，配置三项零价格，保留原来的模型和价格',
+  }),
   freeChatReviews: defineEndpoint({
     method: 'GET',
     path: `${API_PREFIX}/admin/model/free-chat/reviews`,
@@ -1395,7 +1485,21 @@ export const ModelAccessAdminEndpoints = {
     response: z.object({ eligible: z.boolean() }),
     summary: '仅确认指定人工记录的免费聊天资格金额，不变动余额。零元表示不计入',
   }),
-
+  getFreeChatOverview: defineEndpoint({
+    method: 'GET',
+    path: `${API_PREFIX}/admin/model/free-chat`,
+    auth: 'admin',
+    response: FreeChatOverview,
+    summary: '查看免费单聊共享池与今日使用量',
+  }),
+  setFreeChatPool: defineEndpoint({
+    method: 'PUT',
+    path: `${API_PREFIX}/admin/model/free-chat`,
+    auth: 'admin',
+    body: FreeChatSettings,
+    response: FreeChatOverview,
+    summary: '配置免费单聊池的共享上限与模型顺序',
+  }),
   getScenarioSettings: defineEndpoint({
     method: 'GET',
     path: `${API_PREFIX}/admin/model/scenario-settings`,

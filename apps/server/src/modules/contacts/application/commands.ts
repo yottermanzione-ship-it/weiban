@@ -305,7 +305,7 @@ export class ContactsCommands {
           .set({ status: 'active', conversationId: conversation.conversationId })
           .where(eq(contacts.id, row.id))
           .returning();
-        await this.chat.postSystemMessage(tx, {
+        const acceptedMessage = await this.chat.postSystemMessage(tx, {
           conversationId: conversation.conversationId,
           code: 'contact_accepted',
           params: { characterId: row.characterId },
@@ -320,6 +320,7 @@ export class ContactsCommands {
           characterId: row.characterId,
           conversationId: conversation.conversationId,
           mode: row.acceptanceMode as 'new' | 'restored' | 'fresh_after_delete',
+          acceptedSeq: acceptedMessage.seq,
           referrerCharacterId: row.referrerCharacterId,
         });
       });

@@ -19,6 +19,7 @@ import { shellVersion } from '../data/device-info.js';
 import { useRemote } from '../data/use-remote.js';
 import { CaretRight } from './old-icons.js';
 import './version-sheet.css';
+import { InlineAction } from './inline-action.js';
 
 interface CheckedUpdates {
   webMessage: string;
@@ -247,14 +248,12 @@ export function WebUpdatePanel() {
                             )}
                           </div>
                           {androidUpdate ? (
-                            <button
-                              className="primary"
-                              type="button"
+                            <InlineAction
                               aria-label="下载安卓新版"
                               onClick={() => void download(androidUpdate)}
                             >
                               下载新版
-                            </button>
+                            </InlineAction>
                           ) : checked.currentAndroid ? (
                             <CheckMark />
                           ) : null}
@@ -267,13 +266,12 @@ export function WebUpdatePanel() {
                           <p>{checked.webMessage}</p>
                         </div>
                         {checked.webAvailable && !downloading ? (
-                          <button
-                            className={androidUpdate ? 'web-also' : 'primary'}
-                            type="button"
+                          <InlineAction
+                            tone={androidUpdate ? 'soft' : 'brand'}
                             onClick={() => setPhase('confirm')}
                           >
                             更新网页
-                          </button>
+                          </InlineAction>
                         ) : webCurrent ? (
                           <CheckMark />
                         ) : null}

@@ -3,15 +3,7 @@
  * 左滑三键（标为未读 / 不显示 / 删除）、浅色长按菜单、下拉出现小程序面板（4.3）。
  * 手感（总经理 2026-10-14）：轻点进入会话；长按（或右键）才弹菜单；左滑露出按钮；有一行展开时轻点任意行只收起。
  */
-import {
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ChatEndpoints, type Conversation, type Message } from '@weiban/contracts';
 import { useChat } from '../app/chat.js';
@@ -26,10 +18,8 @@ import { OldIcon } from './old-icons.js';
 import { LongPressMenu, PopMenu, showComingSoon, type ActionItem } from './shell-kit.js';
 import { AlertDialog, showSnackbar, showToast } from './toast.js';
 import { PullMiniApps } from './pull-panel.js';
-import { useRowGesture } from './row-gesture.js';
+import { SwipeRow } from './swipe-row.js';
 import { listTime } from './time-format.js';
-
-const SWIPE_BUTTON = 68;
 
 /**
  * 会话列表页不允许整页或外层容器被「滚」走（10-20 总经理反馈：标题栏「微伴」偶尔被吃掉、搜索框顶到最上面）。
@@ -112,65 +102,6 @@ function useMinuteTick() {
     const timer = window.setInterval(() => setTick((v) => v + 1), 60_000);
     return () => window.clearInterval(timer);
   }, []);
-}
-
-/**
- * 左滑露出按钮（参考旧版 swipe_action_row：按钮贴右撑满行高、每个 68 宽，前景完整盖住按钮；
- * 跟手、松手吸附 180ms easeOut、甩动直接展开 / 收起；同时只展开一行）。
- * 点按 / 长按 / 横滑 / 竖滚由 useRowGesture 状态机区分，互不串台。
- */
-function SwipeRow({
-  open,
-  othersOpen,
-  onOpenChange,
-  onCloseOthers,
-  onLongPress,
-  actions,
-  children,
-}: {
-  open: boolean;
-  /** 别的行正展开着：这一行的轻点只负责把它收起（微信做法），不进入会话。 */
-  othersOpen: boolean;
-  onOpenChange(open: boolean): void;
-  onCloseOthers(): void;
-  onLongPress(at: { x: number; y: number }): void;
-  actions: Array<{ label: string; kind: 'read' | 'hide' | 'delete'; onClick(): void }>;
-  children: ReactNode;
-}) {
-  const track = useRef<HTMLDivElement>(null);
-  const width = actions.length * SWIPE_BUTTON;
-  // 手势只归前景行；右侧操作按钮必须收到自己的点击，不能被收起行的捕获监听吞掉。
-  useRowGesture(track, track, {
-    swipeWidth: width,
-    open,
-    othersOpen,
-    onOpenChange,
-    onCloseOthers,
-    onLongPress,
-  });
-  return (
-    <div className="swipe-host">
-      <div className="swipe-actions" aria-hidden={!open} style={{ width }}>
-        {actions.map((action) => (
-          <button
-            key={action.label}
-            type="button"
-            className={action.kind}
-            tabIndex={open ? 0 : -1}
-            onClick={() => {
-              onOpenChange(false);
-              action.onClick();
-            }}
-          >
-            {action.label}
-          </button>
-        ))}
-      </div>
-      <div ref={track} className="swipe-track">
-        {children}
-      </div>
-    </div>
-  );
 }
 
 /**

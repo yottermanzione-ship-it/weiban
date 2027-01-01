@@ -607,3 +607,65 @@ main:has(> .adoption-guide) {
   left: var(--wb-space-2);
   bottom: var(--wb-space-2);
 }
+.pet-full-card {
+  display: grid;
+  gap: var(--wb-space-2);
+  margin: var(--wb-space-3) calc(-1 * var(--wb-space-5));
+  padding: var(--wb-space-4) var(--wb-space-5);
+  background: var(--wb-color-bg-surface);
+}
+.pet-full-title {
+  margin: 0;
+  font-size: var(--wb-font-size-body);
+  font-weight: var(--wb-font-weight-medium);
+  color: var(--wb-color-text-primary);
+}
+.pet-full-card .hint {
+  margin: 0;
+  line-height: 1.55;
+  text-wrap: balance;
+}
+.pet-full-card > .tonal.full {
+  margin-top: var(--wb-space-2);
+  min-height: 44px;
+  width: 100%;
+  border-radius: var(--wb-radius-md);
+}
+.pet-full-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--wb-space-3);
+  margin-top: var(--wb-space-2);
+}
+.pet-full-actions .tonal {
+  min-height: 40px;
+  padding: 0 var(--wb-space-4);
+  border-radius: var(--wb-radius-md);
+}
+.pet-send-away-sheet {
+  display: grid;
+  gap: var(--wb-space-3);
+  padding-bottom: var(--wb-space-4);
+}
+.pet-send-away-note {
+  margin: 0;
+  padding: 0 var(--wb-space-5);
+  color: var(--wb-color-text-secondary);
+  font-size: var(--wb-font-size-footnote);
+  line-height: 1.55;
+  text-wrap: balance;
+}
+.pet-send-away-sheet .panel.rows.pet-send-away-list {
+  margin: 0;
+}
+.pet-send-away-row {
+  gap: var(--wb-space-3);
+}
+.pet-send-away-action {
+  flex: none;
+  color: var(--wb-color-text-danger);
+  font-size: var(--wb-font-size-subhead);
+  font-weight: var(--wb-font-weight-medium);
+  white-space: nowrap;
+}

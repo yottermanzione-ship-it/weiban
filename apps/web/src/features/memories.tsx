@@ -1,12 +1,14 @@
 import { useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
+  IdentityEndpoints,
   MemoryEndpoints,
   MemoryTierEndpoints,
   type MemoryEntry,
   type MemoryTierStatus,
 } from '@weiban/contracts';
 import { useChat } from '../app/chat.js';
+import { memoryView } from './shared-memory-copy.js';
 import { api } from '../data/client.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import { CharacterAvatar } from './character-avatar.js';
@@ -37,6 +39,7 @@ export function MemoriesPage() {
   return <MemoryList key={api.ownerKey() + '|' + characterId} characterId={characterId} />;
 }
 function MemoryList({ characterId }: { characterId: string }) {
+  const profile = useRemote(IdentityEndpoints.getProfile);
   const { state, assertOwner } = useChat();
   const contact = state.contacts.find(
     (c) => c.characterId === characterId && c.status === 'active',
@@ -153,7 +156,10 @@ function MemoryList({ characterId }: { characterId: string }) {
             />
           )}
           {Object.entries(categories).map(([category, label]) => {
-            const entries = records.data?.items.filter((e) => e.category === category) ?? [];
+            const entries =
+              records.data?.items
+                .filter((e) => e.category === category)
+                .map((e) => memoryView(e, profile.data?.nickname)) ?? [];
             return entries.length ? (
               <section key={category}>
                 <GroupHeader>{label}</GroupHeader>
@@ -166,21 +172,21 @@ function MemoryList({ characterId }: { characterId: string }) {
                       onClick={() => open(entry)}
                     >
                       <span className="memory-entry-content">{entry.content}</span>
-                      <small>
-                        {entry.status === 'past' ? '过去' : '现在'} ·{' '}
-                        {entry.createdBy === 'user_manual'
-                          ? '你告诉 TA 的'
-                          : entry.origin === 'group'
-                            ? '来自群聊'
-                            : entry.origin === 'call'
-                              ? '来自电话'
-                              : entry.origin === 'system'
-                                ? '来自互动'
-                                : '来自私聊'}{' '}
-                        · {entry.createdAt.slice(0, 10)}
-                      </small>
-                      <small>
-                        {entry.scope === 'adult' ? '来自私密模式' : '来自日常'} · 此角色的记忆
+                      <small className="memory-meta">
+                        <span>
+                          {entry.status === 'past' ? '过去' : '现在'} ·{' '}
+                          {entry.createdBy === 'user_manual'
+                            ? '你告诉 TA 的'
+                            : entry.origin === 'group'
+                              ? '来自群聊'
+                              : entry.origin === 'call'
+                                ? '来自电话'
+                                : entry.origin === 'system'
+                                  ? '来自互动'
+                                  : '来自私聊'}
+                        </span>
+                        <span>{entry.scope === 'adult' ? '私密模式' : '日常'}</span>
+                        <time dateTime={entry.createdAt}>{entry.createdAt.slice(0, 10)}</time>
                       </small>
                     </button>
                   ))}
@@ -250,10 +256,11 @@ function MemoryList({ characterId }: { characterId: string }) {
         <AlertDialog
           title="删除这条记忆？"
           message={
-            <>
-              <p>TA 会忘记这条，旧消息不会再被用来记下它。</p>
+            <div className="dialog-copy centered">
+              <p>TA 会忘记这件事。</p>
+              <p>旧消息不会让 TA 再次记起。</p>
               {error && <p role="alert">{error}</p>}
-            </>
+            </div>
           }
           confirmLabel="删除记忆"
           pending={busy}

@@ -61,6 +61,7 @@ class Queue<T> {
   }
 }
 
+type PublicRefs = Pick<ReplySnapshot, 'activitySources' | 'weiboSources'>;
 export interface RealtimeAgentInfo {
   epoch: string;
   callId: string;
@@ -71,6 +72,7 @@ export interface RealtimeAgentInfo {
   policy: ReplySnapshot['policy'];
   callReason: string | null;
   instructions: string;
+  currentSources?: PublicRefs;
   healthUsed?: boolean;
 }
 
@@ -93,8 +95,9 @@ export class RealtimeAgentSession implements CallAgentSession {
   private responseActive = false;
   private doneWaiters: Array<() => void> = [];
   private instructions: string;
+  private installedSources: PublicRefs | undefined;
   private refreshVersion = 0;
-  private nextInstructions: string | null = null;
+  private queuedContext: { snapshot: ReplySnapshot; version: number } | null = null;
   private responseTurn: ChatMessageForModel | null = null;
   private interrupted = false;
 
@@ -110,6 +113,7 @@ export class RealtimeAgentSession implements CallAgentSession {
   ) {
     this.startedAt = deps.clock.nowMs();
     this.instructions = info.instructions;
+    this.installedSources = info.currentSources;
   }
 
   start(): void {
@@ -195,6 +199,7 @@ export class RealtimeAgentSession implements CallAgentSession {
   private async refreshContext(): Promise<void> {
     if (!this.deps.context) return;
     const version = ++this.refreshVersion;
+    this.queuedContext = null;
     const snapshot = await this.deps.context
       .buildCall({
         ...this.info,
@@ -207,21 +212,83 @@ export class RealtimeAgentSession implements CallAgentSession {
       .catch(() => null);
     if (this.closed || this.ending || version !== this.refreshVersion) return;
     if (!snapshot || snapshot.epoch !== this.info.epoch) {
-      this.requestEnd('failed');
+      this.dropOutdatedContext();
+      return;
+    }
+    this.info.healthUsed ||= snapshot.healthUsed;
+    this.careActive ||= snapshot.highRisk || snapshot.careActive;
+    await this.applyContext(snapshot, version);
+  }
+
+  /** 只验证当前上游正在使用的材料。新快照已不含撤稿时，仍须复核旧材料。 */
+  private async checkInstalledSources(): Promise<boolean> {
+    const previous = this.installedSources;
+    // 旧调用方若只传含微博摘录的整段指令、没传来源，则无法证明其仍可见。
+    const untracked = !previous && this.instructions.includes('人设补充·我最近同步到朋友圈的微博');
+    const needsCheck = previous?.activitySources || previous?.weiboSources;
+    const allowed =
+      !untracked &&
+      (!needsCheck ||
+        (await this.deps.context?.activityCurrent?.(this.info, previous).catch(() => false)) ===
+          true);
+    if (this.closed || this.endRequested) return false;
+    if (!allowed) this.dropOutdatedContext();
+    return allowed;
+  }
+
+  private dropOutdatedContext() {
+    if (this.closed || this.ending) return;
+    this.queuedContext = null;
+    this.installedSources = undefined;
+    this.ending = true;
+    this.blocked = true;
+    this.markInterrupted();
+    this.stopSpeaking();
+    // 上游是有状态会话。指令中的公开材料已失效时，清空旧指令并结束这一通，
+    // 避免上游把旧材料用于下一轮。关闭不依赖清空动作本身是否成功。
+    this.instructions = '公开资料已失效。停止回应，不复述或沿用此前内容。';
+    try {
+      if (this.responseActive) this.rt.interrupt();
+      this.rt.updateInstructions(this.withInstructions(''));
+    } catch {
+      /* 仍需关闭会话 */
+    }
+    this.requestEnd('failed');
+  }
+
+  private async applyContext(snapshot: ReplySnapshot, version: number): Promise<void> {
+    if (this.closed || this.ending || this.refreshVersion !== version) return;
+    const needsCheck = snapshot.activitySources || snapshot.weiboSources;
+    const allowed =
+      !needsCheck ||
+      (await this.deps.context?.activityCurrent?.(this.info, snapshot).catch(() => false)) === true;
+    if (this.closed || this.ending || this.refreshVersion !== version) return;
+    if (!allowed) {
+      this.dropOutdatedContext();
+      return;
+    }
+    // 新快照可能已不含刷新过程中撤回的条目。声音仍由旧指令生成，
+    // 在交还事件循环、接收第二段声音之前，再核验当前上游真实持有的来源。
+    if (this.installedSources?.activitySources || this.installedSources?.weiboSources) {
+      if (!(await this.checkInstalledSources())) return;
+      if (this.closed || this.ending || this.refreshVersion !== version) return;
+    }
+    // 若有在播回应，待播放完成再次核验，不能直接下发排队前的快照。
+    if (this.responseActive) {
+      this.queuedContext = { snapshot, version };
       return;
     }
     this.info.policy = snapshot.policy;
-    this.info.healthUsed ||= snapshot.healthUsed;
-    this.careActive ||= snapshot.highRisk || snapshot.careActive;
-    this.nextInstructions = realtimeCallInstructions(snapshot.messages);
-    this.applyContext();
-  }
-
-  private applyContext(): void {
-    if (this.responseActive || !this.nextInstructions) return;
-    this.instructions = this.nextInstructions;
-    this.nextInstructions = null;
-    this.rt.updateInstructions(this.withInstructions(''));
+    this.installedSources = {
+      activitySources: snapshot.activitySources,
+      weiboSources: snapshot.weiboSources,
+    };
+    this.instructions = realtimeCallInstructions(snapshot.messages);
+    try {
+      this.rt.updateInstructions(this.withInstructions(''));
+    } catch {
+      this.dropOutdatedContext();
+    }
   }
 
   private clearTimers(): void {
@@ -239,7 +306,7 @@ export class RealtimeAgentSession implements CallAgentSession {
   private async listen(): Promise<void> {
     try {
       for await (const event of this.rt.events()) {
-        if (this.closed) return;
+        if (this.closed || this.endRequested) return;
         switch (event.kind) {
           case 'user_speech_started':
             this.markInterrupted();
@@ -250,11 +317,14 @@ export class RealtimeAgentSession implements CallAgentSession {
             const text = event.text.trim();
             if (!text) break;
             this.turns.push({ role: 'user', content: text });
+            if (!(await this.checkInstalledSources())) return;
             if (highRisk(text) === 'high' && !this.careActive) {
               this.careActive = true;
               this.rt.updateInstructions(this.withInstructions(CARE_ADDENDUM));
             }
-            void this.refreshContext();
+            if (this.installedSources?.activitySources || this.installedSources?.weiboSources)
+              await this.refreshContext();
+            else void this.refreshContext();
             break;
           }
           case 'response_started':
@@ -263,9 +333,11 @@ export class RealtimeAgentSession implements CallAgentSession {
             this.spokeThisResponse = false;
             this.interrupted = false;
             this.responseTurn = null;
+            if (!(await this.checkInstalledSources())) return;
             break;
           case 'audio':
             if (this.blocked || !event.chunk.length) break;
+            if (!this.spokeThisResponse && !(await this.checkInstalledSources())) return;
             if (!this.speaking) {
               this.speaking = true;
               this.signalQ.push({ kind: 'speaking', speaking: true });
@@ -301,7 +373,11 @@ export class RealtimeAgentSession implements CallAgentSession {
               this.signalQ.push({ kind: 'speaking', speaking: false });
             }
             this.responseActive = false;
-            this.applyContext();
+            if (this.queuedContext) {
+              const next = this.queuedContext;
+              this.queuedContext = null;
+              await this.applyContext(next.snapshot, next.version);
+            }
             this.doneWaiters.splice(0).forEach((w) => w());
             break;
           case 'ended':

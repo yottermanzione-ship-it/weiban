@@ -35,8 +35,13 @@ export const ModelPurpose = z.enum([
   'behavior_planning', // v1.1：行为规划决策层（PRD PLAN-03）；是否计入后台预算看 countAsBackground
   'small_v',
   'search_candidates',
+  'annual_letter',
 ]);
 export type ModelPurpose = z.infer<typeof ModelPurpose>;
+
+/** 与普通单聊共用 chat_reply 计量类别的独立服务。仅由服务端调用方设置。 */
+export const ReplyService = z.enum(['voice_call', 'group_chat', 'play', 'pet']);
+export type ReplyService = z.infer<typeof ReplyService>;
 
 /** 业务方在确认采用结果或确定未采用时记录回执。 */
 export const MODEL_TASK_OUTCOME_PORT = Symbol('weiban.model-access.task-outcome');
@@ -113,6 +118,11 @@ export interface ChatMessageForModel {
 export const ROLE_WAKE_DECISION_TIMEOUT_MS = 120_000;
 
 export interface GenerateTextInput {
+  /** 只由普通单聊回复引擎设置，网关仍会验证用户选择。 */
+  freeChat?: boolean;
+  /** 混有免费历史时，容量不足只缩短当轮副本，不调用计费摘要。 */
+  freeHistory?: true;
+  replyService?: ReplyService;
   /** 业务追踪键，仅在服务端使用，不传给供应商。 */
   taskKey?: string;
   /** 服务端用量标记：这条请求只有在业务确认采用后才计入热门榜。 */
@@ -231,17 +241,36 @@ export interface ModelContextBudget {
   inputTokens: number;
   triggerTokens: number;
 }
+export interface ChatSourceRange {
+  conversationId: string;
+  characterId?: string;
+  clearedThroughSeq?: number;
+  firstSeq: number;
+  lastSeq: number;
+}
 export interface ModelGatewayPort {
+  /** 服务端核对账号模式和原始消息，避免排队后切回计费。 */
+  isFreeChat?(userId: string, source?: ChatSourceRange): Promise<boolean>;
   generateText(input: GenerateTextInput): Promise<PortResult<GenerateTextOutput, GenerateError>>;
   /** 只读比较实际选中的文本模型，不依赖当前线路健康、容量或余额。 */
   getSelectedModelKey?(
-    input: Pick<GenerateTextInput, 'userId' | 'modelRole' | 'purpose' | 'characterId' | 'scenario'>,
+    input: Pick<
+      GenerateTextInput,
+      'userId' | 'modelRole' | 'purpose' | 'characterId' | 'scenario' | 'replyService' | 'freeChat'
+    >,
   ): Promise<string | null>;
   /** 可选以兼容独立测试网关；正式网关始终实现，不调用上游、不收费。 */
   getContextBudget?(
     input: Pick<
       GenerateTextInput,
-      'userId' | 'modelRole' | 'purpose' | 'characterId' | 'scenario' | 'maxOutputTokens'
+      | 'userId'
+      | 'modelRole'
+      | 'purpose'
+      | 'characterId'
+      | 'scenario'
+      | 'maxOutputTokens'
+      | 'replyService'
+      | 'freeChat'
     >,
   ): Promise<ModelContextBudget | null>;
   /**
@@ -266,10 +295,17 @@ export interface ModelGatewayPort {
  * 必须带 characterId 与 conversationId，照常经私密资格检查，否则 bad_request / policy_denied。其余 modelRole 一律按平台内部模型。
  */
 export interface ModelGatewayPlatformPort {
+  /** 只读检查平台写作线路。缺少此能力必须隐藏邀请，不尝试调用用户模型。 */
+  canWriteAnnualLetter?(
+    userId: string,
+    characterId: string,
+    maxOutputTokens: number,
+  ): Promise<boolean>;
   generatePlatformText(
     input: Omit<GenerateTextInput, 'billingOwner' | 'safetyPriority' | 'purpose'> & {
-      /** 3.19：moments = 官方角色公共朋友圈（每角色每天一份、所有用户共用，平台承担，16 号 §4）。 */
-      purpose: 'safety_check' | 'safety_followup' | 'search_candidates' | 'moments';
+      /** 3.19：moments = 官方角色公共朋友圈；2026-12：annual_letter = 年度来信（面向注册满一月以上全体用户，平台承担不扣积分，次数受限）。 */
+      purpose:
+        'safety_check' | 'safety_followup' | 'search_candidates' | 'moments' | 'annual_letter';
     },
   ): Promise<PortResult<GenerateTextOutput, GenerateError>>;
 }
@@ -490,6 +526,18 @@ export interface ModelGatewayMediaPort {
    * realtime = 实时语音 / Omni 端到端模型（服务端中转）。不调上游、不扣费。旧实现可不提供，调用方按 cascade 处理。
    */
   voiceCallRoute?(input: { userId: string; characterId: string }): Promise<VoiceCallRoute>;
+  /** 个人录音固定使用官方 MiMo 复刻，不读取或改变场景偏好。旧实现可能返回 choose_model。 */
+  personalVoiceAvailable?(
+    userId: string,
+    characterId: string,
+  ): Promise<'ready' | 'choose_model' | 'unavailable'>;
+  /** 仅试听已保存的本人样本。短句由网关固定，派发前在同一事务里复核好友关系。 */
+  previewPersonalVoice?(input: {
+    userId: string;
+    characterId: string;
+    voiceId: string;
+    checkContact: (tx: Tx) => Promise<boolean>;
+  }): Promise<PortResult<{ audioBase64: string }, 'unavailable' | 'rate_limited' | 'not_found'>>;
   /** 4.5：打开实时语音 / Omni 通话会话（密钥只在服务端；按供应商每次回应的 token 用量结算）。旧实现可不提供。 */
   openRealtimeVoice?(
     input: OpenRealtimeVoiceInput,
@@ -499,7 +547,7 @@ export interface ModelGatewayMediaPort {
   ): Promise<PortResult<StreamingTtsResult, GenerateError>>;
   /**
    * 4.4（批 EJ）：只读预检「用这个音色给该用户发语音消息」此刻能否执行：平台开通、音色启用、
-   * 音色登记的模型就是用户（角色覆盖优先）为语音消息场景选的模型、线路有计费上限。
+   * 平台音色按场景和绑定解析，已选个人录音固定使用官方 MiMo 复刻，线路有计费上限。
    * 与 synthesizeSpeech 同一解析口径，不偷换模型；不调上游、不扣费。旧实现可不提供。
    */
   speechSynthesisReady?(input: {

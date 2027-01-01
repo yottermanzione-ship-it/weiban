@@ -109,6 +109,7 @@ function isNormalDirectUserText({ payload }: EventOf<'chat.message_created'>): b
   );
 }
 
+import { GROWTH_SERVICE, type GrowthService } from '../../growth/index.js';
 const TRANSCRIBE_VOICE_JOB = 'ai.transcribe_voice';
 /** v5：角色主动来电停用（PRD P-10 / MED-07 主动部分）；用户主动打给角色不受影响。 */
 const PROACTIVE_CALLS_ENABLED = false;
@@ -117,6 +118,7 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
   constructor(
     @Inject(CHARACTER_TRIAL_READ_PORT) readonly trials: CharacterTrialReadPort,
     @Inject(ReplyPlanStore) readonly store: ReplyPlanStore,
+    @Inject(GROWTH_SERVICE) readonly growth: GrowthService,
     @Inject(ReplyEngine) readonly engine: ReplyEngine,
     @Inject(MemoryService) readonly memory: MemoryService,
     @Inject(SimulationService) readonly simulation: SimulationService,
@@ -148,6 +150,12 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
       await this.jobs.send('ai.reconcile', {}, { retryLimit: 10, retryBackoff: true });
   }
   async onModuleInit(): Promise<void> {
+    this.chat.bindReplyBatchReader?.((tx, userId, characterId, conversationId, ids) =>
+      this.store.replyBatches(tx, userId, characterId, conversationId, ids),
+    );
+    this.growth.bindChatRestart((tx, userId, characterId, conversationId, throughSeq) =>
+      this.store.retireBeforeRestart(tx, userId, characterId, conversationId, throughSeq),
+    );
     this.proactive.checkEcologyMessage = (userId, characterId, runId) =>
       this.ecology.canResumeMessage(userId, characterId, runId);
     this.catalogDeletion.bindEcology({
@@ -709,7 +717,9 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
       consumer: 'ai.memory_on_message',
       eventType: 'chat.message_created',
       accepts: ({ payload }) =>
-        payload.conversationType === 'direct' && payload.senderKind !== 'system',
+        !payload.freeChatOnly &&
+        payload.conversationType === 'direct' &&
+        payload.senderKind !== 'system',
       handle: async (event, tx) => {
         const p = event.payload;
         // T-20261104f：全部在本事务里读。加锁顺序与记忆整理、回复引擎一致（kernel.md「事务与端口」）：
@@ -721,8 +731,13 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
         if (!(await this.store.lock(tx, user.refId, p.conversationId))) return;
         const epoch = await this.contacts.getActiveContactEpoch(user.refId, role.refId, tx);
         if (!epoch || new Date(event.occurredAt) < new Date(epoch.acceptAfter)) return;
-        const message = await this.chat.getMessage(p.messageId, ['normal', 'adult'], tx);
-        if (message?.labels?.includes('quirk_draft')) return;
+        const message = await this.chat.getMessage(
+          p.messageId,
+          ['normal', 'adult'],
+          tx,
+          user.refId,
+        );
+        if (message?.freeChatOnly || message?.labels?.includes('quirk_draft')) return;
         const promise =
           message?.content?.type === 'text' &&
           /记住了|我会记住|我记下了/u.test(message.content.text);
@@ -747,7 +762,19 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
       consumer: 'ai.on_contact_accepted',
       eventType: 'contacts.contact_accepted',
       handle: async (event, tx) => {
-        if (!(await this.store.lock(tx, event.payload.userId))) return;
+        if (!(await this.store.lock(tx, event.payload.userId, event.payload.conversationId)))
+          return;
+        const acceptedSeq = event.payload.acceptedSeq ?? 0;
+        const window = await this.store.replyWindow(
+          event.payload.userId,
+          event.payload.conversationId,
+          tx,
+        );
+        if (
+          !window ||
+          ((window.clearedThroughSeq ?? 0) > 0 && acceptedSeq <= (window.clearedThroughSeq ?? 0))
+        )
+          return;
         await this.simulation.markActive(tx, event.payload.userId, event.payload.characterId);
         // CHR-04 第 3 条：通过名片添加，第一条消息提到推荐人。
         if (event.payload.referrerCharacterId)
@@ -759,7 +786,7 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
         await this.store.enqueue(tx, {
           ...event.payload,
           triggerId: event.eventId,
-          triggerSeq: 0,
+          triggerSeq: acceptedSeq,
           kind: 'greeting',
           triggeredAt: event.occurredAt,
         });
@@ -880,6 +907,7 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
           await tx.db
             .delete(moodStates)
             .where(and(eq(moodStates.userId, userId), eq(moodStates.characterId, characterId)));
+          await this.companion.purgePersonalVoice(tx, userId, characterId);
           await tx.db
             .delete(companionSettings)
             .where(
@@ -949,6 +977,7 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
         await tx.db
           .delete(moodStates)
           .where(and(eq(moodStates.userId, userId), eq(moodStates.characterId, characterId)));
+        await this.companion.purgePersonalVoice(tx, userId, characterId);
         await tx.db
           .delete(companionSettings)
           .where(

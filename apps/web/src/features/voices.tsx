@@ -1,143 +1,283 @@
-import { useEffect, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useParams } from 'react-router-dom';
 import { Pause, Play } from './old-icons.js';
 import { CompanionEndpoints, VoiceEndpoints } from '@weiban/contracts';
+import { ApiFailure } from '@weiban/client-core';
 import { api } from '../data/client.js';
 import { useRemote, friendlyError } from '../data/use-remote.js';
 import { showToast } from './toast.js';
-import { CheckSlot, NavBar } from './shell-kit.js';
+import { CheckSlot, MenuRow, NavBar } from './shell-kit.js';
+import { isDedicatedVoiceSelected, resolveDedicatedVoice } from './voice-sample.js';
+
+const NO_DEDICATED_HINT = '该角色暂无专属音色。\n可以尝试自定义音色。';
+
+function releaseAudio(element: HTMLAudioElement | null) {
+  if (!element) return;
+  element.onended = null;
+  element.onerror = null;
+  element.pause();
+  element.removeAttribute('src');
+  if (typeof element.load === 'function') element.load();
+}
 
 /**
- * TA 的声音（media-l5.md 第 6 节；MED-03 第 1 条）：从音色库给角色换音色。
- * 第一行 = 默认音色（voiceId 为 null 时使用预设角色默认 / 平台默认）。试听用预先生成的音频，不扣费。
+ * 单聊高级「TA 的声音」一级页：仅展示「专属音色」和「自定义音色」两项。
+ * 专属音色严格以 characterVoices.dedicatedVoiceId 为准，无专属时灰显，点按给出两行短提示。
  */
 export function VoicePickerPage() {
   const { characterId = '' } = useParams();
-  const voices = useRemote(VoiceEndpoints.listVoices, { networkOnly: true });
-  const companion = useRemote(CompanionEndpoints.getForCharacter, { params: { characterId } });
-  const [chosen, setChosen] = useState<string | null | undefined>(undefined);
-  const [playing, setPlaying] = useState<string | null>(null);
+  return <VoicePicker key={api.ownerKey() + '|' + characterId} characterId={characterId} />;
+}
+
+function VoicePicker({ characterId }: { characterId: string }) {
+  const owner = api.ownerKey();
+  const [busy, setBusy] = useState(false);
+  const voices = useRemote(
+    VoiceEndpoints.characterVoices,
+    { params: { characterId }, networkOnly: true },
+    true,
+    'focus',
+    true,
+  );
+  const companion = useRemote(
+    CompanionEndpoints.getForCharacter,
+    { params: { characterId }, networkOnly: true },
+    true,
+    'focus',
+    true,
+  );
+  const personal = useRemote(
+    VoiceEndpoints.personalVoice,
+    { params: { characterId }, networkOnly: true },
+    true,
+    'focus',
+    true,
+  );
+  const [playing, setPlaying] = useState(false);
+  const [recovering, setRecovering] = useState(false);
+
   const audio = useRef<HTMLAudioElement | null>(null);
-  const current = chosen !== undefined ? chosen : (companion.data?.voiceId ?? null);
+  const playingUrl = useRef<string | null>(null);
+  const playingVoiceId = useRef<string | null>(null);
+  const mounted = useRef(false);
+  const epoch = useRef(0);
+
+  const lostContact = ['not_found', 'forbidden', 'unauthenticated'].includes(personal.errorCode);
+  const authoritativeError =
+    voices.error || companion.error || (lostContact || recovering ? personal.error : '');
+  const authoritative =
+    !!voices.data &&
+    !!companion.data &&
+    (!!personal.data || (!!personal.error && !lostContact && !recovering)) &&
+    !authoritativeError;
+
+  const voicesData = authoritative ? voices.data : undefined;
+  const current = authoritative ? (companion.data?.voiceId ?? null) : null;
+  const dedicated = resolveDedicatedVoice(voicesData);
+  const personalSample = authoritative ? (personal.data?.sample ?? null) : null;
+  const personalVoiceId = personalSample?.voiceId ?? null;
+  const customSelected = !!personalVoiceId && current === personalVoiceId;
+  const dedicatedSelected = isDedicatedVoiceSelected(current, voicesData, personalVoiceId);
+
+  const authoritativeRef = useRef(false);
+  authoritativeRef.current = authoritative;
+
+  const stop = useCallback(() => {
+    releaseAudio(audio.current);
+    audio.current = null;
+    playingUrl.current = null;
+    playingVoiceId.current = null;
+    setPlaying(false);
+  }, []);
+
+  function reloadVoice() {
+    setRecovering(true);
+    voices.invalidate();
+    companion.invalidate();
+    personal.invalidate();
+  }
+
   useEffect(() => {
-    return () => {
-      if (audio.current) {
-        audio.current.onended = null;
-        audio.current.onerror = null;
-        audio.current.pause();
-        audio.current = null;
-      }
+    if (lostContact) setRecovering(true);
+    else if (authoritative && personal.data) setRecovering(false);
+  }, [lostContact, authoritative, personal.data]);
+
+  useEffect(() => {
+    if (
+      !authoritative ||
+      !dedicated?.sampleUrl ||
+      (playingUrl.current && playingUrl.current !== dedicated.sampleUrl) ||
+      (playingVoiceId.current && playingVoiceId.current !== dedicated.voiceId)
+    ) {
+      if (audio.current || playing) stop();
+    }
+    if (!authoritative) {
+      epoch.current++;
+      setBusy(false);
+    }
+  }, [authoritative, dedicated?.sampleUrl, dedicated?.voiceId, playing, stop]);
+
+  useEffect(() => {
+    mounted.current = true;
+    const onUnauthenticated = () => {
+      epoch.current++;
+      stop();
+      setBusy(false);
     };
-  }, [characterId]);
-  function preview(voiceId: string, url: string | null) {
-    audio.current?.pause();
-    if (playing === voiceId || !url) {
-      setPlaying(null);
+    window.addEventListener('weiban:unauthenticated', onUnauthenticated);
+    return () => {
+      mounted.current = false;
+      window.removeEventListener('weiban:unauthenticated', onUnauthenticated);
+      releaseAudio(audio.current);
+      audio.current = null;
+      playingUrl.current = null;
+    };
+  }, [characterId, stop]);
+
+  function previewDedicated() {
+    if (!authoritative || api.ownerKey() !== owner || !dedicated?.sampleUrl) return;
+    if (playing) {
+      stop();
       return;
     }
+    stop();
+    const url = dedicated.sampleUrl;
     const element = new Audio(url);
     audio.current = element;
+    playingUrl.current = url;
+    playingVoiceId.current = dedicated.voiceId;
     element.onended = () => {
-      if (audio.current === element) setPlaying(null);
+      if (audio.current === element) {
+        audio.current = null;
+        playingUrl.current = null;
+        setPlaying(false);
+      }
     };
     element.onerror = () => {
       if (audio.current !== element) return;
-      setPlaying(null);
-      showToast('试听加载失败');
+      audio.current = null;
+      playingUrl.current = null;
+      setPlaying(false);
+      if (mounted.current && api.ownerKey() === owner && authoritativeRef.current)
+        showToast('试听加载失败');
     };
-    setPlaying(voiceId);
+    setPlaying(true);
     void element.play().catch(() => {
-      if (audio.current === element) setPlaying(null);
+      if (audio.current === element) {
+        audio.current = null;
+        playingUrl.current = null;
+        setPlaying(false);
+        if (mounted.current && api.ownerKey() === owner && authoritativeRef.current)
+          showToast('试听加载失败');
+      }
     });
   }
-  function choose(voiceId: string | null) {
-    audio.current?.pause();
-    audio.current = null;
-    setPlaying(null);
-    const previous = current;
-    setChosen(voiceId);
+
+  function chooseDedicated() {
+    if (!authoritative) return;
+    if (!dedicated) {
+      stop();
+      showToast(NO_DEDICATED_HINT, 2500);
+      return;
+    }
+    if (busy || dedicatedSelected || api.ownerKey() !== owner) return;
+    const seq = ++epoch.current;
+    setBusy(true);
+    stop();
     void api
       .call(CompanionEndpoints.updateForCharacter, {
         params: { characterId },
-        body: { voiceId },
+        body: { voiceId: dedicated.voiceId },
+      })
+      .then((value) => {
+        if (
+          mounted.current &&
+          api.ownerKey() === owner &&
+          seq === epoch.current &&
+          authoritativeRef.current
+        ) {
+          companion.reconcile(() => value);
+        }
       })
       .catch((e) => {
-        setChosen(previous);
+        if (!mounted.current || api.ownerKey() !== owner || seq !== epoch.current) return;
+        if (
+          e instanceof ApiFailure &&
+          (['not_found', 'unauthenticated', 'forbidden', 'conflict'].includes(e.code) ||
+            [401, 403, 404, 409].includes(e.status))
+        ) {
+          reloadVoice();
+        } else companion.refresh();
         showToast(friendlyError(e));
+      })
+      .finally(() => {
+        if (mounted.current && seq === epoch.current) setBusy(false);
       });
   }
+
+  const readFailed = !!authoritativeError;
+  const loading = !readFailed && !authoritative;
+
   return (
     <main className="voice-options">
       <NavBar title="TA 的声音" fallback={`/characters/${characterId}`} />
-      {voices.loading && !voices.data && (
+      {loading && (
         <div className="panel rows" aria-busy="true">
-          {[0, 1, 2, 3, 4].map((i) => (
+          {[0, 1].map((i) => (
             <div key={i} className="skeleton-row" />
           ))}
         </div>
       )}
-      {voices.error && !voices.data && (
-        <div className="empty">
-          <p>加载失败</p>
-          <button onClick={voices.refresh}>重试</button>
-        </div>
-      )}
-      {voices.data && (
-        <div className="panel rows">
-          <button
-            className="voice-row"
-            onClick={() => choose(null)}
-            aria-pressed={current === null}
-          >
-            {/* 与下面各行的试听按钮同宽占位，名字和对号上下对齐（10-21 G2） */}
-            <span className="voice-play-slot" aria-hidden />
-            <span className="voice-name">
-              默认 <span className="tag">默认</span>
-            </span>
-            <CheckSlot checked={current === null} />
+      {readFailed && (
+        <div className="empty" role="alert">
+          <p>{authoritativeError || '暂时无法读取音色'}</p>
+          <button type="button" className="text-button" onClick={reloadVoice}>
+            重试
           </button>
-          {voices.data.items
-            .filter((v) => v.enabled)
-            .map((voice) => (
-              <div key={voice.voiceId} className="voice-row">
-                <button
-                  className="icon-button"
-                  aria-label={playing === voice.voiceId ? '停止试听' : `试听 ${voice.name}`}
-                  disabled={!voice.sampleUrl}
-                  onClick={() => preview(voice.voiceId, voice.sampleUrl)}
-                >
-                  {playing === voice.voiceId ? <Pause size={20} /> : <Play size={20} />}
-                </button>
-                <button
-                  className="voice-choose"
-                  aria-pressed={current === voice.voiceId}
-                  onClick={() => choose(voice.voiceId)}
-                >
-                  <span className="voice-name">
-                    {voice.name}
-                    {voice.tags.map((t) => (
-                      <span key={t} className="tag">
-                        {t}
-                      </span>
-                    ))}
-                  </span>
-                  <CheckSlot checked={current === voice.voiceId} />
-                </button>
-              </div>
-            ))}
         </div>
       )}
-      <p className="hint">
-        所有音色均为合成音，<span className="phrase">不模仿真人声音。</span>
-        <br />
-        语音消息和通话会使用所选音色。请选用与语音模型兼容的音色，
-        <span className="phrase">系统不会自动切换模型。</span>
-      </p>
+      {authoritative && (
+        <div className="panel voice-list">
+          <div className={`voice-row${dedicated ? '' : ' is-unavailable'}`}>
+            <button
+              type="button"
+              className="voice-choose"
+              aria-pressed={dedicatedSelected}
+              data-unavailable={!dedicated ? 'true' : undefined}
+              disabled={busy && !!dedicated}
+              onClick={chooseDedicated}
+            >
+              <span className="voice-name">{busy ? '选用中…' : '专属音色'}</span>
+            </button>
+            {dedicated?.sampleUrl && (
+              <button
+                type="button"
+                className="icon-button voice-preview-btn"
+                aria-label={playing ? '停止试听' : '试听专属音色'}
+                onClick={previewDedicated}
+              >
+                {playing ? <Pause size={19} /> : <Play size={19} />}
+              </button>
+            )}
+            {dedicatedSelected && (
+              <span className="voice-end-slot">
+                <CheckSlot checked />
+              </span>
+            )}
+          </div>
+          <MenuRow
+            to={`/characters/${characterId}/voice/custom`}
+            label="自定义音色"
+            value={!customSelected && personalSample ? '已保存' : undefined}
+            right={customSelected ? <CheckSlot checked /> : undefined}
+          />
+        </div>
+      )}
     </main>
   );
 }
 
-/** 聊天信息页「TA 的声音」行：平台没开通语音合成（音色列表为空）时不显示。 */
+/** 入口不依赖音色库或合成线路。仅按专属或自定义状态展示简短摘要。 */
 export function VoiceRow({
   characterId,
   voiceId,
@@ -145,13 +285,22 @@ export function VoiceRow({
   characterId: string;
   voiceId: string | null;
 }) {
-  const voices = useRemote(VoiceEndpoints.listVoices);
-  if (!voices.data?.items.length) return null;
-  const name = voiceId ? voices.data.items.find((v) => v.voiceId === voiceId)?.name : null;
-  return (
-    <Link className="row-link" to={`/characters/${characterId}/voice`}>
-      <span>TA 的声音</span>
-      <small>{name ?? '默认'} ›</small>
-    </Link>
+  const voices = useRemote(
+    VoiceEndpoints.characterVoices,
+    { params: { characterId }, networkOnly: true },
+    true,
+    'focus',
   );
+  const own = useRemote(
+    VoiceEndpoints.personalVoice,
+    { params: { characterId }, networkOnly: true },
+    !!voiceId,
+    'focus',
+  );
+  const voicesData = voices.error ? undefined : voices.data;
+  const personalId = own.error ? null : (own.data?.sample?.voiceId ?? null);
+  const customSelected = !!voiceId && personalId === voiceId;
+  const dedicatedSelected = isDedicatedVoiceSelected(voiceId, voicesData, personalId);
+  const value = customSelected ? '自定义音色' : dedicatedSelected ? '专属音色' : undefined;
+  return <MenuRow to={`/characters/${characterId}/voice`} label="TA 的声音" value={value} />;
 }

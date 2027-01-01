@@ -5,6 +5,7 @@
 import type { ScenarioMode, WeibanCardData } from '@weiban/contracts';
 import { scenarioText, scenarioToneOverride } from './persona.js';
 import { STYLE_TEXT } from './scenario.js';
+import { ACTION_GUIDE, PRIVATE_VOICE_GUIDE } from './dialogue-cues.js';
 import { line, lines, takeWithin } from './prompt-assembly.js';
 
 export type PersonaLevel = 'full' | 'name';
@@ -219,19 +220,24 @@ export function scenarioNote(
 
 /** Pure output-format hint; never changes the delivery limits or the saved split setting. */
 export function replySceneInstruction(input: {
+  actionNarration?: boolean;
   voiceCall: boolean;
   splitBubbles: boolean;
   privateMode: boolean;
   maxTextBubbles: number;
 }): string {
   if (input.voiceCall)
-    return '现在以角色口吻和用户语音通话，沿用上面的人设、关系、情景、历史、记忆与安全边界。输出会直接念给用户听：只写自然口语，一次一到三句；不写正文标记、表情、括号动作、列表或网址。电话中听到的内容与文字聊天同属这段对话。';
-  const opening = input.privateMode
+    return '现在以角色口吻和用户语音通话，沿用上面的人设、关系、情景、历史、记忆与安全边界。输出会直接念给用户听：只写自然口语，一次一到三句。按意思用逗号短停，句末用句号或问号，留出对方接话的空隙。保留角色平时的语调，不念稿，不写正文标记、表情、括号动作、列表或网址。电话中听到的内容与文字聊天同属这段对话。';
+  const base = input.privateMode
     ? '现在以角色口吻与用户私聊。只输出聊天纯文本，保持连贯表达，不输出JSON或括号动作。'
     : '现在以角色口吻与用户私聊。只输出聊天纯文本，短句换行，不输出JSON或括号动作。';
+  const opening =
+    (input.actionNarration
+      ? base.replace('不输出JSON或括号动作。', '不输出JSON。') + ACTION_GUIDE
+      : base) + (input.privateMode ? PRIVATE_VOICE_GUIDE : '');
   const bubbles = input.splitBubbles
     ? input.privateMode
-      ? '正文每一行会单独发成一条消息，一次 2～3 条，每条 10～25 字，连起来是一段完整的话；不要把一句话拆成很多短句。'
+      ? '正文每一行会单独发成一条消息，需要展开时一次 2～3 条，每条 10～25 字，连起来是一段完整的话；短话一句就够，不硬拆。'
       : `正文每一行会单独发成一条消息，一次最多 ${input.maxTextBubbles} 条；话短就一两条，不要为了凑条数硬拆。`
     : '';
   return `${opening}${bubbles}回答前可以先想，想完先单独写一行【正文】，然后只写正文聊天内容；【正文】这行本身不发给用户，正文不能为空。`;

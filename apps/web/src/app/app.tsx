@@ -17,16 +17,19 @@ import { preloadIcons } from './preload.js';
 import { ConversationListPage } from '../features/conversation-list.js';
 import { ConversationPage } from '../features/chat.js';
 import { AuthPage } from '../features/auth-page.js';
+import { PhoneSettingsPage as BindingRequired } from '../features/phone-auth.js';
+import { PhoneNotice, usePhonePolicy } from '../features/phone-notice.js';
 import { BootSplash } from '../features/splash.js';
 import { EcologyInsufficientNotice } from '../features/ecology-insufficient-notice.js';
 import { OnboardingGuidePage, OnboardingGuideProvider } from '../features/onboarding-guide.js';
 import { PermissionsOnboarding } from '../features/permissions-onboarding.js';
 import { RecapAutoShow } from '../features/recap.js';
+import { AnnualLetterPage } from '../features/annual-letter.js';
 import { MiniAppFrame, MiniAppsHomePage, miniAppFor } from '../features/miniapps.js';
 import { ReleaseCenter, useAnnouncementUnread } from '../features/release-center.js';
 import { aiStickerSettingsPath } from '../features/ai-sticker-notice.js';
 import { CallProvider } from '../features/call.js';
-import { SnackbarHost, ToastHost } from '../features/toast.js';
+import { showToast, SnackbarHost, ToastHost } from '../features/toast.js';
 import { AchievementWatcher, useAchievementsDot } from '../features/achievement-watcher.js';
 import { ActivityDock } from '../features/activity-dock.js';
 import { useMomentsBadge, useNewFriendsDot } from '../features/tab-badges.js';
@@ -155,6 +158,11 @@ const EditCustomCharacterPage = lazyRoute(
   'EditCustomCharacterPage',
 );
 
+const ChangePasswordPage = lazyRoute(
+  () => import('../features/phone-password.js'),
+  'ChangePasswordPage',
+);
+const PhoneSettingsPage = lazyRoute(() => import('../features/phone-auth.js'), 'PhoneSettingsPage');
 const AccountSecurityPage = lazyRoute(
   () => import('../features/account-settings.js'),
   'AccountSecurityPage',
@@ -201,6 +209,7 @@ const NewFriendsPage = lazyRoute(() => import('../features/new-friends.js'), 'Ne
 const RelationsPage = lazyRoute(() => import('../features/relations.js'), 'RelationsPage');
 const MyStickersPage = lazyRoute(() => import('../features/stickers.js'), 'MyStickersPage');
 const VoicePickerPage = lazyRoute(() => import('../features/voices.js'), 'VoicePickerPage');
+const CustomVoicePage = lazyRoute(() => import('../features/personal-voice.js'), 'CustomVoicePage');
 
 const AchievementsPage = lazyRoute(() => import('../features/cards.js'), 'AchievementsPage');
 const CardAlbumPage = lazyRoute(() => import('../features/cards.js'), 'CardAlbumPage');
@@ -285,7 +294,7 @@ const ownHeader = [
   /^\/(sticker-store|support)(\/|$)/,
   /^\/me\/status$/,
   /^\/settings\/plugins$/,
-  /^\/characters\/[^/]+\/(timeline|anniversaries|moments|relations|voice|cards|supplement|memories|murmurs|persona)\/?$/,
+  /^\/characters\/[^/]+\/(timeline|anniversaries|annual-letter|moments|relations|voice(\/custom)?|cards|supplement|memories|murmurs|persona)\/?$/,
   /^\/(imports|pets|plaza|play|roles|role-requests)(\/|$)/,
   /^\/settings\/delete-account$/,
   /^\/(share|search)(\/|$)/,
@@ -299,7 +308,7 @@ const ownHeader = [
   // 含「某场景用哪个模型」子页：它自己也挂了 NavBar，漏登记会出现两条返回箭头
   /^\/characters\/[^/]+\/model(\/[^/]+)?$/,
   // 旧版界面（06-old-ui-spec）改用 NavBar 的页面
-  /^\/settings\/(security|privacy|general|ai-stickers|notifications|chat|backgrounds)$/,
+  /^\/settings\/(security|phone|password|privacy|general|ai-stickers|notifications|chat|backgrounds)$/,
   /^\/services\/proactive$/,
   /^\/services\/ecology$/,
   // 10-25：好感度总览自带 NavBar；漏登记时通用顶栏会再画一条返回箭头（截图的「两个 <」）
@@ -411,7 +420,7 @@ export function TabBar({ hidden }: { hidden: boolean }) {
     </nav>
   );
 }
-function Shell() {
+function Shell({ phone }: { phone: ReturnType<typeof usePhonePolicy> }) {
   const auth = useAuth();
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -438,6 +447,36 @@ function Shell() {
         <AuthPage />
         <ToastHost />
         <SnackbarHost />
+      </>
+    );
+  if (phone.checking)
+    return (
+      <main className="auth-page wx-auth">
+        <div className="wx-auth-top">
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => void auth.logout().catch(() => showToast('退出失败，请重试'))}
+          >
+            退出登录
+          </button>
+        </div>
+        <div className="wx-auth-form wb-phone-form">
+          <p role="status" className="empty">
+            正在核对账号…
+          </p>
+          <button type="button" className="wx-auth-link" onClick={phone.retry}>
+            重新核对
+          </button>
+        </div>
+        <ToastHost />
+      </main>
+    );
+  if (phone.required)
+    return (
+      <>
+        <BindingRequired key={auth.session.session.sessionId} required />
+        <ToastHost />
       </>
     );
   const firstProfile = !auth.session.user.profileCompleted;
@@ -541,6 +580,8 @@ function Shell() {
                       element={<EditCustomCharacterPage />}
                     />
                     <Route path="/settings/security" element={<AccountSecurityPage />} />
+                    <Route path="/settings/password" element={<ChangePasswordPage />} />
+                    <Route path="/settings/phone" element={<PhoneSettingsPage />} />
                     <Route path="/settings/privacy" element={<PrivacySettingsPage />} />
                     <Route path="/settings/general" element={<GeneralSettingsPage />} />
                     <Route path={aiStickerSettingsPath} element={<AiStickerSettingsPage />} />
@@ -598,6 +639,10 @@ function Shell() {
                       path="/characters/:characterId/anniversaries"
                       element={<AnniversariesPage />}
                     />
+                    <Route
+                      path="/characters/:characterId/annual-letter"
+                      element={<AnnualLetterPage />}
+                    />
                     <Route path="/sticker-store" element={<StickerStorePage />} />
                     <Route path="/sticker-store/mine" element={<StickerStorePage />} />
                     <Route path="/sticker-store/:packId" element={<StickerStoreDetailPage />} />
@@ -652,6 +697,10 @@ function Shell() {
                     <Route path="/plaza/publish" element={<PublishPage />} />
                     <Route path="/plaza/report" element={<ReportPage />} />
                     <Route path="/characters/:characterId/voice" element={<VoicePickerPage />} />
+                    <Route
+                      path="/characters/:characterId/voice/custom"
+                      element={<CustomVoicePage />}
+                    />
                     <Route path="/calls/:callId" element={<CallLinkPage />} />
                     <Route path="/coming-soon/:feature" element={<ComingSoonPage />} />
                     <Route path="/miniapps" element={<MiniAppsHomePage />} />
@@ -692,6 +741,9 @@ function Shell() {
           {!firstProfile && !onboarding && (
             <PermissionsOnboarding onActiveChange={setPermissionPromptActive} />
           )}
+          {!onboarding && showTabs && phone.notice && (
+            <PhoneNotice session={auth.session} deadline={phone.notice} />
+          )}
           {!firstProfile && <ReleaseCenter />}
           {!firstProfile && <RecapAutoShow />}
           <ToastHost />
@@ -715,15 +767,25 @@ function SessionProviders({ children }: PropsWithChildren) {
   );
 }
 export function App() {
+  return (
+    <AuthProvider>
+      <AuthenticatedApp />
+    </AuthProvider>
+  );
+}
+function AuthenticatedApp() {
+  const { session } = useAuth();
+  const phone = usePhonePolicy(session);
+  const chatSuspended = phone.required || phone.checking;
   // U8：启动页（index.html 里的绿色启动层）显示期间跑登录恢复与预加载，结束后卸载，不再订阅聊天状态。
   const [booting, setBooting] = useState(true);
   const bootDone = useCallback(() => setBooting(false), []);
   return (
-    <AuthProvider>
-      <ChatProvider>
-        <Shell />
-        {booting && <BootSplash onDone={bootDone} />}
-      </ChatProvider>
-    </AuthProvider>
+    <ChatProvider suspended={chatSuspended}>
+      <Shell phone={phone} />
+      {booting && (
+        <BootSplash onDone={bootDone} chatSuspended={chatSuspended} checking={phone.checking} />
+      )}
+    </ChatProvider>
   );
 }

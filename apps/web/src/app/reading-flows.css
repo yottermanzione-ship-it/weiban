@@ -1,13 +1,11 @@
 /* 历史记录和补充资料。导航只放操作和标题，内容主体从姓名开始。 */
 .history-context,
-.supplement-owner,
-.timeline-friend {
+.supplement-owner {
   margin: 24px 0 14px;
   overflow-wrap: anywhere;
 }
 .history-context h2,
-.supplement-owner,
-.timeline-friend {
+.supplement-owner {
   font-size: var(--wb-font-size-title3);
   font-weight: var(--wb-font-weight-semibold);
   line-height: 1.45;
@@ -102,6 +100,10 @@
 }
 .timeline-highlight-actions {
   gap: var(--wb-space-5);
+}
+.moment-body .moment-text.moment-short-copy {
+  text-wrap: balance;
+  line-break: strict;
 }
 .timeline-highlight-actions a,
 .timeline-highlight-actions button {

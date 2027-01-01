@@ -10,6 +10,8 @@ plugins {
 }
 
 val legacyIdentity = rootProject.extra["weibanLegacyIdentity"] as Properties
+// The QA switch only changes debug builds. Release always uses the signed public identity.
+val previewBuild = providers.gradleProperty("weibanPreview").orNull == "true"
 val previousVersionCode = legacyIdentity.getProperty("previousVersionCode").toInt()
 val nextVersionCode =
     providers
@@ -87,6 +89,9 @@ android {
     compileSdk = 36
     defaultConfig {
         applicationId = legacyIdentity.getProperty("applicationId")
+        manifestPlaceholders["shellLabel"] = "微伴"
+        manifestPlaceholders["enableNoticeProbe"] = "true"
+        buildConfigField("boolean", "PREVIEW_SITE", "false")
         versionCode = nextVersionCode
         versionName = legacyIdentity.getProperty("versionName")
         minSdk = 24
@@ -104,8 +109,13 @@ android {
     }
     buildTypes {
         debug {
-            applicationIdSuffix = ".debug"
-            versionNameSuffix = "-debug"
+            applicationIdSuffix = if (previewBuild) ".preview" else ".debug"
+            versionNameSuffix = if (previewBuild) "-preview" else "-debug"
+            if (previewBuild) {
+                manifestPlaceholders["shellLabel"] = "微伴测试服"
+                manifestPlaceholders["enableNoticeProbe"] = "false"
+                buildConfigField("boolean", "PREVIEW_SITE", "true")
+            }
         }
         release {
             isMinifyEnabled = false

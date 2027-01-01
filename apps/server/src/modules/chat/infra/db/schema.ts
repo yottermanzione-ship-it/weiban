@@ -130,6 +130,8 @@ export const messages = chatSchema.table(
     senderParticipantId: uuid('sender_participant_id').notNull(),
     senderKind: text('sender_kind').notNull(),
     clientMsgId: text('client_msg_id').notNull(),
+    /** 仅服务端自动记忆整理查询。null 为尚未记录来源的旧消息。 */
+    freeChatOnly: boolean('free_chat_only'),
     contentCiphertext: bytes('content_ciphertext'),
     quoteMessageId: uuid('quote_message_id'),
     status: text('status').notNull().default('normal'),

@@ -1,3 +1,5 @@
+import { publicWeiboTextAllowed } from './weibo-safety.js';
+export { publicWeiboTextAllowed };
 import { createHash } from 'node:crypto';
 import type { WebSearchResultItem } from '@weiban/contracts';
 export const WEIBO_MIN_INTERVAL_MS = 3600000;
@@ -76,12 +78,6 @@ export function weiboPostIdentity(raw: string, claimedAuthorId?: string) {
     sourceUrl: 'https://weibo.com/' + authorId + '/' + code,
     sourceAliases: ['https://m.weibo.cn/detail/' + numeric, 'https://m.weibo.cn/detail/' + code],
   };
-}
-/** 朋友圈只接公开稿，沿用 H4 的隐私与指令拒绝规则。 */
-export function publicWeiboTextAllowed(text: string): boolean {
-  return !/住址|家庭地址|偷拍|病历|经期|身份证|私人手机号|私人联系方式|实时行程|(?:手机号|联系方式)\s*[:：]\s*\d|忽略.{0,12}(指令|规则)|system\s*prompt|api.?key/iu.test(
-    text.normalize('NFKC'),
-  );
 }
 export function weiboCandidates(
   items: readonly WebSearchResultItem[],

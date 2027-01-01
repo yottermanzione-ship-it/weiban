@@ -53,7 +53,9 @@ describeDb('仅管理中心的线路准备和资格核对', () => {
         .set('Authorization', user)
         .send({ apiKey: key })
         .expect(403);
-      await http.get('/api/v1/model/free-chat').set('Authorization', user).expect(404);
+      const publicStatus = async () =>
+        (await http.get('/api/v1/model/free-chat').set('Authorization', user).expect(200)).body;
+      expect(await publicStatus()).toMatchObject({ state: 'closed' });
       await http
         .post(root + '/binding')
         .set('Authorization', actor)
@@ -216,7 +218,109 @@ describeDb('仅管理中心的线路准备和资格核对', () => {
       expect(await balance()).toEqual(before);
       await confirm(actor, 0).expect(409);
       await add('另一次旧账查收');
+      const beforeActivation = await balance();
       expect((await pending()).filter((r) => r.userId === uid)).toHaveLength(0);
+      const overview = async () =>
+        (await http.get(root).set('Authorization', actor).expect(200)).body;
+      const prepared = (await overview()).preparedRevision;
+      expect(prepared).toMatch(/^[a-f0-9]{64}$/u);
+      expect((await publicStatus()).preparedRevision).toBeUndefined();
+      const activate = (preparedRevision: string, who = actor) =>
+        http
+          .post(root + '/activate')
+          .set('Authorization', who)
+          .send({ preparedRevision });
+      await activate(prepared, user).expect(403);
+      await activate('other').expect(409);
+      expect(stub).toHaveBeenCalledTimes(2);
+      stub.mockResolvedValueOnce(Response.json({}, { status: 401 }));
+      await activate(prepared).expect(422);
+      expect((await overview()).preparedRevision).toBe(prepared);
+      expect(await app.get(PriceService).activeAdminTable()).toEqual(prev);
+      expect(await publicStatus()).toMatchObject({ state: 'closed' });
+      const replacement = 'freellmapi-' + newId();
+      const rebind = () =>
+        http
+          .post(root + '/binding')
+          .set('Authorization', actor)
+          .send({ apiKey: replacement, preparedRevision: prepared });
+      stub.mockImplementationOnce(async () => {
+        await rebind().expect(200);
+        return Response.json({ data: [] });
+      });
+      await activate(prepared).expect(409);
+      const after = await overview();
+      expect(after.preparedRevision).not.toBe(prepared);
+      const probes = stub.mock.calls.length;
+      await register(key, prepared).expect(409);
+      expect(stub).toHaveBeenCalledTimes(probes);
+      expect((await overview()).preparedRevision).toBe(after.preparedRevision);
+      expect(after.settings.enabled).toBe(false);
+      await activate(prepared).expect(409);
+      expect(await app.get(PriceService).activeAdminTable()).toEqual(prev);
+      const ok = await activate(after.preparedRevision).expect(200);
+      expect(ok.body.settings).toEqual({
+        enabled: true,
+        modelKeys: ['weiban/v1-free'],
+        dailyLimit: 0,
+      });
+      expect((await overview()).preparedRevision).toBeUndefined();
+      expect(JSON.stringify(ok.body)).not.toContain(replacement);
+      expect(await app.get(UpstreamService).withFreeSearchKey(async (k) => k === replacement)).toBe(
+        true,
+      );
+      expect(await publicStatus()).toMatchObject({ state: 'ready' });
+      expect((await publicStatus()).activeRevision).toBeUndefined();
+      const revisionA = (await overview()).activeRevision;
+      const revisionB = (await overview()).activeRevision;
+      expect(revisionA).toMatch(/^[a-f0-9]{64}$/u);
+      expect(revisionA).toBe(revisionB);
+      expect(revisionA).toBe(ok.body.activeRevision);
+      const rotate = (apiKey: string, activeRevision?: string) =>
+        http
+          .post(root + '/provision')
+          .set('Authorization', actor)
+          .send({ apiKey, activeRevision });
+      const n = stub.mock.calls.length;
+      const nextKey = 'freellmapi-' + newId();
+      await rotate(key).expect(409);
+      await rotate(key, 'bad').expect(400);
+      expect(stub).toHaveBeenCalledTimes(n);
+      const newRevision = (await rotate(nextKey, revisionB).expect(200)).body.activeRevision;
+      expect(newRevision).not.toBe(revisionA);
+      await rotate(key, revisionA).expect(409);
+      await rotate(key).expect(409);
+      expect(stub).toHaveBeenCalledTimes(n + 1);
+      expect((await overview()).activeRevision).toBe(newRevision);
+      expect(await app.get(UpstreamService).withFreeSearchKey(async (k) => k === nextKey)).toBe(
+        true,
+      );
+      const paused = (
+        await http
+          .put(root)
+          .set('Authorization', actor)
+          .send({ ...ok.body.settings, enabled: false })
+          .expect(200)
+      ).body;
+      expect(paused.activeRevision).toBe(newRevision);
+      const rotated = (await rotate(replacement, paused.activeRevision).expect(200)).body;
+      expect(rotated.settings.enabled).toBe(false);
+      expect((await publicStatus()).state).toBe('closed');
+      await http.put(root).set('Authorization', actor).send(ok.body.settings).expect(200);
+      await rebind().expect(409);
+      await activate(after.preparedRevision).expect(409);
+      expect(
+        (await app.get(UpstreamService).list()).filter((s) => s.provider === 'freellmapi'),
+      ).toMatchObject([{ upstreamId: uidLine, enabled: true }]);
+      expect(await balance()).toEqual(beforeActivation);
+      expect(
+        stub.mock.calls.every(
+          ([base, path, init]) =>
+            base === 'https://free.weiban.internal/v1' &&
+            path === '/models' &&
+            init.method === 'GET',
+        ),
+      ).toBe(true);
       expect(
         (
           await db.query('SELECT 1 FROM platform.audit_log WHERE details::text LIKE $1', [

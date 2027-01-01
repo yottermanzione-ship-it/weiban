@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { SearchField } from './search-field.js';
 import { WebCharacterSearch } from './web-character-search.js';
 import { SiteSearchResults, SiteSuggestions } from './site-search.js';
@@ -34,6 +42,7 @@ import {
 import { PersonaCard, VoiceSampleButton } from './persona-card.js';
 import { useChat } from '../app/chat.js';
 import { api } from '../data/client.js';
+import { InlineAction } from './inline-action.js';
 import { friendlyError, useRemote } from '../data/use-remote.js';
 import { useUpdates } from '../data/updates.js';
 import { uploadMedia, prepareImage } from '../data/upload.js';
@@ -1079,6 +1088,28 @@ export function WorkPage() {
   );
 }
 
+/** 打开输入框时连同发送一行一起滚到可见区，软键盘出现后再核对。 */
+export function useCommentComposer(open: boolean) {
+  const ref = useRef<HTMLFormElement>(null);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const form = ref.current;
+    if (!form) return;
+    const reveal = () => {
+      if (form.contains(document.activeElement))
+        form.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' });
+    };
+    const frame = requestAnimationFrame(reveal);
+    const viewport = window.visualViewport;
+    viewport?.addEventListener('resize', reveal);
+    return () => {
+      cancelAnimationFrame(frame);
+      viewport?.removeEventListener('resize', reveal);
+    };
+  }, [open]);
+  return ref;
+}
+
 function Comments({ work, onCount }: { work: PlazaWorkDetail; onCount(n: number): void }) {
   const navigate = useNavigate();
   const [items, setItems] = useState<PlazaComment[]>([]);
@@ -1086,6 +1117,7 @@ function Comments({ work, onCount }: { work: PlazaWorkDetail; onCount(n: number)
   const [loading, setLoading] = useState(true);
   const [showAll, setShowAll] = useState(false);
   const [composing, setComposing] = useState(false);
+  const composer = useCommentComposer(composing);
   const [text, setText] = useState('');
   const [replyTo, setReplyTo] = useState<PlazaComment | null>(null);
   const [sending, setSending] = useState(false);
@@ -1223,9 +1255,10 @@ function Comments({ work, onCount }: { work: PlazaWorkDetail; onCount(n: number)
             加载更多评论
           </button>
         )}
-        <div className="plaza-comment-bar">
+        <div className={composing ? 'plaza-comment-bar composing' : 'plaza-comment-bar'}>
           {composing ? (
             <form
+              ref={composer}
               className="message-composer"
               onSubmit={(e) => {
                 e.preventDefault();
@@ -1239,9 +1272,9 @@ function Comments({ work, onCount }: { work: PlazaWorkDetail; onCount(n: number)
               <small className={over ? 'char-count over-limit' : 'char-count hint'}>
                 {chars(text)}/{PLAZA_COMMENT_MAX_CHARS}
               </small>
-              <button className="primary" disabled={sending || over || !text.trim()}>
+              <InlineAction type="submit" disabled={sending || over || !text.trim()}>
                 发送
-              </button>
+              </InlineAction>
             </form>
           ) : (
             <button className="text-button" onClick={() => void startCompose(null)}>

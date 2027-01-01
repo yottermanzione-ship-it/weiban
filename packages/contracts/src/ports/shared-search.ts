@@ -51,6 +51,23 @@ export interface WeiboPublicationPort {
     characterId: string,
     updateId: string,
   ): Promise<boolean>;
+  /**
+   * 核验角色当前仍具备公开微博聊天资格（已上架预设、非私人且无私人标注历史、已绑定公开微博且不因重名混淆），
+   * 返回候选中仍处于生效状态（status='effective'、source='weibo_sync'、生效日与原帖日均不晚于 asOfDate）的 updateId。
+   * 传入 tx 时对角色与动态加共享锁，与撤回、下架、改绑串行。
+   */
+  verifyPublicPosts?(
+    tx: import('./common.js').Tx | null,
+    input: {
+      characterId: string;
+      asOfDate: string;
+      candidates: ReadonlyArray<{
+        updateId: string;
+        authorNickname: string;
+        authorWeiboId: string;
+      }>;
+    },
+  ): Promise<string[]>;
   publish(
     tx: import('./common.js').Tx,
     input: {

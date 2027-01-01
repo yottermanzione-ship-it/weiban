@@ -204,11 +204,6 @@ export class UpstreamService {
     const baseUrl = this.checkBaseUrl(input.baseUrl);
     if (isFreeGateway(baseUrl) && input.kind !== 'openai_compatible')
       throw new AppError('bad_request', '免费线路仅支持 OpenAI 兼容接口');
-    if (
-      isFreeGateway(baseUrl) &&
-      (input.enabled !== false || input.provider !== 'freellmapi' || input.saveOnTestFailure)
-    )
-      throw new AppError('bad_request', '预备线路只允许单独登记');
     const apiKey = this.checkKey(input.apiKey);
     const failure = await this.runProbe(input.kind, baseUrl, apiKey);
     if (failure && !input.saveOnTestFailure) {
@@ -222,68 +217,72 @@ export class UpstreamService {
       });
       throw testFailed(failure);
     }
+    if (isFreeGateway(baseUrl)) throw new AppError('conflict', '请从 V1 Free 专用入口绑定');
+    return this.database.transaction((tx) =>
+      this.insertChecked(tx, adminId, input, baseUrl, apiKey, failure),
+    );
+  }
+
+  private async insertChecked(
+    tx: DbTx,
+    adminId: string,
+    input: { name: string; kind: Kind } & UpstreamPoolFields,
+    baseUrl: string,
+    apiKey: string,
+    failure: UpstreamTestFailure | null,
+  ) {
     const id = newId();
     const now = this.clock.now();
     const mask = maskParts(apiKey);
     const initial = statusAfterTest(failure);
-    return this.database.transaction(async (tx) => {
-      if (isFreeGateway(baseUrl)) {
-        await tx.query("SELECT pg_advisory_xact_lock(hashtextextended('weiban:pool-prep',0))");
-        const { rowCount } = await tx.query(
-          'SELECT id FROM model_access.upstreams WHERE base_url=$1 AND deleted_at IS NULL',
-          [baseUrl],
-        );
-        if (rowCount) throw new AppError('conflict', '专用线路已登记，请重新读取');
-      }
-      const sealed = await this.crypto.seal(PLATFORM_KEY_OWNER, upstreamAad(id), apiKey, tx);
-      const [row] = await tx.db
-        .insert(upstreams)
-        .values({
-          id,
-          name: input.name,
-          kind: input.kind,
-          baseUrl,
-          secretCiphertext: sealed,
-          displayPrefix: mask.prefix,
-          displaySuffix: mask.suffix,
-          status: initial,
-          statusChangedAt: now,
-          lastTestedAt: now,
-          createdAt: now,
-          updatedAt: now,
-          provider: input.provider ?? input.kind,
-          priority: input.priority ?? 1,
-          weight: input.weight ?? 100,
-          maxConcurrency: input.maxConcurrency ?? null,
-          rpmLimit: input.rpmLimit ?? null,
-          enabled: input.enabled ?? true,
-          note: input.note ?? null,
-          lastError: failure,
-        })
-        .returning();
-      await tx.db.insert(upstreamStatus).values({
-        id: newId(),
-        upstreamId: id,
-        fromStatus: null,
-        toStatus: initial,
-        source: 'created',
-        failure,
-        changedAt: now,
-      });
-      await this.audit.record(
-        {
-          module: 'model_access',
-          action: 'upstream.created',
-          actorType: 'admin',
-          actorId: adminId,
-          targetType: 'upstream',
-          targetId: id,
-          details: { name: input.name, kind: input.kind, baseUrl },
-        },
-        tx,
-      );
-      return toUpstream(must(row));
+    const sealed = await this.crypto.seal(PLATFORM_KEY_OWNER, upstreamAad(id), apiKey, tx);
+    const [row] = await tx.db
+      .insert(upstreams)
+      .values({
+        id,
+        name: input.name,
+        kind: input.kind,
+        baseUrl,
+        secretCiphertext: sealed,
+        displayPrefix: mask.prefix,
+        displaySuffix: mask.suffix,
+        status: initial,
+        statusChangedAt: now,
+        lastTestedAt: now,
+        createdAt: now,
+        updatedAt: now,
+        provider: input.provider ?? input.kind,
+        priority: input.priority ?? 1,
+        weight: input.weight ?? 100,
+        maxConcurrency: input.maxConcurrency ?? null,
+        rpmLimit: input.rpmLimit ?? null,
+        enabled: input.enabled ?? true,
+        note: input.note ?? null,
+        lastError: failure,
+      })
+      .returning();
+    await tx.db.insert(upstreamStatus).values({
+      id: newId(),
+      upstreamId: id,
+      fromStatus: null,
+      toStatus: initial,
+      source: 'created',
+      failure,
+      changedAt: now,
     });
+    await this.audit.record(
+      {
+        module: 'model_access',
+        action: 'upstream.created',
+        actorType: 'admin',
+        actorId: adminId,
+        targetType: 'upstream',
+        targetId: id,
+        details: { name: input.name, kind: input.kind, baseUrl },
+      },
+      tx,
+    );
+    return toUpstream(must(row));
   }
 
   /** v3.4：修改账号（不含密钥）。改地址会清空暂停与连续失败。 */
@@ -296,17 +295,19 @@ export class UpstreamService {
     return this.database.transaction(async (tx) => {
       const before = await this.lock(tx, upstreamId);
       assertActiveProtocol(before.kind);
-      if (
-        isFreeGateway(before.baseUrl) &&
-        (patch.enabled === true || (patch.provider && patch.provider !== 'freellmapi'))
-      )
-        throw new AppError('conflict', '预备线路尚未开放');
       assertActiveProtocol(patch.kind);
       if (
         isFreeGateway(before.baseUrl) !== isFreeGateway(baseUrl ?? before.baseUrl) ||
         (isFreeGateway(before.baseUrl) && (patch.kind ?? before.kind) !== 'openai_compatible')
       )
         throw new AppError('bad_request', '免费线路与外部线路的密钥不能混用，请独立登记');
+      if (
+        isFreeGateway(before.baseUrl) &&
+        ((patch.enabled === true && !before.enabled) ||
+          (patch.provider !== undefined && patch.provider !== 'freellmapi') ||
+          (baseUrl !== undefined && baseUrl !== before.baseUrl))
+      )
+        throw new AppError('conflict', '请从 V1 Free 入口启用专用线路');
       const set: Partial<UpstreamRow> = { updatedAt: this.clock.now() };
       if (patch.name !== undefined) set.name = patch.name;
       if (baseUrl !== undefined && baseUrl !== before.baseUrl) {
@@ -440,14 +441,8 @@ export class UpstreamService {
   }
 
   /** 更换密钥：先用新密钥测试，成功才替换；失败 422，旧密钥不变。 */
-  async rotateKey(
-    adminId: string,
-    upstreamId: string,
-    rawKey: string,
-    preparedRevision?: string,
-  ): Promise<Upstream> {
+  async rotateKey(adminId: string, upstreamId: string, rawKey: string): Promise<Upstream> {
     const current = await this.get(upstreamId);
-    this.checkPreparedRevision(current, preparedRevision);
     const apiKey = this.checkKey(rawKey);
     const failure = await this.runProbe(current.kind as Kind, current.baseUrl, apiKey);
     if (failure) {
@@ -462,50 +457,168 @@ export class UpstreamService {
       });
       throw testFailed(failure);
     }
+    if (isFreeGateway(current.baseUrl)) throw new AppError('conflict', '请从 V1 Free 专用入口换钥');
+    return this.database.transaction((tx) => this.replaceChecked(tx, adminId, upstreamId, apiKey));
+  }
+
+  private async benefitAccount(tx?: DbTx) {
+    const query = (tx ?? this.database).db
+      .select()
+      .from(upstreams)
+      .where(and(eq(upstreams.baseUrl, FREE_GATEWAY_BASE), isNull(upstreams.deletedAt)))
+      .limit(2);
+    const rows = await (tx ? query.for('update') : query);
+    const row = rows[0];
+    if (
+      rows.length > 1 ||
+      (row && (row.provider !== 'freellmapi' || row.kind !== 'openai_compatible'))
+    )
+      throw new AppError('conflict', '请先核对专用线路，现有设置已保留');
+    return row;
+  }
+
+  private bindingRevision(row: UpstreamRow) {
+    // 不向页面返回密钥或密文。即使同一毫秒换钥，两个版本仍然不同。
+    return createHash('sha256')
+      .update([row.id, row.updatedAt.toISOString(), row.status, row.enabled].join('/'))
+      .update(row.secretCiphertext)
+      .digest('hex');
+  }
+
+  async freeBinding(tx?: DbTx) {
+    const row = await this.benefitAccount(tx);
+    const configured = Boolean(row?.secretCiphertext.length);
+    return {
+      configured,
+      verified: configured && row?.status === 'active',
+      preparedRevision: row && configured && !row.enabled ? this.bindingRevision(row) : undefined,
+      activeRevision: row && configured && row.enabled ? this.bindingRevision(row) : undefined,
+    };
+  }
+
+  /** 预检只发 GET /models，持锁后核对同一行、同一密钥和状态再写入。 */
+  async verifyFreeBinding(
+    adminId: string,
+    input: string | { preparedRevision: string },
+    preparation?: { preparedRevision?: string },
+    activeRevision?: string,
+  ) {
+    const prior = await this.benefitAccount();
+    const previous = prior && this.bindingRevision(prior);
+    const prepareOnly = preparation !== undefined;
+    if (!prepareOnly && typeof input === 'string' && activeRevision !== previous)
+      throw new AppError('conflict', '线路密钥已变更，请重新读取');
+    if (prepareOnly && preparation.preparedRevision !== previous)
+      throw new AppError('conflict', '登记信息已变更，请重新读取');
+    const apiKey = typeof input === 'string' ? this.checkKey(input) : null;
+    if (prepareOnly && (prior?.enabled || !apiKey))
+      throw new AppError('conflict', '线路已启用，请刷新后从 V1 Free 管理');
+    if (!prepareOnly && prior?.status === 'quota_exhausted')
+      throw new AppError('conflict', '专用线路额度待核对，原配置已保留');
+    if (
+      typeof input !== 'string' &&
+      (!prior || prior.enabled || input.preparedRevision !== previous)
+    )
+      throw new AppError('conflict', '登记信息已变更，请重新读取');
+    if (!prepareOnly && apiKey && prior && !prior.enabled)
+      throw new AppError('conflict', '已登记的线路需要单独确认启用');
+    const failure = apiKey
+      ? await this.runProbe('openai_compatible', FREE_GATEWAY_BASE, apiKey)
+      : await this.testCurrentKey(prior!);
+    if (failure) throw testFailed(failure);
+    return async (tx: DbTx, expectedId?: string) => {
+      const row = await this.benefitAccount(tx);
+      if (
+        (row && this.bindingRevision(row)) !== previous ||
+        (!prepareOnly && row?.id !== expectedId)
+      )
+        throw new AppError('conflict', '专用线路刚刚变更，原配置已保留');
+      if (!apiKey) {
+        if (!row || row.enabled || prepareOnly) throw new AppError('conflict', '登记信息已变更');
+        const now = this.clock.now();
+        await tx.db
+          .update(upstreams)
+          .set({
+            enabled: true,
+            updatedAt: now,
+            lastTestedAt: now,
+            cooldownUntil: null,
+            consecutiveFailures: 0,
+            lastError: null,
+          })
+          .where(eq(upstreams.id, row.id));
+        await this.applyStatus(tx, row, 'active', 'admin_test', null);
+        this.forgetKeyCheck(row.id);
+        await this.audit.record(
+          {
+            module: 'model_access',
+            action: 'upstream.updated',
+            actorType: 'admin',
+            actorId: adminId,
+            targetType: 'upstream',
+            targetId: row.id,
+            details: { enabled: true, fromPrepared: true },
+          },
+          tx,
+        );
+        return this.getIn(tx, row.id);
+      }
+      if (row) return this.replaceChecked(tx, adminId, row.id, apiKey);
+      return this.insertChecked(
+        tx,
+        adminId,
+        {
+          name: 'FreeLLMAPI · V1 Free',
+          kind: 'openai_compatible',
+          provider: 'freellmapi',
+          maxConcurrency: 4,
+          rpmLimit: 60,
+          enabled: !prepareOnly,
+        },
+        FREE_GATEWAY_BASE,
+        apiKey,
+        null,
+      );
+    };
+  }
+
+  private async replaceChecked(tx: DbTx, adminId: string, upstreamId: string, apiKey: string) {
     const mask = maskParts(apiKey);
     this.forgetKeyCheck(upstreamId);
-    return this.database.transaction(async (tx) => {
-      const row = await this.lock(tx, upstreamId);
-      this.checkPreparedRevision(row, preparedRevision);
-      const now = this.clock.now();
-      const sealed = await this.crypto.seal(
-        PLATFORM_KEY_OWNER,
-        upstreamAad(upstreamId),
-        apiKey,
-        tx,
-      );
-      await tx.db
-        .update(upstreams)
-        .set({
-          secretCiphertext: sealed,
-          displayPrefix: mask.prefix,
-          displaySuffix: mask.suffix,
-          keyRotatedAt: now,
-          lastTestedAt: now,
-          updatedAt: now,
-          cooldownUntil: null,
-          consecutiveFailures: 0,
-          lastError: null,
-        })
-        .where(eq(upstreams.id, upstreamId));
-      await this.applyStatus(tx, row, 'active', 'key_rotated', null);
-      await this.audit.record(
-        {
-          module: 'model_access',
-          action: 'upstream.key_rotated',
-          actorType: 'admin',
-          actorId: adminId,
-          targetType: 'upstream',
-          targetId: upstreamId,
-          details: {
-            oldMask: formatMask(row.displayPrefix, row.displaySuffix),
-            newMask: formatMask(mask.prefix, mask.suffix),
-          },
+    const row = await this.lock(tx, upstreamId);
+    const now = this.clock.now();
+    const sealed = await this.crypto.seal(PLATFORM_KEY_OWNER, upstreamAad(upstreamId), apiKey, tx);
+    await tx.db
+      .update(upstreams)
+      .set({
+        secretCiphertext: sealed,
+        displayPrefix: mask.prefix,
+        displaySuffix: mask.suffix,
+        keyRotatedAt: now,
+        lastTestedAt: now,
+        updatedAt: now,
+        cooldownUntil: null,
+        consecutiveFailures: 0,
+        lastError: null,
+      })
+      .where(eq(upstreams.id, upstreamId));
+    await this.applyStatus(tx, row, 'active', 'key_rotated', null);
+    await this.audit.record(
+      {
+        module: 'model_access',
+        action: 'upstream.key_rotated',
+        actorType: 'admin',
+        actorId: adminId,
+        targetType: 'upstream',
+        targetId: upstreamId,
+        details: {
+          oldMask: formatMask(row.displayPrefix, row.displaySuffix),
+          newMask: formatMask(mask.prefix, mask.suffix),
         },
-        tx,
-      );
-      return this.getIn(tx, upstreamId);
-    });
+      },
+      tx,
+    );
+    return this.getIn(tx, upstreamId);
   }
 
   /** 管理员的真实模型测试已获得供应商输出用量；仅恢复测试所用账号的同一次额度隔离。 */
@@ -668,77 +781,53 @@ export class UpstreamService {
     return this.openCurrentKey(row, fn);
   }
 
+  async withFreeChatKey<T>(upstreamId: string, fn: (apiKey: string) => Promise<T>): Promise<T> {
+    const row = await this.get(upstreamId);
+    if (
+      !isFreeGateway(row.baseUrl) ||
+      !row.enabled ||
+      row.status !== 'active' ||
+      row.provider !== 'freellmapi' ||
+      row.kind !== 'openai_compatible'
+    )
+      throw new AppError('forbidden', '免费线路暂不可用');
+    return this.openCurrentKey(row, fn);
+  }
+
+  async probeDedicated(upstreamId: string) {
+    const row = await this.get(upstreamId);
+    if (!isFreeGateway(row.baseUrl) || !row.enabled || row.kind !== 'openai_compatible')
+      throw new AppError('conflict', '专用线路已变更');
+    return this.openCurrentKey(row, (apiKey) =>
+      this.probe.test({ kind: 'openai_compatible', baseUrl: FREE_GATEWAY_BASE, apiKey }),
+    );
+  }
   private async testCurrentKey(row: UpstreamRow) {
     return this.openCurrentKey(row, (apiKey) =>
       this.runProbe(row.kind as Kind, row.baseUrl, apiKey),
     );
   }
 
-  private bindingRevision(row: UpstreamRow) {
-    return createHash('sha256')
-      .update([row.id, row.updatedAt.toISOString(), row.status, row.enabled].join('/'))
-      .update(row.secretCiphertext)
-      .digest('hex');
-  }
-
-  private checkPreparedRevision(row: UpstreamRow, preparedRevision?: string) {
-    if (!isFreeGateway(row.baseUrl) && preparedRevision === undefined) return;
-    if (
-      row.baseUrl !== FREE_GATEWAY_BASE ||
-      row.enabled ||
-      row.kind !== 'openai_compatible' ||
-      row.provider !== 'freellmapi' ||
-      this.bindingRevision(row) !== preparedRevision
-    )
-      throw new AppError('conflict', '请重新读取 V1 Free 当前登记，再更换密钥');
-  }
-
-  private preparing = false;
-  private async findBenefit() {
+  /** 仅明确配置的专用上游可为检索提供免费线路，永远不把深度求索的密钥交给聚合器。 */
+  async withFreeSearchKey<T>(fn: (apiKey: string) => Promise<T>): Promise<T | null> {
     const rows = await this.database.db
       .select()
       .from(upstreams)
-      .where(and(eq(upstreams.baseUrl, FREE_GATEWAY_BASE), isNull(upstreams.deletedAt)))
+      .where(
+        and(
+          eq(upstreams.baseUrl, FREE_GATEWAY_BASE),
+          eq(upstreams.provider, 'freellmapi'),
+          isNull(upstreams.deletedAt),
+          eq(upstreams.kind, 'openai_compatible'),
+          eq(upstreams.enabled, true),
+          eq(upstreams.status, 'active'),
+        ),
+      )
       .limit(2);
-    if (
-      rows.length > 1 ||
-      rows.some((u) => u.kind !== 'openai_compatible' || u.provider !== 'freellmapi' || u.enabled)
-    )
-      throw new AppError('conflict', '请核对预备线路，现有配置已保留');
-    return rows[0];
-  }
-  async freeBinding() {
-    const row = await this.findBenefit();
-    return {
-      configured: Boolean(row?.secretCiphertext.length),
-      verified: row?.status === 'active',
-      ...(row ? { preparedRevision: this.bindingRevision(row) } : {}),
-    };
-  }
-  /** 仅检查模型列表。登记账号保持禁用，不创建价格、模型或可用路由。 */
-  async prepareFreeBinding(actor: string, apiKey: string, preparedRevision?: string) {
-    if (this.preparing) throw new AppError('conflict', '正在核对服务，请稍后重试');
-    this.preparing = true;
-    try {
-      const old = await this.findBenefit();
-      if ((old && this.bindingRevision(old)) !== preparedRevision)
-        throw new AppError('conflict', '登记信息已变更，请重新读取');
-      if (old) await this.rotateKey(actor, old.id, apiKey, preparedRevision);
-      else
-        await this.create(actor, {
-          name: 'FreeLLMAPI · V1 Free',
-          apiKey,
-          baseUrl: FREE_GATEWAY_BASE,
-          kind: 'openai_compatible',
-          provider: 'freellmapi',
-          enabled: false,
-          maxConcurrency: 4,
-          rpmLimit: 60,
-        });
-      return this.freeBinding();
-    } finally {
-      this.preparing = false;
-    }
+    const row = rows[0];
+    if (!row || rows.length !== 1 || (row.cooldownUntil && row.cooldownUntil > this.clock.now()))
+      return null;
+    return this.openCurrentKey(row, fn);
   }
 
   private async openCurrentKey<T>(

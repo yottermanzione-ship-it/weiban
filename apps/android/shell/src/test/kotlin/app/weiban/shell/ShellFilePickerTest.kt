@@ -30,13 +30,14 @@ class ShellFilePickerTest {
     private val first = Uri.parse("content://test.gallery/first.jpg")
     private val second = Uri.parse("content://test.gallery/second.png")
 
-    private class ImageRequest(
+    private class FileRequest(
         private val multiple: Boolean,
         private val capture: Boolean = false,
+        private val mime: String = "image/*",
     ) : WebChromeClient.FileChooserParams() {
         override fun getMode(): Int = if (multiple) MODE_OPEN_MULTIPLE else MODE_OPEN
 
-        override fun getAcceptTypes(): Array<String> = arrayOf("image/*")
+        override fun getAcceptTypes(): Array<String> = arrayOf(mime)
 
         override fun isCaptureEnabled(): Boolean = capture
 
@@ -51,6 +52,7 @@ class ShellFilePickerTest {
         intent: Intent,
         multiple: Boolean,
         currentPage: String = ShellPolicy.START_URL,
+        mime: String = "image/*",
     ): List<Uri>? {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).create()
         val activity = controller.get()
@@ -59,8 +61,10 @@ class ShellFilePickerTest {
         controller.start().resume()
         val values = mutableListOf<List<Uri>?>()
         try {
-            assertTrue(picker.open({ values.add(it?.toList()) }, ImageRequest(multiple)))
+            assertTrue(picker.open({ values.add(it?.toList()) }, FileRequest(multiple, mime = mime)))
             val request = shadowOf(activity).nextStartedActivityForResult
+            assertEquals(Intent.ACTION_GET_CONTENT, request.intent.action)
+            assertEquals(mime, request.intent.type)
             assertEquals(multiple, request.intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false))
             page = currentPage
             assertTrue(activity.activityResultRegistry.dispatchResult(request.requestCode, Activity.RESULT_OK, intent))
@@ -74,6 +78,15 @@ class ShellFilePickerTest {
         ClipData.newRawUri("Selected images", images.first()).apply {
             images.drop(1).forEach { addItem(ClipData.Item(it)) }
         }
+
+    @Test
+    fun personalVoiceUsesAudioPickerAndOnlyReturnsOneRecordingToTheOriginalSite() {
+        val wav = Uri.parse("content://test.audio/one.wav")
+        val mp3 = Uri.parse("content://test.audio/two.mp3")
+        val result = Intent().apply { clipData = selection(wav, mp3) }
+        assertEquals(listOf(wav), deliver(result, multiple = false, mime = "audio/*"))
+        assertNull(deliver(result, multiple = false, currentPage = "https://example.invalid/", mime = "audio/*"))
+    }
 
     @Test
     fun returnsAllSelectedImagesWhenOnlyClipDataIsPresent() {
@@ -119,7 +132,7 @@ class ShellFilePickerTest {
         controller.start().resume()
         val values = mutableListOf<List<Uri>?>()
         try {
-            assertTrue(picker.open({ values.add(it?.toList()) }, ImageRequest(multiple = false, capture = true)))
+            assertTrue(picker.open({ values.add(it?.toList()) }, FileRequest(multiple = false, capture = true)))
             val request = shadowOf(activity).nextStartedActivityForResult
             assertEquals(MediaStore.ACTION_IMAGE_CAPTURE, request.intent.action)
             @Suppress("DEPRECATION")
@@ -146,7 +159,7 @@ class ShellFilePickerTest {
         controller.start().resume()
         val values = mutableListOf<List<Uri>?>()
         try {
-            assertTrue(picker.open({ values.add(it?.toList()) }, ImageRequest(multiple = false, capture = true)))
+            assertTrue(picker.open({ values.add(it?.toList()) }, FileRequest(multiple = false, capture = true)))
             val request = shadowOf(activity).nextStartedActivityForResult
             assertEquals(Intent.ACTION_GET_CONTENT, request.intent.action)
             assertTrue(

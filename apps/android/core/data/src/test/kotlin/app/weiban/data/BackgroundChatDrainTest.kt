@@ -183,7 +183,11 @@ class BackgroundChatDrainTest {
             assertEquals(other, repository.auth.value)
             assertEquals(other.user.userId, database.local().owner()!!.userId)
             assertNull(database.local().sync())
-            val body = SendMessageRequest("01920000-0000-7000-8000-000000000088", UserSendableContentText(text = "迟到旧任务"), null)
+            val body =
+                SendMessageRequest(
+                    clientMsgId = "01920000-0000-7000-8000-000000000088",
+                    content = UserSendableContentText(text = "迟到旧任务"),
+                )
             val operations = SyncHttp(repository, owner).execute(ClientSyncEffectSend(conversationId = conversationId, body = body))
             assertTrue(operations.single() is ClientSyncOperationSendFailed)
             val stalePost = runCatching { repository.call(Endpoints.identityEndpointsLogout, options = SessionCallOptions(owner = owner)) }

@@ -1,3 +1,6 @@
+import { PhoneChannel } from './infra/phone-channel.js';
+import { PhoneLoginService } from './application/phone-login.js';
+import { PhoneController } from './http/phone.controller.js';
 import { MembershipService } from './application/membership.js';
 import { MembershipController } from './http/membership.controller.js';
 import { AdminUsersService } from './application/admin-users.js';
@@ -39,6 +42,7 @@ import {
 import { LoginThrottle } from './infra/login-throttle.js';
 import { PasswordHasher } from './infra/password-hasher.js';
 import {
+  IDENTITY_PREVIEW_TRIAL_PORT,
   IDENTITY_ACCOUNT_STATUS_PORT,
   IDENTITY_DIRECTORY_PORT,
   IDENTITY_READ_PORT,
@@ -52,6 +56,7 @@ import { UserStatusController } from './http/user-status.controller.js';
 @Module({
   imports: [MediaModule],
   controllers: [
+    PhoneController,
     IdentityController,
     IdentityAdminController,
     AnnouncementController,
@@ -72,6 +77,9 @@ import { UserStatusController } from './http/user-status.controller.js';
     AdminApiKeyBootstrap,
     SettingsService,
     AccountService,
+    PhoneChannel,
+    PhoneLoginService,
+    { provide: IDENTITY_PREVIEW_TRIAL_PORT, useExisting: PhoneLoginService },
     AdminUsersService,
     { provide: IDENTITY_ADMIN_DIRECTORY_PORT, useExisting: AdminUsersService },
     InviteService,
@@ -96,6 +104,7 @@ import { UserStatusController } from './http/user-status.controller.js';
     { provide: IDENTITY_USER_STATUS_PORT, useExisting: UserStatusService },
   ],
   exports: [
+    IDENTITY_PREVIEW_TRIAL_PORT,
     IDENTITY_ADMIN_DIRECTORY_PORT,
     SESSION_VERIFIER,
     IDENTITY_READ_PORT,

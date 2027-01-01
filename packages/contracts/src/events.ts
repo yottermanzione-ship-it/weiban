@@ -353,6 +353,8 @@ export const ContactAccepted = event(
     conversationId: Id,
     mode: z.enum(['new', 'restored', 'fresh_after_delete']),
     referrerCharacterId: Id.nullable(),
+    /** 对应通过申请的系统消息，兼容尚未消费的旧事件，放在末尾保留原生构造参数顺序。 */
+    acceptedSeq: z.number().int().positive().optional(),
   }),
 );
 
@@ -415,6 +417,8 @@ export const MessageCreated = event(
     senderKind: ParticipantKind.or(z.literal('system')),
     /** 发送者为角色时是 characterId，为用户时是 userId。 */
     senderRefId: Id.nullable(),
+    /** 服务端确认的免费单聊及其回复。让自动记忆提取跳过本轮，独立服务照常处理。 */
+    freeChatOnly: z.boolean().optional(),
     contentType: z.string(),
     scope: ContentScope,
     /** 引用回复时被引用的消息（CHAT-02 第 5 条）。 */

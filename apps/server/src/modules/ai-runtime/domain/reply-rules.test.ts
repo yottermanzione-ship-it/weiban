@@ -43,6 +43,29 @@ function brainFixture(): BrainInput {
     stableMemory: '用户下周三有面试',
   };
 }
+it('称呼只替换一次，昵称和角色名中的特殊符号按原样使用，聊天原句保持不变', () => {
+  const input = { ...brainFixture(), nickname: '小$&橘', name: '星$$野' };
+  const prefix = brainText(input);
+  expect(prefix).toContain('小$&橘喜欢猫，星$$野知道');
+  const assembled = assemblePrompt({
+    macros: { user: input.nickname, char: input.name },
+    head: brainPrefix(input),
+    history: [{ role: 'user', content: '原样保留 {{user}}' }],
+    tail: [{ title: '', text: '{{ UserNickname }}和{{CHAR}}' }],
+  });
+  expect(assembled.messages.map((m) => m.content)).toEqual([
+    prefix,
+    '原样保留 {{user}}',
+    '小$&橘和星$$野',
+  ]);
+  const literal = assemblePrompt({
+    macros: { user: '我叫{{char}}', char: '程澈' },
+    head: [{ title: '', text: '对方说{{user}}。' }],
+    history: [],
+    tail: [],
+  });
+  expect(literal.messages[0]?.content).toBe('对方说我叫{{char}}。');
+});
 it('M1 shared prefix is identical before scene additions, resolves macros and keeps minute changes out', () => {
   const input = brainFixture();
   const prefix = brainText(input);

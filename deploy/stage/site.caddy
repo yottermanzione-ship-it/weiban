@@ -1,0 +1,10 @@
+test.weiban.online {
+  tls {
+    issuer acme https://acme-v02.api.letsencrypt.org/directory {
+      disable_tlsalpn_challenge
+    }
+  }
+  reverse_proxy weiban-preview-edge:8080 {
+    header_up X-WB-Test-IP {remote_host}
+  }
+}

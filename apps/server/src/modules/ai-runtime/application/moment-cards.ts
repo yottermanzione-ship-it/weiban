@@ -57,7 +57,9 @@ export const MOMENT_PAIR_JOB = 'ai.moment_card';
 export const MOMENT_MIN_SCORE = 8;
 const SEGMENT_MAX = 6;
 const LINE_MAX = 40;
-const PROMPT_VERSION = 'moment-card-v1';
+const PROMPT_VERSION = 'moment-card-v2';
+const CARD_ADDRESS =
+  '从我和你的视角写，留住当时具体的一句话或小事。只用“你”或对方明确认可的称呼，标题和正文都不出现“用户”“该角色”这样的标签，不编造姓名或共同经历。';
 
 function shiftDate(date: string, days: number): string {
   const d = new Date(`${date}T00:00:00Z`);
@@ -130,6 +132,7 @@ export class CardLineService implements CardCopywriterPort {
           content:
             `你是这个角色，要在一张纪念卡片上写给对方一句话。卡片主题：${input.context.slice(0, 300)}。` +
             `用你的说话风格写一句真诚的话，不超过 ${LINE_MAX} 字，最多两行；不夸张、不肉麻过头、不制造愧疚，不出现真实私生活或公开声明。` +
+            CARD_ADDRESS +
             `真人=${policy.isRealPerson}，儿童=${policy.isMinor}，允许恋爱=${policy.romanceAllowed}。只输出这句话。`,
         },
         {
@@ -307,6 +310,7 @@ export class MomentCardService implements OnModuleInit {
             `下面是用户和角色「${role.profile.name}」本周的私聊（编号: 发言人: 内容）。找出情绪价值最高的一段连续对话（最多 ${SEGMENT_MAX} 条），` +
             '例如很好笑、很温暖、很有默契的时刻。topic 判断这一段的话题：涉及健康、身体、病痛、情绪低落倾诉、隐私秘密的填 sensitive，否则填 normal。' +
             `再以角色口吻写一句给用户的话（≤ ${LINE_MAX} 字）和卡片标题（≤ 12 字）。` +
+            CARD_ADDRESS +
             '只输出 JSON：{"score":1,"start":0,"end":0,"topic":"normal","title":"","line":""}',
         },
         {

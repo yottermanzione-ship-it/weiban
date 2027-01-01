@@ -1,3 +1,4 @@
+import { isPreviewSite } from './data/preview-site.js';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createBrowserRouter, RouterProvider } from 'react-router-dom';
@@ -28,6 +29,7 @@ createRoot(document.getElementById('root')!).render(
     <RouterProvider router={router} />
   </StrictMode>,
 );
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
+if (isPreviewSite) document.title = '微伴 · 测试服';
+if (!isPreviewSite && 'serviceWorker' in navigator && import.meta.env.PROD) {
   void navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {});
 }

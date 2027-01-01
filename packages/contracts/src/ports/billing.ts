@@ -10,7 +10,7 @@
  * （按用量记录 ID 查扣费、按北京日期列出扣费、列出当前价目表有价格的模型键）。
  */
 import type { ServicePriceUnit } from '../price-unit.js';
-import type { ModelPurpose } from './model-gateway.js';
+import type { ModelPurpose, ReplyService } from './model-gateway.js';
 import type { PortResult, Tx } from './common.js';
 import type { RouteCostRates } from '../http/model-access.js';
 
@@ -38,6 +38,10 @@ export interface UsageQuantities {
 }
 
 export interface ReserveInput {
+  /** 复用 chat_reply 的独立服务。普通单聊不能声明。 */
+  replyService?: ReplyService;
+  /** 网关内部签发的免费池单用户在途凭据。 */
+  freeChatLease?: string;
   account: BillingAccountRef;
   purpose: ModelPurpose;
   modelKey: string;
@@ -107,6 +111,8 @@ export type ReserveResult =
     };
 
 export interface SettleInput {
+  /** 仅可信的检索适配器设置。沿用一次搜索售价，免费供应商实际采购成本为零。 */
+  freeSearchEngine?: 'parallel-search' | 'keenable-search';
   holdId: string;
   /** model-access 的用量记录 ID：同一个 ID 只扣一次（幂等）。 */
   usageRecordId: string;
@@ -129,6 +135,7 @@ export interface SettleInput {
 }
 
 export interface SettleOutput {
+  freeSearchEngine?: 'parallel-search' | 'keenable-search';
   ledgerEntryId: string;
   amountMicros: number;
   costMicros: number;
@@ -188,6 +195,8 @@ export interface SpendStatus {
  * 而不是按变量名猜（Q-009）。
  */
 export interface CallRiskSnapshot {
+  replyService?: ReplyService;
+  freeChatLease?: string;
   phase: 'reserved' | 'sent' | 'unknown' | 'resolved';
   costUpperMicros: number;
   uncertainMicros: number;

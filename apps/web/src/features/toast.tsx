@@ -49,7 +49,13 @@ export function ToastHost() {
           {glyph[toast.kind]}
         </span>
       )}
-      <span>{toast.text}</span>
+      <span className="toast-text">
+        {toast.text.split('\n').map((line, index) => (
+          <span key={index} className="toast-line">
+            {line}
+          </span>
+        ))}
+      </span>
     </div>
   );
 }
@@ -174,6 +180,8 @@ export function Dialog({
   actions,
   onDismiss,
   manageFocus = false,
+  initialFocus = 'action',
+  descriptionId,
 }: {
   title?: string;
   children?: ReactNode;
@@ -181,6 +189,8 @@ export function Dialog({
   actions: DialogAction[];
   onDismiss?(): void;
   manageFocus?: boolean;
+  initialFocus?: 'action' | 'dialog';
+  descriptionId?: string;
 }) {
   const titleId = useId();
   const dialog = useRef<HTMLDivElement>(null);
@@ -202,9 +212,10 @@ export function Dialog({
       return;
     // Keep the dialog focused while its main action waits for a result. Moving to a
     // secondary action here would leave focus there when the next main action appears.
-    const action = actions[0]?.busy
-      ? null
-      : element.querySelector<HTMLButtonElement>('.dialog-actions button:enabled');
+    const action =
+      initialFocus === 'dialog' || actions[0]?.busy
+        ? null
+        : element.querySelector<HTMLButtonElement>('.dialog-actions button:enabled');
     (action ?? element).focus({ preventScroll: true });
   });
   useEffect(() => {
@@ -220,10 +231,12 @@ export function Dialog({
       <div
         ref={dialog}
         tabIndex={manageFocus ? -1 : undefined}
+        data-focus-dialog={initialFocus === 'dialog' || undefined}
         className={`dialog ${title ? 'titled' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={title ? titleId : undefined}
+        aria-describedby={descriptionId}
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
           if (!manageFocus || event.key !== 'Tab') return;
@@ -268,6 +281,43 @@ export function Dialog({
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * 可逆设置的简短确认。标题写动作，正文只写一个直接后果，规则放到设置里的说明。
+ * 统一沿用 Dialog 的键盘焦点、两侧等宽操作和大字布局。
+ */
+export function ShortConfirm({
+  title,
+  message,
+  confirmLabel,
+  onConfirm,
+  onCancel,
+}: {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  onConfirm(): void;
+  onCancel(): void;
+}) {
+  const descriptionId = useId();
+  return (
+    <Dialog
+      title={title}
+      descriptionId={descriptionId}
+      manageFocus
+      initialFocus="dialog"
+      onDismiss={onCancel}
+      actions={[
+        { label: '取消', onClick: onCancel },
+        { label: confirmLabel, tone: 'primary', onClick: onConfirm },
+      ]}
+    >
+      <p className="dialog-copy short-confirm" id={descriptionId}>
+        {message}
+      </p>
+    </Dialog>
   );
 }
 

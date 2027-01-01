@@ -87,6 +87,8 @@ function setup(
   opts: {
     direction?: 'outgoing' | 'incoming';
     depleted?: boolean;
+    initial?: string;
+    prior?: { day: string; ids: string[] };
     reason?: string;
     context?: ReplyContext;
   } = {},
@@ -116,7 +118,8 @@ function setup(
       direction: opts.direction ?? 'outgoing',
       policy: POLICY,
       callReason: opts.reason ?? null,
-      instructions: '基础指令',
+      instructions: opts.initial ?? '基础指令',
+      ...(opts.prior ? { currentSources: { weiboSources: opts.prior } } : {}),
     },
     fake.rt,
   );
@@ -358,6 +361,8 @@ describe('通话入口按场景路由到实时模型', () => {
     route: unknown;
     adult?: boolean;
     open?: ReturnType<typeof vi.fn>;
+    weiboSources?: { day: string; ids: string[] };
+    activityCurrent?: ReturnType<typeof vi.fn>;
   }) {
     const asr = vi.fn(async () => ({ ok: false, error: 'not_configured' }));
     const open = opts.open ?? vi.fn(async () => ({ ok: true, value: fakeRealtime().rt }));
@@ -367,10 +372,12 @@ describe('通话入口按场景路由到实时模型', () => {
         {
           provide: ReplyContext,
           useValue: {
+            activityCurrent: opts.activityCurrent,
             buildCall: async () => ({
               scope: 'normal',
               epoch: 'contact-epoch',
               policy: POLICY,
+              ...(opts.weiboSources ? { weiboSources: opts.weiboSources } : {}),
               messages: [
                 { role: 'system', content: '共享角色前缀；本轮记忆' },
                 { role: 'user', content: '晚上好' },
@@ -506,5 +513,159 @@ describe('通话入口按场景路由到实时模型', () => {
     expect(none.opened).toEqual({ ok: false, error: 'service_disabled' });
     expect(none.open).not.toHaveBeenCalled();
     await none.module.close();
+  });
+
+  it('实时通话开场前微博来源失效时拒绝建立会话，回合刷新失效时撤下旧指令并结束', async () => {
+    const withdrawn = await service({
+      route: { kind: 'realtime', modelKey: 'qwen/rt' },
+      weiboSources: { day: '2026-12-30', ids: ['weibo-1'] },
+      activityCurrent: vi.fn(async () => false),
+    });
+    try {
+      expect(withdrawn.opened).toEqual({ ok: false, error: 'not_available' });
+      expect(withdrawn.open).not.toHaveBeenCalled();
+    } finally {
+      await withdrawn.module.close();
+    }
+
+    vi.useFakeTimers();
+    const buildCall = vi.fn(async () => ({
+      epoch: 'e1',
+      policy: POLICY,
+      weiboSources: { day: '2026-12-30', ids: ['weibo-1'] },
+      messages: [{ role: 'system', content: '过期的微博提示' }],
+    }));
+    const activityCurrent = vi.fn(async () => false);
+    const t = setup({
+      context: { buildCall, activityCurrent } as unknown as ReplyContext,
+      initial: '包含已撤回的微博',
+    });
+    t.push({ kind: 'response_started' });
+    t.push({ kind: 'user_transcript', text: '你最近微博发了什么' });
+    t.push({ kind: 'audio', chunk: new Uint8Array([1, 2]) });
+    t.push({ kind: 'assistant_text', text: '我刚看了看。', final: true });
+    t.push({ kind: 'response_done', interrupted: false });
+    await flush();
+    expect(activityCurrent).toHaveBeenCalledTimes(1);
+    expect(t.calls.instructions.at(-1)).toContain('公开资料已失效');
+    expect(t.calls.instructions.at(-1)).not.toContain('已撤回的微博');
+    expect(t.signals).toContainEqual({ kind: 'end', outcome: 'failed' });
+    await t.session.close({ durationSec: 0, outcome: 'failed' });
+  });
+  it('原微博在刷新前撤回，新快照没有来源也不可继续发声', async () => {
+    vi.useFakeTimers();
+    const buildCall = vi.fn(async () => ({
+      epoch: 'e1',
+      policy: POLICY,
+      messages: [{ role: 'system', content: '不含旧微博' }],
+    }));
+    const prior = { day: '2026-12-30', ids: ['old'] };
+    let current = true;
+    const activityCurrent = vi.fn(async () => current);
+    const t = setup({
+      context: { buildCall, activityCurrent } as unknown as ReplyContext,
+      initial: '曾经发布的文字',
+      prior,
+    });
+    t.push({ kind: 'response_started' });
+    await flush();
+    current = false;
+    t.push({ kind: 'user_transcript', text: '你刚才说什么？' });
+    t.push({ kind: 'audio', chunk: new Uint8Array([1, 2]) });
+    await flush();
+    expect(t.audio).toHaveLength(0);
+    expect(t.calls.interrupts).toBe(1);
+    expect(t.calls.instructions.at(-1)).not.toContain('曾经发布的文字');
+    expect(t.signals).toContainEqual({ kind: 'end', outcome: 'failed' });
+    await t.session.close({ durationSec: 0, outcome: 'failed' });
+  });
+  it('首段已播放，刷新取新材料期间原帖撤回时丢弃旧指令产生的第二段语音', async () => {
+    vi.useFakeTimers();
+    let visible = true;
+    const prior = { day: '2026-12-30', ids: ['old'] };
+    const activityCurrent = vi.fn(async () => visible);
+    const buildCall = vi.fn(async () => {
+      visible = false;
+      return { epoch: 'e1', policy: POLICY, messages: [{ role: 'system', content: '新材料' }] };
+    });
+    const t = setup({
+      context: { buildCall, activityCurrent } as unknown as ReplyContext,
+      initial: '开场时仍然可见',
+      prior,
+    });
+    t.push({ kind: 'response_started' });
+    t.push({ kind: 'audio', chunk: new Uint8Array([1]) });
+    await flush();
+    expect(t.audio.map((x) => x[0])).toEqual([1]);
+    t.push({ kind: 'user_transcript', text: '最近怎么样？' });
+    t.push({ kind: 'audio', chunk: new Uint8Array([2]) });
+    t.push({ kind: 'response_done', interrupted: false });
+    await flush();
+    expect(buildCall).toHaveBeenCalledTimes(1);
+    expect(t.audio.map((x) => x[0])).toEqual([1]);
+    expect(t.calls.interrupts).toBe(1);
+    expect(t.calls.instructions.at(-1)).toContain('公开资料已失效');
+    expect(t.signals).toContainEqual({ kind: 'end', outcome: 'failed' });
+    await t.session.close({ durationSec: 0, outcome: 'failed' });
+  });
+  it('语音已连接但来源在接通前失效时关闭未开口的上游', async () => {
+    const fake = fakeRealtime();
+    const s = await service({
+      route: { kind: 'realtime', modelKey: 'qwen/rt' },
+      weiboSources: { day: '2026-12-30', ids: ['old'] },
+      activityCurrent: vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false),
+      open: vi.fn(async () => ({ ok: true, value: fake.rt })),
+    });
+    try {
+      expect(s.opened).toEqual({ ok: false, error: 'not_available' });
+      expect(fake.calls.closed).toBe(1);
+      expect(fake.calls.respond).toHaveLength(0);
+    } finally {
+      await s.module.close();
+    }
+  });
+  it('已安装有效微博可继续正常通话，在第一段音频输出前再核对', async () => {
+    vi.useFakeTimers();
+    const prior = { day: '2026-12-30', ids: ['old'] };
+    const activityCurrent = vi.fn(async () => true);
+    const t = setup({
+      context: { activityCurrent } as unknown as ReplyContext,
+      initial: '在录音棚',
+      prior,
+    });
+    t.push({ kind: 'response_started' });
+    t.push({ kind: 'audio', chunk: new Uint8Array([1, 2]) });
+    await flush();
+    expect(t.audio).toHaveLength(1);
+    expect(activityCurrent).toHaveBeenCalledTimes(2);
+    expect(t.calls.interrupts).toBe(0);
+    await t.session.close({ durationSec: 0, outcome: 'completed' });
+  });
+  it('排队中的微博在回应结束前被撤回时再次核验，不重放失效材料', async () => {
+    vi.useFakeTimers();
+    const buildCall = vi.fn(async () => ({
+      epoch: 'e1',
+      policy: POLICY,
+      careActive: true,
+      healthUsed: true,
+      weiboSources: { day: '2026-12-30', ids: ['one'] },
+      messages: [{ role: 'system', content: '待撤回材料' }],
+    }));
+    const activityCurrent = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const t = setup({
+      context: { buildCall, activityCurrent } as unknown as ReplyContext,
+      initial: '旧材料',
+    });
+    t.push({ kind: 'response_started' });
+    t.push({ kind: 'user_transcript', text: '昨天聊了什么' });
+    await flush();
+    expect(t.calls.instructions).toHaveLength(0);
+    t.push({ kind: 'response_done', interrupted: false });
+    await flush();
+    expect(activityCurrent).toHaveBeenCalledTimes(2);
+    expect(t.calls.instructions.at(-1)).not.toMatch(/待撤回材料|旧材料/);
+    expect(t.calls.instructions.at(-1)).toContain('安全关怀');
+    expect(t.signals).toContainEqual({ kind: 'end', outcome: 'failed' });
+    await t.session.close({ durationSec: 10, outcome: 'completed' });
   });
 });

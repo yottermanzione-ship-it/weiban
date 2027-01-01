@@ -636,6 +636,41 @@ export class MomentsService implements MomentsReadPort, MomentsCharacterPort, On
     return this.build(this.db.db, ownerUserId, rows, active);
   }
 
+  async listVisibleForwardedPublicSourceIds(
+    ownerUserId: string,
+    characterId: string,
+    sourceIds: readonly string[],
+    transaction?: Tx,
+  ): Promise<string[]> {
+    if (!Id.safeParse(ownerUserId).success || !Id.safeParse(characterId).success) return [];
+    const validIds = [...new Set(sourceIds.filter((id) => Id.safeParse(id).success))].slice(0, 50);
+    if (!validIds.length) return [];
+    const tx = transaction ? asDbTx(transaction) : undefined;
+    const contact = await this.contacts.getActiveContact(ownerUserId, characterId, transaction);
+    if (!contact) return [];
+    // 恢复原关系和普通重置都保留 addedAt。重新认识会获得新时间。
+    // 用实际写入这一份朋友圈的时间比对，不能使用原微博的发布日期。
+    const addedAt = new Date(contact.addedAt);
+    if (!Number.isFinite(addedAt.getTime())) return [];
+    const runner = tx?.db ?? this.db.db;
+    const query = runner
+      .select({ sourceId: posts.sourceId })
+      .from(posts)
+      .where(
+        and(
+          eq(posts.ownerUserId, ownerUserId),
+          eq(posts.authorKind, 'character'),
+          eq(posts.authorCharacterId, characterId),
+          eq(posts.forwardedPublic, true),
+          eq(posts.sourceKind, 'public_update'),
+          gt(posts.createdAt, addedAt),
+          inArray(posts.sourceId, validIds),
+        ),
+      );
+    const rows = await (tx ? query.for('share') : query);
+    return [...new Set(rows.map((r) => r.sourceId).filter((id): id is string => !!id))];
+  }
+
   // ---------- MomentsCharacterPort ----------
 
   async createPost(
@@ -645,7 +680,21 @@ export class MomentsService implements MomentsReadPort, MomentsCharacterPort, On
     parseContract(Id, input.ownerUserId);
     parseContract(Id, input.characterId);
     if (!KEY.test(input.idempotencyKey)) throw new AppError('bad_request', '幂等键不正确');
-    if (!['daily_event', 'public_update', 'holiday', 'pet'].includes(input.sourceRef.kind))
+    const onlyForYou = input.sourceRef.kind === 'relationship';
+    if (
+      onlyForYou &&
+      (input.forwardedPublic ||
+        input.museWeibo ||
+        input.publicFeedOnly ||
+        input.link ||
+        input.imageMediaIds.length)
+    )
+      throw new AppError('bad_request', '这条动态只能私下发送文字');
+    if (
+      !['daily_event', 'public_update', 'holiday', 'pet', 'relationship'].includes(
+        input.sourceRef.kind,
+      )
+    )
       throw new AppError('bad_request', '朋友圈来源不正确');
     const text = String(input.text ?? '').slice(0, 2000);
     const imageIds = [...new Set(input.imageMediaIds.map((m) => parseContract(Id, m)))].slice(0, 9);
@@ -712,7 +761,7 @@ export class MomentsService implements MomentsReadPort, MomentsCharacterPort, On
             height: null,
           })),
         );
-      if (input.museWeibo !== 'history' && !input.publicFeedOnly) {
+      if (!onlyForYou && input.museWeibo !== 'history' && !input.publicFeedOnly) {
         await this.outbox.publish(tx, 'moments.post_created', 'moments', {
           postId: id,
           ownerUserId: input.ownerUserId,
@@ -1057,6 +1106,8 @@ export class MomentsService implements MomentsReadPort, MomentsCharacterPort, On
       .where(and(eq(posts.id, postId), eq(posts.ownerUserId, ownerUserId)))
       .for('update');
     if (!row) return { ok: false, error: 'not_found', message: '动态不存在' };
+    if (row.sourceKind === 'relationship' && row.authorCharacterId !== characterId)
+      return { ok: false, error: 'not_visible', message: '该角色看不到这条动态' };
     if (!(await this.contacts.getActiveContact(ownerUserId, characterId, tx as unknown as Tx)))
       return { ok: false, error: 'not_visible', message: '角色不在通讯录中' };
     if (
@@ -1356,6 +1407,7 @@ export class MomentsService implements MomentsReadPort, MomentsCharacterPort, On
               : null,
           sourceKind,
           forwardedPublic: row.forwardedPublic === true,
+          ...(row.sourceKind === 'relationship' ? { onlyForYou: true } : {}),
           likes: postLikes.map((l) => ({ kind: l.actorKind, refId: l.actorRefId })),
           likedByMe: postLikes.some((l) => l.actorKind === 'user' && l.actorRefId === userId),
           comments: postComments,

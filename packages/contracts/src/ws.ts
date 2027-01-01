@@ -26,6 +26,8 @@ export const WS_PATH = '/api/v1/ws' as const;
 export const WsCloseCode = {
   /** 未在规定时间内鉴权，或令牌无效 / 过期：客户端应回到登录页。 */
   unauthenticated: 4401,
+  /** 会话仍有效，需先绑定手机号。保留凭证，停止实时业务并复查绑定状态。 */
+  phoneBindingRequired: 4403,
   /** 客户端版本过旧，需要更新 APK / 刷新网页。 */
   clientTooOld: 4426,
   /** 同一会话在别处建立了新连接时的旧连接（正常情况，不提示用户）。 */

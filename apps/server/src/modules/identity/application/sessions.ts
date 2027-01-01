@@ -41,7 +41,8 @@ import {
   APP_SESSION_TTL_MS,
   SESSION_TOUCH_INTERVAL_MS,
 } from '../domain/rules.js';
-import { sessions, users } from '../infra/db/schema.js';
+import { phoneBindings, sessions, users } from '../infra/db/schema.js';
+import { PhoneChannel } from '../infra/phone-channel.js';
 import { isValidTimeZone } from '../domain/rules.js';
 import { invalidTimeZone } from './settings.js';
 import { AdminApiKeyService } from './admin-api-keys.js';
@@ -65,6 +66,7 @@ export class SessionService implements SessionVerifier, IdentitySessionReadPort 
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(LOGGER) logger: Logger,
     @Inject(AdminApiKeyService) private readonly apiKeys: AdminApiKeyService,
+    @Inject(PhoneChannel) private readonly phone: PhoneChannel,
   ) {
     this.log = logger.child({ module: 'identity' });
   }
@@ -117,8 +119,13 @@ export class SessionService implements SessionVerifier, IdentitySessionReadPort 
   }
 
   /** SessionVerifier：令牌有效则返回登录者；无效、过期、已作废、账号注销中返回 null。 */
-  async verify(token: string, _level: Exclude<AuthLevel, 'none'>): Promise<AuthPrincipal | null> {
+  async verify(
+    token: string,
+    _level: Exclude<AuthLevel, 'none'>,
+    usage?: 'http' | 'binding' | 'realtime',
+  ): Promise<AuthPrincipal | null> {
     const now = this.clock.now();
+    const mustBind = this.phone.requiresBinding(now) && usage !== 'binding';
     const [row] = await this.database.db
       .select({
         sessionId: sessions.id,
@@ -127,6 +134,9 @@ export class SessionService implements SessionVerifier, IdentitySessionReadPort 
         lastActiveAt: sessions.lastActiveAt,
         expiresAt: sessions.expiresAt,
         role: users.role,
+        phoneReady: mustBind
+          ? sql<boolean>`EXISTS(SELECT 1 FROM ${phoneBindings} b WHERE b.user_id=${users.id} AND b.environment=${this.phone.access().environment})`
+          : sql<boolean>`true`,
         status: users.status,
         bannedAt: users.bannedAt,
       })
@@ -142,6 +152,14 @@ export class SessionService implements SessionVerifier, IdentitySessionReadPort 
       return null;
     }
     if (row.status !== 'active' || row.bannedAt) return null;
+    if (row.role === 'user' && !row.phoneReady) {
+      // 不向实时连接签发可用身份。HTTP 不清空本地账号，以便老会话继续绑定。
+      if (usage === 'http' || usage === 'realtime')
+        throw new AppError('forbidden', '请先绑定手机号', {
+          details: { reason: 'phone_binding_required' },
+        });
+      return null;
+    }
     if (shouldTouchSession(row.lastActiveAt, now)) {
       await this.touch(row.sessionId, now);
     }
@@ -180,15 +198,23 @@ export class SessionService implements SessionVerifier, IdentitySessionReadPort 
     );
   }
 
-  async isActiveAppSession(userId: string, sessionId: string, input?: Tx): Promise<boolean> {
+  async isActiveAppSession(
+    userId: string,
+    sessionId: string,
+    input?: Tx,
+    forBinding = false,
+  ): Promise<boolean> {
     parseContract(Id, userId);
     parseContract(Id, sessionId);
     const runner = input ? asDbTx(input) : this.database;
+    const now = this.clock.now();
+    const required = !forBinding && this.phone.requiresBinding(now);
     const result = await runner.query(
       `SELECT s.id FROM identity.sessions s JOIN identity.users u ON u.id=s.user_id
        WHERE s.id=$1 AND s.user_id=$2 AND s.kind='app' AND s.expires_at>$3 AND u.status='active' AND u.banned_at IS NULL
+       ${required ? "AND (u.role='admin' OR EXISTS (SELECT 1 FROM identity.phone_bindings p WHERE p.user_id=u.id AND p.environment=$4))" : ''}
        ${input ? 'FOR SHARE OF s,u' : ''}`,
-      [sessionId, userId, this.clock.now()],
+      [sessionId, userId, now, ...(required ? [this.phone.access().environment] : [])],
     );
     return result.rows.length > 0;
   }

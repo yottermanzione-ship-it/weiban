@@ -13,6 +13,7 @@ import {
   ModelAccessEndpoints,
   QuietStateEndpoints,
 } from '@weiban/contracts';
+import { useFreeChat } from './free-chat.js';
 import { useChat } from '../app/chat.js';
 import { api } from '../data/client.js';
 import { useRemote, friendlyError } from '../data/use-remote.js';
@@ -22,6 +23,7 @@ import { useCallEntry } from './call.js';
 import { VoiceRow } from './voices.js';
 import { PlazaPublishRow } from './plaza.js';
 import { EcologyCharacterRow } from './murmurs.js';
+import { AnnualLetterSettingsRow } from './annual-letter.js';
 import { OldIcon } from './old-icons.js';
 import { petWithPath } from './miniapps.js';
 import {
@@ -72,9 +74,10 @@ export function ChatSettingsPage() {
 }
 
 function Settings({ id, characterId }: { id: string; characterId: string }) {
-  const { state, clearHistory, synchronize, assertOwner } = useChat();
+  const { state, clearHistory, restartChat, synchronize, assertOwner } = useChat();
   const conversation = state.conversations.find((item) => item.conversationId === id)!;
   const contact = state.contacts.find((item) => item.characterId === characterId);
+  const free = useFreeChat(characterId);
   const models = useRemote(ModelAccessEndpoints.listModels);
   const scenarios = useRemote(ModelAccessEndpoints.getCharacterScenarios, {
     params: { characterId },
@@ -115,13 +118,24 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
   const [confirmation, setConfirmation] = useState<
     'clear' | 'remove' | 'reset' | 'resetConfirmed' | null
   >(null);
-  async function change(operation: () => Promise<unknown>, after?: () => void, success?: string) {
+  const [keepPersona, setKeepPersona] = useState(false);
+  const [resetSeq, setResetSeq] = useState(0);
+  async function change(
+    operation: () => Promise<unknown>,
+    after?: () => void,
+    success?: string,
+    localConfirmed = false,
+  ) {
     setPending(true);
     setError('');
     try {
       assertOwner();
       await operation();
-      await synchronize();
+      assertOwner();
+      if (localConfirmed) {
+        void synchronize().catch(() => {});
+      } else await synchronize();
+      assertOwner();
       if (success) showToast(success, 2000, 'success');
       companion.refresh();
       after?.();
@@ -141,13 +155,15 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
   // 3.22：显示该角色「文本聊天」实际用的模型（单独指定或跟随场景设置）。
   const ownChat = scenarios.data?.scenarios.find((s) => s.scenario === 'chat');
   const chatKey = ownChat?.selection?.modelKey ?? ownChat?.effective?.modelKey;
-  const modelName = chatKey
-    ? `${models.data?.items.find((m) => m.modelKey === chatKey)?.displayName ?? chatKey.split('/').pop()}${ownChat?.selection ? '' : '（跟随）'}`
-    : scenarios.data
-      ? '未配置'
-      : scenarios.error
-        ? '读取失败'
-        : '—';
+  const modelName = free.data?.selected
+    ? 'V1 Free · 免费'
+    : chatKey
+      ? `${models.data?.items.find((m) => m.modelKey === chatKey)?.displayName ?? chatKey.split('/').pop()}${ownChat?.selection ? '' : '（跟随）'}`
+      : scenarios.data
+        ? '未配置'
+        : scenarios.error
+          ? '读取失败'
+          : '—';
   return (
     <main className="chat-info-page direct-settings">
       <NavBar title="聊天信息" fallback={`/chat/${id}`} />
@@ -245,6 +261,22 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
               onClick={() => setSheet('fit')}
             />
             <SwitchRow
+              label="动作旁白"
+              subtitle="私聊中偶尔描写动作，语音不读旁白"
+              checked={switchValues.actionNarration ?? data.actionNarration ?? false}
+              disabled={!!switchBusy.actionNarration}
+              onChange={(actionNarration) =>
+                void toggle('actionNarration', actionNarration, async () => {
+                  const saved = await api.call(CompanionEndpoints.updateForCharacter, {
+                    params: { characterId },
+                    body: { actionNarration },
+                  });
+                  if (saved.actionNarration !== actionNarration)
+                    throw new Error('暂时无法修改动作旁白');
+                })
+              }
+            />
+            <SwitchRow
               label="消息拆分"
               subtitle="一句一条"
               inline
@@ -271,8 +303,24 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
                 });
               }}
             />
-            {/* v5 角色生态（批 C）：原「主动消息」「TA 的日常」由角色生态的角色开关代替（17 号 §1）。 */}
-            <EcologyCharacterRow characterId={characterId} />
+            <EcologyCharacterRow
+              characterId={characterId}
+              dailyLife={switchValues.dailyLife ?? data.dailyLife ?? true}
+              saving={!!switchBusy.dailyLife}
+              onDailyLife={(dailyLife) =>
+                void toggle('dailyLife', dailyLife, async () => {
+                  const saved = await api.call(CompanionEndpoints.updateForCharacter, {
+                    params: { characterId },
+                    body: { dailyLife },
+                  });
+                  if (saved.dailyLife !== dailyLife) throw new Error('暂时无法修改 TA 的日常');
+                  companion.reconcile(() => saved);
+                })
+              }
+            />
+            {conversation.type === 'direct' && contact?.status === 'active' && (
+              <AnnualLetterSettingsRow characterId={characterId} />
+            )}
             {conversation.type === 'direct' && contact?.status === 'active' && (
               <MenuRow to={petWithPath(characterId)} label="宠物" />
             )}
@@ -313,7 +361,11 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
           chevron={false}
           center
           disabled={pending}
-          onClick={() => setConfirmation('reset')}
+          onClick={() => {
+            setKeepPersona(false);
+            setResetSeq(conversation.lastSeq);
+            setConfirmation('reset');
+          }}
         />
       </MenuGroup>
       {error && (
@@ -323,7 +375,11 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
       )}
       {sheet === 'memory' && data && (
         <ActionSheet
-          title="只对这位角色生效。按模型容量会尽量保留原文，并使用当前账号可用的长期记忆。近期模式定期整理摘要，整理后保留最近 8 条原文，摘要按现有规则计费。可以随时切换。"
+          title={
+            free.data?.selected
+              ? 'V1 Free 使用近期对话和已有记忆。'
+              : '长期模式优先保留原文。近期模式定期整理摘要，按使用量计费。'
+          }
           onClose={() => setSheet(null)}
           items={(Object.keys(memoryModes) as ChatMemoryMode[]).map((memoryMode) => ({
             label: memoryModes[memoryMode],
@@ -430,7 +486,12 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
       {confirmation === 'clear' && (
         <AlertDialog
           title="清空聊天记录？"
-          message="只清空聊天记录显示，TA 的记忆和养成数据会保留。清空后不能恢复。"
+          message={
+            <div className="dialog-copy centered">
+              <p>记忆和养成数据会保留。</p>
+              <p>聊天记录清空后无法恢复。</p>
+            </div>
+          }
           confirmLabel="清空聊天记录"
           pending={pending}
           onCancel={() => setConfirmation(null)}
@@ -454,21 +515,70 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
           }
           message={
             confirmation === 'remove' ? (
-              '角色和聊天将从列表移除，30 天内重新添加可恢复，30 天后自动彻底删除。'
-            ) : confirmation === 'reset' ? (
-              <div className="reset-scope">
-                <p>好友关系会保留，不用重新申请。</p>
+              <div className="dialog-copy centered">
+                <p>将移除好友和聊天记录。</p>
                 <p>
-                  将清除聊天记录、记忆、好感度、卡片、宠物及养成数据，包括你上传的宠物相册图片。
-                </p>
-                <p>私人朋友圈的动态和互动会被删除。微博同步的公开动态会保留，评论和点赞会清空。</p>
-                <p>
-                  未送达的慢信会作废，生态开关需要重新打开。TA
-                  会退出你们共同的群聊，之后需要重新邀请。
+                  <span className="phrase">30 天内重新添加可恢复，</span>
+                  <span className="phrase">之后将永久删除。</span>
                 </p>
               </div>
+            ) : confirmation === 'reset' ? (
+              <div className="dialog-copy reset-scope">
+                <label className="restart-choice">
+                  <input
+                    className="select-box"
+                    type="checkbox"
+                    checked={keepPersona}
+                    onChange={(e) => setKeepPersona(e.currentTarget.checked)}
+                  />
+                  <span>保留自定义人设</span>
+                </label>
+                <div className="reset-summary" aria-live="polite">
+                  {keepPersona ? (
+                    <>
+                      <p>只清空私聊，好感度归零。</p>
+                      <p>
+                        <span className="phrase">保留记忆和自定义音色，</span>
+                        <span className="phrase">补充设定和聊天偏好不变。</span>
+                      </p>
+                      <p>
+                        <span className="phrase">好友、群聊、朋友圈、</span>
+                        <span className="phrase">卡片和宠物都不受影响。</span>
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <p>保留好友，清空以下内容</p>
+                      <ul>
+                        <li>私聊记录、记忆和好感度</li>
+                        <li>补充设定、备注和称呼</li>
+                        <li>自定义头像、欢迎语</li>
+                        <li>自定义音色、卡片和宠物</li>
+                        <li>宠物相册和养成数据</li>
+                        <li>私人动态、点赞和评论</li>
+                      </ul>
+                      <p>
+                        <span className="phrase">微博同步的动态会保留。</span>
+                        <span className="phrase">未送达的慢信会作废。</span>
+                      </p>
+                      <p>
+                        <span className="phrase">TA 会退出共同群聊，</span>
+                        <span className="phrase">角色生态需重新开启。</span>
+                      </p>
+                    </>
+                  )}
+                </div>
+              </div>
+            ) : keepPersona ? (
+              <div className="dialog-copy centered">
+                <p>只清空私聊，好感度归零。</p>
+                <p>保留自定义人设和记忆。</p>
+              </div>
             ) : (
-              '好友关系会保留，可以直接继续聊天。'
+              <div className="dialog-copy centered">
+                <p>将清空人设和互动记录。</p>
+                <p>你们仍是好友。</p>
+              </div>
             )
           }
           warning={
@@ -476,7 +586,9 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
               ? undefined
               : confirmation === 'reset'
                 ? '清除的内容无法恢复'
-                : '重置后全部互动内容无法恢复'
+                : keepPersona
+                  ? '聊天和好感度无法恢复'
+                  : '重置后无法恢复'
           }
           confirmLabel={
             confirmation === 'remove' ? '删除好友' : confirmation === 'reset' ? '继续' : '重置角色'
@@ -486,6 +598,21 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
           onConfirm={() => {
             if (confirmation === 'reset') {
               setConfirmation('resetConfirmed');
+              return;
+            }
+            if (confirmation === 'resetConfirmed' && keepPersona) {
+              void change(
+                async () => {
+                  try {
+                    await restartChat(id, characterId, resetSeq);
+                  } finally {
+                    setConfirmation(null);
+                  }
+                },
+                () => navigate(`/chat/${id}`),
+                '已清除聊天和好感度',
+                true,
+              );
               return;
             }
             void change(

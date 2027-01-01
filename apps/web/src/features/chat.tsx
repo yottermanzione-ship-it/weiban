@@ -51,6 +51,7 @@ import { CharacterAvatar } from './character-avatar.js';
 import { UserAvatar } from './user-avatar.js';
 import { useMediaUrl } from './avatar-cache.js';
 import { WhileAwayCard, useWhileAway } from './while-away.js';
+import { AnnualLetterChatBanner } from './annual-letter.js';
 import {
   CallRecordBubble,
   ImageBubble,
@@ -81,6 +82,7 @@ import { ForwardPicker, ForwardedRecordBubble } from './chat-forward.js';
 import { OldIcon } from './old-icons.js';
 import { petWithPath } from './miniapps.js';
 import { getReadReceiptVisible } from '../data/display-prefs.js';
+import { useFreeChat, freeChatLabel } from './free-chat.js';
 import { useModelSetupGate } from './model-setup-gate.js';
 import { useAutoGuide } from './onboarding-auto.js';
 import { REPLY_UNAVAILABLE_TEXT } from './model-unavailable.js';
@@ -114,6 +116,8 @@ import { dividerTime, needsDivider } from './time-format.js';
 interface Upload {
   localId: string;
   kind: 'image' | 'voice';
+  freeChatOnly: boolean;
+  owner: string;
   blob: Blob;
   url?: string;
   width: number | null;
@@ -611,9 +615,20 @@ function ConversationView({
   );
   const status = useRemote(ModelAccessEndpoints.getModelStatus, {
     query: { characterId: group ? undefined : role?.refId },
+    networkOnly: true,
   });
-  // 3.22：文本聊天模型还没配置时弹出首次引导，配置好之前不能发消息。
-  const modelGate = useModelSetupGate(() => status.refresh());
+  const free = useFreeChat(role?.refId, !group && !!role?.refId);
+  const freeOnly = free.data?.selected === true;
+  const choiceError = !group && !!role?.refId && !free.data && !!free.error;
+  const choicePending = !group && !!role?.refId && !free.data && free.loading;
+  const textAndImagesOnly = freeOnly || choicePending || choiceError;
+  // 普通模型可按角色单独指定。只在当前角色也未配置时显示全局选择引导。
+  const modelGate = useModelSetupGate(
+    () => status.refresh(),
+    group || (!textAndImagesOnly && status.data?.reason === 'not_configured'),
+  );
+  // 单个角色可能独立选了免费模型。查询完成前不显示普通模型的配置或余额提示。
+  const showModelNotices = !textAndImagesOnly;
   // 10-25（会员 v6）：群聊只对 PRO+ 开放。免费用户可以打开旧群、看历史消息，但不能在群里发新消息；
   // 服务端在发送入口按同一条规则返回 403 membership_required，这里只提前引导，不作为唯一防线。
   const membership = useRemote(MembershipEndpoints.get);
@@ -653,8 +668,9 @@ function ConversationView({
   const [panel, setPanel] = useState<'none' | 'sticker' | 'plus'>('none');
   const [uploads, setUploads] = useState<Upload[]>([]);
   const uploadUrlsRef = useRef(new Set<string>());
+  const uploading = useRef(new Set<string>());
   const mountedRef = useRef(true);
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true;
     const urls = uploadUrlsRef.current;
     return () => {
@@ -668,6 +684,23 @@ function ConversationView({
   const albumInput = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
   const [selecting, setSelecting] = useState(false);
+  const activeMemberIds = useMemo(
+    () => new Set(members.map((member) => member.participantId)),
+    [members],
+  );
+  const canMention = useCallback(
+    (participant: Participant | undefined): participant is Participant =>
+      Boolean(
+        group &&
+        !groupLocked &&
+        !selecting &&
+        participant &&
+        participant.kind === 'character' &&
+        participant.participantId !== me?.participantId &&
+        activeMemberIds.has(participant.participantId),
+      ),
+    [group, groupLocked, selecting, me?.participantId, activeMemberIds],
+  );
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [forwarding, setForwarding] = useState(false);
   const [params, setParams] = useSearchParams();
@@ -696,6 +729,16 @@ function ConversationView({
   const preset = useCurrentPreset(presetTarget);
   // 3.28（H2）：私密模式只开放文字和图片——不能语音通话、不能按住说话（语音输入）。
   const privateMode = !group && preset.mode === 'adult';
+  const freeBlocked = freeOnly && (group || privateMode || free.data?.state !== 'ready');
+  // 单角色的免费选择可独立于全局付费模型。未就绪的免费消息必须停留在原通道。
+  const blockSend = () => {
+    if (choiceError || choicePending) {
+      if (choiceError) free.refresh();
+      showToast(choiceError ? '正在重新核对模型' : '正在核对模型');
+      return true;
+    }
+    return freeOnly ? freeBlocked : modelGate.block();
+  };
   const platformPrivate = useRemote(
     ModelAccessEndpoints.privateModel,
     { networkOnly: true },
@@ -818,9 +861,55 @@ function ConversationView({
     }
     setUploads((list) => list.filter((u) => u.localId !== upload.localId));
   }
+  // 重发与多选可能跨过设置更新。只按选择文件时的通道发送，不能悄悄改走其他模型。
+  function uploadAllowed(upload: Upload) {
+    if (!mountedRef.current || upload.owner !== api.ownerKey() || upload.owner !== ownerKey)
+      return false;
+    if (upload.freeChatOnly !== freeOnly) {
+      showToast('聊天模型已切换，请切回原模型后重发');
+      return false;
+    }
+    if (upload.kind === 'voice' && (privateMode || freeOnly)) {
+      showToast('当前模式不支持语音消息');
+      return false;
+    }
+    if (freeBlocked || groupLocked) {
+      showToast('当前聊天暂时无法发送，请恢复后重发');
+      return false;
+    }
+    return !blockSend();
+  }
+  const canUpload = useRef(uploadAllowed);
+  useLayoutEffect(() => {
+    canUpload.current = uploadAllowed;
+  });
   async function runUpload(upload: Upload) {
-    patchUpload(upload.localId, { failed: false, progress: 0 });
+    if (uploading.current.has(upload.localId)) return;
+    uploading.current.add(upload.localId);
+    const retain = () => {
+      if (mountedRef.current) patchUpload(upload.localId, { failed: true });
+    };
+    // 失败图片可能已放了很久。重发时不复用之前请求的状态，查询失败也不放行。
+    async function retryReady() {
+      const current = await api
+        .call(ModelAccessEndpoints.getFreeChat, {
+          query: { characterId: roleId },
+          networkOnly: true,
+          signal: new AbortController().signal,
+        })
+        .catch(() => null);
+      if (!mountedRef.current || api.ownerKey() !== upload.owner) return false;
+      if (current?.selected && current.characterId === roleId && current.state === 'ready')
+        return true;
+      free.refresh();
+      showToast('暂时无法用 V1 Free 发送，请稍后重发');
+      return false;
+    }
     try {
+      if (!canUpload.current(upload)) return retain();
+      patchUpload(upload.localId, { failed: false, progress: 0 });
+      const checkRetry = upload.failed && upload.freeChatOnly;
+      if (checkRetry && (!(await retryReady()) || !canUpload.current(upload))) return retain();
       const media = await uploadMedia(
         upload.kind === 'image' ? 'chat_image' : 'chat_voice',
         upload.blob,
@@ -829,6 +918,8 @@ function ConversationView({
           onProgress: (progress) => patchUpload(upload.localId, { progress }),
         },
       );
+      if (!canUpload.current(upload)) return retain();
+      if (checkRetry && (!(await retryReady()) || !canUpload.current(upload))) return retain();
       const body: UserSendableContent =
         upload.kind === 'image'
           ? {
@@ -843,7 +934,7 @@ function ConversationView({
               durationMs: Math.round(upload.durationMs ?? 1000),
               transcript: null,
             };
-      await chat.sendContent(id, body);
+      await chat.sendContent(id, body, upload.freeChatOnly);
       dropUpload(upload);
     } catch (e) {
       if (
@@ -854,14 +945,16 @@ function ConversationView({
       ) {
         showToast(friendlyError(e));
         dropUpload(upload);
-      } else patchUpload(upload.localId, { failed: true });
+      } else retain();
+    } finally {
+      uploading.current.delete(upload.localId);
     }
   }
   async function pickImages(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files ?? []).slice(0, 9);
     event.target.value = '';
     setPanel('none');
-    if (modelGate.block()) return;
+    if (blockSend()) return;
     const prepared: Upload[] = [];
     for (const file of files) {
       try {
@@ -872,6 +965,8 @@ function ConversationView({
         prepared.push({
           localId: crypto.randomUUID(),
           kind: 'image',
+          freeChatOnly: freeOnly,
+          owner: ownerKey,
           blob: image.blob,
           url,
           width: image.width,
@@ -892,7 +987,7 @@ function ConversationView({
     }
   }
   function sendVoice(result: RecordResult) {
-    if (modelGate.block()) return;
+    if (blockSend()) return;
     if (result.blob.size > MEDIA_LIMITS.voiceMaxBytes) {
       showToast('语音太长，无法发送');
       return;
@@ -900,6 +995,8 @@ function ConversationView({
     const upload: Upload = {
       localId: crypto.randomUUID(),
       kind: 'voice',
+      freeChatOnly: false,
+      owner: ownerKey,
       blob: result.blob,
       width: null,
       height: null,
@@ -927,13 +1024,30 @@ function ConversationView({
           ? (userProfile.data?.nickname ?? '我')
           : displayName(senderOf(original)?.refId ?? role?.refId ?? '')
         : '引用消息';
+      const quote = message.quote;
+      if (!quote?.preview) return <span className="wx-quote-inline">原消息已不可见</span>;
       return (
-        <span className="wx-quote-inline">
-          {who}：{message.quote?.preview ?? '原消息已不可见'}
-        </span>
+        <button
+          type="button"
+          className="wx-quote-inline"
+          aria-label={`定位引用消息，${who}：${quote.preview}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            setParams(
+              (prev) => {
+                const next = new URLSearchParams(prev);
+                next.set('seq', String(quote.seq));
+                return next;
+              },
+              { replace: true },
+            );
+          }}
+        >
+          {who}：{quote.preview}
+        </button>
       );
     },
-    [messages, userProfile.data?.nickname, displayName, senderOf, role?.refId],
+    [messages, userProfile.data?.nickname, displayName, senderOf, role?.refId, setParams],
   );
   const bubble = useCallback(
     (message: Message) => {
@@ -1027,6 +1141,13 @@ function ConversationView({
     ],
   );
   const lastVisibleSeq = messages.at(-1)?.seq ?? 0;
+  const latestIsReply = messages.at(-1)?.senderKind === 'character';
+  const refreshFreeChat = free.refresh;
+  useEffect(() => {
+    if (!freeOnly || !latestIsReply) return;
+    const timer = window.setTimeout(refreshFreeChat, 600);
+    return () => window.clearTimeout(timer);
+  }, [lastVisibleSeq, freeOnly, latestIsReply, refreshFreeChat]);
   // 上翻停止跟随时记下最后一条的序号；之后别人发来的条数显示在右下角「↓ N 条新消息」上。
   if (atBottom && unreadFrom !== null) setUnreadFrom(null);
   else if (!atBottom && unreadFrom === null && lastVisibleSeq > 0) setUnreadFrom(lastVisibleSeq);
@@ -1297,7 +1418,7 @@ function ConversationView({
     .find((m) => m.senderKind === 'user' && m.status === 'normal');
   // 3.27（H1）：拍一拍。双击对方头像（或长按菜单）拍 TA，双击自己的头像拍自己；服务器盖上被拍者的后缀。
   function nudge(target: Participant | undefined) {
-    if (!target) return;
+    if (!target || textAndImagesOnly) return;
     void chat
       .sendContent(id, { type: 'nudge', targetParticipantId: target.participantId })
       .catch((e) => setError(friendlyError(e)));
@@ -1542,24 +1663,51 @@ function ConversationView({
                 <UserAvatar profile={userProfile.data} size={40} radius={4} />
               </SelfNudgeAvatar>
             ) : (
-              <ChatAvatarLink
-                to={`/characters/${senderId}${group && conversation.title ? `?group=${encodeURIComponent(conversation.title)}` : ''}`}
-                onNudge={() => rowActionsRef.current.nudge(sender)}
-                onMenu={() => sender && setAvatarMenu(sender)}
-              >
-                <CharacterAvatar id={senderId} size={40} radius={4} />
-              </ChatAvatarLink>
+              <span className="wx-avatar-slot">
+                <ChatAvatarLink
+                  to={`/characters/${senderId}${group && conversation.title ? `?group=${encodeURIComponent(conversation.title)}` : ''}`}
+                  ariaLabel={
+                    canMention(sender)
+                      ? `查看${displayName(senderId)}资料（双击拍一拍，长按 @TA）`
+                      : `查看${displayName(senderId)}资料（双击拍一拍）`
+                  }
+                  onNudge={() => rowActionsRef.current.nudge(sender)}
+                  onLongPress={
+                    canMention(sender)
+                      ? () => composerRef.current?.insertMention(sender)
+                      : undefined
+                  }
+                  onMenu={sender ? () => setAvatarMenu(sender) : undefined}
+                >
+                  <CharacterAvatar id={senderId} size={40} radius={4} />
+                </ChatAvatarLink>
+                {!selecting && sender && (
+                  <button
+                    type="button"
+                    className="wx-avatar-menu-trigger"
+                    aria-haspopup="menu"
+                    aria-label={`${displayName(senderId)}的头像菜单`}
+                    onClick={() => setAvatarMenu(sender)}
+                  >
+                    更多操作
+                  </button>
+                )}
+              </span>
             )}
             <div className="wx-msg-main">
-              {group && !mine && (
-                <button
-                  type="button"
-                  className="wx-sender"
-                  onClick={() => sender && composerRef.current?.insertMention(sender)}
-                >
-                  {displayName(senderId)}
-                </button>
-              )}
+              {group &&
+                !mine &&
+                (canMention(sender) ? (
+                  <button
+                    type="button"
+                    className="wx-sender"
+                    onClick={() => composerRef.current?.insertMention(sender)}
+                  >
+                    {displayName(senderId)}
+                  </button>
+                ) : (
+                  <span className="wx-sender">{displayName(senderId)}</span>
+                ))}
               <div className="wx-msg-line">
                 <BubblePress
                   onPress={(target, x) => rowActionsRef.current.openMenu(message, target, x)}
@@ -1568,21 +1716,7 @@ function ConversationView({
                 </BubblePress>
               </div>
               {message.quote && (message.content?.type ?? 'text') !== 'text' && (
-                <div className="wx-quote">
-                  <span>
-                    {(() => {
-                      const original = messages.find(
-                        (item) => item.messageId === message.quote?.messageId,
-                      );
-                      return original
-                        ? original.senderKind === 'user'
-                          ? (userProfile.data?.nickname ?? '我')
-                          : displayName(senderOf(original)?.refId ?? role?.refId ?? '')
-                        : '引用消息';
-                    })()}
-                    ：{message.quote.preview ?? '原消息已不可见'}
-                  </span>
-                </div>
+                <div className="wx-quote">{quoteLine(message)}</div>
               )}
               {readReceipt && !group && mine && message.messageId === lastMine?.messageId && (
                 <small className="wx-read">
@@ -1610,6 +1744,7 @@ function ConversationView({
       conversation.title,
       conversation.peerReadSeq,
       displayName,
+      canMention,
       userProfile.data,
       me,
       senderOf,
@@ -1620,9 +1755,9 @@ function ConversationView({
       delivery.items,
       delivery.busy,
       group,
-      messages,
       readReceipt,
       lastMine?.messageId,
+      quoteLine,
       bubble,
     ],
   );
@@ -1728,16 +1863,19 @@ function ConversationView({
   }, [panel]);
 
   type StickerPick = Omit<Extract<UserSendableContent, { type: 'sticker' }>, 'type'>;
+  function sendSticker(sticker: StickerPick) {
+    if (textAndImagesOnly || blockSend()) return;
+    void chat
+      .sendContent(id, { type: 'sticker', ...sticker })
+      .catch((e) => setError(friendlyError(e)));
+  }
   const composerActionsRef = useRef({
     edit: () => chat.edit(id),
     send: (value: string, quoteMessageId?: string, mentioned?: string[]) =>
-      chat.send(id, value, quoteMessageId, mentioned),
-    sendSticker: (sticker: StickerPick) =>
-      void chat
-        .sendContent(id, { type: 'sticker', ...sticker })
-        .catch((e) => setError(friendlyError(e))),
+      chat.send(id, value, quoteMessageId, mentioned, freeOnly),
+    sendSticker,
     sendVoice,
-    modelGateBlock: () => modelGate.block(),
+    modelGateBlock: blockSend,
     userType: () => {
       if (cardOpen && whileAway.data) setAwayOpen(false);
     },
@@ -1745,13 +1883,10 @@ function ConversationView({
   composerActionsRef.current = {
     edit: () => chat.edit(id),
     send: (value: string, quoteMessageId?: string, mentioned?: string[]) =>
-      chat.send(id, value, quoteMessageId, mentioned),
-    sendSticker: (sticker: StickerPick) =>
-      void chat
-        .sendContent(id, { type: 'sticker', ...sticker })
-        .catch((e) => setError(friendlyError(e))),
+      chat.send(id, value, quoteMessageId, mentioned, freeOnly),
+    sendSticker,
     sendVoice,
-    modelGateBlock: () => modelGate.block(),
+    modelGateBlock: blockSend,
     userType: () => {
       if (cardOpen && whileAway.data) setAwayOpen(false);
     },
@@ -1823,8 +1958,8 @@ function ConversationView({
           )
         }
       />
-      {modelGate.element}
-      {modelGate.needsSetup && (
+      {showModelNotices && modelGate.element}
+      {showModelNotices && !modelGate.element && modelGate.needsSetup && (
         <p className="notice-bar">
           还没选文本聊天模型，选好后才能发消息
           <Link to="/models">去配置 ›</Link>
@@ -1835,21 +1970,31 @@ function ConversationView({
           网络暂不可用，消息保存在本机，联网后继续发送
         </p>
       )}
-      {privateMode && platformPrivate.data && !platformPrivate.data.model?.available && (
-        <p className="notice-bar" role="status">
-          私密模型暂时不可用，当前消息仍保留在私密范围。请在「+ › 情景预设」里手动切换到其他模式。
-        </p>
-      )}
-      {status.data && !status.data.available && !modelGate.needsSetup && (
+      {!freeOnly &&
+        privateMode &&
+        platformPrivate.data &&
+        !platformPrivate.data.model?.available && (
+          <p className="notice-bar" role="status">
+            私密模型暂时不可用，当前消息仍保留在私密范围。请在「+ › 情景预设」里手动切换到其他模式。
+          </p>
+        )}
+      {showModelNotices && status.data && !status.data.available && !modelGate.needsSetup && (
         <p className="notice-bar">
           {status.data.reason === 'insufficient_balance'
-            ? '积分已用完，角色暂时无法回复（充值后积分大于 0 即恢复）'
+            ? free.data?.state === 'ready'
+              ? '积分已用完'
+              : '积分已用完，角色暂时无法回复（充值后积分大于 0 即恢复）'
             : status.data.reason === 'not_configured'
               ? '还没给 TA 选可用的模型，角色暂时无法回复'
               : status.data.reason === 'model_removed'
                 ? 'TA 用的模型已下架，换一个才能继续聊'
                 : // 3.25：具体原因只给后台看，用户端统一中性文案
                   REPLY_UNAVAILABLE_TEXT}
+          {free.data?.state === 'ready' && status.data.reason === 'insufficient_balance' && (
+            <Link to={role?.refId ? `/characters/${role.refId}/model/chat` : '/models'}>
+              V1 Free ›
+            </Link>
+          )}
           <Link to={status.data.reason === 'insufficient_balance' ? '/wallet/recharge' : '/models'}>
             {status.data.reason === 'insufficient_balance'
               ? '去充值 ›'
@@ -1875,6 +2020,7 @@ function ConversationView({
           }}
         />
       )}
+      {role && !group && activeRole && <AnnualLetterChatBanner characterId={role.refId} />}
       <div className="wx-chat-body" onClick={() => panel !== 'none' && setPanel('none')}>
         {backgroundUrl && (
           <div className="wx-chat-bg" aria-hidden>
@@ -1984,6 +2130,19 @@ function ConversationView({
         conversationId={id}
         ownerKey={ownerKey}
         group={group}
+        freeOnly={textAndImagesOnly}
+        freeBlocked={freeBlocked || choiceError}
+        retryModel={choiceError ? free.refresh : undefined}
+        freeBlockMessage={
+          freeBlocked && free.data
+            ? group
+              ? '免费聊天不支持群聊'
+              : privateMode
+                ? '请切回普通聊天'
+                : freeChatLabel(free.data)
+            : undefined
+        }
+        freeSettingsPath={role?.refId ? `/characters/${role.refId}/model/chat` : '/models'}
         groupLocked={groupLocked}
         selecting={selecting}
         privateMode={privateMode}
@@ -2004,24 +2163,42 @@ function ConversationView({
         onError={setError}
         onUserType={onComposerUserType}
       />
-      {panel === 'plus' && !selecting && !groupLocked && (
-        <>
-          <PlusPanel page={plusPage} onPage={setPlusPage} cells={plusCells} />
-          {(installedAndroidBuild()?.code ?? Infinity) < 128 && (
-            <p className="hint">
-              选完照片没有反应时，请到<Link to="/settings">设置</Link>里的「版本更新」下载安卓新版。
-            </p>
-          )}
-        </>
-      )}
+      {panel === 'plus' &&
+        !selecting &&
+        !groupLocked &&
+        !choicePending &&
+        !choiceError &&
+        (!freeBlocked || privateMode) && (
+          <>
+            <PlusPanel
+              page={freeOnly ? 0 : plusPage}
+              onPage={setPlusPage}
+              cells={
+                freeOnly
+                  ? plusCells.filter((c) =>
+                      privateMode ? c.label === '情景预设' : ['拍摄', '相册'].includes(c.label),
+                    )
+                  : plusCells
+              }
+            />
+            {(installedAndroidBuild()?.code ?? Infinity) < 128 && (
+              <p className="hint">
+                选完照片没有反应时，请到<Link to="/settings">设置</Link>
+                里的「版本更新」下载安卓新版。
+              </p>
+            )}
+          </>
+        )}
       {avatarMenu && (
         <ActionSheet
           title={displayName(avatarMenu.refId)}
           onClose={() => setAvatarMenu(null)}
           items={[
             // 拍一拍也是一条群消息：免费用户在群里不能发，先不给入口。
-            ...(groupLocked ? [] : [{ label: '拍一拍', onClick: () => nudge(avatarMenu) }]),
-            ...(group
+            ...(groupLocked || textAndImagesOnly
+              ? []
+              : [{ label: '拍一拍', onClick: () => nudge(avatarMenu) }]),
+            ...(canMention(avatarMenu)
               ? [
                   {
                     label: `@${displayName(avatarMenu.refId)}`,

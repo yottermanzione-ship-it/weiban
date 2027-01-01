@@ -1,4 +1,9 @@
-import { isFreeGateway } from '../domain/free-route.js';
+import {
+  isFreeGateway,
+  FREE_GATEWAY_MODEL,
+  FREE_MODEL_KEY,
+  FREE_TEXT_BOUNDS,
+} from '../domain/free-route.js';
 import { participatesInTextArena } from '../domain/leaderboard.js';
 /**
  * 模型目录（billing.md 3.2）：管理员维护（模型键 → 上游 + 上游模型名、能力、标签、默认标记、启用 / 停用），
@@ -904,6 +909,51 @@ export class CatalogService {
     raw: CatalogWrite,
     transaction?: DbTx,
   ): Promise<AdminCatalogEntry> {
+    // 通用保存也在事务内，不能依靠有无 transaction 来判定绑定权限。
+    if (
+      pathKey === FREE_MODEL_KEY ||
+      raw.modelKey === FREE_MODEL_KEY ||
+      raw.upstreamModelId === FREE_GATEWAY_MODEL
+    )
+      throw new AppError('bad_request', '请从 V1 Free 专用入口管理此模型', { status: 422 });
+    return this.saveCatalogEntry(adminId, pathKey, raw, transaction);
+  }
+
+  /** 只接受已验过的专线上游，不允许透传可编辑的目录字段。 */
+  async provisionFreeModel(
+    adminId: string,
+    upstreamId: string,
+    tx: DbTx,
+  ): Promise<AdminCatalogEntry> {
+    return this.saveCatalogEntry(
+      adminId,
+      FREE_MODEL_KEY,
+      {
+        enabled: true,
+        modelKey: FREE_MODEL_KEY,
+        displayName: 'V1 Free',
+        vendorName: '微伴',
+        upstreamId,
+        upstreamModelId: FREE_GATEWAY_MODEL,
+        capabilities: ['vision'],
+        scenarios: ['chat'],
+        systemMessageMode: 'single_system',
+        sortOrder: 0,
+        tags: [],
+        leaderboardRank: null,
+        defaultFor: [],
+        billingBounds: { format: 'billing-bounds-v1', text: FREE_TEXT_BOUNDS },
+      },
+      tx,
+    );
+  }
+
+  private async saveCatalogEntry(
+    adminId: string,
+    pathKey: string,
+    raw: CatalogWrite,
+    transaction?: DbTx,
+  ): Promise<AdminCatalogEntry> {
     if (isRetiredDecisionModel(pathKey) || isRetiredDecisionModel(raw.upstreamModelId))
       throw new AppError('bad_request', '专用决策模型已停用', { status: 422 });
     this.validateBillingBounds(raw.billingBounds);
@@ -940,7 +990,7 @@ export class CatalogService {
           ),
         )
         .for('share');
-      if (upstream && isFreeGateway(upstream.baseUrl))
+      if ((body.modelKey === FREE_MODEL_KEY) !== !!(upstream && isFreeGateway(upstream.baseUrl)))
         throw new AppError('bad_request', '专用线路不支持通用模型', { status: 422 });
       if (!upstream && (body.enabled || upstreamChanged)) {
         throw new AppError('bad_request', '指定的上游不存在', { status: 422 });
@@ -1440,7 +1490,7 @@ export class CatalogService {
         )
         .orderBy(upstreams.id)
         .for('share');
-      if (found.some((r) => isFreeGateway(r.baseUrl)))
+      if (found.some((r) => isFreeGateway(r.baseUrl)) || modelKey === FREE_MODEL_KEY)
         throw new AppError('bad_request', '专用线路不能添加到通用路由', { status: 422 });
       if (found.length !== ids.length) {
         throw new AppError('bad_request', '路由里有不存在的上游账号', { status: 422 });
@@ -1612,7 +1662,10 @@ export class CatalogService {
   }
 
   /** 失败兜底仅选上架的普通文本模型，输入/输出单价都不高于原模型且至少一项更低。 */
-  async cheaperTextFallbacks(currentModelKey: string): Promise<string[]> {
+  async cheaperTextFallbacks(
+    currentModelKey: string,
+    reserved: readonly string[] = [],
+  ): Promise<string[]> {
     const rows = await this.database.db
       .select({ entry: modelCatalog })
       .from(modelCatalog)
@@ -1622,6 +1675,7 @@ export class CatalogService {
       .filter(
         (entry) =>
           entry.modelKey !== currentModelKey &&
+          !reserved.includes(entry.modelKey) &&
           entry.scenarios.includes('chat') &&
           !entry.capabilities.includes('adult_content') &&
           !isRealtimeCallEntry(entry),
@@ -1658,7 +1712,10 @@ export class CatalogService {
    * 兜底换模型：不只找更便宜的。聊天/记忆连续空输出或网络失败时，
    * 允许切到另一个已上架、有价格的普通文本模型（优先低价），避免“没有更便宜模型就等死”。
    */
-  async alternateTextFallbacks(currentModelKey: string): Promise<string[]> {
+  async alternateTextFallbacks(
+    currentModelKey: string,
+    reserved: readonly string[] = [],
+  ): Promise<string[]> {
     const rows = await this.database.db
       .select({ entry: modelCatalog })
       .from(modelCatalog)
@@ -1668,6 +1725,7 @@ export class CatalogService {
       .filter(
         (entry) =>
           entry.modelKey !== currentModelKey &&
+          !reserved.includes(entry.modelKey) &&
           entry.scenarios.includes('chat') &&
           !entry.capabilities.includes('adult_content') &&
           !isRealtimeCallEntry(entry),

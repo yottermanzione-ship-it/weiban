@@ -1,0 +1,50 @@
+[
+  {
+    "slug": "dumplings",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:中国饺子（Jiaozi；Dumplings；餃子）.jpg",
+    "creator": "Nature42",
+    "title": "一盘水饺",
+    "file": "dumplings.webp",
+    "license": "CC0-1.0",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "width": 960,
+    "height": 537,
+    "sha256": "7acabac4e9a01e0ef32d8a6461afab5bb06a63c6784d8d10e55c02042103a2ff"
+  },
+  {
+    "slug": "blue-dumplings",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Dumplings_on_a_blue_plate.jpg",
+    "creator": "Mshuang2",
+    "title": "蓝盘里的煎饺",
+    "file": "blue-dumplings.webp",
+    "license": "CC0-1.0",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "width": 720,
+    "height": 960,
+    "sha256": "1e1ba557302aaacb5a941c60c2724cf730c0fbc1960cf810ca0678f6eb491ea8"
+  },
+  {
+    "slug": "cappuccino",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Cappuccino_mug_and_saucer.jpg",
+    "creator": "Kurt Kaiser",
+    "title": "卡布奇诺",
+    "file": "cappuccino.webp",
+    "license": "CC0-1.0",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "width": 720,
+    "height": 960,
+    "sha256": "5c70a3937cfd3d8128bff4ad107cf3a685a0beeeb115fa194f91415fc6e8263e"
+  },
+  {
+    "slug": "fried-rice",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Hongkong_Fried_Rice.jpg",
+    "creator": "Bajinra",
+    "title": "荷包蛋配炒饭",
+    "file": "fried-rice.webp",
+    "license": "CC0-1.0",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "width": 960,
+    "height": 922,
+    "sha256": "ab4f8e322d45bf53fd372f9bb9aeed337c55491e67bb4fa66e061054d12efd8d"
+  }
+]

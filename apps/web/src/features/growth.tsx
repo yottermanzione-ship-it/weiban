@@ -42,6 +42,55 @@ export function familiarityProgressText(info: FamiliarityInfo): string {
   );
 }
 
+export function FamiliarityGuide({
+  info,
+  overview = false,
+}: {
+  info: FamiliarityInfo;
+  overview?: boolean;
+}) {
+  const rules = info.progressRules;
+  return (
+    <div className="growth-guide">
+      {!overview && (
+        <p>
+          累计好感度 <strong className="tabular">{info.totalPoints} 点</strong>
+        </p>
+      )}
+      <ol className="level-list" aria-label="各阶段所需累计好感度">
+        {familiarityNames.map((name, index) => (
+          <li key={name} aria-current={!overview && index + 1 === info.level ? 'step' : undefined}>
+            <span>
+              <span aria-hidden style={{ color: `var(--wb-color-familiarity-l${index + 1})` }}>
+                {moons[index]}{' '}
+              </span>
+              {name}
+            </span>
+            {rules && <span className="tabular">{rules.thresholds[index]} 点</span>}
+          </li>
+        ))}
+      </ol>
+      {rules && (
+        <div className="hint growth-rules">
+          <p>
+            <span className="phrase">每条有效消息 +{rules.messagePoints} 点，</span>
+            <span className="phrase">每位好友每天上限 {rules.dailyCap} 点。</span>
+          </p>
+          <p>
+            <span className="phrase">每条至少 {rules.minChars} 个字，</span>
+            <span className="phrase">计分间隔 {rules.intervalSeconds} 秒。</span>
+            <span className="phrase">连续重复的内容不计分。</span>
+          </p>
+          <p>在朋友圈互动也能增加好感度。</p>
+        </div>
+      )}
+      {!overview && rules && info.totalPoints < rules.thresholds[info.level - 1]! && (
+        <p className="hint">升级规则调整后，已经达到的阶段会保留。</p>
+      )}
+    </div>
+  );
+}
+
 function daysUntil(date: string): number {
   const [y, m, d] = date.split('-').map(Number) as [number, number, number];
   const target = new Date(y, m - 1, d).getTime();
@@ -140,16 +189,7 @@ export function FamiliarityLine({ characterId }: { characterId: string }) {
               </>
             )}
           </small>
-          <ol className="level-list">
-            {familiarityNames.map((name, index) => (
-              <li key={name} aria-current={index + 1 === level ? 'true' : undefined}>
-                <span aria-hidden style={{ color: `var(--wb-color-familiarity-l${index + 1})` }}>
-                  {moons[index]}
-                </span>{' '}
-                {name}
-              </li>
-            ))}
-          </ol>
+          <FamiliarityGuide info={familiarity.data} />
           <button onClick={() => setOpen(false)}>关闭</button>
         </div>
       </dialog>

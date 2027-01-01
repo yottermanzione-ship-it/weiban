@@ -512,7 +512,13 @@ export function MomentCard({
             {actors.name(post.author)}
           </Link>
         </strong>
-        {post.text && <p className={`moment-text ${full ? '' : 'clamp-6'}`}>{post.text}</p>}
+        {post.text && (
+          <p
+            className={`moment-text ${full ? '' : 'clamp-6'}${post.text.length <= 60 && !post.text.includes('\n') ? ' moment-short-copy' : ''}`}
+          >
+            {post.text}
+          </p>
+        )}
         {post.images.length > 0 && (
           <MomentPhotos
             images={post.images}
@@ -531,7 +537,10 @@ export function MomentCard({
         )}
         <div className="moment-meta">
           <Link to={`/moments/posts/${post.postId}`}>
-            <small>{timeText(post.createdAt)}</small>
+            <small>
+              {timeText(post.createdAt)}
+              {post.onlyForYou && ' · 仅你可见'}
+            </small>
           </Link>
           {mine && post.visibility?.kind === 'selected' && (
             <button
@@ -1462,7 +1471,10 @@ export function MomentsNotificationsPage() {
       <NavBar title="消息" fallback="/moments" />
       {error && (
         <p role="alert" className="notice-bar">
-          {error} <button onClick={load}>重试</button>
+          <span>{error}</span>
+          <button type="button" className="notice-bar-action" onClick={load}>
+            重试
+          </button>
         </p>
       )}
       {items.length === 0 && cursor === null && <EmptyState icon="wechat/chat" title="暂无消息" />}

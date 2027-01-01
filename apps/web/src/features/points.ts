@@ -31,6 +31,20 @@ export function formatPoints(value: number | null | undefined): string {
   return value < 0 ? `−${text}` : text;
 }
 
+/**
+ * 拆出整数部分与小数部分，仅用于视觉排版强调小数点辨识度，不改变原始数值与文本含义。
+ * 例如 1234.56 → { whole: '1,234', decimal: '56' }；5000 → { whole: '5,000', decimal: null }。
+ */
+export function splitFormattedPoints(value: number | null | undefined): {
+  whole: string;
+  decimal: string | null;
+} {
+  const text = formatPoints(value);
+  const dot = text.indexOf('.');
+  if (dot < 0) return { whole: text, decimal: null };
+  return { whole: text.slice(0, dot), decimal: text.slice(dot + 1) };
+}
+
 /** 带正负号：增加「+1,000」，消耗「−0.89」。 */
 export function signedPoints(value: number | null | undefined): string {
   if (value == null || Number.isNaN(value)) return '—';

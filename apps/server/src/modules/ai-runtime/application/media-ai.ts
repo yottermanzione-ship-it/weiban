@@ -7,7 +7,7 @@
  *   T-20261103d 起放宽为软上限 3 个；带不带、带什么情绪由写回复的聊天模型自己决定（见 planExtras）。
  * - MED-03：角色主动发语音不超过该角色消息的 10%；用户要求时照做；P-45「不方便」静默期内不发；
  *   语音服务未开通时不发语音，用户语音标记「无法识别」，消息保留；只从转出的文字感知情绪。
- *   音色只用音色库（非克隆）：陪伴设置 voiceId → 预设角色默认音色；都没有就不发语音。
+ *   音色可用本账号选中的 MiMo 样本或音色库：陪伴设置 voiceId → 预设角色默认音色；都没有就不发语音。
  * - MED-04：认人只限「角色本人」和「关系网中与角色有公开关系的人」，封闭名单判断，宁可不认；
  *   回复中出现名单外真人姓名会被拦下重写。
  * - H3（契约 3.29）：看图改为「一步看图 + 描述存档」——本轮新图附给回复调用本身，模型顺带输出描述尾标
@@ -37,6 +37,7 @@ import {
   type ImageSlot,
 } from '../domain/image-caption.js';
 import {
+  Id,
   type CharacterNameReadPort,
   type CharacterRelationReadPort,
   type CharacterVoiceReadPort,
@@ -47,6 +48,7 @@ import {
   type Message,
   type MessageContent,
   type ModelGatewayMediaPort,
+  type ModelGatewayPort,
   type ModelImageRef,
   type UserQuietStatePort,
 } from '@weiban/contracts';
@@ -67,10 +69,11 @@ import {
 } from '../../characters/index.js';
 import {
   LINK_PREVIEW_PORT,
+  PersonalVoiceStore,
   MEDIA_ASSET_READ_PORT,
   MEDIA_TRANSCRIPT_PORT,
 } from '../../media/index.js';
-import { MODEL_GATEWAY_MEDIA_PORT } from '../../model-access/index.js';
+import { MODEL_GATEWAY_MEDIA_PORT, MODEL_GATEWAY_PORT } from '../../model-access/index.js';
 import { GROWTH_SERVICE, type GrowthService } from '../../growth/index.js';
 import { CharacterImageService } from './character-image.js';
 import { ChatPhotoService } from './chat-photo.js';
@@ -87,6 +90,7 @@ import { stickerPromptText } from '../domain/sticker-marker.js';
 import { photoPromptText, type PhotoOffer } from '../domain/photo-marker.js';
 import { detectFormSuppressions } from '../domain/chat-form-suppression.js';
 import { voiceIntent } from '../domain/voice-request.js';
+import { dialogueAction } from '../domain/dialogue-cues.js';
 import {
   characterMessages,
   photoRoom,
@@ -201,6 +205,8 @@ export class MediaAiService {
     /** T-20261103g：私聊分享照片的素材来源；没有时不分享照片。 */
     @Optional() @Inject(ChatPhotoService) private readonly photos?: ChatPhotoService,
     @Optional() @Inject(GROWTH_SERVICE) private readonly growth?: GrowthService,
+    @Optional() @Inject(PersonalVoiceStore) private readonly personalVoices?: PersonalVoiceStore,
+    @Optional() @Inject(MODEL_GATEWAY_PORT) private readonly gateway?: ModelGatewayPort,
   ) {}
 
   private async canOfferSticker(
@@ -532,6 +538,7 @@ export class MediaAiService {
         characterId: input.ctx.characterId,
         received: room.received,
         policy: input.policy,
+        userText: input.userText,
       })
       .catch(() => null);
     if (!offer) return null;
@@ -639,16 +646,17 @@ export class MediaAiService {
     if (until === undefined) return `${prefix}暂时无法确认语音可用状态。${textOnly}`;
     if (until && Date.parse(until) > this.clock.nowMs())
       return `${prefix}用户开启了不方便接收语音的时段，暂时不发。${textOnly}`;
-    if (!(await this.media.isServiceEnabled('speech_synthesis').catch(() => false)))
+    if (!(await this.voiceServiceAvailable(input.ctx.userId, input.ctx.characterId, input.voiceId)))
       return `${prefix}语音服务当前暂不可用。${textOnly}`;
     const voice = await this.resolveVoice(
       input.ctx.characterId,
       input.voiceId,
       input.ctx.defaultVoiceId,
+      input.ctx.userId,
     ).catch(() => null);
     if (!voice) return `${prefix}当前角色还没有可用音色，可在陪伴设置中选择可用音色。${textOnly}`;
     return voiceIntent(input.userText) === 'request'
-      ? `${prefix}用户明确要听语音，当前服务和音色可用。请直接写适合自然朗读的简短回复，总长不超过100字，保留句号、逗号等停顿；发送阶段会把整段回复合成一条语音。不要写“我没有语音功能”，不要提前宣称已经发送成功。`
+      ? `${prefix}用户明确要听语音，当前服务和音色可用。请直接写适合自然朗读的简短回复，总长不超过100字，保留句号、逗号等停顿。先接住对方刚说的事，像发一条语音那样说一到三句。一个意思说完再换气，疑问写问号，别用换行代替标点。语气靠原有口吻和用词表达，不写括号动作、语气标签或朗读提示。发送阶段会把整段回复合成一条语音。不要写“我没有语音功能”，不要提前宣称已经发送成功。`
       : `${prefix}当前服务和音色可用，可以如实介绍：用户可发文字请你回语音，收听角色语音不需要开启用户自己的麦克风。用户自己录音时才需要麦克风；实时通话是否可用另看通话入口。`;
   }
 
@@ -723,12 +731,13 @@ export class MediaAiService {
       !suppressedForms.has('voice') &&
       (requested || (!input.quiet && voiceGuardOk))
     ) {
-      const enabled = await this.media.isServiceEnabled('speech_synthesis').catch(() => false);
+      const enabled = await this.voiceServiceAvailable(ctx.userId, ctx.characterId, input.voiceId);
       if (enabled)
         availableVoice = await this.resolveVoice(
           ctx.characterId,
           input.voiceId,
           ctx.defaultVoiceId,
+          ctx.userId,
         ).catch(() => null);
     }
     const lastUser = [...input.history].reverse().find((m) => m.senderKind === 'user');
@@ -776,10 +785,9 @@ export class MediaAiService {
     let contents: MessageContent[] = bubbles.map((text) => ({ type: 'text', text }));
     let changed = false;
     if (availableVoice && (requested || votes.voice?.choice === 'voice')) {
-      // 真正合成前再次检查静默、服务与音色；Jev批准不等于执行能力仍然存在。
+      // 合成前按原选择重新解析。预检后用户可能已经改选或清除了语音消息模型。
       const voice = await this.synthesizeReply({
         ...input,
-        voiceId: availableVoice,
         background: path === 'proactive',
       }).catch(() => null);
       if (voice) {
@@ -811,7 +819,7 @@ export class MediaAiService {
         room.quota(contents.length) > 0
       ) {
         const image = await this.photos
-          .content(ctx.userId, ctx.characterId, photo.mediaId)
+          .content(ctx.userId, ctx.characterId, photo.mediaId, photo.scene)
           .catch(() => null);
         if (image) {
           contents.push(image);
@@ -867,10 +875,17 @@ export class MediaAiService {
     const { ctx } = input;
     const until = await this.quiet.getInconvenientUntil(ctx.userId).catch(() => undefined);
     if (until === undefined || (until && Date.parse(until) > this.clock.nowMs())) return null;
-    if (!(await this.media.isServiceEnabled('speech_synthesis'))) return null;
-    const voiceId = await this.resolveVoice(ctx.characterId, input.voiceId, ctx.defaultVoiceId);
+    if (!(await this.voiceServiceAvailable(ctx.userId, ctx.characterId, input.voiceId)))
+      return null;
+    const voiceId = await this.resolveVoice(
+      ctx.characterId,
+      input.voiceId,
+      ctx.defaultVoiceId,
+      ctx.userId,
+    );
     if (!voiceId) return null;
-    const text = input.bubbles.join('\n');
+    const text = dialogueAction(input.bubbles.join('\n'), false);
+    if (!text) return null;
     const result = await this.media.synthesizeSpeech({
       userId: ctx.userId,
       purpose: 'voice',
@@ -894,7 +909,7 @@ export class MediaAiService {
   }
 
   /**
-   * 生态 v1「发语音」：把一段文字合成角色语音（音色库非克隆音色；P-45 静默中不发）。
+   * 生态 v1「发语音」：把一段文字合成角色语音（P-45 静默中不发）。
    * 与回复流程同一套音色选择；平台未开通语音合成或没有可用音色返回 null。
    */
   async synthesizeForEcology(input: {
@@ -907,8 +922,14 @@ export class MediaAiService {
   }): Promise<{ content: MessageContent; chargedMicros: number } | null> {
     const until = await this.quiet.getInconvenientUntil(input.userId).catch(() => null);
     if (until && Date.parse(until) > this.clock.nowMs()) return null;
-    if (!(await this.media.isServiceEnabled('speech_synthesis'))) return null;
-    const voiceId = await this.resolveVoice(input.characterId, input.voiceId);
+    if (!(await this.voiceServiceAvailable(input.userId, input.characterId, input.voiceId)))
+      return null;
+    const voiceId = await this.resolveVoice(
+      input.characterId,
+      input.voiceId,
+      undefined,
+      input.userId,
+    );
     if (!voiceId) return null;
     const text = input.text.slice(0, VOICE_MAX_CHARS * 2);
     const result = await this.media.synthesizeSpeech({
@@ -936,27 +957,83 @@ export class MediaAiService {
     };
   }
 
+  /** 推荐模型可能是千问。它不可用时，个人录音仍由 resolveVoice 单独检查 MIMO。 */
+  private async voiceServiceAvailable(userId: string, characterId: string, voiceId: string | null) {
+    if (await this.media.isServiceEnabled('speech_synthesis').catch(() => false)) return true;
+    return !!(
+      voiceId &&
+      Id.safeParse(voiceId).success &&
+      (await this.personalVoices?.selected(userId, characterId, voiceId).catch(() => false))
+    );
+  }
+
   /** 陪伴设置 → 已授权角色快照的默认音色 → 预设默认；每一项都必须仍启用。 */
   async resolveVoice(
     characterId: string,
     preferred: string | null,
     defaultVoiceId?: string | null,
+    messageOwner?: string,
   ): Promise<string | null> {
+    // 私人音色只允许在当前用户明确选中的角色语音消息中使用。通话不传 messageOwner。
+    if (
+      preferred &&
+      messageOwner &&
+      this.personalVoices &&
+      Id.safeParse(preferred).success &&
+      (await this.personalVoices.selected(messageOwner, characterId, preferred))
+    ) {
+      return (await this.media.personalVoiceAvailable?.(messageOwner, characterId)) === 'ready'
+        ? preferred
+        : null;
+    }
+    const choose = (voiceId: string, modelKey?: string) =>
+      messageOwner
+        ? this.platformMessageVoice(messageOwner, characterId, voiceId, modelKey).catch(() => null)
+        : voiceId;
     for (const id of [
       preferred,
       defaultVoiceId,
       await this.voices.getDefaultVoiceId(characterId).catch(() => null),
     ]) {
       if (!id) continue;
-      const voice = await this.assets.getVoice(id).catch(() => null);
-      if (voice?.enabled) return id;
+      const voice = await this.assets.getVoice(id, characterId).catch(() => null);
+      if (voice?.enabled) return choose(id, voice.modelKey);
       // 旧卡音色：voice_json / qwen_voice_id 是供应商音色 id，按 provider_voice_key 找到媒体音色。
-      if (this.assets.findEnabledVoiceByProviderKey) {
-        const byProvider = await this.assets.findEnabledVoiceByProviderKey(id).catch(() => null);
-        if (byProvider) return byProvider.voiceId;
+      if (id !== preferred && this.assets.findEnabledVoiceByProviderKey) {
+        const byProvider = await this.assets
+          .findEnabledVoiceByProviderKey(id, characterId)
+          .catch(() => null);
+        if (byProvider) return choose(byProvider.voiceId);
       }
     }
     return null;
+  }
+
+  private async platformMessageVoice(
+    userId: string,
+    characterId: string,
+    sourceId: string,
+    sourceModel?: string,
+  ) {
+    // 按角色覆盖或账号偏好找同源音色。旧型号不兼容时只可沿用已核准的角色绑定。
+    const modelKey = await this.gateway?.getSelectedModelKey?.({
+      userId,
+      characterId,
+      purpose: 'voice',
+      modelRole: 'chat',
+      scenario: 'voice_message',
+    });
+    const voiceId =
+      modelKey && modelKey !== sourceModel
+        ? await this.assets.messageVoiceId?.(characterId, sourceId, modelKey)
+        : sourceId;
+    if (!voiceId) return null;
+    if (
+      this.media.speechSynthesisReady &&
+      !(await this.media.speechSynthesisReady({ userId, characterId, voiceId }))
+    )
+      return null;
+    return voiceId;
   }
 
   /** 作品链接库里挑一条，发出前再做一次可访问性检查；不可访问的回写并跳过（MED-05）。 */

@@ -1,3 +1,4 @@
+import { FreeChatService } from './application/free-chat.js';
 import { BillingBoundsService } from './application/billing-bounds.js';
 /**
  * model-access 模块装配（D-L0-08 后端部分）。说明见 docs/backend/model-access.md。
@@ -93,6 +94,7 @@ import {
   ],
   controllers: [ModelController, ModelAdminController],
   providers: [
+    FreeChatService,
     SharedWebSearch,
     { provide: SHARED_WEB_SEARCH_PORT, useExisting: SharedWebSearch },
     WebCandidateSearch,

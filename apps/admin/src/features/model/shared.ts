@@ -19,6 +19,7 @@ export const PURPOSE_LABELS: Record<string, string> = {
   admin_upstream_test: '连通测试',
   safety_followup: '关怀跟进',
   behavior_planning: '行为规划',
+  annual_letter: '年度来信',
   admin_test: '管理员测试',
 };
 

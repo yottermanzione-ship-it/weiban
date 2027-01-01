@@ -1920,6 +1920,34 @@ html[data-apple-standalone]
   font-weight: var(--wb-font-weight-semibold);
   line-height: 1.1;
 }
+/* 提高积分余额小数点辨识度：小数点前后留白并加厚，小数位轻降一档，纯文本含义不变。 */
+.points-amount {
+  display: inline;
+  font-variant-numeric: tabular-nums;
+}
+.points-dot {
+  display: inline-block;
+  padding-inline: 0.08em;
+  font-weight: var(--wb-font-weight-bold);
+  transform: scale(1.12);
+  transform-origin: center 78%;
+}
+.points-frac {
+  font-size: 0.84em;
+  font-weight: var(--wb-font-weight-regular);
+  opacity: 0.82;
+}
+.wallet-number .points-dot {
+  padding-inline: 0.07em;
+  transform: scale(1.15);
+  transform-origin: center 80%;
+}
+.wallet-number .points-frac {
+  font-size: 0.68em;
+  font-weight: var(--wb-font-weight-medium);
+  color: var(--wb-color-text-secondary);
+  opacity: 1;
+}
 /* 未拿到余额时不显示破折号（粗体会渲染成一根黑条），用浅灰省略号占位。 */
 .wallet-number.pending {
   color: var(--wb-color-text-placeholder);
@@ -2393,9 +2421,6 @@ html[data-apple-standalone]
 .stacked-composer > .char-count {
   justify-self: start;
 }
-.stacked-composer > button {
-  min-height: 36px;
-}
 .choice-group .choice-row {
   justify-content: flex-start;
 }
@@ -2470,6 +2495,24 @@ html[data-apple-standalone]
 }
 .request-image-grid.readonly {
   margin: var(--wb-space-3) 0;
+}
+.request-image-grid.feedback-screenshots {
+  font-size: var(--wb-font-size-subhead);
+  grid-template-columns: repeat(
+    auto-fill,
+    minmax(max(2em + 24px, (100% - 3 * var(--wb-space-2)) / 4), 1fr)
+  );
+}
+.feedback-screenshots > div {
+  display: grid;
+  justify-items: center;
+  grid-template-rows: auto 1fr;
+  align-items: end;
+}
+.feedback-screenshots img {
+  width: 100%;
+  max-width: 80px;
+  height: auto;
 }
 .request-image {
   position: relative;
@@ -3050,4 +3093,98 @@ label.check.check-card {
 /* 白卡里的骨架/占位内容（聊天信息等）：不要再让灰底文字横在两组之间 */
 .menu-pad {
   padding: var(--wb-space-3) var(--wb-space-4);
+}
+
+/* 安卓壳锁屏提醒与按机型引导 */
+.android-notice-box {
+  display: grid;
+  gap: var(--wb-space-3);
+  padding: var(--wb-space-4);
+}
+.android-notice-box .hint {
+  margin: 0;
+  font-size: var(--wb-font-size-footnote);
+  line-height: 1.5;
+}
+.android-notice-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--wb-space-2);
+}
+.android-notice-btn {
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 0.5px solid var(--wb-color-border-hairline);
+  border-radius: var(--wb-radius-sm);
+  background: var(--wb-color-bg-page);
+  color: var(--wb-color-text-primary);
+  font-size: var(--wb-font-size-subhead);
+  font-weight: var(--wb-font-weight-medium);
+  cursor: pointer;
+}
+.android-notice-btn.primary {
+  border-color: transparent;
+  background: var(--wb-color-brand-primary);
+  color: var(--ui-text-on-color);
+}
+.android-notice-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.android-notice-status {
+  margin: 0;
+  padding: var(--wb-space-2) var(--wb-space-3);
+  border-radius: var(--wb-radius-sm);
+  background: var(--wb-color-bg-page);
+  color: var(--wb-color-text-primary);
+  font-size: var(--wb-font-size-footnote);
+  line-height: 1.5;
+}
+.android-notice-footnote {
+  color: var(--wb-color-text-secondary);
+}
+.android-brand-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.android-brand-pill {
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 0.5px solid var(--wb-color-border-hairline);
+  border-radius: 999px;
+  background: var(--wb-color-bg-page);
+  color: var(--wb-color-text-secondary);
+  font-size: var(--wb-font-size-caption1);
+  cursor: pointer;
+}
+.android-brand-pill.active {
+  border-color: var(--wb-color-brand-primary);
+  background: var(--wb-color-brand-primary);
+  color: var(--ui-text-on-color);
+}
+.android-guide-list {
+  display: grid;
+  gap: var(--wb-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.android-guide-item {
+  display: grid;
+  gap: 3px;
+  padding-top: var(--wb-space-2);
+  border-top: 0.5px solid var(--wb-color-border-hairline);
+  font-size: var(--wb-font-size-footnote);
+  line-height: 1.5;
+  color: var(--wb-color-text-secondary);
+}
+.android-guide-item:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.android-guide-item strong {
+  color: var(--wb-color-text-primary);
+  font-size: var(--wb-font-size-subhead);
+  font-weight: var(--wb-font-weight-medium);
 }

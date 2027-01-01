@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { FreeChatPool } from '../../billing/index.js';
 import {
   and,
   asc,
@@ -57,9 +58,14 @@ import {
  */
 @Injectable()
 export class ChatReadService implements ChatReadPort, ChatReplyTriggerReadPort {
+  private batches?: Parameters<NonNullable<ChatReadPort['bindReplyBatchReader']>>[0];
+  bindReplyBatchReader(read: Parameters<NonNullable<ChatReadPort['bindReplyBatchReader']>>[0]) {
+    this.batches = read;
+  }
   constructor(
     @Inject(DATABASE) private readonly db: Database,
     @Inject(ChatStore) private readonly store: ChatStore,
+    @Inject(FreeChatPool) private readonly freeChat: FreeChatPool,
   ) {}
   async replyWindow(
     userId: string,
@@ -68,8 +74,13 @@ export class ChatReadService implements ChatReadPort, ChatReplyTriggerReadPort {
     contentTypes?: readonly string[],
   ) {
     const tx = asDbTx(transaction);
-    const { rows: owned } = await tx.query<{ reply_quiet_until: Date | null }>(
-      'SELECT reply_quiet_until FROM chat.conversations WHERE id=$1 AND owner_user_id=$2 FOR UPDATE',
+    const { rows: owned } = await tx.query<{
+      reply_quiet_until: Date | null;
+      cleared_through_seq: string | null;
+    }>(
+      `SELECT c.reply_quiet_until,s.cleared_through_seq FROM chat.conversations c
+       LEFT JOIN chat.user_conversation_states s ON s.user_id=c.owner_user_id AND s.conversation_id=c.id
+       WHERE c.id=$1 AND c.owner_user_id=$2 FOR UPDATE OF c`,
       [conversationId, userId],
     );
     if (!owned.length) return null;
@@ -92,6 +103,7 @@ export class ChatReadService implements ChatReadPort, ChatReplyTriggerReadPort {
     const latest = rows[0];
     return {
       quietUntil: owned[0]!.reply_quiet_until,
+      clearedThroughSeq: Number(owned[0]!.cleared_through_seq ?? 0),
       partial: latest?.partial === true,
       latest: latest
         ? {
@@ -271,6 +283,65 @@ export class ChatReadService implements ChatReadPort, ChatReplyTriggerReadPort {
     };
     return input ? read(asDbTx(input)) : this.db.transaction(read);
   }
+  /** 旧版本只保存了用户消息的免费区间。按角色所有气泡的持久回复键查原消息，
+   * 不以页内相邻关系猜测，且始终限定本会话和普通范围，不读取原文。 */
+  private async legacyFreeSeqs(
+    tx: DbTx,
+    conversation: ConversationRow,
+    rows: Array<{
+      seq: number;
+      clientMsgId: string;
+      senderKind: string;
+      scope: string;
+      freeChatOnly: boolean | null;
+    }>,
+  ) {
+    const { ownerUserId: userId, id: conversationId, characterId } = conversation;
+    const ranges: Array<number | { seq: number; firstSeq: number; lastSeq: number }> = [];
+    const triggerBySeq = new Map<number, string>();
+    for (const m of rows) {
+      if (m.freeChatOnly !== null || m.scope !== 'normal') continue;
+      if (m.senderKind === 'user') ranges.push(m.seq);
+      if (m.senderKind === 'character') {
+        const id = /^reply:([0-9a-f-]{36}):\d+$/i.exec(m.clientMsgId)?.[1];
+        if (id && Id.safeParse(id).success) triggerBySeq.set(m.seq, id.toLowerCase());
+      }
+    }
+    if (triggerBySeq.size && characterId) {
+      const ids = [...new Set(triggerBySeq.values())];
+      const triggers = await tx.db
+        .select({ id: messages.id, seq: messages.seq })
+        .from(messages)
+        .where(
+          and(
+            eq(messages.conversationId, conversationId),
+            eq(messages.scope, 'normal'),
+            eq(messages.senderKind, 'user'),
+            inArray(messages.id, ids),
+          ),
+        );
+      const seqs = new Map(triggers.map((t) => [t.id, t.seq]));
+      const batches = await this.batches?.(tx, userId, characterId, conversationId, ids);
+      for (const [seq, id] of triggerBySeq) {
+        const trigger = seqs.get(id);
+        const plan = batches?.get(id);
+        // 一次连发只保留末条触发 ID，免费来源却可能在批次开头。旧计划丢失时
+        // 以本对话历史为上界保守核对，不能把待确认的旧气泡送去收费整理。
+        const lastSeq = trigger !== undefined && trigger < seq ? trigger : seq - 1;
+        const firstSeq =
+          plan &&
+          plan.lastSeq === lastSeq &&
+          plan.firstSeq !== null &&
+          plan.firstSeq > 0 &&
+          plan.firstSeq <= lastSeq
+            ? plan.firstSeq
+            : 1;
+        ranges.push({ seq, firstSeq, lastSeq });
+      }
+    }
+    return this.freeChat.freeSourceSeqs(userId, conversationId, ranges, tx);
+  }
+
   /** transaction：调用方拿着事务时必须传，否则另开连接锁会话行。 */
   async readMessages(input: ReadMessagesInput, transaction?: Tx): Promise<ChatHistoryMessage[]> {
     const query = parseContract(ListMessagesQuery, input);
@@ -282,6 +353,10 @@ export class ChatReadService implements ChatReadPort, ChatReplyTriggerReadPort {
       const excludeLabels = (input.excludeLabels ?? []).filter((l) => typeof l === 'string');
       const excludeIds = (input.excludeMessageIds ?? []).filter((m) => Id.safeParse(m).success);
       const types = input.contentTypes?.filter((t) => typeof t === 'string');
+      const memorySources =
+        input.memorySourcesForUserId === row.ownerUserId &&
+        row.type === 'direct' &&
+        scopes.includes('normal');
       const replyStarts =
         input.replyStartsForUserId === row.ownerUserId &&
         row.type === 'direct' &&
@@ -312,6 +387,9 @@ export class ChatReadService implements ChatReadPort, ChatReplyTriggerReadPort {
           and(
             eq(messages.conversationId, row.id),
             inArray(messages.scope, scopes),
+            memorySources && input.skipKnownFree
+              ? sql`${messages.freeChatOnly} IS NOT TRUE`
+              : undefined,
             query.afterSeq === undefined ? undefined : gt(messages.seq, query.afterSeq),
             query.beforeSeq === undefined ? undefined : lt(messages.seq, query.beforeSeq),
             excludeLabels.length
@@ -331,6 +409,7 @@ export class ChatReadService implements ChatReadPort, ChatReplyTriggerReadPort {
         .orderBy(query.afterSeq === undefined ? desc(messages.seq) : asc(messages.seq))
         .limit(query.limit);
       rows.sort((a, b) => a.seq - b.seq);
+      const legacyFree = memorySources ? await this.legacyFreeSeqs(tx, row, rows) : null;
       const result: ChatHistoryMessage[] = [];
       const contents = await this.store.messageContents(tx, row.ownerUserId, rows);
       for (const message of rows) {
@@ -348,11 +427,15 @@ export class ChatReadService implements ChatReadPort, ChatReplyTriggerReadPort {
           (!value.content || !types.includes(value.content.type))
         )
           continue;
-        result.push(
-          message.replyTriggerSeq == null
-            ? value
-            : { ...value, replyTriggerSeq: message.replyTriggerSeq },
-        );
+        result.push({
+          ...value,
+          ...(memorySources &&
+          message.scope === 'normal' &&
+          (message.freeChatOnly || legacyFree?.has(message.seq))
+            ? { freeChatOnly: true as const }
+            : {}),
+          ...(message.replyTriggerSeq == null ? {} : { replyTriggerSeq: message.replyTriggerSeq }),
+        });
       }
       return result;
     };
@@ -401,7 +484,8 @@ export class ChatReadService implements ChatReadPort, ChatReplyTriggerReadPort {
     messageId: string,
     scopesInput: ContentScope[],
     input?: Tx,
-  ): Promise<Message | null> {
+    memorySourcesForUserId?: string,
+  ): Promise<ChatHistoryMessage | null> {
     parseContract(Id, messageId);
     const scopes = parseContract(ContentScope.array(), scopesInput);
     const read = async (tx: DbTx) => {
@@ -411,7 +495,20 @@ export class ChatReadService implements ChatReadPort, ChatReplyTriggerReadPort {
       // 锁定会话后重新读，避免等待期间消息被撤回而把旧正文返回。
       const [current] = await tx.db.select().from(messages).where(eq(messages.id, messageId));
       if (!current) return null;
-      return this.store.message(tx, row, current, await this.store.view(tx, row, null, scopes));
+      const message = await this.store.message(
+        tx,
+        row,
+        current,
+        await this.store.view(tx, row, null, scopes),
+      );
+      if (
+        row.type === 'direct' &&
+        memorySourcesForUserId === row.ownerUserId &&
+        current.scope === 'normal' &&
+        (current.freeChatOnly ?? (await this.legacyFreeSeqs(tx, row, [current])).has(current.seq))
+      )
+        return { ...message, freeChatOnly: true as const };
+      return message;
     };
     return input ? read(asDbTx(input)) : this.db.transaction(read);
   }

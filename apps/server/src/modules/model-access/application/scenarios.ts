@@ -11,7 +11,12 @@
  * 选择变化发 model_access.selection_changed（与原「模型选择」同一个事件）。
  */
 import { Inject, Injectable } from '@nestjs/common';
-import type { CharacterScenarioConfig, ModelScenario, ScenarioConfig } from '@weiban/contracts';
+import type {
+  CharacterScenarioConfig,
+  ModelScenario,
+  ScenarioConfig,
+  RouteBillingBounds,
+} from '@weiban/contracts';
 import { and, eq } from 'drizzle-orm';
 import {
   AppError,
@@ -20,10 +25,20 @@ import {
   OUTBOX,
   type Clock,
   type Database,
+  type DbTx,
   type Outbox,
 } from '../../../platform/index.js';
+import { FREE_MODEL_KEY } from '../domain/free-route.js';
+import { FreeChatPool } from '../../billing/index.js';
 import { hasAdultContent } from '../domain/rules.js';
-import { characterScenarioOverrides, scenarioSelections } from '../infra/db/schema.js';
+import {
+  characterScenarioOverrides,
+  scenarioSelections,
+  modelCatalog,
+  modelRoutes,
+  upstreams,
+} from '../infra/db/schema.js';
+import { boundsEvidence, checkedBounds } from './billing-bounds.js';
 import { MODEL_ACCESS_POLICY, type ModelPolicy } from '../tokens.js';
 import { ALL_SCENARIOS, CatalogService, type ModelFacts } from './catalog.js';
 import { refState, type ModelRefStateOut } from './selection-state.js';
@@ -39,6 +54,22 @@ import {
 
 export type ScenarioRefs = Partial<Record<ModelScenario, { modelKey: string } | null>>;
 
+export const PERSONAL_MODEL = 'xiaomi/mimo-v2.5-tts-voiceclone';
+/** 私人样本只交给指定的 MiMo 语音复刻端点，模型别名和其他代理地址一律拒绝。 */
+export function trustedPersonalVoiceTarget(baseUrl: string, model: string) {
+  return (
+    model === 'mimo-v2.5-tts-voiceclone' &&
+    /^https:\/\/(?:api|token-plan-cn|token-plan)\.xiaomimimo\.com\/v1\/?$/i.test(baseUrl)
+  );
+}
+export interface PersonalVoiceRoute {
+  modelKey: string;
+  upstreamId: string;
+  upstreamModelId: string;
+  baseUrl: string;
+  billingBounds: RouteBillingBounds;
+}
+
 const isScenario = (s: string): s is ModelScenario =>
   (ALL_SCENARIOS as readonly string[]).includes(s);
 
@@ -50,6 +81,7 @@ export class ScenarioService {
     @Inject(OUTBOX) private readonly outbox: Outbox,
     @Inject(CatalogService) private readonly catalog: CatalogService,
     @Inject(MODEL_ACCESS_POLICY) private readonly policy: ModelPolicy,
+    @Inject(FreeChatPool) private readonly pool: FreeChatPool,
   ) {}
 
   // ---------- 读取 ----------
@@ -85,6 +117,116 @@ export class ScenarioService {
     );
   }
 
+  // 同一用户的全局和角色设置共享一把锁，包含从「无覆盖」变成「有覆盖」的插入。
+  private async lockVoiceSelection(userId: string, tx: DbTx) {
+    await tx.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended('model_access:voice_selection:' || $1,0))",
+      [userId],
+    );
+  }
+
+  /** 个人录音固定使用官方复刻主线路，不能用备选账号的健康状态代替主账号。 */
+  async personalVoiceRoute(tx?: DbTx): Promise<PersonalVoiceRoute | null> {
+    const db = tx?.db ?? this.database.db;
+    const primary = db
+      .select({
+        entry: modelCatalog,
+        baseUrl: upstreams.baseUrl,
+        active: upstreams.enabled,
+        status: upstreams.status,
+        deletedAt: upstreams.deletedAt,
+      })
+      .from(modelCatalog)
+      .innerJoin(upstreams, eq(modelCatalog.upstreamId, upstreams.id))
+      .where(eq(modelCatalog.modelKey, PERSONAL_MODEL));
+    const [row] = await (tx ? primary.for('share') : primary);
+    if (!row || !row.active || row.deletedAt || row.status !== 'active') return null;
+    const { entry, baseUrl } = row;
+    const { modelKey, upstreamId, upstreamModelId } = entry;
+    if (
+      !entry.enabled ||
+      entry.deletedAt ||
+      !entry.scenarios.includes('voice_message') ||
+      !entry.capabilities.includes('voice_output') ||
+      !trustedPersonalVoiceTarget(baseUrl, upstreamModelId)
+    )
+      return null;
+    const routes = db
+      .select()
+      .from(modelRoutes)
+      .where(and(eq(modelRoutes.modelKey, modelKey), eq(modelRoutes.upstreamId, upstreamId)));
+    const [route] = await (tx ? routes.for('share') : routes);
+    if (route && (!route.enabled || route.upstreamModelId !== upstreamModelId)) return null;
+    const billingBounds = checkedBounds(
+      route ? route.billingBounds : entry.billingBounds,
+      this.clock,
+    );
+    return billingBounds?.tts
+      ? { modelKey, upstreamId, upstreamModelId, baseUrl, billingBounds }
+      : null;
+  }
+
+  /** 已登记的千问样音转作平台 MiMo 参考前，必须仍然明确选择了复刻模型。 */
+  async isPlatformReferenceSelected(userId: string, characterId: string, tx?: DbTx) {
+    if (!tx)
+      return (await this.selectedKey(userId, 'voice_message', characterId))?.key === PERSONAL_MODEL;
+    await this.lockVoiceSelection(userId, tx);
+    const [specific] = await tx.db
+      .select({ key: characterScenarioOverrides.modelKey })
+      .from(characterScenarioOverrides)
+      .where(
+        and(
+          eq(characterScenarioOverrides.userId, userId),
+          eq(characterScenarioOverrides.characterId, characterId),
+          eq(characterScenarioOverrides.scenario, 'voice_message'),
+        ),
+      )
+      .for('share');
+    if (specific) return specific.key === PERSONAL_MODEL;
+    const [general] = await tx.db
+      .select({ key: scenarioSelections.modelKey })
+      .from(scenarioSelections)
+      .where(
+        and(
+          eq(scenarioSelections.userId, userId),
+          eq(scenarioSelections.scenario, 'voice_message'),
+        ),
+      )
+      .for('share');
+    return general?.key === PERSONAL_MODEL;
+  }
+
+  /** 只覆盖发起请求的瞬间。锁内只核验数据库和同步启动请求，绝不等供应商回包。 */
+  async startPersonalVoice<T>(
+    expected: PersonalVoiceRoute,
+    lockSample: (tx: DbTx) => Promise<boolean>,
+    start: () => Promise<T>,
+  ): Promise<T | null> {
+    let request: Promise<T> | null = null;
+    try {
+      await this.database.transaction(async (tx) => {
+        // 锁住实际调用和计费的线路，而非用户的场景偏好。换选、删除由样本行锁串行化。
+        const current = await this.personalVoiceRoute(tx);
+        if (
+          !current ||
+          current.modelKey !== expected.modelKey ||
+          current.upstreamId !== expected.upstreamId ||
+          current.upstreamModelId !== expected.upstreamModelId ||
+          current.baseUrl !== expected.baseUrl ||
+          boundsEvidence(current.billingBounds) !== boundsEvidence(expected.billingBounds) ||
+          !(await lockSample(tx))
+        )
+          return;
+        // 不返回 Promise 给事务。这里只读取并锁行，没有要提交的业务写入。
+        request = start();
+        void request.catch(() => undefined);
+      });
+    } catch (err) {
+      // 若已经发起调用，保留唯一的一次调用及其实际结果，不因释放读锁失败而重发。
+      if (!request) throw err;
+    }
+    return request;
+  }
   /** 角色单独设置 > 用户场景配置；都没有 → null。 */
   private async selectedKey(
     userId: string,
@@ -278,7 +420,13 @@ export class ScenarioService {
   /** 校验某模型能否用于某场景（不含角色 policy 检查）。返回目录事实。 */
   private async checkUsable(scenario: ModelScenario, modelKey: string, global: boolean) {
     const f = await this.catalog.fact(modelKey);
-    if (!f.entry || !f.entry.enabled || !f.entry.scenarios.includes(scenario))
+    if (
+      !f.entry ||
+      !f.entry.enabled ||
+      !f.entry.scenarios.includes(scenario) ||
+      modelKey === FREE_MODEL_KEY ||
+      (await this.pool.read()).settings.modelKeys.includes(modelKey)
+    )
       throw new AppError('model_unavailable', '这个模型不存在、已下架或不能用于这个场景', {
         status: 422,
         details: { field: scenario },
@@ -292,7 +440,11 @@ export class ScenarioService {
     return f;
   }
 
-  async updateConfig(userId: string, refs: ScenarioRefs): Promise<ScenarioConfig> {
+  async updateConfig(
+    userId: string,
+    refs: ScenarioRefs,
+    replaceFreeChat = false,
+  ): Promise<ScenarioConfig> {
     if (refs.private !== undefined)
       throw new AppError('model_not_allowed', '私密模型由平台统一提供，不能自行选择或修改', {
         status: 422,
@@ -309,7 +461,7 @@ export class ScenarioService {
       if (value !== null) await this.checkUsable(scenario, value.modelKey, true);
       writes.push({ scenario, modelKey: value?.modelKey ?? null });
     }
-    await this.write(userId, null, writes);
+    await this.write(userId, null, writes, replaceFreeChat);
     return this.getConfig(userId);
   }
 
@@ -338,6 +490,7 @@ export class ScenarioService {
     userId: string,
     characterId: string,
     refs: ScenarioRefs,
+    replaceFreeChat = false,
   ): Promise<CharacterScenarioConfig> {
     if (refs.private !== undefined)
       throw new AppError('model_not_allowed', '私密模型由平台统一提供，不能按角色单独设置', {
@@ -371,7 +524,7 @@ export class ScenarioService {
       }
       writes.push({ scenario, modelKey: value?.modelKey ?? null });
     }
-    await this.write(userId, characterId, writes);
+    await this.write(userId, characterId, writes, replaceFreeChat);
     return this.getCharacter(userId, characterId);
   }
 
@@ -379,9 +532,21 @@ export class ScenarioService {
     userId: string,
     characterId: string | null,
     writes: Array<{ scenario: ModelScenario; modelKey: string | null }>,
+    replaceFreeChat = false,
   ): Promise<void> {
     if (!writes.length) return;
     await this.database.transaction(async (tx) => {
+      const chat = writes.find((w) => w.scenario === 'chat');
+      if (replaceFreeChat && chat)
+        await this.pool.chooseInTransaction(
+          tx,
+          userId,
+          false,
+          characterId ?? undefined,
+          !!characterId && !chat.modelKey,
+        );
+      if (writes.some((w) => w.scenario === 'voice_message'))
+        await this.lockVoiceSelection(userId, tx);
       const now = this.clock.now();
       for (const w of writes) {
         if (characterId === null) {

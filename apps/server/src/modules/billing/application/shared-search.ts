@@ -101,6 +101,7 @@ export class SharedSearchBilling implements SharedSearchBillingPort {
       for (const id of allowed)
         if ((await this.identities.getAccountStatus(id, tx)) === 'active') active.push(id);
       for (const id of active) {
+        // 搜索按独立参与资格和余额分摊，普通单聊的模型选择不改变参与名单。
         const account = await this.ledger.lockUserAccount(tx, id);
         if (available(account) <= 0) continue;
         const inFlight = await this.reservations.inFlightPaidCalls(tx, account.id);

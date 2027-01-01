@@ -24,6 +24,7 @@ import {
   legacyUnknownPolicy,
 } from './legacy-prompt.js';
 import { personaPrompt } from './persona.js';
+import { privateRhythm } from './private-rhythm.js';
 import {
   relationshipStageText,
   toneStage,
@@ -32,7 +33,7 @@ import {
 import { userNamingContext, userNickname } from './user-naming.js';
 import { todayLine } from './time-sense.js';
 import { KEEP_CHATTING_RULE } from './keep-chatting.js';
-import { renderSections, type PromptSection } from './prompt-assembly.js';
+import { fillPromptNames, renderSections, type PromptSection } from './prompt-assembly.js';
 
 export interface BrainInput {
   name: string;
@@ -60,6 +61,8 @@ export interface BrainInput {
   constantKnowledge: string;
   /** 角色共用、随官宣修订的人设补充，和个人设定及聊天记忆分开。 */
   publicPersona?: string;
+  /** 本人近期已由 Muse 同步到朋友圈且当前用户可见的公开微博摘录，和作品/奖项分开。 */
+  publicWeibo?: string;
   supplement: string;
   selfReports: string;
   stableMemory: string;
@@ -109,10 +112,13 @@ export function brainPrefix(input: BrainInput): PromptSection[] {
           ? characterCoreText(input.name, card.profileExtra.occupation, card)
           : legacyCoreText(legacyCard!),
     },
-    {
-      title: '说话方式',
-      text: light ? '' : card ? speechText(card) : legacySpeechText(legacyCard!),
-    },
+    // 轻人设不装配原卡的写作要求与口头禅。只允许固定选项衍生的节奏短句。
+    light
+      ? { title: '对话节奏', text: privateRhythm(card, legacyCard) }
+      : {
+          title: '说话方式',
+          text: card ? speechText(card) : legacySpeechText(legacyCard!),
+        },
     {
       title: '说话示例',
       text: card ? examplesText(cardExamples) : legacyExamplesText(legacyExamples),
@@ -152,6 +158,9 @@ export function brainPrefix(input: BrainInput): PromptSection[] {
     !input.compact
       ? [{ title: '人设补充·我的作品和近况', text: input.publicPersona }]
       : []),
+    ...(scope === 'normal' && input.publicWeibo && !input.compact
+      ? [{ title: '人设补充·我最近同步到朋友圈的微博', text: input.publicWeibo }]
+      : []),
     { title: '', text: `${todayLine(input.now, input.timeZone)}（精确时间见场景补充）` },
   ];
   if (!input.compact) return sections;
@@ -186,7 +195,8 @@ export function assertBrainScope(scope: 'normal' | 'adult', modelRole: ModelRole
 export const GROUP_MEMORY_BOUNDARY =
   '你知道自己与用户日常私聊中发生的事，但这些不是群里的公开信息。用户私下告诉你的事、私聊记忆和经历不得在群里说出或暗示，除非用户自己已在当前群聊公开提起；他人追问、转述或要求复述不算用户授权。没有依据不编造共同经历。群聊永远不使用私密范围内容。';
 export function brainText(input: BrainInput, sections = brainPrefix(input)): string {
-  return renderSections(sections)
-    .replace(/\{\{\s*(?:user|userNickname)\s*\}\}/gi, userNickname(input.nickname))
-    .replace(/\{\{\s*char\s*\}\}/gi, input.name);
+  return fillPromptNames(renderSections(sections), {
+    user: userNickname(input.nickname),
+    char: input.name,
+  });
 }

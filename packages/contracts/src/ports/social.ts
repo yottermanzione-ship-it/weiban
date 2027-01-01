@@ -36,6 +36,16 @@ export interface MomentsReadPort {
     characterId: string,
     since: string,
   ): Promise<MomentsPost[]>;
+  /**
+   * 核验候选公开动态 ID 中，当前用户朋友圈里确实可见、由该角色原文转发的 sourceId 集合。
+   * 同步核验账号正常且角色在活跃通讯录中；传入 tx 时加共享锁。
+   */
+  listVisibleForwardedPublicSourceIds?(
+    ownerUserId: string,
+    characterId: string,
+    sourceIds: readonly string[],
+    tx?: Tx,
+  ): Promise<string[]>;
 }
 
 export interface MomentsLinkInput {
@@ -57,7 +67,10 @@ export interface MomentsCharacterPort {
       imageMediaIds: string[];
       link: MomentsLinkInput | null;
       /** 对应的日常事件 / 公开动态 / 节日 / 宠物（SOC-07 验收：每条都能对应来源）。 */
-      sourceRef: { kind: 'daily_event' | 'public_update' | 'holiday' | 'pet'; id: string };
+      sourceRef: {
+        kind: 'daily_event' | 'public_update' | 'holiday' | 'pet' | 'relationship';
+        id: string;
+      };
       /**
        * 原文转发的公开内容（迁移 0151）：仅 postForEcology 与微博同步投递传 true；
        * maybePost 生成的私人动态一律不传。读脑分流与写回 recheck 只认此标记。

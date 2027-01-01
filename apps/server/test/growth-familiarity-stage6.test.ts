@@ -100,11 +100,11 @@ describeDb('熟悉度升到第 6 阶段：真实PG', () => {
       'writeCardCopy',
     ).mockResolvedValue(null);
 
-    // 第 5 阶段「恋人」，差 4 点（一条有效消息）到第 6 阶段（默认阈值 700）。
+    // 第 5 阶段「恋人」，差 4 点（一条有效消息）到第 6 阶段（默认阈值 2800）。
     await db.query(
       `INSERT INTO growth.familiarity
          (id, user_id, character_id, total_points, level, daily_points, daily_points_date, updated_at)
-       VALUES ($1, $2, $3, 696, 5, 0, '2026-11-03', $4)`,
+       VALUES ($1, $2, $3, 2796, 5, 0, '2026-11-03', $4)`,
       [newId(), userId, characterId, clock.now()],
     );
   });
@@ -138,7 +138,7 @@ describeDb('熟悉度升到第 6 阶段：真实PG', () => {
       'SELECT level, total_points FROM growth.familiarity WHERE user_id = $1 AND character_id = $2',
       [userId, characterId],
     );
-    expect(rows).toEqual([{ level: 6, total_points: 700 }]);
+    expect(rows).toEqual([{ level: 6, total_points: 2800 }]);
 
     const events = await leveledUpEvents();
     expect(events.map((e) => e.payload)).toEqual([{ userId, characterId, level: 6 }]);
@@ -171,7 +171,18 @@ describeDb('熟悉度升到第 6 阶段：真实PG', () => {
     expect(Number(written.rows[0]?.n)).toBe(2);
 
     const info = await growth.getFamiliarity(userId, characterId);
-    expect(info).toMatchObject({ level: 6, stageName: '伴侣', pointsToNextLevel: null });
+    expect(info).toMatchObject({
+      level: 6,
+      stageName: '伴侣',
+      pointsToNextLevel: null,
+      progressRules: {
+        thresholds: [0, 100, 400, 900, 1650, 2800],
+        messagePoints: 4,
+        dailyCap: 180,
+        minChars: 2,
+        intervalSeconds: 3,
+      },
+    });
   });
 
   it('到第 6 阶段后继续聊天：照常加分，不再重复升级或报错', async () => {
@@ -184,7 +195,7 @@ describeDb('熟悉度升到第 6 阶段：真实PG', () => {
       'SELECT level, total_points FROM growth.familiarity WHERE user_id = $1 AND character_id = $2',
       [userId, characterId],
     );
-    expect(rows).toEqual([{ level: 6, total_points: 704 }]);
+    expect(rows).toEqual([{ level: 6, total_points: 2804 }]);
     expect(await leveledUpEvents()).toHaveLength(1);
   });
 });

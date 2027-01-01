@@ -11,8 +11,10 @@ import {
 } from './old-icons.js';
 import { AwardArt } from './award-art.js';
 import { keepsakeName, keepsakePicture } from './keepsake.js';
+import { memoryCopy } from './shared-memory-copy.js';
 import {
   GrowthCardEndpoints,
+  IdentityEndpoints,
   type Achievement,
   type CardAlbum,
   type GrowthCard,
@@ -25,6 +27,7 @@ import { useSeenRecord } from '../data/seen.js';
 import { CharacterAvatar } from './character-avatar.js';
 import {
   familiarityCapHint,
+  FamiliarityGuide,
   familiarityMoons,
   familiarityProgressText,
   stageNameOf,
@@ -179,6 +182,7 @@ export function CardAlbumPage() {
   const { characterId = '' } = useParams();
   const [params, setParams] = useSearchParams();
   const album = useRemote(GrowthCardEndpoints.getAlbum, { params: { characterId } });
+  const nickname = useRemote(IdentityEndpoints.getProfile).data?.nickname;
   const { refresh } = album;
   const { markSeen } = useCardsDot();
   const name = useDisplayName([characterId]);
@@ -191,8 +195,15 @@ export function CardAlbumPage() {
       refresh();
   });
   const obtained = useMemo(
-    () => [...(album.data?.obtained ?? [])].sort((a, b) => a.serialNo - b.serialNo),
-    [album.data],
+    () =>
+      (album.data?.obtained ?? [])
+        .map((card) => ({
+          ...card,
+          title: memoryCopy(card.title, nickname),
+          line: memoryCopy(card.line, nickname),
+        }))
+        .sort((a, b) => a.serialNo - b.serialNo),
+    [album.data, nickname],
   );
   useEffect(() => {
     if (album.data) markSeen(characterId, album.data.obtained.length);
@@ -530,23 +541,34 @@ export function FamiliarityOverviewPage() {
               <CharacterAvatar id={info.characterId} size={40} />
               <span className="overview-name">
                 {name(info.characterId)}
-                <small className="hint">
+                <small className="hint familiarity-current">
                   <span className="phrase">
-                    {moons[info.level - 1]} {stageNameOf(info)}
+                    <span
+                      aria-hidden
+                      style={{ color: `var(--wb-color-familiarity-l${info.level})` }}
+                    >
+                      {moons[info.level - 1]}
+                    </span>{' '}
+                    {stageNameOf(info)}
                   </span>
-                  {' · '}
-                  <span className="phrase">{familiarityProgressText(info)}</span>
+                  <span className="phrase tabular">{info.totalPoints} 点</span>
                 </small>
                 <span className="meter" aria-hidden>
                   <span style={{ transform: `scaleX(${progress})` }} />
                 </span>
+                <small className="hint familiarity-next">{familiarityProgressText(info)}</small>
               </span>
               <CaretRight />
             </Link>
           );
         })}
       </div>
-      {items.length > 0 && <p className="hint center">多聊天、多互动，就会越来越熟</p>}
+      {items[0]?.progressRules && (
+        <details className="overview-guide">
+          <summary>好感度怎么提升</summary>
+          <FamiliarityGuide info={items[0]} overview />
+        </details>
+      )}
     </main>
   );
 }
@@ -752,10 +774,10 @@ function MomentsTimeline({ cards, onOpen }: { cards: GrowthCard[]; onOpen(cardId
       {list.map((card) => (
         <li key={card.cardId}>
           <time dateTime={card.obtainedOn}>{shortDate(card.obtainedOn)}</time>
-          <button type="button" className="text-button" onClick={() => onOpen(card.cardId)}>
+          <button type="button" className="moment-keepsake" onClick={() => onOpen(card.cardId)}>
             <strong>{keepsakeName(card)}</strong>
+            {card.line && <small className="hint">{card.line}</small>}
           </button>
-          {card.line && <small className="hint">{card.line}</small>}
         </li>
       ))}
     </ol>

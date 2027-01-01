@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  earliestRecapSettlementUtc,
   formatRecapDate,
   longestStreak,
   nightOffsetMinutes,
@@ -12,7 +13,9 @@ import {
   recapCutoffNote,
   recapLines,
   recapLocalYear,
+  recapSettlementTargetYear,
   recapWindow,
+  resolveUserRecapWindow,
   toNightMessage,
   type RecapLineStats,
 } from './recap-rules.js';
@@ -28,19 +31,23 @@ const EMPTY_STATS: RecapLineStats = {
   busiestDays: [],
 };
 
-describe('年度回忆的时间窗口（北京时间）', () => {
-  it('窗口是 1 月 1 日 00:00 到 12 月 31 日 22:00，含头不含尾', () => {
+describe('年度回忆的完整自然年窗口与跨时区年终结算', () => {
+  it('默认窗口是完整自然年：1 月 1 日 00:00 到次年 1 月 1 日 00:00（含 12-31 最后两小时，含头不含尾）', () => {
     const window = recapWindow(2026);
     expect(window.start.toISOString()).toBe('2025-12-31T16:00:00.000Z');
-    expect(window.end.toISOString()).toBe('2026-12-31T14:00:00.000Z');
-    expect(recapWindow(2027).end.toISOString()).toBe('2027-12-31T14:00:00.000Z');
+    expect(window.end.toISOString()).toBe('2026-12-31T16:00:00.000Z');
+    expect(recapWindow(2027).end.toISOString()).toBe('2027-12-31T16:00:00.000Z');
+    expect(earliestRecapSettlementUtc(2026).toISOString()).toBe('2026-12-31T10:00:00.000Z');
+    expect(recapSettlementTargetYear(new Date('2026-12-31T22:00:00+08:00'))).toBe(2026);
+    expect(recapSettlementTargetYear(new Date('2027-01-01T00:00:00+08:00'))).toBe(2026);
+    expect(recapSettlementTargetYear(new Date('2027-01-07T03:15:00+08:00'))).toBe(2026);
   });
 
-  it('口径说明写明截止 22:00，不宣称包含最后一秒', () => {
+  it('口径说明完整覆盖至 12-31 24:00，不含次年消息', () => {
     const note = recapCutoffNote(2026);
     expect(note).toContain('2026-01-01 00:00');
-    expect(note).toContain('2026-12-31 22:00');
-    expect(note).toContain('不含 22:00 之后');
+    expect(note).toContain('2026-12-31 24:00');
+    expect(note).toContain('不含次年消息');
     expect(note).toContain('私密模式');
   });
 
@@ -48,6 +55,60 @@ describe('年度回忆的时间窗口（北京时间）', () => {
     expect(recapLocalYear(new Date('2026-12-31T22:00:00+08:00'))).toBe(2026);
     expect(recapLocalYear(new Date('2026-12-31T23:59:59+08:00'))).toBe(2026);
     expect(recapLocalYear(new Date('2027-01-01T00:00:00+08:00'))).toBe(2027);
+  });
+
+  it('用户级年度回忆窗口按个人时区裁齐注册时刻与当地次年 0 点，未跨年绝不提前冻结', () => {
+    const bj22 = new Date('2026-12-31T22:00:00+08:00');
+    const bjMidnight = new Date('2027-01-01T00:00:00+08:00');
+    const regMid = new Date('2026-05-10T09:15:00+08:00');
+
+    // 北京 12-31 22:00 时尚未跨年，不得提前冻结
+    const bjEarly = resolveUserRecapWindow(2026, 'Asia/Shanghai', regMid, bj22);
+    expect(bjEarly.readyToSettle).toBe(false);
+
+    // 北京 2027-01-01 00:00 跨年，完整包含 12-31 22:00–24:00 且下界紧贴注册时刻
+    const bjReady = resolveUserRecapWindow(2026, 'Asia/Shanghai', regMid, bjMidnight);
+    expect(bjReady.readyToSettle).toBe(true);
+    expect(bjReady.start.toISOString()).toBe(regMid.toISOString());
+    expect(bjReady.end.toISOString()).toBe('2026-12-31T16:00:00.000Z');
+    const midNote = recapCutoffNote(2026, {
+      windowStart: bjReady.start,
+      windowEnd: bjReady.end,
+      timeZone: bjReady.timeZone,
+    });
+    expect(midNote).toContain('2026-05-10 09:15');
+    expect(midNote).toContain('2026-12-31 24:00');
+    expect(midNote).toContain('不含注册前与次年消息');
+
+    // 东十四区（Pacific/Kiritimati）在北京 12-31 22:00 已是当地 2027-01-01 04:00，可结算且上界严锁当地次年 0 点
+    const kiritimati = resolveUserRecapWindow(
+      2026,
+      'Pacific/Kiritimati',
+      new Date('2025-10-01T00:00:00Z'),
+      bj22,
+    );
+    expect(kiritimati.readyToSettle).toBe(true);
+    expect(kiritimati.start.toISOString()).toBe('2025-12-31T10:00:00.000Z');
+    expect(kiritimati.end.toISOString()).toBe('2026-12-31T10:00:00.000Z');
+    expect(kiritimati.clampedToYearEnd).toBe(true);
+
+    // 洛杉矶（UTC-8）在北京 2027-01-01 00:00 时仍是当地 12-31 08:00，不得提前冻结；到当地 2027-01-01 00:00 才结算
+    const laEarly = resolveUserRecapWindow(
+      2026,
+      'America/Los_Angeles',
+      new Date('2025-10-01T00:00:00Z'),
+      bjMidnight,
+    );
+    expect(laEarly.readyToSettle).toBe(false);
+    const laReady = resolveUserRecapWindow(
+      2026,
+      'America/Los_Angeles',
+      new Date('2025-10-01T00:00:00Z'),
+      new Date('2027-01-01T08:00:00.000Z'),
+    );
+    expect(laReady.readyToSettle).toBe(true);
+    expect(laReady.start.toISOString()).toBe('2026-01-01T08:00:00.000Z');
+    expect(laReady.end.toISOString()).toBe('2027-01-01T08:00:00.000Z');
   });
 });
 

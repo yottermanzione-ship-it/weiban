@@ -29,6 +29,19 @@ export function requestHash(input: GenerateTextInput): string {
   } = input;
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
+
+/** 已冻结的旧群聊也能读回同一结果，新请求仍把服务来源纳入幂等判断。 */
+export function matchesRequestHash(input: GenerateTextInput, expected: string): boolean {
+  if (requestHash(input) === expected) return true;
+  if (
+    input.replyService !== 'group_chat' ||
+    input.meta?.conversationKind !== 'group' ||
+    input.freeChat
+  )
+    return false;
+  const { replyService: _service, ...legacy } = input;
+  return requestHash(legacy) === expected;
+}
 @Injectable()
 export class GenerationCache {
   constructor(

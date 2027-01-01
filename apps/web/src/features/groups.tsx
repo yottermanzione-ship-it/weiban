@@ -27,7 +27,7 @@ import {
   SwitchRow,
   SyncPendingState,
 } from './shell-kit.js';
-import { AlertDialog, showSnackbar, showToast } from './toast.js';
+import { AlertDialog, Dialog, showSnackbar, showToast } from './toast.js';
 import { FieldPage } from './edit-page.js';
 import { AvatarEditor } from './avatar-editor.js';
 import { GroupAvatar } from './group-avatar.js';
@@ -302,6 +302,7 @@ export function GroupSettingsPage() {
 
   const [title, setTitle] = useState('');
   const [confirm, setConfirm] = useState<'clear' | 'dissolve' | null>(null);
+  const [confirmSelfChat, setConfirmSelfChat] = useState(false);
   const [pending, setPending] = useState(false);
   const [switchBusy, setSwitchBusy] = useState<Record<string, boolean>>({});
   const [switchValues, setSwitchValues] = useState<Record<string, boolean>>({});
@@ -513,17 +514,26 @@ export function GroupSettingsPage() {
           />
           <SwitchRow
             label="角色自主聊天"
-            subtitle="开启后，你不在时群里的角色也会偶尔聊几句"
+            subtitle={
+              <>
+                <span className="phrase">你不在时角色也能聊天，</span>
+                <span className="phrase">按用量扣积分</span>
+              </>
+            }
             checked={switchValues.selfChatEnabled ?? companion.data.selfChatEnabled}
             disabled={!!switchBusy.selfChatEnabled}
-            onChange={(selfChatEnabled) =>
-              void toggle('selfChatEnabled', selfChatEnabled, () =>
+            onChange={(selfChatEnabled) => {
+              if (selfChatEnabled) {
+                setConfirmSelfChat(true);
+                return;
+              }
+              void toggle('selfChatEnabled', false, () =>
                 api.call(GroupCompanionEndpoints.updateSettings, {
                   params: { conversationId },
-                  body: { selfChatEnabled },
+                  body: { selfChatEnabled: false },
                 }),
-              )
-            }
+              );
+            }}
           />
         </MenuGroup>
       )}
@@ -590,10 +600,48 @@ export function GroupSettingsPage() {
           onRestore={conversation.group?.avatarMediaId ? () => void restoreAvatar() : undefined}
         />
       )}
+      {confirmSelfChat && (
+        <Dialog
+          title="开启角色自主聊天"
+          manageFocus
+          onDismiss={() => setConfirmSelfChat(false)}
+          actions={[
+            { label: '取消', onClick: () => setConfirmSelfChat(false) },
+            {
+              label: '确认开启',
+              tone: 'primary',
+              onClick: () => {
+                setConfirmSelfChat(false);
+                void toggle('selfChatEnabled', true, () =>
+                  api.call(GroupCompanionEndpoints.updateSettings, {
+                    params: { conversationId },
+                    body: { selfChatEnabled: true },
+                  }),
+                );
+              },
+            },
+          ]}
+        >
+          <div className="dialog-copy centered">
+            <p>
+              <span className="phrase">你不在群里时，</span>
+              <span className="phrase">角色也能互相聊天。</span>
+            </p>
+            <p>
+              <span className="phrase">后台判断和发言</span>
+              <span className="phrase">都会按用量消耗你的积分。</span>
+            </p>
+            <p>
+              <span className="phrase">积分不足时自动暂停，</span>
+              <span className="phrase">也可随时关闭。</span>
+            </p>
+          </div>
+        </Dialog>
+      )}
       {confirm === 'clear' && (
         <AlertDialog
           title="清空这个群的聊天记录？"
-          message="清空后不能恢复。"
+          message={<p className="dialog-copy">清空后不能恢复。</p>}
           confirmLabel="清空聊天记录"
           pending={pending}
           onCancel={() => setConfirm(null)}
@@ -609,7 +657,12 @@ export function GroupSettingsPage() {
       {confirm === 'dissolve' && (
         <AlertDialog
           title="删除并退出群聊？"
-          message="这个群会解散，聊天记录也会删除，不能恢复。"
+          message={
+            <div className="dialog-copy centered">
+              <p>群聊会解散，聊天记录将删除。</p>
+              <p>删除后无法恢复。</p>
+            </div>
+          }
           confirmLabel="删除并退出"
           pending={pending}
           onCancel={() => setConfirm(null)}

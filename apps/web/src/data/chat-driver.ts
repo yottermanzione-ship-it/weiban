@@ -1,5 +1,6 @@
 import {
   ChatEndpoints,
+  GrowthEndpoints,
   ClientFrame,
   ServerFrame,
   SyncEndpoints,
@@ -20,6 +21,7 @@ import {
   type IndexedLocalStore,
 } from '@weiban/client-core';
 import { syncHttp } from './sync-http.js';
+import { requirePhoneBinding } from './phone-binding.js';
 import { announceUpdate } from './updates.js';
 import { describeDevice } from './device-info.js';
 /** 前台 WS 已鉴权时的兜底对账间隔（兼顾半开连接感知与 Q-043 时延边界）。 */
@@ -332,6 +334,23 @@ export class ChatDriver {
     }
     throw new Error('较早记录仍在读取，请点击重试继续');
   }
+  /** 只在服务端已确认清除到这一序号后清理相同范围，本地不能再发第二个清空请求。 */
+  async restartChat(id: string, characterId: string, throughSeq: number): Promise<void> {
+    const runner = this.runner;
+    if (!runner || this.stopped || !runner.active || !this.api.owns(this.owner))
+      throw new Error('聊天尚未准备好');
+    await this.api.call(GrowthEndpoints.restartChat, {
+      params: { characterId },
+      body: { conversationId: id, throughSeq, confirm: 'chat_and_familiarity' },
+      networkOnly: true,
+      signal: this.lifetime.signal,
+    });
+    if (this.stopped || this.runner !== runner || !this.api.owns(this.owner))
+      throw new Error('聊天会话已改变');
+    await runner.clearHistory(id, throughSeq);
+    this.historyPositions.delete(id);
+    if (!runner.active) throw new Error('服务器已重置，本机未同步，请重新打开微伴');
+  }
   async clearHistory(id: string): Promise<void> {
     const runner = this.runner;
     if (!runner || this.stopped || !runner.active || !this.api.owns(this.owner))
@@ -575,6 +594,12 @@ export class ChatDriver {
       if (event.code === WsCloseCode.unauthenticated) {
         this.observer.connection(false);
         void this.api.forgetIf(this.owner);
+        return;
+      }
+      if (event.code === WsCloseCode.phoneBindingRequired) {
+        // 不依赖下一次状态查询。即使手机网络在这一刻中断，也不能重连或清空原会话。
+        if (this.api.owns(this.owner)) requirePhoneBinding(this.owner);
+        this.stop();
         return;
       }
       if (event.code === WsCloseCode.clientTooOld) {

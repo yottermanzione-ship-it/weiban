@@ -60,6 +60,7 @@ const PLATFORM_TASK_USE: Partial<Record<ModelPurpose, PlatformInternalUse>> = {
   safety_followup: 'safety',
   search_candidates: 'platform_content',
   moments: 'platform_content',
+  annual_letter: 'platform_content',
 };
 
 export interface ResolvedModel {
@@ -167,7 +168,13 @@ export class ModelResolver implements AdultModelReadPort {
       });
     } else if (input.platformTask && input.modelRole !== 'adult_check') {
       if (
-        !['safety_check', 'safety_followup', 'search_candidates', 'moments'].includes(input.purpose)
+        ![
+          'safety_check',
+          'safety_followup',
+          'search_candidates',
+          'moments',
+          'annual_letter',
+        ].includes(input.purpose)
       )
         return { ok: false, error: 'bad_request' };
       const use = PLATFORM_TASK_USE[input.purpose];

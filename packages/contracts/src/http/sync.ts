@@ -181,6 +181,8 @@ export const DataSection = z.enum([
   'support',
   /** 10-25：年度回忆已生成（itemId = null），重新拉 GET /me/recap/pending。 */
   'recap',
+  /** 12-27：年度来信状态或正文变化（characterId = 该角色，itemId = letterId 或 null）。 */
+  'annual_letter',
 ]);
 export type DataSection = z.infer<typeof DataSection>;
 

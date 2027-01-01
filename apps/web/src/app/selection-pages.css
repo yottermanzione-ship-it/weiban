@@ -75,6 +75,11 @@
   font-size: var(--wb-font-size-callout);
   line-height: 1.6;
 }
+.selection-help:has(.free-chat-state) p,
+.selection-help.model-data p {
+  text-wrap: balance;
+  line-break: strict;
+}
 .selection-help p + p {
   margin-top: var(--wb-space-4);
 }

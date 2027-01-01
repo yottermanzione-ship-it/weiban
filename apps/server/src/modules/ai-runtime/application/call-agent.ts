@@ -337,6 +337,7 @@ class AgentSession implements CallAgentSession {
       characterId: this.info.characterId,
       conversationId: this.info.conversationId,
       purpose: 'chat_reply',
+      replyService: 'voice_call',
       billingOwner: 'user',
       modelRole: adult ? 'adult' : 'chat',
       // 3.22：通话按「语音通话」场景的模型（私密范围仍走私密模式）。
@@ -380,7 +381,7 @@ class AgentSession implements CallAgentSession {
           : '嗯……我刚刚走神了，你再说一遍好吗？';
     // 模型回答期间可能改期或撤回，合成之前丢弃已失效的内容，不额外调用一次模型。
     if (
-      snapshot.activitySources &&
+      (snapshot.activitySources || snapshot.weiboSources) &&
       !this.careActive &&
       !(await this.deps.context.activityCurrent(this.info, snapshot).catch(() => false))
     )
@@ -544,7 +545,7 @@ export class CallAgentService implements CallAgentPort {
   > {
     if (!this.media.openRealtimeVoice) return { ok: false, error: 'service_disabled' };
     if (
-      ctx.snapshot.activitySources &&
+      (ctx.snapshot.activitySources || ctx.snapshot.weiboSources) &&
       !(await this.context.activityCurrent(input, ctx.snapshot).catch(() => false))
     )
       return { ok: false, error: 'not_available' };
@@ -569,6 +570,15 @@ export class CallAgentService implements CallAgentPort {
               ? 'service_disabled'
               : 'not_available',
       };
+    const callReason = input.direction === 'incoming' ? await this.reasonFor(input.callId) : null;
+    // 连接供应商也可能耗时。真正开口前再核实一次授权。
+    if (
+      (ctx.snapshot.activitySources || ctx.snapshot.weiboSources) &&
+      !(await this.context.activityCurrent(input, ctx.snapshot).catch(() => false))
+    ) {
+      await rt.value.close().catch(() => undefined);
+      return { ok: false, error: 'not_available' };
+    }
     const session = new RealtimeAgentSession(
       { billing: this.billing, memory: this.memory, clock: this.clock, context: this.context },
       {
@@ -579,7 +589,11 @@ export class CallAgentService implements CallAgentPort {
         conversationId: input.conversationId,
         direction: input.direction,
         policy: ctx.snapshot.policy,
-        callReason: input.direction === 'incoming' ? await this.reasonFor(input.callId) : null,
+        callReason,
+        currentSources: {
+          activitySources: ctx.snapshot.activitySources,
+          weiboSources: ctx.snapshot.weiboSources,
+        },
         instructions,
         healthUsed: ctx.snapshot.healthUsed,
       },

@@ -2,6 +2,7 @@
  * model-access 的测试出口（R10：只给测试用，生产代码 import 会被 lint 拦截）。
  * 集成测试替换外部能力（假上游、假 policy、假价格、假计费查询）和直接调用网关用的内部服务时用这里。
  */
+export { FreeChatService } from './application/free-chat.js';
 export {
   UPSTREAM_PROBE,
   MODEL_PRICE_SOURCE,
@@ -11,7 +12,6 @@ export {
 } from './tokens.js';
 export { ChargeQueryUnavailableError } from './application/defaults.js';
 export { OpenAiCompatibleProbe } from './infra/upstream-probe.js';
-export * as freeTransport from './infra/free-transport.js';
 export { UpstreamService, KEY_SELF_CHECK_TTL_MS } from './application/upstreams.js';
 export { UpstreamScheduler } from './application/scheduler.js';
 export {
@@ -66,3 +66,5 @@ export { ModelAdminService } from './application/models.js';
 
 export { ModelTestService } from './application/model-test.js';
 export { AdminTaskService } from './application/admin-tasks.js';
+
+export * as freeTransport from './infra/free-transport.js';

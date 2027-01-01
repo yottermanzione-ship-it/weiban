@@ -29,9 +29,15 @@ export interface ReadMessagesInput {
   contentTypes?: string[];
   /** 普通私聊内部读取：为此会话所有者额外标记可见的回复首泡。默认不读取归属。 */
   replyStartsForUserId?: string;
+  /** 自动记忆任务按会话所有者查询消息实际来源，不提供给客户端。 */
+  memorySourcesForUserId?: string;
+  /** 已遇到免费历史时，后续摘要页可跳过已确定的免费行，旧版 NULL 仍逐批判断。 */
+  skipKnownFree?: boolean;
 }
 
 export type ChatHistoryMessage = Message & {
+  /** 仅标记实际免费收发，不能推断相邻气泡的来源。 */
+  freeChatOnly?: true;
   /** 持久回复幂等键的第 0 泡对应的普通用户消息序号。仅内部端口返回。 */
   replyTriggerSeq?: number;
 };
@@ -46,6 +52,7 @@ export interface ChatReplyTriggerReadPort {
     contentTypes?: readonly string[],
   ): Promise<{
     quietUntil: Date | null;
+    clearedThroughSeq?: number;
     partial: boolean;
     latest: { messageId: string; seq: number; contentType: string; firstSeq: number } | null;
   } | null>;
@@ -67,6 +74,16 @@ export interface ChatReplyTriggerReadPort {
  * - 不传 tx 时行为与 5.6 相同。
  */
 export interface ChatReadPort {
+  /** 旧回复只记触发 ID。由运行时在同一事务批量提供合并前的消息范围，不读取正文。 */
+  bindReplyBatchReader?(
+    read: (
+      tx: Tx,
+      userId: string,
+      characterId: string,
+      conversationId: string,
+      triggerIds: string[],
+    ) => Promise<ReadonlyMap<string, { firstSeq: number | null; lastSeq: number }>>,
+  ): void;
   /** 传 tx：锁会话行（FOR UPDATE）。 */
   getConversation(conversationId: string, tx?: Tx): Promise<Conversation | null>;
   /**
@@ -95,7 +112,12 @@ export interface ChatReadPort {
     scopes: ContentScope[],
   ): Promise<number | null>;
   /** 可选事务用于派生资料写入前锁定并核对来源，防止撤回与迟到写入交错。 */
-  getMessage(messageId: string, scopes: ContentScope[], tx?: Tx): Promise<Message | null>;
+  getMessage(
+    messageId: string,
+    scopes: ContentScope[],
+    tx?: Tx,
+    memorySourcesForUserId?: string,
+  ): Promise<ChatHistoryMessage | null>;
 }
 
 /** 3.0：群聊读取（提供方 chat，调用方 ai-runtime）。与 ChatReadPort 分开，避免改动已有实现。 */
@@ -121,8 +143,10 @@ export interface PostMessageInput {
   quoteMessageId?: string;
   /** AI缓存发送时核对当前内容范围，防止模式切换后错盖章。 */
   expectedScope?: ContentScope;
-  /** 群聊回复的来源位置，在会话写锁内复核是否已有新的用户发言。 */
+  /** 回答的来源序号。在会话写锁内阻止越过清空边界，群聊还要检查是否已有更新发言。 */
   replyToUserSeq?: number;
+  /** 只由服务器在免费单聊的收发事务中写入消息事件。 */
+  freeChatOnly?: boolean;
   /** 服务器内部回调，与新消息同一事务；幂等重放时不调用。 */
   onInserted?: (tx: Tx) => Promise<void>;
   /** 宠物邀请新发送必填：生成邀请时使用的名字。chat 在同一事务核对，本字段不存入消息。 */
@@ -207,7 +231,15 @@ export interface ChatAdminPort {
    * 置顶/免打扰/背景重置为默认值，archivedAt 清空）；lastSeq 不回退。只发 state_updated /
    * updated，不发 conversation.removed / contact.removed。
    */
-  clearDirectConversation(tx: Tx, input: { userId: string; characterId: string }): Promise<void>;
+  clearDirectConversation(
+    tx: Tx,
+    input: {
+      userId: string;
+      characterId: string;
+      /** 仅清私聊与好感度时，校验当前会话和用户确认时的序号，保留会话偏好。 */
+      keepPreferences?: { conversationId: string; throughSeq: number };
+    },
+  ): Promise<void>;
   /** 写一条系统提示（如「XX 通过了你的好友申请」）。幂等键规则同 postMessage。 */
   postSystemMessage(
     tx: Tx | null,
@@ -275,13 +307,15 @@ export interface ChatRecapWindow {
   /** 含头不含尾（UTC ISO）。 */
   fromIso: string;
   toIso: string;
+  /** 可选用户个人时区（默认 Asia/Shanghai），用于按当地日期、月份与夜间区间统计。 */
+  timeZone?: string;
 }
 
 /** 夜间候选：按夜间时间轴排序，交给调用方决定「最深的一晚」。 */
 export interface ChatRecapNightCandidate {
-  /** 真实发送日期（北京日期）。 */
+  /** 用户当地的真实发送日期。 */
   date: string;
-  /** 真实发送时刻 HH:mm（北京时间）。 */
+  /** 用户当地的真实发送时刻 HH:mm。 */
   time: string;
   /** 夜间时间轴上的分钟数：22:00 = 0，23:59 = 119，次日 00:00 = 120，次日 03:15 = 315。 */
   nightOffsetMinutes: number;
@@ -305,7 +339,7 @@ export interface ChatRecapAggregates {
   /** 夜间候选（最多 10 条，已按夜间时间轴降序）；没有夜间消息时为空数组。 */
   nightCandidates: ChatRecapNightCandidate[];
   nightCount: number;
-  /** 有「你」发言的北京日期（YYYY-MM-DD，升序，最多 366 个）。 */
+  /** 有「你」发言的当地日期（YYYY-MM-DD，升序，最多 366 个）。 */
   activeDates: string[];
   /** 其中从旧版迁移来的消息条数（旧站 created_at 可能是 UTC；缺真实时间的记录不能当精确日期）。 */
   migratedMessages: number;
@@ -318,6 +352,74 @@ export interface ChatRecapReadPort {
   ): Promise<{ userIds: string[] }>;
   /** 某个用户在窗口内的可见消息聚合。 */
   recapAggregates(userId: string, window: ChatRecapWindow): Promise<ChatRecapAggregates>;
+  /**
+   * 年度来信（2026-12）用的私聊可见分层采样：仅返回同一用户同一角色普通私聊内、
+   * 此刻仍可见（排除私密、已撤回、已删除/隐藏、已清空、记忆删除屏障之前、health/quirk_draft、试聊、系统消息）
+   * 且按全年早/中/晚三段均匀分层取样的片段。
+   */
+  annualLetterEvidence?(
+    userId: string,
+    characterId: string,
+    input: ChatAnnualLetterEvidenceInput,
+  ): Promise<ChatAnnualLetterEvidence>;
+  /**
+   * 年度来信（2026-12）证据复核：给定一批候选 messageIds，按与 annualLetterEvidence 完全相同的可见性
+   * 与本年度/清空线/屏蔽屏障/隐藏/撤回/范围规则核验，仅返回此刻仍然可见的消息 ID 与序号。
+   * 调用方必须保守处理（查询失败或缺少记录即视作失效，不得放行）。
+   */
+  verifyAnnualLetterMessages?(
+    userId: string,
+    characterId: string,
+    input: ChatAnnualLetterVerifyInput,
+  ): Promise<ChatAnnualLetterVerifyResult>;
+}
+
+export interface ChatAnnualLetterVerifyInput {
+  conversationId: string;
+  fromIso: string;
+  toIso: string;
+  minSeqExclusive?: number;
+  messageIds: readonly string[];
+}
+
+export interface ChatAnnualLetterVerifyResult {
+  conversationId: string | null;
+  visible: Array<{ messageId: string; seq: number }>;
+}
+
+export interface ChatAnnualLetterEvidenceInput {
+  fromIso: string;
+  toIso: string;
+  timeZone: string;
+  /** 记忆删除屏障序号：只采样 seq > minSeqExclusive 的消息，防止已删记忆源消息回流。 */
+  minSeqExclusive?: number;
+  /** 最多采样的消息条数（默认 48，跨不同时段分层取样）。 */
+  maxFragments?: number;
+  /** 仅返回统计摘要、不解密正文（用于只读邀请检查，零额外开销）。 */
+  summaryOnly?: boolean;
+}
+
+export interface ChatAnnualLetterFragment {
+  messageId: string;
+  seq: number;
+  senderKind: 'user' | 'character';
+  /** 用户当地日期 YYYY-MM-DD。 */
+  localDate: string;
+  /** 用户当地月份 YYYY-MM。 */
+  localMonth: string;
+  /** 已按内容类型整理的可读文本（截断到合理长度）。 */
+  text: string;
+}
+
+export interface ChatAnnualLetterEvidence {
+  conversationId: string | null;
+  totalMessages: number;
+  userMessages: number;
+  activeDays: number;
+  firstDate: string | null;
+  lastDate: string | null;
+  activeMonths: string[];
+  fragments: ChatAnnualLetterFragment[];
 }
 
 /** 提供方 chat；组合根把 WS 与 HTTP 连接到同一用户发送处理器。 */

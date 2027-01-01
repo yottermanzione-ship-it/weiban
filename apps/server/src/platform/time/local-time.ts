@@ -60,7 +60,7 @@ function parts(instant: Date, timeZone: string): LocalParts & { second: number }
     year: Number(map.year),
     month: Number(map.month),
     day: Number(map.day),
-    hour: Number(map.hour),
+    hour: Number(map.hour) % 24,
     minute: Number(map.minute),
     second: Number(map.second),
     weekday: WEEKDAYS[map.weekday ?? ''] ?? 1,
@@ -123,4 +123,56 @@ export function startOfLocalDay(date: string, timeZone: string): Date {
 /** 下一次当地 0 点（后台每日上限的重置时间）。 */
 export function nextLocalMidnight(instant: Date, timeZone: string): Date {
   return startOfLocalDay(addDays(localDate(instant, timeZone), 1), timeZone);
+}
+
+function daysInCalendarMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+/**
+ * 在指定时区下将本地墙上时间加上若干个自然月（跨月月底截到目标月最后一天，
+ * 如 1-31 → 2-28/2-29，3-31 → 4-30），保留时分秒毫秒并处理夏令时跳空。
+ */
+export function addCalendarMonthsLocal(instant: Date, months: number, timeZone: string): Date {
+  const tz = safeTimeZone(timeZone);
+  const p = parts(instant, tz);
+  const ms = ((instant.getTime() % 1000) + 1000) % 1000;
+  const totalMonths = p.year * 12 + (p.month - 1) + Math.trunc(months);
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonth = (((totalMonths % 12) + 12) % 12) + 1;
+  const targetDay = Math.min(p.day, daysInCalendarMonth(targetYear, targetMonth));
+  const targetAsUtc = Date.UTC(
+    targetYear,
+    targetMonth - 1,
+    targetDay,
+    p.hour,
+    p.minute,
+    p.second,
+    0,
+  );
+  let guess = targetAsUtc;
+  const seen = new Set<number>();
+  for (let i = 0; i < 4; i += 1) {
+    const cur = parts(new Date(guess), tz);
+    const localAsUtc = Date.UTC(
+      cur.year,
+      cur.month - 1,
+      cur.day,
+      cur.hour,
+      cur.minute,
+      cur.second,
+      0,
+    );
+    const offset = localAsUtc - guess;
+    const next = targetAsUtc - offset;
+    if (next === guess) break;
+    if (seen.has(next)) {
+      // 夏令时春拨跳空时刻（本地墙上时间不存在）：取较晚的有效时刻，避免提前放行。
+      guess = Math.max(guess, next);
+      break;
+    }
+    seen.add(guess);
+    guess = next;
+  }
+  return new Date(guess + ms);
 }

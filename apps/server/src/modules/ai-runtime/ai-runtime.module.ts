@@ -75,8 +75,10 @@ import {
   AI_CARD_LINE_WRITER,
   AI_PLAZA_PUBLISH_CHECK,
   AI_ACTIVE_HOURS,
+  AI_ANNUAL_LETTER_WRITER,
 } from './tokens.js';
 import { ActiveHoursService } from './application/active-hours.js';
+import { AnnualLetterAiService } from './application/annual-letter-ai.js';
 import { PlayAiService } from './application/play-ai.js';
 import { PlayContinuityStore } from './application/play-continuity.js';
 import { QuirkService } from './application/quirk-service.js';
@@ -91,6 +93,7 @@ import { PlannerAdminController } from './http/planner-admin.controller.js';
 import { EcologySettingsService } from './application/ecology-settings.js';
 import { EcologyService } from './application/ecology.js';
 import { MuseWeiboService } from './application/muse-weibo.js';
+import { PublicWeiboService } from './application/public-weibo.js';
 import { MuseWeiboController } from './http/muse-weibo.controller.js';
 import { WeiboSyncService } from './application/weibo.js';
 import { WeiboMaterialService, WeiboMediaStore } from './application/weibo-material-service.js';
@@ -121,6 +124,7 @@ import {
   providers: [
     WeiboSyncService,
     MuseWeiboService,
+    PublicWeiboService,
     // 微博公开素材的图片链路：采集（只认该帖自己的公开页面）→ 媒体服务转存为平台公共图 → 按用户稳定选图。
     WeiboMediaStore,
     WeiboMaterialService,
@@ -204,6 +208,8 @@ import {
     QuirkService,
     ActiveHoursService,
     { provide: AI_ACTIVE_HOURS, useExisting: ActiveHoursService },
+    AnnualLetterAiService,
+    { provide: AI_ANNUAL_LETTER_WRITER, useExisting: AnnualLetterAiService },
     AiRuntimeLifecycle,
   ],
   exports: [
@@ -216,6 +222,7 @@ import {
     AI_CARD_LINE_WRITER,
     AI_PLAZA_PUBLISH_CHECK,
     AI_ACTIVE_HOURS,
+    AI_ANNUAL_LETTER_WRITER,
   ],
   controllers: [
     ReplyDeliveryController,

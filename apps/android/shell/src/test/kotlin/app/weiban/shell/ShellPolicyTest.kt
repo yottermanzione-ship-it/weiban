@@ -7,22 +7,27 @@ import org.junit.Test
 
 class ShellPolicyTest {
     @Test
-    fun onlyTheProductionHttpsOriginIsTrusted() {
-        assertTrue(ShellPolicy.trusted("https://app.weiban.online/chat/123?from=list#end"))
-        assertTrue(ShellPolicy.trusted("https://app.weiban.online:443/"))
+    fun onlyTheCurrentBuildHttpsOriginIsTrusted() {
+        val preview = BuildConfig.DEBUG && BuildConfig.PREVIEW_SITE
+        val host = if (preview) "test.weiban.online" else "app.weiban.online"
+        val otherHost = if (preview) "app.weiban.online" else "test.weiban.online"
+        assertFalse(ShellPolicy.trusted("https://$otherHost/chat/123"))
+        assertFalse(ShellPolicy.trusted("https://$otherHost:443/"))
+        assertTrue(ShellPolicy.trusted("https://$host/chat/123?from=list#end"))
+        assertTrue(ShellPolicy.trusted("https://$host:443/"))
         for (url in listOf(
-            "http://app.weiban.online/",
-            "https://app.weiban.online:444/",
-            "https://app.weiban.online.evil.example/",
-            "https://app.weiban.online@evil.example/",
-            "https://evil.example@app.weiban.online/",
+            "http://$host/",
+            "https://$host:444/",
+            "https://$host.evil.example/",
+            "https://$host@evil.example/",
+            "https://evil.example@$host/",
             "https://admin.weiban.online/",
             "file:///data/data/com.weiban.webshell/",
             "content://provider/private",
             "javascript:alert(1)",
-            "https://app.weiban.online\\@evil.example/",
-            "https://app.weiban.online/\nother",
-            "//app.weiban.online/",
+            "https://$host\\@evil.example/",
+            "https://$host/\nother",
+            "//$host/",
         )) {
             assertFalse(url, ShellPolicy.trusted(url))
         }

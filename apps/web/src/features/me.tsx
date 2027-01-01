@@ -9,13 +9,14 @@ import {
   MembershipEndpoints,
   ModelAccessEndpoints,
 } from '@weiban/contracts';
+import { useFreeChat } from './free-chat.js';
 import { useAuth } from '../app/auth.js';
 import { ProfileAvatar } from './profile-avatar.js';
 import { useRemote } from '../data/use-remote.js';
 import { OldImage } from './old-icons.js';
 import { ComingSoonRow, Chevron, GroupHeader, MenuGroup, MenuRow, NavBar } from './shell-kit.js';
 import { useAnnouncementUnread } from './release.js';
-import { pointsText } from './points.js';
+import { PointsValue } from './points-display.js';
 import { MyStatusChip } from './user-status.js';
 import { usePageBackdrop } from '../data/display-prefs.js';
 import { useAutoGuide } from './onboarding-auto.js';
@@ -49,7 +50,7 @@ export function MePage() {
               {wallet.data && (
                 <span className="points-chip">
                   <OldImage name="wechat/membership.webp" size={14} />
-                  {pointsText(wallet.data.balancePoints)}
+                  <PointsValue value={wallet.data.balancePoints} unit />
                 </span>
               )}
             </span>
@@ -93,6 +94,7 @@ export function MePage() {
  * 卡册、成就、宠物、玩法、经期日记都在小程序（发现 › 小程序）。
  */
 export function ServicesPage() {
+  const free = useFreeChat();
   const wallet = useRemote(BillingEndpoints.getWallet);
   const membership = useRemote(MembershipEndpoints.get);
   const scenarios = useRemote(ModelAccessEndpoints.getScenarioConfig, { networkOnly: true });
@@ -118,7 +120,7 @@ export function ServicesPage() {
           iconSize={23}
           label="积分"
           dot={lowBalance}
-          value={wallet.data ? pointsText(wallet.data.balancePoints) : '—'}
+          value={wallet.data ? <PointsValue value={wallet.data.balancePoints} unit /> : '—'}
         />
         <MenuRow
           to="/membership"
@@ -140,14 +142,16 @@ export function ServicesPage() {
           icon="wechat/grid"
           tint="blue"
           label="模型配置"
-          dot={scenarios.data?.needsSetup === true}
+          dot={!free.data?.selected && scenarios.data?.needsSetup === true}
           value={
-            chatModel
-              ? (models.data?.items.find((m) => m.modelKey === chatModel)?.displayName ??
-                chatModel.split('/').pop())
-              : scenarios.data
-                ? '未配置'
-                : '—'
+            free.data?.selected
+              ? 'V1 Free · 免费'
+              : chatModel
+                ? (models.data?.items.find((m) => m.modelKey === chatModel)?.displayName ??
+                  chatModel.split('/').pop())
+                : scenarios.data
+                  ? '未配置'
+                  : '—'
           }
         />
         <MenuRow to="/prices" icon="wechat/tag" tint="green" label="AI 模型价格" />

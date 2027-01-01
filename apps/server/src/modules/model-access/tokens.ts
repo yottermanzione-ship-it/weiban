@@ -2,7 +2,12 @@
  * model-access 的注入令牌与它依赖的外部能力（说明见 docs/backend/model-access.md 第 2 节）。
  * 必须是 Symbol（engineering-standards 3.1 第 2 条）。
  */
-import type { BillingChargeQueryPort, PolicyPort, UpstreamKind } from '@weiban/contracts';
+import type {
+  BillingChargeQueryPort,
+  ContactsReadPort,
+  PolicyPort,
+  UpstreamKind,
+} from '@weiban/contracts';
 import type { z } from 'zod';
 import type { ModelTextPrices, UpstreamTestFailure } from './domain/rules.js';
 
@@ -77,4 +82,6 @@ export const MODEL_WEB_CANDIDATES = Symbol('weiban.model-access.web-candidates')
 export const MODEL_ACCESS_CHARACTER_VOICE = Symbol('weiban.model-access.character-voice');
 export interface ModelAccessCharacterVoice {
   getDefaultVoiceId(characterId: string): Promise<string | null>;
+  /** 个人录音派发前通过组合根锁定好友关系，不反向依赖 contacts 模块。 */
+  getActiveContactEpoch: ContactsReadPort['getActiveContactEpoch'];
 }

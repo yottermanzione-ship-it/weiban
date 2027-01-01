@@ -8,7 +8,8 @@ import { ReplySnapshot } from './reply-context.js';
 const META = '我们需要回答群聊。需要判断角色。没有指定是谁。';
 const NORMAL = '行，那我先睡了，明天聊。';
 
-function harness(outputs: string[], queuedText?: string) {
+function harness(outputs: string[], queuedText?: string, clearedThroughSeq = 0) {
+  const cancel = vi.fn();
   const now = new Date('2026-11-11T00:00:00Z');
   const snapshot = ReplySnapshot.parse({
     triggerAt: now.toISOString(),
@@ -89,6 +90,7 @@ function harness(outputs: string[], queuedText?: string) {
   const engine = Object.create(ReplyEngine.prototype) as ReplyEngine;
   Object.assign(engine, {
     store: {
+      cancel,
       readyForModel: async () => true,
       claim: async () => ({ ...row }),
       get: async () => ({ ...row }),
@@ -104,7 +106,7 @@ function harness(outputs: string[], queuedText?: string) {
       currentEpoch: async () => snapshot.epoch,
       contacts: { getActiveContact: async () => ({ conversationId: row.conversationId }) },
       chat: {
-        getConversation: async () => ({ contentScope: 'normal' }),
+        getConversation: async () => ({ contentScope: 'normal', state: { clearedThroughSeq } }),
         readMessages: async () => [],
       },
       policy: { getCharacterPolicy: async () => snapshot.policy },
@@ -117,7 +119,16 @@ function harness(outputs: string[], queuedText?: string) {
     clock: { now: () => now, nowMs: () => now.getTime() },
     logger: { warn },
   });
-  return { row, run: () => engine.run(row.id), generateText, postMessage, seal, warn, receipt };
+  return {
+    cancel,
+    row,
+    run: () => engine.run(row.id),
+    generateText,
+    postMessage,
+    seal,
+    warn,
+    receipt,
+  };
 }
 
 describe('私聊正文检查', () => {
@@ -132,6 +143,19 @@ describe('私聊正文检查', () => {
       { type: 'text', text: NORMAL },
     ]);
     expect(h.receipt.mock.calls.map((call) => call[2])).toEqual(['delivered']);
+  });
+
+  it('清空覆盖触发消息时，已写好的台词不能送达', async () => {
+    const h = harness([NORMAL], undefined, 1);
+    await h.run();
+    await h.run();
+    expect(h.cancel).toHaveBeenCalledWith(
+      h.row.id,
+      'delivery_unavailable',
+      undefined,
+      expect.any(String),
+    );
+    expect(h.postMessage).not.toHaveBeenCalled();
   });
 
   it('补写后仍是思考则等待，没有待发结果', async () => {

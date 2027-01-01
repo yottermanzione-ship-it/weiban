@@ -82,6 +82,7 @@ export const companionSettings = aiRuntimeSchema.table(
     instantReply: boolean('instant_reply').notNull(),
     splitBubbles: boolean('split_bubbles').notNull(),
     personaFit: integer('persona_fit').notNull().default(3),
+    actionNarration: boolean('action_narration').notNull().default(false),
     scenarioMode: text('scenario_mode').notNull().default('auto'),
     scenarioPresetId: text('scenario_preset_id'),
     proactiveMessages: boolean('proactive_messages').notNull().default(true),
@@ -361,6 +362,8 @@ export const chatSummaryStates = aiRuntimeSchema.table(
       .default('model_window'),
     coveredSeq: bigint('covered_seq', { mode: 'number' }).notNull().default(0),
     targetSeq: bigint('target_seq', { mode: 'number' }).notNull().default(0),
+    /** 只记录尚未读完的免费前缀。聊天原文窗口只认 coveredSeq。 */
+    freeScanSeq: bigint('free_scan_seq', { mode: 'number' }),
     partialOffset: integer('partial_offset').notNull().default(0),
     partialMessageId: uuid('partial_message_id'),
     version: integer('version').notNull().default(0),

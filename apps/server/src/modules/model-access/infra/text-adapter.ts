@@ -2,6 +2,8 @@
  * 文本协议适配器：OpenAI 兼容（本文件）与 Anthropic 原生 Messages（anthropic-adapter.ts，3.24），
  * RoutingTextAdapter 按上游账号的协议选用。不记录响应原文、不跟随重定向、不持有密钥。
  */
+import { FREE_GATEWAY_MODEL, isFreeGateway, isFreeRoute } from '../domain/free-route.js';
+import { upstreamRequest } from './free-transport.js';
 import { ProviderObservation, type ProviderDiagnostic } from './provider-observation.js';
 import { openAiCacheUsage, type CacheUsageDiagnostic } from './cache-usage.js';
 import { Logger } from '@nestjs/common';
@@ -165,6 +167,8 @@ export interface TextAdapter {
     idempotencyKey: string;
     /** 私密会话的缓存路由标识，仅由已确认支持的直连适配器发送。 */
     promptCacheKey?: string;
+    /** 免费会话的随机命名空间，与用户的标识分离。 */
+    freeSessionId?: string;
     timeoutMs: number;
     /** 流式读取的总时限；timeoutMs 仍用于检测无数据的间隔。 */
     deadlineMs?: number;
@@ -192,6 +196,7 @@ export function thinkingControlFor(baseUrl: string, model: string): ThinkingCont
   } catch {
     return 'none';
   }
+  if (isFreeRoute(baseUrl, model)) return 'reasoning_none';
   const id = model.toLowerCase();
   if (host === 'openrouter.ai') return 'openrouter';
   if (host === 'api.deepseek.com') return 'deepseek';
@@ -486,10 +491,21 @@ export class RoutingTextAdapter implements TextAdapter {
 
 export class OpenAiTextAdapter implements TextAdapter {
   async generate(input: Parameters<TextAdapter['generate']>[0]): Promise<TextResult> {
+    const controlled = isFreeRoute(input.baseUrl, input.model);
+    if (
+      (isFreeGateway(input.baseUrl) ||
+        input.model === FREE_GATEWAY_MODEL ||
+        input.freeSessionId !== undefined) &&
+      (!controlled ||
+        !input.freeSessionId ||
+        !/^[0-9a-f]{64}$/u.test(input.freeSessionId) ||
+        input.continuingText)
+    )
+      return { ok: false, category: 'bad_request', retryable: false };
     const control = thinkingControlFor(input.baseUrl, input.model);
     // DeepSeek 不发送 thinking/关思考字段：中转站和官方都没有这个标准参数，直接让它按默认思考跑。
     const extra =
-      control === 'deepseek'
+      control === 'deepseek' || (controlled && input.thinking !== 'off')
         ? {}
         : input.thinking === 'default'
           ? {}
@@ -523,24 +539,31 @@ export class OpenAiTextAdapter implements TextAdapter {
         ...(input.responseFormat === 'json' ? { response_format: { type: 'json_object' } } : {}),
       };
       const requestBody = JSON.stringify(body);
-      const pendingResponse = fetch(`${input.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
-        method: 'POST',
-        redirect: 'manual',
-        signal: obs.controller.signal,
-        headers: {
-          Authorization: `Bearer ${input.apiKey}`,
-          'Content-Type': 'application/json',
-          'Idempotency-Key': input.idempotencyKey,
+      const response = await upstreamRequest(
+        input.baseUrl,
+        '/chat/completions',
+        {
+          method: 'POST',
+          redirect: 'manual',
+          signal: obs.controller.signal,
+          headers: {
+            Authorization: `Bearer ${input.apiKey}`,
+            'Content-Type': 'application/json',
+            'Idempotency-Key': input.idempotencyKey,
+            ...(input.freeSessionId ? { 'X-Session-Id': input.freeSessionId } : {}),
+          },
+          body: requestBody,
         },
-        body: requestBody,
-      });
-      try {
-        if (!obs.controller.signal.aborted)
-          input.onRequestDispatched?.({ protocol: 'openai', body: JSON.parse(requestBody) });
-      } catch {
-        // Observability cannot change or interrupt a provider request.
-      }
-      const response = await pendingResponse;
+        () => {
+          // 在真正交给传输层之后再记录，避免将本机配置错误当作已发请求。
+          try {
+            if (!obs.controller.signal.aborted)
+              input.onRequestDispatched?.({ protocol: 'openai', body: JSON.parse(requestBody) });
+          } catch {
+            // Observability cannot change or interrupt a provider request.
+          }
+        },
+      );
       // 限制响应大小，避免异常供应商占满服务器内存；只提取结构化字段，不向外传播正文。
       obs.headers(response);
       if (!response.body) return { ok: false, category: 'provider_error', retryable: true };

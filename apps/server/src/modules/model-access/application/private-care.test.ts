@@ -62,6 +62,28 @@ describe('平台端口：私密关怀', () => {
     expect(generateText).toHaveBeenCalledOnce();
     expect(generateText.mock.calls[0]![0]).toMatchObject({ modelRole: 'background' });
   });
+
+  it('annual_letter：平台付费、走平台内部后台角色、上限 2000 token，且禁止私密模型角色', async () => {
+    const { gw, generateText } = gateway();
+    expect(
+      await gw.generatePlatformText({ ...base, purpose: 'annual_letter', modelRole: 'adult' }),
+    ).toEqual({ ok: false, error: 'bad_request' });
+    await gw.generatePlatformText({
+      ...base,
+      purpose: 'annual_letter',
+      modelRole: 'background',
+      maxOutputTokens: 5000,
+    });
+    expect(generateText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        billingOwner: 'platform',
+        modelRole: 'background',
+        purpose: 'annual_letter',
+        maxOutputTokens: 2000,
+      }),
+      { trustedPlatform: true },
+    );
+  });
 });
 
 describe('解析：私密关怀按用户的「私密模式」场景选模型', () => {
@@ -114,5 +136,32 @@ describe('解析：私密关怀按用户的「私密模式」场景选模型', (
         platformTask: true,
       }),
     ).toEqual({ ok: false, error: 'model_not_allowed' });
+  });
+
+  it('平台任务 + annual_letter：强制走平台内部 platform_content 模型，绝不读取用户配置或 BYOK', async () => {
+    const platformEntry = {
+      modelKey: 'platform/content',
+      upstreamId: 'u-platform',
+      upstreamModelId: 'm-platform',
+      enabled: true,
+      capabilities: [],
+      systemMessageMode: 'system',
+    };
+    const { r, pick, internalModel } = resolver(true);
+    internalModel.mockResolvedValue({
+      modelKey: 'platform/content',
+      entry: platformEntry,
+      upstreamStatus: 'active',
+    });
+    const out = await r.resolve({
+      userId: USER,
+      characterId: CHAR,
+      modelRole: 'background',
+      purpose: 'annual_letter',
+      platformTask: true,
+    });
+    expect(out).toMatchObject({ ok: true, value: { modelKey: 'platform/content' } });
+    expect(internalModel).toHaveBeenCalledWith('platform_content');
+    expect(pick).not.toHaveBeenCalled();
   });
 });

@@ -11,12 +11,12 @@
  */
 
 import type { WebSearchResultItem } from '@weiban/contracts';
-import { NATURAL_SPEECH_INSTRUCTION } from '../domain/speech-text.js';
+import { speechInstruction, speechRate } from '../domain/speech-text.js';
 import { SystemClock } from '../../../platform/index.js';
 import { isSafetyPolicyBlock } from './text-adapter.js';
 import { deepseekSearch, deepseekFetch, type SearchRequestGate } from './deepseek-tools.js';
 import { downloadDashscopeAudio } from './dashscope-audio.js';
-import { acquireNativeOpusEncoder } from './native-opus.js';
+import { acquireNativeOpusEncoder, type NativeOpusLease } from './native-opus.js';
 import { isMimoAsrModel, mimoAsr } from './mimo-asr.js';
 import { isNativeAsrModel, nativeAsr } from './native-asr.js';
 import {
@@ -66,9 +66,12 @@ interface ImageRequest {
 }
 
 export interface MediaAdapter {
+  /** 私人声音要在交付授权前完成异步编码器准备，授权后直接开始发送。 */
+  reservePersonalEncoder?: typeof acquireNativeOpusEncoder;
   synthesize(
     t: MediaTarget,
     input: { text: string; voice: string; format: 'ogg_opus' | 'pcm16_24k' | 'wav' },
+    reserved?: NativeOpusLease,
   ): Promise<MediaAdapterResult<{ bytes: Uint8Array; mimeType: string; durationMs: number }>>;
   /** 流式合成：逐块返回 PCM16LE 24kHz 单声道。signal 用于打断。 */
   synthesizeStream(
@@ -575,7 +578,7 @@ async function mimoSynthesize(
       body: JSON.stringify({
         model: t.model,
         messages: [
-          { role: 'user', content: NATURAL_SPEECH_INSTRUCTION },
+          { role: 'user', content: speechInstruction(input.text) },
           { role: 'assistant', content: input.text },
         ],
         audio: { format: 'wav', voice: input.voice },
@@ -658,7 +661,15 @@ async function dashscopeSynthesize(
       headers: { Authorization: `Bearer ${t.apiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: t.model,
-        input: { text: input.text, voice: input.voice, format: 'wav', sample_rate: 24000 },
+        input: {
+          text: input.text,
+          voice: input.voice,
+          format: 'wav',
+          sample_rate: 24000,
+          ...(/^qwen-audio-(?:3\.0-tts-plus|3\.1-tts-flash)$/iu.test(t.model)
+            ? { rate: speechRate(input.text) }
+            : {}),
+        },
       }),
     });
     if (!response.ok) return { ok: false, category: await errorOf(response) };
@@ -710,12 +721,15 @@ export function withMimoChatAudio(inner: MediaAdapter): MediaAdapter {
       ? ({ ok: false, category: 'bad_request' } as const)
       : null;
   return {
-    synthesize: async (t, i) => {
+    reservePersonalEncoder: acquireNativeOpusEncoder,
+    synthesize: async (t, i, reserved) => {
       const blocked = retired(t);
       if (blocked) return blocked;
       if (native(t) && i.format === 'ogg_opus') {
         // Reserve the bounded encoder before any potentially billable provider request.
-        const acquired = await acquireNativeOpusEncoder();
+        const acquired = reserved
+          ? { ok: true as const, lease: reserved }
+          : await acquireNativeOpusEncoder();
         if (!acquired.ok)
           return acquired.reason === 'busy'
             ? { ok: false, category: 'rate_limited', zeroCost: true, localRateLimit: true }
@@ -737,7 +751,7 @@ export function withMimoChatAudio(inner: MediaAdapter): MediaAdapter {
           // Already reported supplier units survive a local encoder failure.
           return { ok: false, category: 'provider_error', ...reported };
         } finally {
-          acquired.lease.release();
+          if (!reserved) acquired.lease.release();
         }
       }
       return isMimoChatAudioModel(t.model)

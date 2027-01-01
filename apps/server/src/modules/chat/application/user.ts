@@ -1,3 +1,4 @@
+import { FreeChatPool } from '../../billing/index.js';
 import { Inject, Injectable } from '@nestjs/common';
 import { and, eq, inArray } from 'drizzle-orm';
 import {
@@ -50,6 +51,7 @@ export class ChatUserService implements ChatUserPort {
     @Inject(MEDIA_SYSTEM_PORT) private readonly media: MediaSystemPort,
     @Inject(IDENTITY_MEMBERSHIP_READ_PORT)
     private readonly membership: IdentityMembershipReadPort,
+    @Inject(FreeChatPool) private readonly freeChat?: FreeChatPool,
   ) {}
   async recordEdit(userId: string, conversationId: string, batchKey: string): Promise<void> {
     const until = new Date(this.clock.nowMs() + REPLY_QUIET_MS + EDIT_PULSE_MS);
@@ -144,6 +146,11 @@ export class ChatUserService implements ChatUserPort {
           existingByClientMsgId,
           stateHiddenSynced: false,
         };
+        const onlyFree = items.some((i) => i.freeChatOnly);
+        const freeBatch =
+          (row.type === 'direct' && row.characterId) || onlyFree
+            ? await this.freeChat?.messageBatch(tx, userId, row.characterId ?? undefined)
+            : undefined;
         for (const body of items) {
           const result = await this.writer.post(
             tx,
@@ -153,6 +160,7 @@ export class ChatUserService implements ChatUserPort {
               senderParticipantId: sender.id,
               content: body.content,
               idempotencyKey: body.clientMsgId,
+              ...(freeBatch?.selected ? { freeChatOnly: true as const } : {}),
               ...(body.quoteMessageId ? { quoteMessageId: body.quoteMessageId } : {}),
             },
             undefined,
@@ -173,6 +181,21 @@ export class ChatUserService implements ChatUserPort {
           );
         }
         const added = confirmed.filter((ack) => ack.message.seq > initialSeq);
+        if (added.length && freeBatch)
+          await freeBatch.bind(
+            {
+              conversationId,
+              clearedThroughSeq: view.state.clearedThroughSeq,
+              firstSeq: added[0]!.message.seq,
+              lastSeq: added.at(-1)!.message.seq,
+            },
+            row.type === 'direct' &&
+              !!row.characterId &&
+              row.contentScope === 'normal' &&
+              items.filter((i) => i.content.type === 'image').length <= 4 &&
+              items.every((i) => i.content.type === 'text' || i.content.type === 'image'),
+            onlyFree,
+          );
         // A later piece may arrive after a restart or outage. Its immutable first ID
         // releases the earlier piece only in the transaction that actually saves its messages.
         const continuation = await tx.query<{ first_seq: string }>(

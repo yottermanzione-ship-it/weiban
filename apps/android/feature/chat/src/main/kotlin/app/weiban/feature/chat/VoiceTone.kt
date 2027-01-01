@@ -24,27 +24,65 @@ import kotlinx.serialization.json.buildJsonObject
 @Composable internal fun rememberVoices(
     repository: SessionRepository,
     owner: OwnerRecord,
+    characterId: String? = null,
 ): NativeRemote<VoiceEndpointsListVoicesResponse> =
-    remote("${owner.sessionId}:voices") {
-        repository.call(Endpoints.voiceEndpointsListVoices, options = SessionCallOptions(owner = owner, networkOnly = true))
+    remote("${owner.sessionId}:voices:$characterId") {
+        val options = SessionCallOptions(owner = owner, networkOnly = true)
+        if (characterId == null) {
+            repository.call(Endpoints.voiceEndpointsListVoices, options = options)
+        } else {
+            val scoped =
+                repository.call(
+                    Endpoints.voiceEndpointsCharacterVoices,
+                    params = mapOf("characterId" to characterId),
+                    options = options,
+                )
+            VoiceEndpointsListVoicesResponse(scoped.items)
+        }
     }
 
-/** 聊天信息页「TA 的声音」行：平台没开通语音合成（音色列表为空）时不显示（media-l5.md 第 6 节）。 */
+@Composable private fun personalVoice(
+    repository: SessionRepository,
+    owner: OwnerRecord,
+    characterId: String,
+): NativeRemote<VoiceEndpointsPersonalVoiceResponse> =
+    remote("${owner.sessionId}:personalVoice:$characterId") {
+        repository.call(
+            Endpoints.voiceEndpointsPersonalVoice,
+            params = mapOf("characterId" to characterId),
+            options = SessionCallOptions(owner = owner, networkOnly = true),
+        )
+    }
+
+/** 当前好友的录音不属于公用音色库，不能把已选的录音误显示为默认声音。 */
 @Composable internal fun VoiceToneRow(
     repository: SessionRepository,
     owner: OwnerRecord,
+    characterId: String,
     voiceId: String?,
     enabled: Boolean,
     onOpen: () -> Unit,
 ) {
-    val voices = rememberVoices(repository, owner)
+    val voices = rememberVoices(repository, owner, characterId)
     val items =
         voices.data
             ?.items
             .orEmpty()
             .filter { it.enabled }
-    if (items.isEmpty()) return
-    val name = voiceId?.let { id -> items.find { it.voiceId == id }?.name } ?: "默认"
+    val selected = items.find { it.voiceId == voiceId }
+    val own =
+        if (items.isEmpty() || (voiceId != null && selected == null)) {
+            personalVoice(repository, owner, characterId).data?.sample
+        } else {
+            null
+        }
+    if (items.isEmpty() && own == null) return
+    val name =
+        when {
+            voiceId == null -> "默认"
+            voiceId == own?.voiceId -> "MIMO / 我的录音"
+            else -> selected?.name ?: "暂不可用"
+        }
     TextButton(onClick = onOpen, enabled = enabled) { Text("TA 的声音  $name ›") }
 }
 
@@ -63,15 +101,17 @@ import kotlinx.serialization.json.buildJsonObject
     val context = LocalContext.current
     val colors = LocalWeibanColors.current
     val scope = rememberCoroutineScope()
-    val voices = rememberVoices(repository, owner)
-    val sample = remember(owner) { SamplePlayer(context, repository, owner, scope) }
+    val voices = rememberVoices(repository, owner, characterId)
+    val personal = personalVoice(repository, owner, characterId)
+    val sample = remember(owner, characterId) { SamplePlayer(context, repository, owner, scope) }
     DisposableEffect(sample) { onDispose { sample.stop() } }
-    var current by remember(characterId) { mutableStateOf(initialVoiceId) }
-    var saving by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var current by remember(owner, characterId) { mutableStateOf(initialVoiceId) }
+    var saving by remember(owner, characterId) { mutableStateOf(false) }
+    var error by remember(owner, characterId) { mutableStateOf<String?>(null) }
 
     fun choose(id: String?) {
         if (saving || id == current) return
+        sample.stop()
         val before = current
         current = id
         saving = true
@@ -107,7 +147,23 @@ import kotlinx.serialization.json.buildJsonObject
                     Button(onClick = voices::refresh) { Text("重试") }
                 }
             else -> {
-                VoiceOption("默认", emptyList(), current == null, null, false, { choose(null) }) {}
+                VoiceOption("默认音色", current == null, null, false, { choose(null) }) {}
+                personal.data?.sample?.let { own ->
+                    val usable = personal.data?.state == "ready"
+                    VoiceOption(
+                        "MIMO / 我的录音",
+                        current == own.voiceId,
+                        null,
+                        false,
+                        {
+                            if (usable) {
+                                choose(own.voiceId)
+                            } else {
+                                error = "请先在语音消息模型中选择可用的 MIMO"
+                            }
+                        },
+                    ) {}
+                }
                 voices.data
                     ?.items
                     .orEmpty()
@@ -115,7 +171,6 @@ import kotlinx.serialization.json.buildJsonObject
                     .forEach { voice ->
                         VoiceOption(
                             voice.name,
-                            voice.tags,
                             current == voice.voiceId,
                             voice.sampleMediaId,
                             sample.playing == voice.voiceId,
@@ -128,10 +183,13 @@ import kotlinx.serialization.json.buildJsonObject
                     }
             }
         }
+        if (personal.error != null) {
+            TextButton(onClick = personal::refresh) { Text("录音状态读取失败，重试") }
+        }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Spacer(Modifier.height(WbSpace.S5))
         Text(
-            "所有声音都是合成音色，不模仿任何真人的声音。改了以后，语音消息和通话都会用新的声音。",
+            "试听免费，合成语音按所选模型计费。",
             color = colors.textSecondary,
             style = MaterialTheme.typography.bodySmall,
         )
@@ -140,7 +198,6 @@ import kotlinx.serialization.json.buildJsonObject
 
 @Composable private fun VoiceOption(
     name: String,
-    tags: List<String>,
     selected: Boolean,
     sampleMediaId: String?,
     playing: Boolean,
@@ -157,12 +214,7 @@ import kotlinx.serialization.json.buildJsonObject
         } else {
             Spacer(Modifier.width(WbSpace.S8))
         }
-        Text(name)
-        tags.forEach { tag ->
-            Spacer(Modifier.width(WbSpace.S2))
-            SuggestionChip(onClick = onChoose, label = { Text(tag) })
-        }
-        Spacer(Modifier.weight(1f))
+        Text(name, modifier = Modifier.weight(1f))
         if (selected) Text("✓", color = colors.brandPrimary)
     }
     HorizontalDivider(color = colors.borderHairline)

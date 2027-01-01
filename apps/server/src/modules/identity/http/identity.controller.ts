@@ -32,6 +32,7 @@ import {
 import type { Request, Response } from 'express';
 import type { z } from 'zod';
 import {
+  AllowPendingBinding,
   ContractPipe,
   CurrentPrincipal,
   RequireAuth,
@@ -110,6 +111,7 @@ export class IdentityController {
   @Post('auth/logout')
   @HttpCode(204)
   @RequireAuth(E.logout.auth)
+  @AllowPendingBinding()
   async logout(@CurrentPrincipal() me: AuthPrincipal): Promise<void> {
     await this.accounts.logout(me.userId, me.sessionId);
   }

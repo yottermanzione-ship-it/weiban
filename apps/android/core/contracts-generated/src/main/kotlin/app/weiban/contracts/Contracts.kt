@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.22. Regenerate: pnpm android:generate
+// Contract 9.27. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.22"
+const val CONTRACT_VERSION: String = "9.27"
 
 @Serializable
 data class AccountAlias(
@@ -1721,6 +1721,113 @@ data class AnnouncementWrite(
     @SerialName("popup") val `popup`: Boolean,
     @SerialName("pinned") val `pinned`: Boolean,
 )
+
+@Serializable
+data class AnnualLetter(
+    @SerialName("letterId") val `letterId`: Id,
+    @SerialName("year") val `year`: Long,
+    @SerialName("characterId") val `characterId`: Id,
+    @SerialName("characterName") val `characterName`: String,
+    @SerialName("body") val `body`: String,
+    @SerialName("windowStart") val `windowStart`: Timestamp,
+    @SerialName("windowEnd") val `windowEnd`: Timestamp,
+    @SerialName("timeZone") val `timeZone`: TimeZone,
+    @SerialName("cutoffNote") val `cutoffNote`: String,
+    @SerialName("relationshipSpan") val `relationshipSpan`: String,
+    @SerialName("evidenceSummary") val `evidenceSummary`: AnnualLetterEvidenceSummary,
+    @SerialName("chargedPoints") val `chargedPoints`: Double?,
+    @SerialName("modelKey") val `modelKey`: String?,
+    @SerialName("generatedAt") val `generatedAt`: Timestamp,
+    @SerialName("readAt") val `readAt`: Timestamp?,
+)
+
+@Serializable
+data class AnnualLetterCostEstimate(
+    @SerialName("modelKey") val `modelKey`: String?,
+    @SerialName("estimatedPoints") val `estimatedPoints`: Double?,
+    @SerialName("disclosure") val `disclosure`: String,
+    @SerialName("billedOnlyAfterConfirm") val `billedOnlyAfterConfirm`: Boolean,
+)
+
+typealias AnnualLetterEligibilityReason = String
+
+@Serializable
+data class AnnualLetterEndpointsGetLetterParams(
+    @SerialName("characterId") val `characterId`: Id,
+    @SerialName("letterId") val `letterId`: Id,
+)
+
+@Serializable
+data class AnnualLetterEndpointsGetLetterResponse(
+    @SerialName("letter") val `letter`: AnnualLetter,
+)
+
+@Serializable
+data class AnnualLetterEndpointsGetStateParams(
+    @SerialName("characterId") val `characterId`: Id,
+)
+
+@Serializable
+data class AnnualLetterEvidenceSummary(
+    @SerialName("activeDays") val `activeDays`: Long,
+    @SerialName("monthCount") val `monthCount`: Long,
+    @SerialName("fragmentCount") val `fragmentCount`: Long,
+)
+
+@Serializable
+data class AnnualLetterFailure(
+    @SerialName("code") val `code`: String,
+    @SerialName("message") val `message`: String,
+    @SerialName("retryable") val `retryable`: Boolean,
+    @SerialName("failedAt") val `failedAt`: Timestamp,
+)
+
+typealias AnnualLetterFailureCode = String
+
+@Serializable
+data class AnnualLetterHistoryItem(
+    @SerialName("letterId") val `letterId`: Id,
+    @SerialName("year") val `year`: Long,
+    @SerialName("characterId") val `characterId`: Id,
+    @SerialName("characterName") val `characterName`: String,
+    @SerialName("preview") val `preview`: String,
+    @SerialName("relationshipSpan") val `relationshipSpan`: String,
+    @SerialName("generatedAt") val `generatedAt`: Timestamp,
+    @SerialName("readAt") val `readAt`: Timestamp?,
+)
+
+@Serializable
+data class AnnualLetterInvitation(
+    @SerialName("year") val `year`: Long,
+    @SerialName("characterId") val `characterId`: Id,
+    @SerialName("characterName") val `characterName`: String,
+    @SerialName("greeting") val `greeting`: String,
+    @SerialName("ctaLabel") val `ctaLabel`: String,
+    @SerialName("dismissLabel") val `dismissLabel`: String,
+    @SerialName("relationshipSpan") val `relationshipSpan`: String,
+    @SerialName("evidenceNote") val `evidenceNote`: String,
+    @SerialName("cost") val `cost`: AnnualLetterCostEstimate,
+)
+
+typealias AnnualLetterRelationshipSpan = String
+
+@Serializable
+data class AnnualLetterStateResponse(
+    @SerialName("characterId") val `characterId`: Id,
+    @SerialName("targetYear") val `targetYear`: Long,
+    @SerialName("timeZone") val `timeZone`: TimeZone,
+    @SerialName("windowOpen") val `windowOpen`: Boolean,
+    @SerialName("status") val `status`: String,
+    @SerialName("eligibilityReason") val `eligibilityReason`: String,
+    @SerialName("showInChatPrompt") val `showInChatPrompt`: Boolean,
+    @SerialName("invitation") val `invitation`: AnnualLetterInvitation?,
+    @SerialName("currentLetter") val `currentLetter`: AnnualLetter?,
+    @SerialName("failure") val `failure`: AnnualLetterFailure?,
+    @SerialName("pastLetters") val `pastLetters`: List<AnnualLetterHistoryItem>,
+    @SerialName("cost") val `cost`: AnnualLetterCostEstimate?,
+)
+
+typealias AnnualLetterStatus = String
 
 @Serializable
 data class AnnualRecap(
@@ -3648,6 +3755,7 @@ data class CompanionEndpointsGetForCharacterResponse(
     @SerialName("updatedAt") val `updatedAt`: Timestamp,
     @SerialName("inheritsDefaults") val `inheritsDefaults`: Boolean,
     @SerialName("personaFit") val `personaFit`: Long? = null,
+    @SerialName("actionNarration") val `actionNarration`: Boolean? = null,
     @SerialName("scenarioMode") val `scenarioMode`: ScenarioMode? = null,
     @SerialName("proactiveMessages") val `proactiveMessages`: Boolean? = null,
     @SerialName("proactiveFrequency") val `proactiveFrequency`: ProactiveFrequency? = null,
@@ -3683,6 +3791,7 @@ data class CompanionSettings(
     @SerialName("splitBubbles") val `splitBubbles`: Boolean,
     @SerialName("updatedAt") val `updatedAt`: Timestamp,
     @SerialName("personaFit") val `personaFit`: Long? = null,
+    @SerialName("actionNarration") val `actionNarration`: Boolean? = null,
     @SerialName("scenarioMode") val `scenarioMode`: ScenarioMode? = null,
     @SerialName("proactiveMessages") val `proactiveMessages`: Boolean? = null,
     @SerialName("proactiveFrequency") val `proactiveFrequency`: ProactiveFrequency? = null,
@@ -4247,6 +4356,11 @@ data class DeviceInfoInput(
     @SerialName("appVersion") val `appVersion`: String,
     @SerialName("timeZone") val `timeZone`: TimeZone,
     @SerialName("installationId") val `installationId`: Id? = null,
+)
+
+@Serializable
+data class DismissAnnualLetterBody(
+    @SerialName("year") val `year`: Long? = null,
 )
 
 @Serializable
@@ -6403,6 +6517,7 @@ typealias FamiliarityEventType = String
 @Serializable
 data class FamiliarityInfo(
     @SerialName("characterId") val `characterId`: Id,
+    @SerialName("progressRules") val `progressRules`: FamiliarityInfoProgressRules? = null,
     @SerialName("level") val `level`: FamiliarityLevel,
     @SerialName("pointsInLevel") val `pointsInLevel`: Long,
     @SerialName("pointsToNextLevel") val `pointsToNextLevel`: Long?,
@@ -6639,8 +6754,38 @@ data class FreeChatManualReview(
 )
 
 @Serializable
+data class FreeChatOverview(
+    @SerialName("activeRevision") val `activeRevision`: String? = null,
+    @SerialName("preparedRevision") val `preparedRevision`: String? = null,
+    @SerialName("settings") val `settings`: FreeChatSettings,
+    @SerialName("used") val `used`: Long,
+    @SerialName("resetAt") val `resetAt`: Timestamp,
+    @SerialName("eligible") val `eligible`: List<FreeChatOverviewEligibleItem>,
+)
+
+@Serializable
 data class FreeChatReviewQueue(
     @SerialName("items") val `items`: List<FreeChatManualReview>,
+)
+
+@Serializable
+data class FreeChatSettings(
+    @SerialName("enabled") val `enabled`: Boolean,
+    @SerialName("dailyLimit") val `dailyLimit`: Long,
+    @SerialName("modelKeys") val `modelKeys`: List<CanonicalModelKey>,
+)
+
+@Serializable
+data class FreeChatStatus(
+    @SerialName("selected") val `selected`: Boolean,
+    @SerialName("previewVerified") val `previewVerified`: Boolean? = null,
+    @SerialName("unlimited") val `unlimited`: Boolean? = null,
+    @SerialName("inherited") val `inherited`: Boolean? = null,
+    @SerialName("globalSelected") val `globalSelected`: Boolean? = null,
+    @SerialName("characterId") val `characterId`: Id? = null,
+    @SerialName("state") val `state`: String,
+    @SerialName("remaining") val `remaining`: Long,
+    @SerialName("resetAt") val `resetAt`: Timestamp,
 )
 
 @Serializable
@@ -6802,6 +6947,21 @@ data class GrowthEndpointsRemoveAnniversaryParams(
 typealias GrowthEndpointsRemoveAnniversaryResponse = JsonElement?
 
 @Serializable
+data class GrowthEndpointsRestartChatBody(
+    @SerialName("conversationId") val `conversationId`: Id,
+    @SerialName("throughSeq") val `throughSeq`: Long,
+    @EncodeDefault
+    @SerialName("confirm") val `confirm`: String = "chat_and_familiarity",
+)
+
+@Serializable
+data class GrowthEndpointsRestartChatParams(
+    @SerialName("characterId") val `characterId`: Id,
+)
+
+typealias GrowthEndpointsRestartChatResponse = JsonElement?
+
+@Serializable
 data class GrowthEndpointsUpdateAnniversaryParams(
     @SerialName("characterId") val `characterId`: Id,
     @SerialName("anniversaryId") val `anniversaryId`: Id,
@@ -6935,6 +7095,22 @@ data class IdentityAdminEndpointsRetryDeletionParams(
 )
 
 @Serializable
+data class IdentityEndpointsBindAndLoginBody(
+    @SerialName("challengeId") val `challengeId`: Id,
+    @SerialName("phone") val `phone`: PhoneNumberCN,
+    @SerialName("code") val `code`: String,
+    @SerialName("ticket") val `ticket`: String,
+    @SerialName("device") val `device`: DeviceInfoInput,
+)
+
+@Serializable
+data class IdentityEndpointsBindPhoneBody(
+    @SerialName("challengeId") val `challengeId`: Id,
+    @SerialName("phone") val `phone`: PhoneNumberCN,
+    @SerialName("code") val `code`: String,
+)
+
+@Serializable
 data class IdentityEndpointsDeleteAccountBody(
     @SerialName("password") val `password`: LoginPassword,
     @EncodeDefault
@@ -6953,13 +7129,87 @@ data class IdentityEndpointsListSessionsResponse(
 )
 
 @Serializable
+data class IdentityEndpointsLoginWithPhoneBody(
+    @SerialName("challengeId") val `challengeId`: Id,
+    @SerialName("phone") val `phone`: PhoneNumberCN,
+    @SerialName("code") val `code`: String,
+    @SerialName("device") val `device`: DeviceInfoInput,
+)
+
+@Serializable
+data class IdentityEndpointsRegisterWithPhoneBody(
+    @SerialName("challengeId") val `challengeId`: Id,
+    @SerialName("phone") val `phone`: PhoneNumberCN,
+    @SerialName("code") val `code`: String,
+    @SerialName("password") val `password`: Password,
+    @SerialName("device") val `device`: DeviceInfoInput,
+)
+
+@Serializable
+data class IdentityEndpointsRequestBindCodeBody(
+    @SerialName("phone") val `phone`: PhoneNumberCN,
+    @SerialName("password") val `password`: LoginPassword,
+)
+
+@Serializable
+data class IdentityEndpointsRequestLoginBindingBody(
+    @SerialName("username") val `username`: Username,
+    @SerialName("password") val `password`: LoginPassword,
+    @SerialName("phone") val `phone`: PhoneNumberCN,
+)
+
+@Serializable
+data class IdentityEndpointsRequestLoginBindingResponse(
+    @SerialName("challengeId") val `challengeId`: Id,
+    @SerialName("expiresInSeconds") val `expiresInSeconds`: Long,
+    @SerialName("resendAfterSeconds") val `resendAfterSeconds`: Long,
+    @SerialName("demoCode") val `demoCode`: String? = null,
+    @SerialName("ticket") val `ticket`: String,
+)
+
+@Serializable
+data class IdentityEndpointsRequestLoginCodeBody(
+    @SerialName("phone") val `phone`: PhoneNumberCN,
+)
+
+@Serializable
+data class IdentityEndpointsRequestPasswordCodeBody(
+    @SerialName("phone") val `phone`: PhoneNumberCN,
+)
+
+@Serializable
+data class IdentityEndpointsRequestRegistrationCodeBody(
+    @SerialName("phone") val `phone`: PhoneNumberCN,
+)
+
+@Serializable
+data class IdentityEndpointsResetPhonePasswordBody(
+    @SerialName("phone") val `phone`: PhoneNumberCN,
+    @SerialName("challengeId") val `challengeId`: Id,
+    @SerialName("ticket") val `ticket`: String,
+    @SerialName("password") val `password`: Password,
+    @SerialName("confirmation") val `confirmation`: Password,
+)
+
+@Serializable
 data class IdentityEndpointsRevokeSessionParams(
     @SerialName("sessionId") val `sessionId`: Id,
 )
 
 @Serializable
+data class IdentityEndpointsUnbindPhoneBody(
+    @SerialName("password") val `password`: LoginPassword,
+)
+
+@Serializable
 data class IdentityEndpointsUpdateAliasBody(
     @SerialName("username") val `username`: Username,
+)
+
+@Serializable
+data class IdentityEndpointsVerifyPasswordCodeResponse(
+    @SerialName("ticket") val `ticket`: String,
+    @SerialName("validSeconds") val `validSeconds`: Long,
 )
 
 @Serializable
@@ -7892,6 +8142,11 @@ data class MessageSearchHit(
 typealias MessageStatus = String
 
 @Serializable
+data class ModelAccessAdminEndpointsActivatePreparedFreeChatBody(
+    @SerialName("preparedRevision") val `preparedRevision`: String,
+)
+
+@Serializable
 data class ModelAccessAdminEndpointsBatchUpstreamsResponse(
     @SerialName("items") val `items`: List<Upstream>,
 )
@@ -7975,6 +8230,12 @@ data class ModelAccessAdminEndpointsModelPageResponse(
 @Serializable
 data class ModelAccessAdminEndpointsModelSelectionResponse(
     @SerialName("items") val `items`: List<ModelAccessAdminEndpointsModelSelectionResponseItemsItem>,
+)
+
+@Serializable
+data class ModelAccessAdminEndpointsProvisionActiveFreeChatBody(
+    @SerialName("apiKey") val `apiKey`: String,
+    @SerialName("activeRevision") val `activeRevision`: String? = null,
 )
 
 @Serializable
@@ -8143,6 +8404,11 @@ data class ModelAccessEndpointsGetCharacterScenariosParams(
 )
 
 @Serializable
+data class ModelAccessEndpointsGetFreeChatQuery(
+    @SerialName("characterId") val `characterId`: Id? = null,
+)
+
+@Serializable
 data class ModelAccessEndpointsGetModelStatusQuery(
     @SerialName("characterId") val `characterId`: Id? = null,
 )
@@ -8171,6 +8437,13 @@ data class ModelAccessEndpointsSetCharacterOverrideBody(
 @Serializable
 data class ModelAccessEndpointsSetCharacterOverrideParams(
     @SerialName("characterId") val `characterId`: Id,
+)
+
+@Serializable
+data class ModelAccessEndpointsSetFreeChatBody(
+    @SerialName("selected") val `selected`: Boolean,
+    @SerialName("characterId") val `characterId`: Id? = null,
+    @SerialName("inherit") val `inherit`: Boolean? = null,
 )
 
 @Serializable
@@ -8565,6 +8838,7 @@ data class MomentsPost(
     @SerialName("visibility") val `visibility`: MomentsVisibility?,
     @SerialName("sourceKind") val `sourceKind`: String? = null,
     @SerialName("forwardedPublic") val `forwardedPublic`: Boolean? = null,
+    @SerialName("onlyForYou") val `onlyForYou`: Boolean? = null,
     @SerialName("likes") val `likes`: List<MomentsActor>,
     @SerialName("likedByMe") val `likedByMe`: Boolean,
     @SerialName("comments") val `comments`: List<MomentsComment>,
@@ -8902,6 +9176,14 @@ data class PersonaVersionSummary(
 )
 
 @Serializable
+data class PersonalVoice(
+    @SerialName("voiceId") val `voiceId`: Id,
+    @SerialName("durationMs") val `durationMs`: Long,
+    @SerialName("sizeBytes") val `sizeBytes`: Long,
+    @SerialName("createdAt") val `createdAt`: Timestamp,
+)
+
+@Serializable
 data class Pet(
     @SerialName("petId") val `petId`: Id,
     @SerialName("characterId") val `characterId`: Id,
@@ -9129,6 +9411,31 @@ data class PetTimelineEntry(
     @SerialName("at") val `at`: Timestamp,
     @SerialName("detail") val `detail`: Map<String, String>,
 )
+
+@Serializable
+data class PhoneAccess(
+    @SerialName("environment") val `environment`: String,
+    @SerialName("mode") val `mode`: String,
+    @SerialName("signature") val `signature`: String?,
+    @SerialName("registration") val `registration`: Boolean? = null,
+    @SerialName("passwordReset") val `passwordReset`: Boolean? = null,
+    @SerialName("bindingPolicy") val `bindingPolicy`: PhoneAccessBindingPolicy? = null,
+)
+
+@Serializable
+data class PhoneBinding(
+    @SerialName("maskedPhone") val `maskedPhone`: String?,
+)
+
+@Serializable
+data class PhoneChallenge(
+    @SerialName("challengeId") val `challengeId`: Id,
+    @SerialName("expiresInSeconds") val `expiresInSeconds`: Long,
+    @SerialName("resendAfterSeconds") val `resendAfterSeconds`: Long,
+    @SerialName("demoCode") val `demoCode`: String? = null,
+)
+
+typealias PhoneNumberCN = String
 
 @Serializable
 data class PlannerAdminEndpointsGetConfigResponse(
@@ -10762,6 +11069,14 @@ data class ReplyDeliveryIssue(
     @SerialName("canRetry") val `canRetry`: Boolean,
 )
 
+typealias ReplyService = String
+
+@Serializable
+data class RequestAnnualLetterBody(
+    @SerialName("clientRequestId") val `clientRequestId`: ClientMsgId,
+    @SerialName("year") val `year`: Long? = null,
+)
+
 @Serializable
 data class ReviewNoteRequest(
     @SerialName("note") val `note`: String?,
@@ -11305,6 +11620,7 @@ typealias SearchKeyword = String
 
 @Serializable
 data class SendMessageRequest(
+    @SerialName("freeChatOnly") val `freeChatOnly`: Boolean? = null,
     @SerialName("clientMsgId") val `clientMsgId`: ClientMsgId,
     @SerialName("content") val `content`: UserSendableContent,
     @SerialName("quoteMessageId") val `quoteMessageId`: Id? = null,
@@ -11313,6 +11629,7 @@ data class SendMessageRequest(
 
 @Serializable
 data class SendMessageRequestInput(
+    @SerialName("freeChatOnly") val `freeChatOnly`: Boolean? = null,
     @SerialName("clientMsgId") val `clientMsgId`: ClientMsgId,
     @SerialName("content") val `content`: UserSendableContentInput,
     @SerialName("quoteMessageId") val `quoteMessageId`: Id? = null,
@@ -12258,6 +12575,7 @@ data class UpdateCompanionSettingsRequest(
     @SerialName("instantReply") val `instantReply`: Boolean? = null,
     @SerialName("splitBubbles") val `splitBubbles`: Boolean? = null,
     @SerialName("personaFit") val `personaFit`: Long? = null,
+    @SerialName("actionNarration") val `actionNarration`: Boolean? = null,
     @SerialName("scenarioMode") val `scenarioMode`: ScenarioMode? = null,
     @SerialName("proactiveMessages") val `proactiveMessages`: Boolean? = null,
     @SerialName("proactiveFrequency") val `proactiveFrequency`: ProactiveFrequency? = null,
@@ -12275,6 +12593,7 @@ data class UpdateCompanionSettingsRequestInput(
     @SerialName("instantReply") val `instantReply`: Boolean? = null,
     @SerialName("splitBubbles") val `splitBubbles`: Boolean? = null,
     @SerialName("personaFit") val `personaFit`: Long? = null,
+    @SerialName("actionNarration") val `actionNarration`: Boolean? = null,
     @SerialName("scenarioMode") val `scenarioMode`: ScenarioMode? = null,
     @SerialName("proactiveMessages") val `proactiveMessages`: Boolean? = null,
     @SerialName("proactiveFrequency") val `proactiveFrequency`: ProactiveFrequency? = null,
@@ -12463,11 +12782,13 @@ data class UpdateRechargeOptionsRequestInput(
 @Serializable
 data class UpdateScenarioConfigRequest(
     @SerialName("selections") val `selections`: ScenarioRefs,
+    @SerialName("replaceFreeChat") val `replaceFreeChat`: Boolean? = null,
 )
 
 @Serializable
 data class UpdateScenarioConfigRequestInput(
     @SerialName("selections") val `selections`: ScenarioRefsInput,
+    @SerialName("replaceFreeChat") val `replaceFreeChat`: Boolean? = null,
 )
 
 typealias UpdateSeq = Long
@@ -13523,8 +13844,48 @@ data class VoiceContentInput(
 )
 
 @Serializable
+data class VoiceEndpointsCharacterVoicesParams(
+    @SerialName("characterId") val `characterId`: Id,
+)
+
+@Serializable
+data class VoiceEndpointsCharacterVoicesResponse(
+    @SerialName("items") val `items`: List<Voice>,
+    @SerialName("dedicatedVoiceId") val `dedicatedVoiceId`: Id? = null,
+)
+
+@Serializable
+data class VoiceEndpointsDeletePersonalVoiceParams(
+    @SerialName("characterId") val `characterId`: Id,
+    @SerialName("voiceId") val `voiceId`: Id,
+)
+
+@Serializable
 data class VoiceEndpointsListVoicesResponse(
     @SerialName("items") val `items`: List<Voice>,
+)
+
+@Serializable
+data class VoiceEndpointsPersonalVoiceResponse(
+    @SerialName("state") val `state`: String,
+    @SerialName("sample") val `sample`: PersonalVoice?,
+)
+
+@Serializable
+data class VoiceEndpointsPreviewPersonalVoiceParams(
+    @SerialName("characterId") val `characterId`: Id,
+    @SerialName("voiceId") val `voiceId`: Id,
+)
+
+@Serializable
+data class VoiceEndpointsPreviewPersonalVoiceResponse(
+    @SerialName("audioBase64") val `audioBase64`: String,
+)
+
+@Serializable
+data class VoiceEndpointsUploadPersonalVoiceQuery(
+    @EncodeDefault
+    @SerialName("authorization") val `authorization`: String = "adult_consent_v1",
 )
 
 @Serializable
@@ -14368,6 +14729,7 @@ data class ClientFrameAuthData(
 
 @Serializable
 data class ClientFrameMessageSendData(
+    @SerialName("freeChatOnly") val `freeChatOnly`: Boolean? = null,
     @SerialName("clientMsgId") val `clientMsgId`: ClientMsgId,
     @SerialName("content") val `content`: UserSendableContent,
     @SerialName("quoteMessageId") val `quoteMessageId`: Id? = null,
@@ -14434,6 +14796,7 @@ data class ClientRuntimeEventCall(
 
 @Serializable
 data class ClientSendMessageFrameData(
+    @SerialName("freeChatOnly") val `freeChatOnly`: Boolean? = null,
     @SerialName("clientMsgId") val `clientMsgId`: ClientMsgId,
     @SerialName("content") val `content`: UserSendableContent,
     @SerialName("quoteMessageId") val `quoteMessageId`: Id? = null,
@@ -14682,6 +15045,7 @@ data class EventsContactAcceptedPayload(
     @SerialName("conversationId") val `conversationId`: Id,
     @SerialName("mode") val `mode`: String,
     @SerialName("referrerCharacterId") val `referrerCharacterId`: Id?,
+    @SerialName("acceptedSeq") val `acceptedSeq`: Long? = null,
 )
 
 @Serializable
@@ -14905,6 +15269,7 @@ data class EventsDomainEventContactsContactAcceptedPayload(
     @SerialName("conversationId") val `conversationId`: Id,
     @SerialName("mode") val `mode`: String,
     @SerialName("referrerCharacterId") val `referrerCharacterId`: Id?,
+    @SerialName("acceptedSeq") val `acceptedSeq`: Long? = null,
 )
 
 @Serializable
@@ -14951,6 +15316,7 @@ data class EventsDomainEventChatMessageCreatedPayload(
     @SerialName("senderParticipantId") val `senderParticipantId`: Id,
     @SerialName("senderKind") val `senderKind`: String,
     @SerialName("senderRefId") val `senderRefId`: Id?,
+    @SerialName("freeChatOnly") val `freeChatOnly`: Boolean? = null,
     @SerialName("contentType") val `contentType`: String,
     @SerialName("scope") val `scope`: ContentScope,
     @SerialName("quoteMessageId") val `quoteMessageId`: Id?,
@@ -15387,6 +15753,7 @@ data class EventsMessageCreatedPayload(
     @SerialName("senderParticipantId") val `senderParticipantId`: Id,
     @SerialName("senderKind") val `senderKind`: String,
     @SerialName("senderRefId") val `senderRefId`: Id?,
+    @SerialName("freeChatOnly") val `freeChatOnly`: Boolean? = null,
     @SerialName("contentType") val `contentType`: String,
     @SerialName("scope") val `scope`: ContentScope,
     @SerialName("quoteMessageId") val `quoteMessageId`: Id?,
@@ -15628,6 +15995,15 @@ data class EventsWishlistItemCompletedPayload(
     @SerialName("firstCompletion") val `firstCompletion`: Boolean,
 )
 
+@Serializable
+data class FamiliarityInfoProgressRules(
+    @SerialName("thresholds") val `thresholds`: FamiliarityStageThresholds,
+    @SerialName("messagePoints") val `messagePoints`: Long,
+    @SerialName("dailyCap") val `dailyCap`: Long,
+    @SerialName("minChars") val `minChars`: Long,
+    @SerialName("intervalSeconds") val `intervalSeconds`: Long,
+)
+
 typealias ForwardMessagesResponseResultsItem = JsonElement
 
 @Serializable
@@ -15636,6 +16012,12 @@ data class ForwardedRecordContentItemsItem(
     @SerialName("senderKind") val `senderKind`: ParticipantKind,
     @SerialName("createdAt") val `createdAt`: Timestamp,
     @SerialName("content") val `content`: ForwardSnapshotContent,
+)
+
+@Serializable
+data class FreeChatOverviewEligibleItem(
+    @SerialName("modelKey") val `modelKey`: CanonicalModelKey,
+    @SerialName("displayName") val `displayName`: String,
 )
 
 @Serializable
@@ -15972,6 +16354,13 @@ data class PetSpeciesWriteInputAppearancesItem(
     @SerialName("name") val `name`: String,
     @SerialName("imageMediaIds") val `imageMediaIds`: PetSpeciesWriteInputAppearancesItemImageMediaIds,
     @SerialName("listed") val `listed`: Boolean? = null,
+)
+
+@Serializable
+data class PhoneAccessBindingPolicy(
+    @SerialName("requiredAt") val `requiredAt`: Timestamp,
+    @SerialName("required") val `required`: Boolean,
+    @SerialName("secondsUntilRequired") val `secondsUntilRequired`: Long,
 )
 
 @Serializable

@@ -11,6 +11,12 @@ export interface IdentityAdminDirectoryPort {
 import type { NotificationSettings, Profile } from '../http/identity.js';
 import type { UserStatus } from '../http/status.js';
 
+/** 仅供隔离体验站。核对当前绑定，不向使用方暴露手机号或索引。 */
+export interface IdentityPreviewTrialPort {
+  /** 有事务时在调用方连接中复验并锁住绑定，直到本次授权完成。 */
+  isVerifiedTester(userId: string, tx?: Tx): Promise<boolean>;
+}
+
 /** 提供方：identity。读取用户资料与设置。 */
 export interface IdentityReadPort {
   getProfile(userId: string, tx?: Tx): Promise<Profile | null>;
