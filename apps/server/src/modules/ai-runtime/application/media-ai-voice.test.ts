@@ -246,3 +246,26 @@ it('缺少对应项、跨角色占用、模型预检不可用或偏好读取异�
   expect((await service.planExtras(input))?.[0]?.type).toBe('voice');
   expect(synthesizeSpeech).toHaveBeenCalledWith(expect.objectContaining({ voiceId: mimo.id }));
 });
+
+it('推荐千问停用时，已选个人录音仍由 MIMO 合成，MIMO 故障不发起其他合成', async () => {
+  const { service, media, account, synthesizeSpeech } = setup();
+  const voiceId = randomUUID();
+  account.set(userId, qwen.modelKey);
+  vi.spyOn(media, 'isServiceEnabled').mockResolvedValue(false);
+  const ready = vi.spyOn(media, 'personalVoiceAvailable').mockResolvedValue('ready');
+  Object.assign(service, {
+    personalVoices: {
+      selected: async (u: string, c: string, v: string) =>
+        u === userId && c === characterId && v === voiceId,
+    },
+  });
+  expect((await service.planExtras({ ...input, voiceId }))?.[0]?.type).toBe('voice');
+  expect(synthesizeSpeech).toHaveBeenCalledWith(
+    expect.objectContaining({ voiceId, userId, characterId }),
+  );
+  ready.mockResolvedValue('unavailable');
+  expect(await service.planExtras({ ...input, voiceId })).toBeNull();
+  expect(await service.planExtras({ ...input, voiceId: qwen.id })).toBeNull();
+  expect(synthesizeSpeech).toHaveBeenCalledOnce();
+  expect(account.get(userId)).toBe(qwen.modelKey);
+});

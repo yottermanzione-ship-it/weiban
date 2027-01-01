@@ -646,7 +646,7 @@ export class MediaAiService {
     if (until === undefined) return `${prefix}暂时无法确认语音可用状态。${textOnly}`;
     if (until && Date.parse(until) > this.clock.nowMs())
       return `${prefix}用户开启了不方便接收语音的时段，暂时不发。${textOnly}`;
-    if (!(await this.media.isServiceEnabled('speech_synthesis').catch(() => false)))
+    if (!(await this.voiceServiceAvailable(input.ctx.userId, input.ctx.characterId, input.voiceId)))
       return `${prefix}语音服务当前暂不可用。${textOnly}`;
     const voice = await this.resolveVoice(
       input.ctx.characterId,
@@ -731,7 +731,7 @@ export class MediaAiService {
       !suppressedForms.has('voice') &&
       (requested || (!input.quiet && voiceGuardOk))
     ) {
-      const enabled = await this.media.isServiceEnabled('speech_synthesis').catch(() => false);
+      const enabled = await this.voiceServiceAvailable(ctx.userId, ctx.characterId, input.voiceId);
       if (enabled)
         availableVoice = await this.resolveVoice(
           ctx.characterId,
@@ -875,7 +875,8 @@ export class MediaAiService {
     const { ctx } = input;
     const until = await this.quiet.getInconvenientUntil(ctx.userId).catch(() => undefined);
     if (until === undefined || (until && Date.parse(until) > this.clock.nowMs())) return null;
-    if (!(await this.media.isServiceEnabled('speech_synthesis'))) return null;
+    if (!(await this.voiceServiceAvailable(ctx.userId, ctx.characterId, input.voiceId)))
+      return null;
     const voiceId = await this.resolveVoice(
       ctx.characterId,
       input.voiceId,
@@ -921,7 +922,8 @@ export class MediaAiService {
   }): Promise<{ content: MessageContent; chargedMicros: number } | null> {
     const until = await this.quiet.getInconvenientUntil(input.userId).catch(() => null);
     if (until && Date.parse(until) > this.clock.nowMs()) return null;
-    if (!(await this.media.isServiceEnabled('speech_synthesis'))) return null;
+    if (!(await this.voiceServiceAvailable(input.userId, input.characterId, input.voiceId)))
+      return null;
     const voiceId = await this.resolveVoice(
       input.characterId,
       input.voiceId,
@@ -953,6 +955,16 @@ export class MediaAiService {
       },
       chargedMicros: result.value.chargedMicros,
     };
+  }
+
+  /** 推荐模型可能是千问。它不可用时，个人录音仍由 resolveVoice 单独检查 MIMO。 */
+  private async voiceServiceAvailable(userId: string, characterId: string, voiceId: string | null) {
+    if (await this.media.isServiceEnabled('speech_synthesis').catch(() => false)) return true;
+    return !!(
+      voiceId &&
+      Id.safeParse(voiceId).success &&
+      (await this.personalVoices?.selected(userId, characterId, voiceId).catch(() => false))
+    );
   }
 
   /** 陪伴设置 → 已授权角色快照的默认音色 → 预设默认；每一项都必须仍启用。 */
