@@ -55,9 +55,8 @@ function CustomVoice({ characterId }: { characterId: string }) {
   const [confirm, setConfirm] = useState<string | null>(null);
   const [stage, setStage] = useState<Stage>(null);
   const [error, setError] = useState('');
-  const [chosen, setChosen] = useState<string | null | undefined>(undefined);
 
-  const current = chosen !== undefined ? chosen : (companion.data?.voiceId ?? null);
+  const current = companion.data?.voiceId ?? null;
   const selected = !!sample && current === sample.voiceId;
   const activeSynth = sample && synth?.voiceId === sample.voiceId ? synth : null;
 
@@ -240,7 +239,6 @@ function CustomVoice({ characterId }: { characterId: string }) {
     synthAudio.current?.pause();
     setStage('choosing');
     setError('');
-    setChosen(sample.voiceId);
     try {
       const updated = await api.call(CompanionEndpoints.updateForCharacter, {
         params: { characterId },
@@ -248,11 +246,9 @@ function CustomVoice({ characterId }: { characterId: string }) {
       });
       if (!valid(seq)) return;
       companion.reconcile(() => updated);
-      setChosen(undefined);
       showToast('已选用自定义音色', 1500, 'success');
     } catch (e) {
       if (!valid(seq)) return;
-      setChosen(undefined);
       companion.refresh();
       data.refresh();
       setError(friendlyError(e));
@@ -280,7 +276,6 @@ function CustomVoice({ characterId }: { characterId: string }) {
       await api.call(V.deletePersonalVoice, { params: { characterId, voiceId: id } });
       if (!valid(seq)) return;
       replaceSynth(null);
-      setChosen(undefined);
       companion.reconcile((old) => (old.voiceId === id ? { ...old, voiceId: null } : old));
       data.reconcile((old) => ({ ...old, sample: null }));
       setCandidate(null);

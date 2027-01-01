@@ -40,12 +40,11 @@ function VoicePicker({ characterId }: { characterId: string }) {
     true,
     'focus',
   );
-  const [chosen, setChosen] = useState<string | null | undefined>(undefined);
   const [playing, setPlaying] = useState(false);
   const audio = useRef<HTMLAudioElement | null>(null);
   const mounted = useRef(false);
   const ready = !!companion.data && !companion.error;
-  const current = chosen !== undefined ? chosen : (companion.data?.voiceId ?? null);
+  const current = companion.data?.voiceId ?? null;
   const dedicated = resolveDedicatedVoice(voices.data);
   const personalVoiceId = personal.data?.sample?.voiceId ?? null;
   const customSelected = !!personalVoiceId && current === personalVoiceId;
@@ -126,7 +125,6 @@ function VoicePicker({ characterId }: { characterId: string }) {
     if (!ready || busy || dedicatedSelected || api.ownerKey() !== owner) return;
     setBusy(true);
     stop();
-    setChosen(dedicated.voiceId);
     void api
       .call(CompanionEndpoints.updateForCharacter, {
         params: { characterId },
@@ -135,12 +133,10 @@ function VoicePicker({ characterId }: { characterId: string }) {
       .then((value) => {
         if (mounted.current && api.ownerKey() === owner) {
           companion.reconcile(() => value);
-          setChosen(undefined);
         }
       })
       .catch((e) => {
         if (!mounted.current || api.ownerKey() !== owner) return;
-        setChosen(undefined);
         companion.refresh();
         showToast(friendlyError(e));
       })
@@ -186,7 +182,7 @@ function VoicePicker({ characterId }: { characterId: string }) {
               disabled={busy && !!dedicated}
               onClick={chooseDedicated}
             >
-              <span className="voice-name">专属音色</span>
+              <span className="voice-name">{busy ? '选用中…' : '专属音色'}</span>
             </button>
             {dedicated?.sampleUrl && (
               <button

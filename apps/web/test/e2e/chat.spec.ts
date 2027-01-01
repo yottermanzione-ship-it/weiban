@@ -1615,21 +1615,36 @@ test('好友声音通用项不冒充专属，有专属可试听，自定义子�
     dedicatedId = body.items[0]?.voiceId ?? '';
     await route.fulfill({ response, json: { ...body, dedicatedVoiceId: dedicatedId || null } });
   });
+  let baseSettings: Record<string, unknown> | undefined;
+  const releaseChoice = Promise.withResolvers<void>();
   await page.route('**/api/v1/characters/*/companion-settings', async (route) => {
-    const response = await route.fetch();
-    const base = (await response.json()) as Record<string, unknown>;
-    if (route.request().method() === 'PATCH') {
-      const patch = route.request().postDataJSON() as { voiceId?: string | null };
-      if (patch.voiceId !== undefined) currentVoiceId = patch.voiceId;
+    // 录音来自本地夹具，不把虚拟编号写入真实测试库，也不覆盖服务端的错误状态。
+    if (route.request().method() === 'GET') {
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      baseSettings = (await response.json()) as Record<string, unknown>;
+      await route.fulfill({ response, json: { ...baseSettings, voiceId: currentVoiceId } });
+      return;
     }
-    await route.fulfill({ response, status: 200, json: { ...base, voiceId: currentVoiceId } });
+    expect(route.request().method()).toBe('PATCH');
+    expect(baseSettings).toBeDefined();
+    const patch = route.request().postDataJSON() as { voiceId?: string | null };
+    expect([savedSample?.voiceId, dedicatedId]).toContain(patch.voiceId);
+    if (patch.voiceId === savedSample?.voiceId) await releaseChoice.promise;
+    currentVoiceId = patch.voiceId ?? null;
+    await route.fulfill({ json: { ...baseSettings, voiceId: currentVoiceId } });
   });
-  await page.route('**/api/v1/characters/*/personal-voice', async (route) => {
+  await page.route(/\/api\/v1\/characters\/[^/]+\/personal-voice(?:\?.*)?$/, async (route) => {
     if (route.request().method() === 'GET') {
       await route.fulfill({ json: { state: 'ready', sample: savedSample } });
       return;
     }
     if (route.request().method() === 'POST') {
+      expect(new URL(route.request().url()).searchParams.get('authorization')).toBe(
+        'adult_consent_v1',
+      );
+      expect(route.request().headers()['content-type']).toContain('multipart/form-data');
+      expect(route.request().postDataBuffer()?.length).toBeGreaterThan(192000);
       savedSample = {
         voiceId: '0199f0a0-0000-7000-8000-000000005099',
         durationMs: 4000,
@@ -1705,6 +1720,12 @@ test('好友声音通用项不冒充专属，有专属可试听，自定义子�
   expect(currentVoiceId).toBeNull();
 
   await panel.getByRole('button', { name: '选用音色', exact: true }).click();
+  try {
+    await expect(panel.getByRole('button', { name: '选用中…' })).toBeDisabled();
+    await expect(panel).not.toContainText('当前已选用');
+  } finally {
+    releaseChoice.resolve();
+  }
   await expect(panel).toContainText('当前已选用');
   expect(currentVoiceId).toBe('0199f0a0-0000-7000-8000-000000005099');
 
