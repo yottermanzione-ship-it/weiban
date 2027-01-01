@@ -326,7 +326,17 @@ describeDb('专属音色：真实 PG、授权、并发、加密、删除，流�
     try {
       expect(await assets.messageVoiceId(characterId, qwen, key)).toBe(qwen);
       expect(await assets.messageVoiceId(otherId, qwen, key)).toBeNull();
-      expect(await assets.messageVoiceId(characterId, qwen, 'xiaomi/mimo-v2.5-tts')).toBeNull();
+      // 普通 MiMo 不能用参考录音，保留旧槽位播放，不进行 MiMo 复刻。
+      expect(await assets.messageVoiceId(characterId, qwen, 'xiaomi/mimo-v2.5-tts')).toBe(qwen);
+      expect(
+        await assets.messageVoiceId(
+          characterId,
+          qwen,
+          'xiaomi/mimo-v2.5-tts',
+          undefined,
+          sample.mediaId,
+        ),
+      ).toBeNull();
       await db.query(
         'INSERT INTO characters.default_voices (character_id,voice_id,updated_at) VALUES($1,$2,now())',
         [otherId, qwen],

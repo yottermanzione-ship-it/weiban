@@ -194,6 +194,57 @@ describe('voice binding cannot override selected scenario/character model', () =
     );
   });
 
+  it('普通 MiMo 不接收参考音频，按已有千问槽位和实际价格播放，偏好变更后重新匹配', async () => {
+    const plus = 'qwen-audio-3.0-tts-plus';
+    const standard = 'xiaomi/mimo-v2.5-tts';
+    const { gateway, run, pick, fact } = setup(plus, standard);
+    const getVoice = vi
+      .fn()
+      .mockResolvedValue({
+        voiceId,
+        enabled: true,
+        modelKey: plus,
+        tags: ['legacy'],
+        sampleMediaId: characterId,
+        providerVoiceKey: 'existing-slot',
+      });
+    const readBytes = vi.fn(),
+      personalVoiceRoute = vi.fn(),
+      messageVoiceId = vi.fn().mockResolvedValue(voiceId);
+    Object.assign(gateway, {
+      assets: { getVoice, messageVoiceId },
+      media: { readBytes },
+      scenarios: { pick, personalVoiceRoute },
+    });
+    fact.mockResolvedValue({
+      modelKey: plus,
+      upstreamStatus: 'active',
+      entry: {
+        modelKey: plus,
+        upstreamId: 'qwen',
+        upstreamModelId: plus,
+        enabled: true,
+        capabilities: ['voice_output'],
+        scenarios: ['voice_message'],
+      },
+    });
+    expect(await gateway.speechSynthesisReady(base)).toBe(true);
+    await gateway.synthesizeSpeech({ ...base, format: 'ogg_opus' });
+    expect(run.mock.calls[0]?.[1]).toMatchObject({ modelKey: plus, upstreamId: 'qwen' });
+    const invoke = run.mock.calls[0]![3] as (target: object, adapter: object) => Promise<unknown>;
+    const synthesize = vi.fn().mockResolvedValue({ ok: false, category: 'provider_error' });
+    await invoke({ model: plus }, { synthesize });
+    expect(synthesize).toHaveBeenCalledWith(
+      { model: plus },
+      expect.objectContaining({ voice: 'existing-slot' }),
+    );
+    expect(personalVoiceRoute).not.toHaveBeenCalled();
+    expect(readBytes).not.toHaveBeenCalled();
+    pick.mockResolvedValueOnce({ facts: { modelKey: standard } }).mockResolvedValueOnce(null);
+    expect(await gateway.speechSynthesisReady(base)).toBe(false);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
   it('refuses stale legacy binding after the selected model changes', async () => {
     const { gateway, run } = setup('legacy-qwen', 'other');
     Object.assign(gateway, {
