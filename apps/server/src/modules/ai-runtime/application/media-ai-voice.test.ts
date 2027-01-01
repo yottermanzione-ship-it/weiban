@@ -247,6 +247,27 @@ it('缺少对应项、跨角色占用、模型预检不可用或偏好读取异�
   expect(synthesizeSpeech).toHaveBeenCalledWith(expect.objectContaining({ voiceId: mimo.id }));
 });
 
+it('老角色只有 MiMo 复刻绑定时选千问仍用原声音，选择不改写', async () => {
+  const { service, account, synthesizeSpeech, scope } = setup();
+  const original = mimo.modelKey,
+    tag = qwen.sampleMediaId;
+  try {
+    mimo.modelKey = 'xiaomi/mimo-v2.5-tts-voiceclone';
+    qwen.sampleMediaId = randomUUID();
+    scope.defaultKey = mimo.id;
+    account.set(userId, 'qwen-audio-3.0-tts-plus');
+    expect(await service.resolveVoice(characterId, null, null, userId)).toBe(mimo.id);
+    expect((await service.planExtras(input))?.[0]?.type).toBe('voice');
+    expect(synthesizeSpeech).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ voiceId: mimo.id }),
+    );
+    expect(account.get(userId)).toBe('qwen-audio-3.0-tts-plus');
+  } finally {
+    mimo.modelKey = original;
+    qwen.sampleMediaId = tag;
+  }
+});
+
 it('推荐千问停用时，已选个人录音仍由 MIMO 合成，MIMO 故障不发起其他合成', async () => {
   const { service, media, account, synthesizeSpeech } = setup();
   const voiceId = randomUUID();

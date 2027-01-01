@@ -140,6 +140,7 @@ type PreviewInput = Parameters<NonNullable<ModelGatewayMediaPort['previewPersona
 type MessageVoice = NonNullable<Awaited<ReturnType<MediaAssetReadPort['getVoice']>>> & {
   personal?: PersonalVoiceRoute;
   platformReference?: PersonalVoiceRoute;
+  compatibleWith?: string;
 };
 interface Resolved {
   modelKey: string;
@@ -290,14 +291,18 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
     voiceId: string;
   }): Promise<MessageVoice | null> {
     const normal = await this.assets.getVoice(input.voiceId, input.characterId);
+    const selected =
+      normal?.enabled && input.characterId && normal.tags?.includes('legacy')
+        ? (await this.scenarios?.pick(input.userId, 'voice_message', input.characterId))?.facts
+            .modelKey
+        : undefined;
     if (
       normal?.enabled &&
       input.characterId &&
       normal.modelKey === 'qwen-audio-3.0-tts-plus' &&
       normal.tags?.includes('legacy') &&
       normal.sampleMediaId &&
-      (await this.scenarios?.pick(input.userId, 'voice_message', input.characterId))?.facts
-        .modelKey === PERSONAL_MODEL
+      selected === PERSONAL_MODEL
     ) {
       const reference = await this.assets.messageVoiceId?.(
         input.characterId,
@@ -320,6 +325,14 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
         providerVoiceKey: 'mimo-reference:' + normal.sampleMediaId,
         platformReference: route,
       };
+    }
+    if (normal && input.characterId && selected && selected !== normal.modelKey) {
+      if (
+        (await this.assets.messageVoiceId?.(input.characterId, input.voiceId, selected)) !==
+        input.voiceId
+      )
+        return null;
+      return { ...normal, compatibleWith: selected };
     }
     if (normal) return normal;
     const { userId, characterId, voiceId } = input;
@@ -520,6 +533,7 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
             input,
             undefined,
             voice.tags?.includes('legacy') === true,
+            voice.compatibleWith,
           );
       if (!model.ok) return model;
       const providerVoice = await this.providerVoice(voice);
@@ -856,6 +870,7 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
       },
       undefined,
       voice.tags?.includes('legacy') === true,
+      voice.compatibleWith,
     );
     if (!model.ok) return false;
     // 预检不读参考音频字节；只核对与 providerVoice 相同的登记关系，真正合成时再完整校验。
@@ -1333,6 +1348,7 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
     base: MediaCallBase & { size?: GenerateImageInput['size'] },
     callComponent?: 'asr' | 'tts',
     legacyVoice = false,
+    compatibleWith?: string,
   ): Promise<PortResult<Resolved, GenerateError>> {
     let picked: ModelFacts | null;
     if (service === 'web_search') picked = await this.catalog.internalModel('web_search');
@@ -1353,14 +1369,14 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
           picked = await this.catalog.recommendedModel(scenario);
       }
     }
-    // 旧卡仅在没有场景偏好时默认使用自己的登记模型。选音到合成之间若模型
-    // 已变化，不能用旧绑定覆盖新选择。通话仍按原有组件模型处理。
+    // 仅旧平台音色可保留其既有登记模型。若选音到合成间偏好变化，不复用过期判定。
     if (service === 'speech_synthesis' && legacyVoice && preferredModelKey) {
       if (
         !callComponent &&
         base.purpose === 'voice' &&
-        picked &&
-        picked.modelKey !== preferredModelKey
+        (compatibleWith
+          ? picked?.modelKey !== compatibleWith
+          : picked && picked.modelKey !== preferredModelKey)
       )
         return { ok: false, error: 'model_unavailable' };
       const legacy = await this.catalog.fact(preferredModelKey);

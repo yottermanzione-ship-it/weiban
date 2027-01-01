@@ -63,7 +63,25 @@ export function messageVoiceId(choices: VoiceEntry[], voiceId: string, modelKey:
   const peers = choices.filter(
     (row) => row.enabled && row.modelKey === modelKey && sameSourcePair(source, row),
   );
-  return peers.length === 1 ? peers[0]!.id : null;
+  if (peers.length) return peers.length === 1 ? peers[0]!.id : null;
+  // 仅保留旧站的既有音色槽位。不同代的 TTS 不通用，不能把旧槽位键发给另一型号。
+  // 明确选择 MiMo 复刻时，由资产服务另外验证参考录音归属，不能在这里改用千问。
+  if (!source.tags.includes('legacy')) return null;
+  const plus = 'qwen-audio-3.0-tts-plus';
+  const flash = 'qwen/qwen-audio-3.1-tts-flash';
+  const standard = 'xiaomi/mimo-v2.5-tts';
+  const clone = 'xiaomi/mimo-v2.5-tts-voiceclone';
+  if (![plus, flash, standard, clone].includes(modelKey)) return null;
+  if (source.modelKey === standard && source.providerVoiceKey === 'mimo_default') return source.id;
+  if (modelKey === clone || ![plus, clone].includes(source.modelKey) || !source.sampleMediaId)
+    return null;
+  const registered = modelKey === standard ? clone : plus;
+  if (source.modelKey === registered) return source.id;
+  const compatible = choices.filter(
+    (row) => row.enabled && row.modelKey === registered && sameSourcePair(source, row),
+  );
+  if (compatible.length) return compatible.length === 1 ? compatible[0]!.id : null;
+  return choices.length === 1 ? source.id : null;
 }
 
 export function voiceChoices<T extends VoiceEntry>(rows: T[], scope: VoiceScope): T[] {

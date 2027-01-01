@@ -1015,7 +1015,7 @@ export class MediaAiService {
     sourceId: string,
     sourceModel?: string,
   ) {
-    // 经场景 pick 读取角色覆盖或账号偏好。只有明确未选时才沿用原绑定，读取失败不换模型。
+    // 按角色覆盖或账号偏好找同源音色。旧型号不兼容时只可沿用已核准的角色绑定。
     const modelKey = await this.gateway?.getSelectedModelKey?.({
       userId,
       characterId,

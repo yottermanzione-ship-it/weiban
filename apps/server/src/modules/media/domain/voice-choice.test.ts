@@ -140,6 +140,25 @@ it('通用列表、退役旧键、停用或冲突的旧卡没有专属代表，�
   expect(messageVoiceId(catalog.items, qwen.id, mimo.modelKey)).toBeNull();
 });
 
+it('旧库单侧槽位保留，双侧优先按用户选的服务，同一槽位不发送到不同型号', () => {
+  const plus = 'qwen-audio-3.0-tts-plus',
+    flash = 'qwen/qwen-audio-3.1-tts-flash';
+  const standard = 'xiaomi/mimo-v2.5-tts',
+    clone = 'xiaomi/mimo-v2.5-tts-voiceclone';
+  const q = { ...qwen, modelKey: plus };
+  const m = { ...mimo, modelKey: clone };
+  for (const target of [plus, flash, standard, clone]) {
+    expect(messageVoiceId([m], m.id, target)).toBe(m.id);
+    expect(messageVoiceId([q], q.id, target)).toBe(target === clone ? null : q.id);
+    for (const row of [m, q])
+      expect(messageVoiceId([m, q], row.id, target)).toBe(
+        [plus, flash].includes(target) ? q.id : m.id,
+      );
+  }
+  expect(messageVoiceId([m], m.id, 'unknown')).toBeNull();
+  expect(messageVoiceId([{ ...m, tags: [] }], m.id, plus)).toBeNull();
+});
+
 it('显式绑定的系统默认音色仍能播放，不显示成角色专属音色', () => {
   const stock = {
     ...spare,
