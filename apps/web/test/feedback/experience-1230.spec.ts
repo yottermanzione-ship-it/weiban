@@ -25,7 +25,7 @@ for (const narrow of [false, true]) {
       await page.getByRole('button', { name: '重置角色', exact: true }).click();
       const first = page.getByRole('dialog', { name: '重置角色？' });
       await first.getByRole('checkbox').check();
-      await expect(first).toContainText('专属音色');
+      await expect(first).toContainText('自定义音色');
       await first.getByRole('button', { name: '继续' }).click();
       const last = page.getByRole('dialog', { name: '再次确认重置' });
       await expect(last).toContainText('保留自定义人设');

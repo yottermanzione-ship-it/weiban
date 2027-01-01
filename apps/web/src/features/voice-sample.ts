@@ -1,3 +1,5 @@
+import type { Voice } from '@weiban/contracts';
+
 /** 浏览器内先检查、混成单声道和去掉文件名等元数据，确认授权后才上传规范 PCM。 */
 export function encodePersonalWav(
   buffer: Pick<AudioBuffer, 'sampleRate' | 'length' | 'numberOfChannels' | 'getChannelData'>,
@@ -85,4 +87,45 @@ export async function prepareVoiceSample(file: File) {
     throw new Error('无法解码，请换成 MP3 或 WAV 录音');
   }
   return { wav: encodePersonalWav(decoded), seconds: decoded.length / 24000 };
+}
+
+/** 仅根据 dedicatedVoiceId 识别角色专属音色代表项，绝不将通用音色当作专属。 */
+export function resolveDedicatedVoice(
+  data: { items: Voice[]; dedicatedVoiceId?: string | null } | undefined,
+): Voice | null {
+  const id = data?.dedicatedVoiceId;
+  if (!id) return null;
+  return data.items.find((voice) => voice.enabled && voice.voiceId === id) ?? null;
+}
+
+/** 旧版选中任一同角色已绑定音色，或未指定（null）时，均视为选中专属音色。 */
+export function isDedicatedVoiceSelected(
+  voiceId: string | null,
+  data: { items: Voice[]; dedicatedVoiceId?: string | null } | undefined,
+  personalVoiceId: string | null,
+): boolean {
+  const dedicated = resolveDedicatedVoice(data);
+  if (!dedicated) return false;
+  if (personalVoiceId && voiceId === personalVoiceId) return false;
+  if (voiceId === null) return true;
+  return (
+    voiceId === dedicated.voiceId ||
+    data!.items.some((voice) => voice.enabled && voice.voiceId === voiceId)
+  );
+}
+
+/** 将服务端返回的 Base64 WAV 转为 Blob，通过 blob: URL 播放以符合 CSP media-src。 */
+export function decodePersonalPreviewWav(audioBase64: string): Blob {
+  const clean = audioBase64.replace(/\s+/g, '');
+  if (!clean) throw new Error('试听音频为空，请稍后重试');
+  let binary: string;
+  try {
+    binary = atob(clean);
+  } catch {
+    throw new Error('试听音频格式异常，请稍后重试');
+  }
+  if (!binary.length) throw new Error('试听音频为空，请稍后重试');
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: 'audio/wav' });
 }

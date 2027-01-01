@@ -43,6 +43,7 @@ import { ChatProvider } from '../../src/app/chat.js';
 import { api, localStore } from '../../src/data/client.js';
 import { TimelinePage } from '../../src/features/timeline.js';
 import { VoicePickerPage } from '../../src/features/voices.js';
+import { CustomVoicePage } from '../../src/features/personal-voice.js';
 import { SnackbarHost, ToastHost, showToast } from '../../src/features/toast.js';
 import { NavBar } from '../../src/features/shell-kit.js';
 const params = new URLSearchParams(location.search);
@@ -129,7 +130,47 @@ const recordedCalls: unknown[] = [];
 Object.assign(window, { fixtureCalls: recordedCalls });
 const samples = new Map<string, PersonalVoice>();
 const selected = new Map<string, string | null>();
+if (params.get('selectedVoice') === 'pair') {
+  selected.set(CHAR_1, CHAR_1 + '-1');
+}
 const voiceState = params.get('voice') ?? 'ready';
+if (params.get('preSaved') === '1') {
+  samples.set(CHAR_1, {
+    voiceId: CHAR_1 + '-personal',
+    durationMs: 4200,
+    sizeBytes: 25200,
+    createdAt: OLD,
+  });
+}
+function makePreviewWavBase64() {
+  const rate = 8000;
+  const length = rate / 5;
+  const buffer = new ArrayBuffer(44 + length * 2);
+  const view = new DataView(buffer);
+  const writeTag = (at: number, text: string) => {
+    for (let i = 0; i < text.length; i++) view.setUint8(at + i, text.charCodeAt(i));
+  };
+  writeTag(0, 'RIFF');
+  view.setUint32(4, 36 + length * 2, true);
+  writeTag(8, 'WAVEfmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeTag(36, 'data');
+  view.setUint32(40, length * 2, true);
+  for (let i = 0; i < length; i++) {
+    view.setInt16(44 + i * 2, Math.round(Math.sin((i * 2 * Math.PI * 520) / rate) * 3000), true);
+  }
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]!);
+  return btoa(binary);
+}
+const PREVIEW_WAV_BASE64 = makePreviewWavBase64();
 const news = [
   ['new_work', '2026-12-28', '电影《南下的风》正式上映。'],
   ['event', '2026-12-24', '在广州参加新片映后交流会。'],
@@ -226,8 +267,26 @@ Object.assign(api, {
     if (endpoint === VoiceEndpoints.personalVoice)
       return { state: voiceState, sample: voice ?? null };
     if (endpoint === VoiceEndpoints.characterVoices) {
-      const models = id === CHAR_1 ? ['千问', 'MIMO'] : ['千问'];
+      if (id === CHAR_2 || params.get('dedicated') === '0') {
+        return {
+          dedicatedVoiceId: null,
+          items: [
+            {
+              voiceId: id + '-generic',
+              name: '通用清音',
+              tags: [],
+              enabled: true,
+              sampleMediaId: 'preview-generic',
+              sampleUrl:
+                demo?.[0] ??
+                'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=',
+            },
+          ],
+        };
+      }
+      const models = ['千问', 'MIMO'];
       return {
+        dedicatedVoiceId: id + '-0',
         items: models.map((label, i) => ({
           voiceId: id + '-' + i,
           name: label + ' / ' + role,
@@ -239,6 +298,16 @@ Object.assign(api, {
             'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=',
         })),
       };
+    }
+    if (endpoint === VoiceEndpoints.previewPersonalVoice) {
+      if (!voice || voice.voiceId !== options.params?.voiceId || voiceState === 'unavailable')
+        throw new ApiFailure('service_unavailable', '合成试听暂不可用', 503);
+      if (params.get('slowPreview') === '1') {
+        await new Promise<void>((resolve) => Object.assign(window, { finishPreview: resolve }));
+      }
+      if (params.get('previewFail') === '1')
+        throw new ApiFailure('service_unavailable', '合成试听暂不可用，请稍后重试', 503);
+      return { audioBase64: PREVIEW_WAV_BASE64 };
     }
     if (endpoint === VoiceEndpoints.uploadPersonalVoice) {
       if (
@@ -312,6 +381,7 @@ function PreviewRoutes() {
   return (
     <Routes>
       <Route path="/characters/:characterId/voice" element={<VoicePickerPage />} />
+      <Route path="/characters/:characterId/voice/custom" element={<CustomVoicePage />} />
       <Route path="/characters/:characterId/timeline" element={<TimelinePage />} />
       <Route path="*" element={<ReturnPage />} />
     </Routes>

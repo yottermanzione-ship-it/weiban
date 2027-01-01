@@ -538,7 +538,7 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
                     <>
                       <p>只清空私聊，好感度归零。</p>
                       <p>
-                        <span className="phrase">保留记忆和专属音色，</span>
+                        <span className="phrase">保留记忆和自定义音色，</span>
                         <span className="phrase">补充设定和聊天偏好不变。</span>
                       </p>
                       <p>
@@ -553,7 +553,7 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
                         <li>私聊记录、记忆和好感度</li>
                         <li>补充设定、备注和称呼</li>
                         <li>自定义头像、欢迎语</li>
-                        <li>专属音色、卡片和宠物</li>
+                        <li>自定义音色、卡片和宠物</li>
                         <li>宠物相册和养成数据</li>
                         <li>私人动态、点赞和评论</li>
                       </ul>

@@ -49,7 +49,13 @@ export function ToastHost() {
           {glyph[toast.kind]}
         </span>
       )}
-      <span>{toast.text}</span>
+      <span className="toast-text">
+        {toast.text.split('\n').map((line, index) => (
+          <span key={index} className="toast-line">
+            {line}
+          </span>
+        ))}
+      </span>
     </div>
   );
 }

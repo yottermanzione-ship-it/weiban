@@ -5,17 +5,20 @@ import { CompanionEndpoints, VoiceEndpoints } from '@weiban/contracts';
 import { api } from '../data/client.js';
 import { useRemote, friendlyError } from '../data/use-remote.js';
 import { showToast } from './toast.js';
-import { PersonalVoicePanel } from './personal-voice.js';
 import { CheckSlot, MenuRow, NavBar } from './shell-kit.js';
+import { isDedicatedVoiceSelected, resolveDedicatedVoice } from './voice-sample.js';
+
+const NO_DEDICATED_HINT = '该角色暂无专属音色。\n可以尝试自定义音色。';
 
 /**
- * TA 的声音（media-l5.md 第 6 节；MED-03 第 1 条）：从音色库给角色换音色。
- * 第一行 = 默认音色（voiceId 为 null 时使用预设角色默认 / 平台默认）。试听用预先生成的音频，不扣费。
+ * 单聊高级「TA 的声音」一级页：仅展示「专属音色」和「自定义音色」两项。
+ * 专属音色严格以 characterVoices.dedicatedVoiceId 为准，无专属时灰显，点按给出两行短提示。
  */
 export function VoicePickerPage() {
   const { characterId = '' } = useParams();
   return <VoicePicker key={api.ownerKey() + '|' + characterId} characterId={characterId} />;
 }
+
 function VoicePicker({ characterId }: { characterId: string }) {
   const owner = api.ownerKey();
   const [busy, setBusy] = useState(false);
@@ -31,24 +34,35 @@ function VoicePicker({ characterId }: { characterId: string }) {
     true,
     'focus',
   );
+  const personal = useRemote(
+    VoiceEndpoints.personalVoice,
+    { params: { characterId }, networkOnly: true },
+    true,
+    'focus',
+  );
   const [chosen, setChosen] = useState<string | null | undefined>(undefined);
-  const [playing, setPlaying] = useState<string | null>(null);
+  const [playing, setPlaying] = useState(false);
   const audio = useRef<HTMLAudioElement | null>(null);
   const mounted = useRef(false);
-  const recording = useRef<HTMLAudioElement | null>(null);
   const ready = !!companion.data && !companion.error;
   const current = chosen !== undefined ? chosen : (companion.data?.voiceId ?? null);
+  const dedicated = resolveDedicatedVoice(voices.data);
+  const personalVoiceId = personal.data?.sample?.voiceId ?? null;
+  const customSelected = !!personalVoiceId && current === personalVoiceId;
+  const dedicatedSelected = isDedicatedVoiceSelected(current, voices.data, personalVoiceId);
+
   useEffect(() => {
-    if (
-      playing &&
-      (voices.error ||
-        !voices.data?.items.some((voice) => voice.enabled && voice.voiceId === playing))
-    ) {
-      audio.current?.pause();
-      audio.current = null;
-      setPlaying(null);
+    if (playing && (voices.error || !dedicated?.sampleUrl)) {
+      if (audio.current) {
+        audio.current.onended = null;
+        audio.current.onerror = null;
+        audio.current.pause();
+        audio.current = null;
+      }
+      setPlaying(false);
     }
-  }, [voices.data, voices.error, playing]);
+  }, [voices.error, dedicated?.sampleUrl, playing]);
+
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -61,50 +75,62 @@ function VoicePicker({ characterId }: { characterId: string }) {
       }
     };
   }, [characterId]);
-  function preview(voiceId: string, url: string | null) {
-    if (api.ownerKey() !== owner) return;
-    recording.current?.pause();
-    audio.current?.pause();
-    if (playing === voiceId || !url) {
+
+  function stop() {
+    if (audio.current) {
+      audio.current.onended = null;
+      audio.current.onerror = null;
+      audio.current.pause();
       audio.current = null;
-      setPlaying(null);
+    }
+    setPlaying(false);
+  }
+
+  function previewDedicated() {
+    if (api.ownerKey() !== owner || !dedicated?.sampleUrl) return;
+    if (playing) {
+      stop();
       return;
     }
-    const element = new Audio(url);
+    stop();
+    const element = new Audio(dedicated.sampleUrl);
     audio.current = element;
     element.onended = () => {
-      if (audio.current === element) setPlaying(null);
+      if (audio.current === element) {
+        audio.current = null;
+        setPlaying(false);
+      }
     };
     element.onerror = () => {
       if (audio.current !== element) return;
       audio.current = null;
-      setPlaying(null);
-      showToast('试听加载失败');
+      setPlaying(false);
+      if (mounted.current && api.ownerKey() === owner) showToast('试听加载失败');
     };
-    setPlaying(voiceId);
+    setPlaying(true);
     void element.play().catch(() => {
       if (audio.current === element) {
         audio.current = null;
-        setPlaying(null);
-        showToast('试听加载失败');
+        setPlaying(false);
+        if (mounted.current && api.ownerKey() === owner) showToast('试听加载失败');
       }
     });
   }
-  function stop() {
-    audio.current?.pause();
-    audio.current = null;
-    setPlaying(null);
-  }
-  function choose(voiceId: string | null) {
-    if (!ready || busy || voiceId === current || api.ownerKey() !== owner) return;
-    recording.current?.pause();
+
+  function chooseDedicated() {
+    if (!dedicated) {
+      stop();
+      showToast(NO_DEDICATED_HINT, 2500);
+      return;
+    }
+    if (!ready || busy || dedicatedSelected || api.ownerKey() !== owner) return;
     setBusy(true);
     stop();
-    setChosen(voiceId);
+    setChosen(dedicated.voiceId);
     void api
       .call(CompanionEndpoints.updateForCharacter, {
         params: { characterId },
-        body: { voiceId },
+        body: { voiceId: dedicated.voiceId },
       })
       .then((value) => {
         if (mounted.current && api.ownerKey() === owner) {
@@ -122,12 +148,13 @@ function VoicePicker({ characterId }: { characterId: string }) {
         if (mounted.current) setBusy(false);
       });
   }
+
   return (
     <main className="voice-options">
       <NavBar title="TA 的声音" fallback={`/characters/${characterId}`} />
       {((voices.loading && !voices.data) || (companion.loading && !companion.data)) && (
         <div className="panel rows" aria-busy="true">
-          {[0, 1, 2].map((i) => (
+          {[0, 1].map((i) => (
             <div key={i} className="skeleton-row" />
           ))}
         </div>
@@ -136,10 +163,12 @@ function VoicePicker({ characterId }: { characterId: string }) {
         <div className="empty">
           <p>暂时无法读取音色</p>
           <button
+            type="button"
             className="text-button"
             onClick={() => {
               voices.refresh();
               companion.refresh();
+              personal.refresh();
             }}
           >
             重试
@@ -148,64 +177,46 @@ function VoicePicker({ characterId }: { characterId: string }) {
       )}
       {voices.data && !voices.error && ready && (
         <div className="panel voice-list">
-          <button
-            className="voice-row"
-            disabled={busy}
-            onClick={() => choose(null)}
-            aria-pressed={current === null}
-          >
-            {/* 与下面各行的试听按钮同宽占位，名字和对号上下对齐（10-21 G2） */}
-            <span className="voice-play-slot" aria-hidden />
-            <span className="voice-name">默认音色</span>
-            <CheckSlot checked={current === null} />
-          </button>
-          {voices.data.items
-            .filter((v) => v.enabled)
-            .map((voice) => (
-              <div key={voice.voiceId} className="voice-row">
-                {voice.sampleUrl ? (
-                  <button
-                    type="button"
-                    className="icon-button"
-                    aria-label={playing === voice.voiceId ? '停止试听' : `试听 ${voice.name}`}
-                    onClick={() => preview(voice.voiceId, voice.sampleUrl)}
-                  >
-                    {playing === voice.voiceId ? <Pause size={19} /> : <Play size={19} />}
-                  </button>
-                ) : (
-                  <span className="voice-play-slot" aria-hidden />
-                )}
-                <button
-                  className="voice-choose"
-                  aria-pressed={current === voice.voiceId}
-                  disabled={busy}
-                  onClick={() => choose(voice.voiceId)}
-                >
-                  <span className="voice-name">{voice.name}</span>
-                  <CheckSlot checked={current === voice.voiceId} />
-                </button>
-              </div>
-            ))}
+          <div className={`voice-row${dedicated ? '' : ' is-unavailable'}`}>
+            <button
+              type="button"
+              className="voice-choose"
+              aria-pressed={dedicatedSelected}
+              data-unavailable={!dedicated ? 'true' : undefined}
+              disabled={busy && !!dedicated}
+              onClick={chooseDedicated}
+            >
+              <span className="voice-name">专属音色</span>
+            </button>
+            {dedicated?.sampleUrl && (
+              <button
+                type="button"
+                className="icon-button voice-preview-btn"
+                aria-label={playing ? '停止试听' : '试听专属音色'}
+                onClick={previewDedicated}
+              >
+                {playing ? <Pause size={19} /> : <Play size={19} />}
+              </button>
+            )}
+            {dedicatedSelected && (
+              <span className="voice-end-slot">
+                <CheckSlot checked />
+              </span>
+            )}
+          </div>
+          <MenuRow
+            to={`/characters/${characterId}/voice/custom`}
+            label="自定义音色"
+            value={!customSelected && personal.data?.sample ? '已保存' : undefined}
+            right={customSelected ? <CheckSlot checked /> : undefined}
+          />
         </div>
       )}
-      <PersonalVoicePanel
-        recording={recording}
-        characterId={characterId}
-        current={current}
-        choose={choose}
-        stop={stop}
-        locked={setBusy}
-        busy={busy || !ready}
-        deleted={(id) => {
-          setChosen(undefined);
-          companion.reconcile((old) => (old.voiceId === id ? { ...old, voiceId: null } : old));
-        }}
-      />
     </main>
   );
 }
 
-/** 入口不依赖音色库或合成线路。仅已选音色需要查询名称。 */
+/** 入口不依赖音色库或合成线路。仅按专属或自定义状态展示简短摘要。 */
 export function VoiceRow({
   characterId,
   voiceId,
@@ -216,22 +227,18 @@ export function VoiceRow({
   const voices = useRemote(
     VoiceEndpoints.characterVoices,
     { params: { characterId }, networkOnly: true },
-    !!voiceId,
+    true,
     'focus',
   );
-  const publicName = voices.data?.items.find((v) => v.voiceId === voiceId)?.name;
   const own = useRemote(
     VoiceEndpoints.personalVoice,
     { params: { characterId }, networkOnly: true },
-    !!voiceId && !publicName && (!!voices.error || !!voices.data),
+    !!voiceId,
     'focus',
   );
-  const name = voiceId && own.data?.sample?.voiceId === voiceId ? 'MIMO / 我的录音' : publicName;
-  return (
-    <MenuRow
-      to={`/characters/${characterId}/voice`}
-      label="TA 的声音"
-      value={voiceId ? (name ?? (voices.loading || own.loading ? '' : '暂不可用')) : '默认音色'}
-    />
-  );
+  const personalId = own.data?.sample?.voiceId ?? null;
+  const customSelected = !!voiceId && personalId === voiceId;
+  const dedicatedSelected = isDedicatedVoiceSelected(voiceId, voices.data, personalId);
+  const value = customSelected ? '自定义音色' : dedicatedSelected ? '专属音色' : undefined;
+  return <MenuRow to={`/characters/${characterId}/voice`} label="TA 的声音" value={value} />;
 }

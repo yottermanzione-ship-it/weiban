@@ -209,6 +209,7 @@ const NewFriendsPage = lazyRoute(() => import('../features/new-friends.js'), 'Ne
 const RelationsPage = lazyRoute(() => import('../features/relations.js'), 'RelationsPage');
 const MyStickersPage = lazyRoute(() => import('../features/stickers.js'), 'MyStickersPage');
 const VoicePickerPage = lazyRoute(() => import('../features/voices.js'), 'VoicePickerPage');
+const CustomVoicePage = lazyRoute(() => import('../features/personal-voice.js'), 'CustomVoicePage');
 
 const AchievementsPage = lazyRoute(() => import('../features/cards.js'), 'AchievementsPage');
 const CardAlbumPage = lazyRoute(() => import('../features/cards.js'), 'CardAlbumPage');
@@ -293,7 +294,7 @@ const ownHeader = [
   /^\/(sticker-store|support)(\/|$)/,
   /^\/me\/status$/,
   /^\/settings\/plugins$/,
-  /^\/characters\/[^/]+\/(timeline|anniversaries|annual-letter|moments|relations|voice|cards|supplement|memories|murmurs|persona)\/?$/,
+  /^\/characters\/[^/]+\/(timeline|anniversaries|annual-letter|moments|relations|voice(\/custom)?|cards|supplement|memories|murmurs|persona)\/?$/,
   /^\/(imports|pets|plaza|play|roles|role-requests)(\/|$)/,
   /^\/settings\/delete-account$/,
   /^\/(share|search)(\/|$)/,
@@ -696,6 +697,10 @@ function Shell({ phone }: { phone: ReturnType<typeof usePhonePolicy> }) {
                     <Route path="/plaza/publish" element={<PublishPage />} />
                     <Route path="/plaza/report" element={<ReportPage />} />
                     <Route path="/characters/:characterId/voice" element={<VoicePickerPage />} />
+                    <Route
+                      path="/characters/:characterId/voice/custom"
+                      element={<CustomVoicePage />}
+                    />
                     <Route path="/calls/:callId" element={<CallLinkPage />} />
                     <Route path="/coming-soon/:feature" element={<ComingSoonPage />} />
                     <Route path="/miniapps" element={<MiniAppsHomePage />} />

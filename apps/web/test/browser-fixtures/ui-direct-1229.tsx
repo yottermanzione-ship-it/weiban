@@ -76,6 +76,7 @@ import { TimelinePage } from '../../src/features/timeline.js';
 import { MomentsFeedPage } from '../../src/features/moments.js';
 import { EcologyPage } from '../../src/features/ecology.js';
 import { VoicePickerPage } from '../../src/features/voices.js';
+import { CustomVoicePage } from '../../src/features/personal-voice.js';
 import { RolePlazaHubPage } from '../../src/features/role-plaza.js';
 import { StickerStorePage } from '../../src/features/sticker-store.js';
 import { ConversationPage } from '../../src/features/chat.js';
@@ -127,9 +128,57 @@ const groupLocked = params.get('locked') === '1';
 const failRemoveNewFriend = params.get('failRemove') === '1';
 const balancePoints = Number(params.get('balance') ?? '1234.56');
 let selfChatEnabled = params.get('selfChat') === '1';
-let voice: PersonalVoice | null = null;
-let chosenVoice: string | null = null;
+const DEDICATED_VOICE_ID = '0199f0a0-0000-7000-8000-000000005505';
+const DEDICATED_PAIR_ID = '0199f0a0-0000-7000-8000-000000005506';
+const SAVED_PERSONAL_ID = '0199f0a0-0000-7000-8000-000000005001';
+let voice: PersonalVoice | null =
+  params.get('preSaved') === '1'
+    ? {
+        voiceId: SAVED_PERSONAL_ID,
+        durationMs: 4200,
+        sizeBytes: 25200,
+        createdAt: OLD,
+      }
+    : null;
+let chosenVoice: string | null =
+  params.get('selected') === 'pair'
+    ? DEDICATED_PAIR_ID
+    : params.get('selected') === 'personal' && voice
+      ? voice.voiceId
+      : null;
 let voiceState = params.get('voice') ?? 'ready';
+const hasDedicated = params.get('dedicated') !== '0';
+let failPreview = params.get('previewFail') === '1';
+const slowPreview = params.get('slowPreview') === '1';
+function makePreviewWavBase64() {
+  const rate = 8000;
+  const length = rate / 5;
+  const buffer = new ArrayBuffer(44 + length * 2);
+  const view = new DataView(buffer);
+  const writeTag = (at: number, text: string) => {
+    for (let i = 0; i < text.length; i++) view.setUint8(at + i, text.charCodeAt(i));
+  };
+  writeTag(0, 'RIFF');
+  view.setUint32(4, 36 + length * 2, true);
+  writeTag(8, 'WAVEfmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeTag(36, 'data');
+  view.setUint32(40, length * 2, true);
+  for (let i = 0; i < length; i++) {
+    view.setInt16(44 + i * 2, Math.round(Math.sin((i * 2 * Math.PI * 520) / rate) * 3000), true);
+  }
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]!);
+  return btoa(binary);
+}
+const PREVIEW_WAV_BASE64 = makePreviewWavBase64();
 
 const recordedCalls: Array<{ path: string; method?: string; params?: unknown; body?: unknown }> =
   [];
@@ -797,6 +846,43 @@ Object.assign(api, {
       return endpoint === ChatEndpoints.clearHistory ? { clearedThroughSeq: dm.lastSeq } : null;
     }
     if (endpoint === VoiceEndpoints.personalVoice) return { state: voiceState, sample: voice };
+    if (endpoint === VoiceEndpoints.characterVoices)
+      return hasDedicated
+        ? {
+            dedicatedVoiceId: DEDICATED_VOICE_ID,
+            items: [
+              {
+                name: '千问 / 阿满',
+                enabled: true,
+                tags: [],
+                voiceId: DEDICATED_VOICE_ID,
+                sampleMediaId: 'preview-1',
+                sampleUrl:
+                  'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=',
+              },
+              {
+                name: 'MIMO / 阿满',
+                enabled: true,
+                tags: [],
+                voiceId: DEDICATED_PAIR_ID,
+                sampleMediaId: 'preview-2',
+                sampleUrl: null,
+              },
+            ],
+          }
+        : {
+            dedicatedVoiceId: null,
+            items: [
+              {
+                name: '清禾',
+                enabled: true,
+                tags: [],
+                voiceId: DEDICATED_VOICE_ID,
+                sampleMediaId: null,
+                sampleUrl: null,
+              },
+            ],
+          };
     if (endpoint === VoiceEndpoints.listVoices)
       return {
         items: [
@@ -804,11 +890,24 @@ Object.assign(api, {
             name: '清禾',
             enabled: true,
             tags: [],
-            voiceId: '0199f0a0-0000-7000-8000-000000005505',
+            voiceId: DEDICATED_VOICE_ID,
+            sampleMediaId: null,
             sampleUrl: null,
           },
         ],
       };
+    if (endpoint === VoiceEndpoints.previewPersonalVoice) {
+      if (!voice || voice.voiceId !== options.params?.voiceId || voiceState === 'unavailable')
+        throw new ApiFailure('service_unavailable', '合成试听服务暂不可用', 503);
+      if (slowPreview) {
+        await new Promise<void>((resolve) => Object.assign(window, { finishPreview: resolve }));
+      }
+      if (failPreview) {
+        failPreview = false;
+        throw new ApiFailure('service_unavailable', '合成试听暂不可用，请稍后重试', 503);
+      }
+      return { audioBase64: PREVIEW_WAV_BASE64 };
+    }
     if (endpoint === VoiceEndpoints.uploadPersonalVoice) {
       if (
         voice ||
@@ -1158,6 +1257,7 @@ createRoot(document.getElementById('root')!).render(
               <Route path="/chat/:conversationId/group" element={<GroupSettingsPage />} />
               <Route path="/characters/:characterId" element={<CharacterStub />} />
               <Route path="/characters/:characterId/voice" element={<VoicePickerPage />} />
+              <Route path="/characters/:characterId/voice/custom" element={<CustomVoicePage />} />
               <Route
                 path="/characters/:characterId/model/voice_message"
                 element={<VoiceModelStub />}

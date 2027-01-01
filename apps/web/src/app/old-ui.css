@@ -416,6 +416,9 @@ label.check:has(input[type='radio']) {
   overflow-wrap: anywhere;
   text-wrap: balance;
 }
+.toast-line {
+  display: block;
+}
 .toast-icon {
   display: grid;
   place-items: center;

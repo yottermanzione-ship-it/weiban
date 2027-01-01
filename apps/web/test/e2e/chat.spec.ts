@@ -1467,7 +1467,7 @@ test('回前台后，迟到的旧时间线与离线缓存不能复活已改期�
     release();
   }
 });
-test('音色库为空且语音合成不可用时，免费单聊仍可打开声音设置并仅在本机试听', async ({
+test('无专属音色且语音合成不可用时，免费单聊一级仅两项、点灰显出两行提示，子页仅本机听原录音', async ({
   page,
 }, info) => {
   await page.setViewportSize({ width: 320, height: 720 });
@@ -1487,7 +1487,7 @@ test('音色库为空且语音合成不可用时，免费单聊仍可打开声�
     }),
   );
   await page.route('**/api/v1/characters/*/voices', (route) =>
-    route.fulfill({ json: { items: [] } }),
+    route.fulfill({ json: { items: [], dedicatedVoiceId: null } }),
   );
   const writes: string[] = [];
   page.on('request', (req) => {
@@ -1505,12 +1505,21 @@ test('音色库为空且语音合成不可用时，免费单聊仍可打开声�
   await entry.scrollIntoViewIfNeeded();
   await page.screenshot({ path: info.outputPath('voice-settings.png') });
   await entry.click();
-  await expect(page.getByRole('button', { name: /默认音色/ })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
-  const panel = page.getByRole('region', { name: '专属音色' });
-  const pick = panel.getByRole('button', { name: '选录音试听' });
+  const dedicated = page.locator('.voice-choose');
+  await expect(dedicated).toHaveText('专属音色');
+  await expect(dedicated).toHaveAttribute('data-unavailable', 'true');
+  await expect(page.locator('.voice-row.is-unavailable')).toHaveCount(1);
+  await expect(page.getByText('默认音色')).toHaveCount(0);
+  await dedicated.click();
+  await expect(page.locator('.toast .toast-line')).toHaveText([
+    '该角色暂无专属音色。',
+    '可以尝试自定义音色。',
+  ]);
+  await page.screenshot({ path: info.outputPath('voice-empty-dedicated.png') });
+  await page.getByRole('link', { name: /自定义音色/ }).click();
+  const panel = page.getByRole('region', { name: '自定义音色' });
+  await expect(panel).toContainText('自定义音色合成服务暂不可用');
+  const pick = panel.getByRole('button', { name: '选择原录音' });
   await expect(pick).toBeVisible();
   await page.screenshot({ path: info.outputPath('voice-local.png') });
   const chooser = page.waitForEvent('filechooser');
@@ -1532,7 +1541,7 @@ test('音色库为空且语音合成不可用时，免费单聊仍可打开声�
   for (let i = 44; i < wav.length; i += 2)
     wav.writeInt16LE(Math.round(2000 * Math.sin(i * 0.03)), i);
   await file.setFiles({ name: 'local.wav', mimeType: 'audio/wav', buffer: wav });
-  const audio = panel.getByLabel('试听本机录音');
+  const audio = panel.getByLabel('试听原录音');
   await expect(audio).toHaveAttribute('src', /^blob:/);
   await audio.evaluate(async (node: HTMLAudioElement) => {
     node.muted = true;
@@ -1541,56 +1550,172 @@ test('音色库为空且语音合成不可用时，免费单聊仍可打开声�
     node.muted = false;
   });
   await expect(panel.getByRole('checkbox')).toHaveCount(0);
-  await expect(panel.getByText('保存音色')).toHaveCount(0);
-  await expect(panel.getByText('使用这段录音')).toHaveCount(0);
-  await expect(panel.getByText('本机试听 · 4.0 秒')).toBeVisible();
-  await expect(panel.getByText(/上传/)).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: '保存音色' })).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: '试听合成' })).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: '选用音色' })).toHaveCount(0);
+  await expect(panel).toContainText('原录音试听 · 4.0 秒');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: info.outputPath('voice-preview.png') });
   await panel.getByRole('button', { name: '取消' }).click();
   await expect(audio).toHaveCount(0);
   expect(writes).toEqual([]);
 });
-test('好友声音从真实接口加载，试听不改选择，保存后能刷新和恢复默认', async ({ page }) => {
-  const writes: string[] = [];
+test('好友声音通用项不冒充专属，有专属可试听，自定义子页走合成试听、选用与删除', async ({
+  page,
+}) => {
   const requests: string[] = [];
   page.on('request', (req) => {
     const path = new URL(req.url()).pathname;
     if (req.method() === 'GET' && path.endsWith('/voices')) requests.push(path);
-    if (req.method() === 'PATCH' && path.endsWith('/companion-settings'))
-      writes.push(req.postData() ?? '');
   });
   await openChat(page, 'browser_chat_voices');
   await page.getByRole('link', { name: '聊天信息', exact: true }).click();
   const entry = page.getByRole('link', { name: /TA 的声音/ });
-  await expect(entry).toContainText('默认');
+  await expect(entry).not.toContainText('默认');
   await entry.click();
-  const chosen = page.locator('.voice-choose').filter({ hasText: '浏览器测试音色' });
-  const reset = page.getByRole('button', { name: /默认音色/ });
-  await expect(reset).toHaveAttribute('aria-pressed', 'true');
+
+  // 真实测试服务返回通用音色且无 dedicatedVoiceId：不得将通用音色当作专属
+  const dedicated = page.locator('.voice-choose');
+  await expect(dedicated).toHaveAttribute('data-unavailable', 'true');
+  await expect(page.locator('.voice-row.is-unavailable')).toHaveCount(1);
+  await expect(page.getByText('浏览器测试音色')).toHaveCount(0);
+  await expect(page.getByText('默认音色')).toHaveCount(0);
+  expect(requests.length).toBeGreaterThan(0);
+  expect(requests.every((path) => /^\/api\/v1\/characters\/[^/]+\/voices$/.test(path))).toBe(true);
+
+  // 为真实角色音色响应标记 dedicatedVoiceId，验证专属试听与自定义合成试听完整路径
+  let savedSample: {
+    voiceId: string;
+    durationMs: number;
+    sizeBytes: number;
+    createdAt: string;
+  } | null = null;
+  let currentVoiceId: string | null = null;
+  let dedicatedId = '';
+  const previewCalls: string[] = [];
+  const synthWav = Buffer.alloc(44 + 8000 * 2);
+  synthWav.write('RIFF');
+  synthWav.writeUInt32LE(synthWav.length - 8, 4);
+  synthWav.write('WAVEfmt ', 8);
+  synthWav.writeUInt32LE(16, 16);
+  synthWav.writeUInt16LE(1, 20);
+  synthWav.writeUInt16LE(1, 22);
+  synthWav.writeUInt32LE(8000, 24);
+  synthWav.writeUInt32LE(16000, 28);
+  synthWav.writeUInt16LE(2, 32);
+  synthWav.writeUInt16LE(16, 34);
+  synthWav.write('data', 36);
+  synthWav.writeUInt32LE(synthWav.length - 44, 40);
+  for (let i = 44; i < synthWav.length; i += 2)
+    synthWav.writeInt16LE(Math.round(2200 * Math.sin(i * 0.05)), i);
+
+  await page.route('**/api/v1/characters/*/voices', async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as { items: Array<{ voiceId: string }> };
+    dedicatedId = body.items[0]?.voiceId ?? '';
+    await route.fulfill({ response, json: { ...body, dedicatedVoiceId: dedicatedId || null } });
+  });
+  await page.route('**/api/v1/characters/*/companion-settings', async (route) => {
+    const response = await route.fetch();
+    const base = (await response.json()) as Record<string, unknown>;
+    if (route.request().method() === 'PATCH') {
+      const patch = route.request().postDataJSON() as { voiceId?: string | null };
+      if (patch.voiceId !== undefined) currentVoiceId = patch.voiceId;
+    }
+    await route.fulfill({ response, status: 200, json: { ...base, voiceId: currentVoiceId } });
+  });
+  await page.route('**/api/v1/characters/*/personal-voice', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({ json: { state: 'ready', sample: savedSample } });
+      return;
+    }
+    if (route.request().method() === 'POST') {
+      savedSample = {
+        voiceId: '0199f0a0-0000-7000-8000-000000005099',
+        durationMs: 4000,
+        sizeBytes: 24000,
+        createdAt: '2026-10-05T12:00:00.000Z',
+      };
+      await route.fulfill({ status: 201, json: savedSample });
+      return;
+    }
+    await route.continue();
+  });
+  await page.route('**/api/v1/characters/*/personal-voice/*/preview', async (route) => {
+    previewCalls.push(new URL(route.request().url()).pathname);
+    await route.fulfill({ json: { audioBase64: synthWav.toString('base64') } });
+  });
+  await page.route('**/api/v1/characters/*/personal-voice/*', async (route) => {
+    if (route.request().method() === 'DELETE') {
+      if (currentVoiceId === savedSample?.voiceId) currentVoiceId = null;
+      savedSample = null;
+      await route.fulfill({ status: 204 });
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.reload();
+  await expect(dedicated).toHaveAttribute('aria-pressed', 'true');
   const playback = page.waitForResponse(
     (r) => r.request().resourceType() === 'media' && r.url().includes('/media/'),
   );
-  await page.getByRole('button', { name: '试听 浏览器测试音色', exact: true }).click();
+  await page.getByRole('button', { name: '试听专属音色', exact: true }).click();
   expect((await playback).ok()).toBe(true);
   await expect(page.getByRole('button', { name: '停止试听' })).toBeVisible();
-  await expect(reset).toHaveAttribute('aria-pressed', 'true');
-  expect(writes).toEqual([]);
-  const change = () =>
-    page.waitForResponse(
-      (r) => r.request().method() === 'PATCH' && r.url().endsWith('/companion-settings'),
-    );
-  const saved = change();
-  await chosen.click();
-  expect((await saved).ok()).toBe(true);
-  await page.reload();
-  await expect(chosen).toHaveAttribute('aria-pressed', 'true');
-  const restored = change();
-  await reset.click();
-  expect((await restored).ok()).toBe(true);
-  await page.reload();
-  await expect(reset).toHaveAttribute('aria-pressed', 'true');
-  expect(writes).toHaveLength(2);
-  expect(requests.length).toBeGreaterThan(0);
-  expect(requests.every((path) => /^\/api\/v1\/characters\/[^/]+\/voices$/.test(path))).toBe(true);
+
+  await page.getByRole('link', { name: /自定义音色/ }).click();
+  const panel = page.getByRole('region', { name: '自定义音色' });
+  const uploadWav = Buffer.alloc(44 + 16000 * 2 * 4);
+  uploadWav.write('RIFF');
+  uploadWav.writeUInt32LE(uploadWav.length - 8, 4);
+  uploadWav.write('WAVEfmt ', 8);
+  uploadWav.writeUInt32LE(16, 16);
+  uploadWav.writeUInt16LE(1, 20);
+  uploadWav.writeUInt16LE(1, 22);
+  uploadWav.writeUInt32LE(16000, 24);
+  uploadWav.writeUInt32LE(32000, 28);
+  uploadWav.writeUInt16LE(2, 32);
+  uploadWav.writeUInt16LE(16, 34);
+  uploadWav.write('data', 36);
+  uploadWav.writeUInt32LE(uploadWav.length - 44, 40);
+  for (let i = 44; i < uploadWav.length; i += 2)
+    uploadWav.writeInt16LE(Math.round(2000 * Math.sin(i * 0.03)), i);
+  await panel
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'sample.wav', mimeType: 'audio/wav', buffer: uploadWav });
+  await expect(panel.getByLabel('试听原录音')).toHaveAttribute('src', /^blob:/);
+  await panel.getByRole('checkbox').check();
+  await panel.getByRole('button', { name: '保存音色', exact: true }).click();
+  await expect(panel).toContainText('已保存 4.0 秒');
+
+  await panel.getByRole('button', { name: '试听合成', exact: true }).click();
+  const synthAudio = panel.getByLabel('试听合成效果');
+  await expect(synthAudio).toHaveAttribute('src', /^blob:/);
+  await synthAudio.evaluate(async (node: HTMLAudioElement) => {
+    node.muted = true;
+    await node.play();
+    node.pause();
+    node.muted = false;
+  });
+  expect(previewCalls).toHaveLength(1);
+  expect(previewCalls[0]).toMatch(
+    /\/personal-voice\/0199f0a0-0000-7000-8000-000000005099\/preview$/,
+  );
+  expect(currentVoiceId).toBeNull();
+
+  await panel.getByRole('button', { name: '选用音色', exact: true }).click();
+  await expect(panel).toContainText('当前已选用');
+  expect(currentVoiceId).toBe('0199f0a0-0000-7000-8000-000000005099');
+
+  await page.getByRole('button', { name: '返回', exact: true }).click();
+  await expect(dedicated).toHaveAttribute('aria-pressed', 'false');
+  await dedicated.click();
+  await expect(dedicated).toHaveAttribute('aria-pressed', 'true');
+  expect(currentVoiceId).toBe(dedicatedId);
+
+  await page.getByRole('link', { name: /自定义音色/ }).click();
+  await panel.getByRole('button', { name: '删除', exact: true }).click();
+  await page.getByRole('button', { name: '删除音色', exact: true }).click();
+  await expect(panel.getByRole('button', { name: '选择录音', exact: true })).toBeVisible();
 });
