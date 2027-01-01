@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { voiceChoices, voiceLabel } from './voice-choice.js';
+import { messageVoiceId, voiceCatalog, voiceChoices, voiceLabel } from './voice-choice.js';
 
 const qwen = {
   id: 'a',
@@ -106,4 +106,50 @@ it('不同样音但对端的供应商键已被另一个角色占用，不能通�
   expect(voiceChoices([qwen, mimo, other], { ...first, assignedElsewhere: [other.id] })).toEqual([
     qwen,
   ]);
+});
+
+it('专属代表优先用已核准的同源 MIMO，原列表顺序、两端的选择和旧键都保留', () => {
+  for (const row of [qwen, mimo]) {
+    for (const scope of [
+      { ...first, defaultKey: row.id },
+      { ...first, defaultKey: row.providerVoiceKey, legacyKey: true },
+    ]) {
+      const catalog = voiceCatalog([qwen, spare, mimo], scope);
+      expect(catalog).toEqual({ items: [qwen, mimo], dedicatedVoiceId: mimo.id });
+      for (const target of [qwen, mimo])
+        expect(messageVoiceId(catalog.items, row.id, target.modelKey)).toBe(target.id);
+      expect(messageVoiceId(catalog.items, row.id, 'qwen-other')).toBeNull();
+      expect(messageVoiceId(catalog.items, spare.id, qwen.modelKey)).toBeNull();
+    }
+  }
+});
+
+it('通用列表、退役旧键、停用或冲突的旧卡没有专属代表，单独明确绑定仍有', () => {
+  for (const scope of [global, { ...global, defaultKey: 'gone', legacyKey: true }]) {
+    expect(voiceCatalog([qwen, mimo, spare], scope)).toEqual({
+      items: [spare],
+      dedicatedVoiceId: null,
+    });
+  }
+  expect(voiceCatalog([{ ...qwen, enabled: false }, mimo], first).dedicatedVoiceId).toBeNull();
+  expect(voiceCatalog([spare], { ...first, defaultKey: spare.id }).dedicatedVoiceId).toBe(spare.id);
+  const occupied = { ...first, assignedElsewhere: [mimo.id] };
+  expect(voiceCatalog([qwen, mimo], { ...occupied, legacyKey: true }).dedicatedVoiceId).toBeNull();
+  const catalog = voiceCatalog([qwen, mimo], occupied);
+  expect(catalog).toEqual({ items: [qwen], dedicatedVoiceId: qwen.id });
+  expect(messageVoiceId(catalog.items, qwen.id, mimo.modelKey)).toBeNull();
+});
+
+it('对端停用、缺旧库标记、样音或引用不同、同模型有多个候选时均不猜测', () => {
+  for (const peers of [
+    [{ ...mimo, enabled: false }],
+    [{ ...mimo, tags: [] }],
+    [{ ...mimo, providerVoiceKey: 'mimo-reference:two' }],
+    [{ ...mimo, sampleMediaId: 'two', providerVoiceKey: 'mimo-reference:two' }],
+    [mimo, { ...mimo, id: 'ambiguous' }],
+  ]) {
+    const catalog = voiceCatalog([qwen, ...peers], first);
+    expect(catalog.dedicatedVoiceId).toBe(qwen.id);
+    expect(messageVoiceId(catalog.items, qwen.id, mimo.modelKey)).toBeNull();
+  }
 });

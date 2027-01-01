@@ -54,7 +54,7 @@ import {
   type MediaStickerCheck,
   type MediaClassicalCardTemplates,
 } from '../tokens.js';
-import { voiceChoices, voiceLabel } from '../domain/voice-choice.js';
+import { messageVoiceId, voiceCatalog, voiceLabel } from '../domain/voice-choice.js';
 import { MediaService } from './media.js';
 
 type PackRow = typeof stickerPacks.$inferSelect;
@@ -655,7 +655,8 @@ export class MediaAssetService
   private async allowedVoices(characterId: string | null, requested?: VoiceRow, tx?: Tx) {
     // 同一处决定列出、保存、试听和合成的候选。缺少角色端口时不可把专属音色当成通用音色。
     const bindings = this.bindings;
-    if (!bindings) return [];
+    const empty = { items: [], dedicatedVoiceId: null };
+    if (!bindings) return empty;
     const db = tx ? asDbTx(tx).db : this.database.db;
     const scopeFor = (rows: VoiceRow[]) =>
       bindings.voiceScope(
@@ -677,22 +678,28 @@ export class MediaAssetService
         );
       const scope = await scopeFor(rows);
       if (!scope.defaultKey || (!scope.legacyKey && scope.defaultKey === requested.id)) {
-        return voiceChoices(rows, scope);
+        return voiceCatalog(rows, scope);
       }
       // 请求不同于当前默认值的对端时，同样要看默认值的重复键，不能只看请求一侧。
-      if (!scope.legacyKey && !rows.some((row) => row.id === scope.defaultKey)) return [];
+      if (!scope.legacyKey && !rows.some((row) => row.id === scope.defaultKey)) return empty;
     }
     const rows = await db.select().from(voices).orderBy(asc(voices.createdAt), asc(voices.id));
-    if (!rows.length) return [];
-    return voiceChoices(rows, await scopeFor(rows));
+    if (!rows.length) return empty;
+    return voiceCatalog(rows, await scopeFor(rows));
+  }
+
+  async messageVoiceId(characterId: string, voiceId: string, modelKey: string) {
+    // 另一侧可能与不同样音共用供应商键，配对时按完整目录检查占用。
+    const { items } = await this.allowedVoices(characterId);
+    return messageVoiceId(items, voiceId, modelKey);
   }
 
   async listUserVoices(
     userId: string,
     characterId: string | null = null,
-  ): Promise<{ items: Voice[] }> {
+  ): Promise<{ items: Voice[]; dedicatedVoiceId?: string | null }> {
     // 先判定归属，再生成试听地址。管理台仍保留原名和来源标签。
-    const visible = await this.allowedVoices(characterId);
+    const { items: visible, dedicatedVoiceId } = await this.allowedVoices(characterId);
     const items: Voice[] = [];
     for (const row of visible) {
       if (!row.enabled) continue;
@@ -705,7 +712,7 @@ export class MediaAssetService
         enabled: row.enabled,
       });
     }
-    return { items };
+    return characterId ? { items, dedicatedVoiceId } : { items };
   }
 
   async adminListVoices(adminId: string): Promise<{ items: AdminVoice[] }> {
@@ -974,7 +981,7 @@ export class MediaAssetService
     const db = tx ? asDbTx(tx).db : this.database.db;
     const [requested] = await db.select().from(voices).where(eq(voices.id, voiceId));
     if (!requested) return null;
-    const row = (await this.allowedVoices(characterId, requested, tx)).find(
+    const row = (await this.allowedVoices(characterId, requested, tx)).items.find(
       (v) => v.id === voiceId,
     );
     if (!row) return null;

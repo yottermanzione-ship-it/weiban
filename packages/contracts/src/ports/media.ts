@@ -100,7 +100,12 @@ export interface MediaAssetReadPort {
   listStickersForCharacter(
     characterId: string,
   ): Promise<Array<{ stickerId: string; mediaId: string; description: string; tags?: string[] }>>;
-  listUserVoices(userId: string, characterId?: string | null): Promise<{ items: Voice[] }>;
+  listUserVoices(
+    userId: string,
+    characterId?: string | null,
+  ): Promise<{ items: Voice[]; dedicatedVoiceId?: string | null }>;
+  /** 语音消息仅可使用本角色已核准的原音色或同源配对项，按登记模型精确匹配。 */
+  messageVoiceId?(characterId: string, voiceId: string, modelKey: string): Promise<string | null>;
   /** 仅供管理端绑定与回显，不返回合成信息。 */
   getVoiceForBinding(voiceId: string): Promise<{ name: string; enabled: boolean } | null>;
   /** 不传角色时仅匹配通用音色。 */

@@ -264,7 +264,8 @@ export class CompanionSettingsService {
   }
   async characterVoices(userId: string, characterId: string) {
     await this.guard(userId, characterId);
-    return this.assets.listUserVoices(userId, characterId);
+    const { items, dedicatedVoiceId } = await this.assets.listUserVoices(userId, characterId);
+    return { items, dedicatedVoiceId: dedicatedVoiceId ?? null };
   }
 
   private async personalState(userId: string, characterId: string) {

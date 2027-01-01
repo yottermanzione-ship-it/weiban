@@ -48,6 +48,7 @@ import {
   type Message,
   type MessageContent,
   type ModelGatewayMediaPort,
+  type ModelGatewayPort,
   type ModelImageRef,
   type UserQuietStatePort,
 } from '@weiban/contracts';
@@ -72,7 +73,7 @@ import {
   MEDIA_ASSET_READ_PORT,
   MEDIA_TRANSCRIPT_PORT,
 } from '../../media/index.js';
-import { MODEL_GATEWAY_MEDIA_PORT } from '../../model-access/index.js';
+import { MODEL_GATEWAY_MEDIA_PORT, MODEL_GATEWAY_PORT } from '../../model-access/index.js';
 import { GROWTH_SERVICE, type GrowthService } from '../../growth/index.js';
 import { CharacterImageService } from './character-image.js';
 import { ChatPhotoService } from './chat-photo.js';
@@ -205,6 +206,7 @@ export class MediaAiService {
     @Optional() @Inject(ChatPhotoService) private readonly photos?: ChatPhotoService,
     @Optional() @Inject(GROWTH_SERVICE) private readonly growth?: GrowthService,
     @Optional() @Inject(PersonalVoiceStore) private readonly personalVoices?: PersonalVoiceStore,
+    @Inject(MODEL_GATEWAY_PORT) private readonly gateway?: ModelGatewayPort,
   ) {}
 
   private async canOfferSticker(
@@ -783,10 +785,9 @@ export class MediaAiService {
     let contents: MessageContent[] = bubbles.map((text) => ({ type: 'text', text }));
     let changed = false;
     if (availableVoice && (requested || votes.voice?.choice === 'voice')) {
-      // 真正合成前再次检查静默、服务与音色；Jev批准不等于执行能力仍然存在。
+      // 合成前按原选择重新解析。预检后用户可能已经改选或清除了语音消息模型。
       const voice = await this.synthesizeReply({
         ...input,
-        voiceId: availableVoice,
         background: path === 'proactive',
       }).catch(() => null);
       if (voice) {
@@ -973,6 +974,10 @@ export class MediaAiService {
         ? preferred
         : null;
     }
+    const choose = (voiceId: string, modelKey?: string) =>
+      messageOwner
+        ? this.platformMessageVoice(messageOwner, characterId, voiceId, modelKey).catch(() => null)
+        : voiceId;
     for (const id of [
       preferred,
       defaultVoiceId,
@@ -980,16 +985,43 @@ export class MediaAiService {
     ]) {
       if (!id) continue;
       const voice = await this.assets.getVoice(id, characterId).catch(() => null);
-      if (voice?.enabled) return id;
+      if (voice?.enabled) return choose(id, voice.modelKey);
       // 旧卡音色：voice_json / qwen_voice_id 是供应商音色 id，按 provider_voice_key 找到媒体音色。
       if (id !== preferred && this.assets.findEnabledVoiceByProviderKey) {
         const byProvider = await this.assets
           .findEnabledVoiceByProviderKey(id, characterId)
           .catch(() => null);
-        if (byProvider) return byProvider.voiceId;
+        if (byProvider) return choose(byProvider.voiceId);
       }
     }
     return null;
+  }
+
+  private async platformMessageVoice(
+    userId: string,
+    characterId: string,
+    sourceId: string,
+    sourceModel?: string,
+  ) {
+    // 经场景 pick 读取角色覆盖或账号偏好。只有明确未选时才沿用原绑定，读取失败不换模型。
+    const modelKey = await this.gateway?.getSelectedModelKey?.({
+      userId,
+      characterId,
+      purpose: 'voice',
+      modelRole: 'chat',
+      scenario: 'voice_message',
+    });
+    const voiceId =
+      modelKey && modelKey !== sourceModel
+        ? await this.assets.messageVoiceId?.(characterId, sourceId, modelKey)
+        : sourceId;
+    if (!voiceId) return null;
+    if (
+      this.media.speechSynthesisReady &&
+      !(await this.media.speechSynthesisReady({ userId, characterId, voiceId }))
+    )
+      return null;
+    return voiceId;
   }
 
   /** 作品链接库里挑一条，发出前再做一次可访问性检查；不可访问的回写并跳过（MED-05）。 */

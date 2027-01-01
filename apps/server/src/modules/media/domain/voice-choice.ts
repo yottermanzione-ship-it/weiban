@@ -37,15 +37,43 @@ function reserved(v: VoiceEntry) {
   );
 }
 
-export function voiceChoices<T extends VoiceEntry>(
+interface VoiceScope {
+  defaultKey: string | null;
+  legacyKey: boolean;
+  assignedElsewhere: string[];
+  legacyElsewhere?: string[];
+}
+
+function sameSourcePair(a: VoiceEntry, b: VoiceEntry) {
+  if (!a.sampleMediaId || a.sampleMediaId !== b.sampleMediaId) return false;
+  const [qwen, mimo] = platform(a) === '千问' ? [a, b] : [b, a];
+  return (
+    platform(qwen) === '千问' &&
+    qwen.tags.includes('legacy') &&
+    mimo.providerVoiceKey === 'mimo-reference:' + qwen.sampleMediaId &&
+    mimo.tags.includes('legacy')
+  );
+}
+
+/** 只在已通过本角色归属检查的候选里切换，缺失或有歧义时不猜测。 */
+export function messageVoiceId(choices: VoiceEntry[], voiceId: string, modelKey: string) {
+  const source = choices.find((row) => row.id === voiceId);
+  if (!source?.enabled) return null;
+  if (source.modelKey === modelKey) return source.id;
+  const peers = choices.filter(
+    (row) => row.enabled && row.modelKey === modelKey && sameSourcePair(source, row),
+  );
+  return peers.length === 1 ? peers[0]!.id : null;
+}
+
+export function voiceChoices<T extends VoiceEntry>(rows: T[], scope: VoiceScope): T[] {
+  return voiceCatalog(rows, scope).items;
+}
+
+export function voiceCatalog<T extends VoiceEntry>(
   rows: T[],
-  scope: {
-    defaultKey: string | null;
-    legacyKey: boolean;
-    assignedElsewhere: string[];
-    legacyElsewhere?: string[];
-  },
-): T[] {
+  scope: VoiceScope,
+): { items: T[]; dedicatedVoiceId: string | null } {
   const others = new Set(scope.assignedElsewhere);
   const old = new Set(scope.legacyElsewhere);
   const heldByOther = (v: VoiceEntry) =>
@@ -62,12 +90,13 @@ export function voiceChoices<T extends VoiceEntry>(
     const assigned = rows.filter((row) => heldByOther(row) || reserved(row));
     const held = new Set(assigned.map((row) => row.sampleMediaId).filter(Boolean));
     const heldKeys = new Set(assigned.map(voiceKey));
-    return rows.filter(
+    const items = rows.filter(
       (row) => !heldKeys.has(voiceKey(row)) && (!row.sampleMediaId || !held.has(row.sampleMediaId)),
     );
+    return { items, dedicatedVoiceId: null };
   }
   const primary = matches[0];
-  if (matches.length !== 1 || !primary) return [];
+  if (matches.length !== 1 || !primary) return { items: [], dedicatedVoiceId: null };
   const sample = primary.sampleMediaId;
   const otherKeys = new Set(rows.filter(heldByOther).map(voiceKey));
   const conflict = rows.some(
@@ -78,19 +107,14 @@ export function voiceChoices<T extends VoiceEntry>(
         (!!sample && row.sampleMediaId === sample)),
   );
   // 旧卡线索不能覆盖其他角色的归属，显式共用的预设只保留管理员指定的那一条。
-  if (conflict && scope.legacyKey) return [];
-  if (conflict || !sample || !primary.enabled) return [primary];
+  if (conflict && scope.legacyKey) return { items: [], dedicatedVoiceId: null };
+  if (conflict || !sample || !primary.enabled)
+    return { items: [primary], dedicatedVoiceId: primary.enabled ? primary.id : null };
   // 旧库的一部分千问与 MIMO 复用同一个样音。没有新的绑定时只补齐确切匹配的对端。
-  return rows.filter((row) => {
+  const items = rows.filter((row) => {
     if (row.id === primary.id) return true;
-    if (!row.enabled || row.sampleMediaId !== sample || otherKeys.has(voiceKey(row))) return false;
-    const qwen = platform(primary) === '千问' ? primary : row;
-    const mimo = qwen === primary ? row : primary;
-    return (
-      platform(qwen) === '千问' &&
-      qwen.tags.includes('legacy') &&
-      mimo.providerVoiceKey === 'mimo-reference:' + sample &&
-      mimo.tags.includes('legacy')
-    );
+    return row.enabled && !otherKeys.has(voiceKey(row)) && sameSourcePair(primary, row);
   });
+  const mimo = items.filter((row) => platform(row) === 'MIMO');
+  return { items, dedicatedVoiceId: mimo.length === 1 ? mimo[0]!.id : primary.id };
 }
