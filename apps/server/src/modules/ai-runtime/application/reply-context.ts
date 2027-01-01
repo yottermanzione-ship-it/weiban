@@ -186,6 +186,7 @@ export const ReplySnapshot = z.object({
   ),
   personaVersion: z.number().int(),
   memoryRevision: z.number().int().nonnegative().default(0),
+  freeHistory: z.literal(true).optional(),
   scenarioMode: ScenarioMode.default('daily'),
   /** 情景预设本轮实际风格（自动按规则判断；docs/refactor/03 第 4 节）。 */
   effectiveStyle: z.enum(['daily', 'treehole', 'cheer', 'tsundere']).default('daily'),
@@ -412,6 +413,7 @@ export class ReplyContext {
       characterId: row.characterId,
       modelRole: privateScope ? 'adult' : 'chat',
       purpose: 'chat_reply',
+      ...(!voiceCall && row.freeChat ? { freeChat: true } : {}),
       ...(voiceCall ? { scenario: 'voice_call' as const, maxOutputTokens: 200 } : {}),
     });
     const textBudget = !voiceCall ? modelBudget : null;
@@ -452,6 +454,7 @@ export class ReplyContext {
       row.kind === 'message' && !privateScope && !voiceCall ? row.userId : undefined,
       short?.rawFromSeqByScope,
       row.batchFirstSeq ?? undefined,
+      row.userId,
     );
     const uncovered = short
       ? read.messages.filter(
@@ -493,10 +496,13 @@ export class ReplyContext {
       return null;
     if (row.kind === 'greeting' && latest?.senderKind === 'character') return null;
     if (short && !row.freeChat) {
+      const eligible = earlier.filter((m) => !m.freeChatOnly);
       const cutoff = recentSummaryCutoff(
-        earlier,
-        contextTokens(earlier.map((m) => ({ content: readableMessageText(m) }))),
-        unreadThrough !== null && unreadThrough > short.rawFromSeq,
+        eligible,
+        contextTokens(eligible.map((m) => ({ content: readableMessageText(m) }))),
+        eligible.length === earlier.length &&
+          unreadThrough !== null &&
+          unreadThrough > short.rawFromSeq,
       );
       if (cutoff !== null)
         for (const scope of historyScopes) {
@@ -1173,10 +1179,17 @@ export class ReplyContext {
         if (withinContext && historyGap === null) break;
         const visible = history.filter(
           (m) =>
+            !m.freeChatOnly &&
             m.senderKind !== 'system' &&
             m.status === 'normal' &&
             m.seq > (remembered.rawFromSeqByScope?.[m.scope] ?? remembered.rawFromSeq),
         );
+        // 免费旧文仅参与本轮上下文，不能单独触发后台付费整理。
+        if (
+          history.some((m) => m.freeChatOnly) &&
+          !visible.some((m) => batchFirst === undefined || m.seq < batchFirst)
+        )
+          break;
         let tokens = 0,
           users = 0,
           kept = 0,
@@ -1319,6 +1332,7 @@ export class ReplyContext {
       messages,
       personaVersion: role.personaVersion,
       memoryRevision: remembered.revision,
+      ...(history.some((m) => m.freeChatOnly) ? { freeHistory: true } : {}),
       scenarioMode: settings.scenarioMode ?? 'daily',
       effectiveStyle: style,
       promptTemplateVersion: privateScope
@@ -1438,6 +1452,7 @@ export class ReplyContext {
     replyStartsForUserId?: string,
     shortFloors?: Record<ContentScope, number>,
     batchFirst?: number,
+    memorySourcesForUserId?: string,
   ): Promise<{ messages: ChatHistoryMessage[]; unreadThrough: number | null }> {
     const pages: ChatHistoryMessage[][] = [];
     let foundReplyStarts = 0;
@@ -1460,6 +1475,7 @@ export class ReplyContext {
       const rows = await this.chat.readMessages({
         conversationId,
         scopes,
+        ...(memorySourcesForUserId ? { memorySourcesForUserId } : {}),
         ...(replyStartsForUserId && foundReplyStarts < REPLY_OPENING_HISTORY_TURNS
           ? { replyStartsForUserId }
           : {}),

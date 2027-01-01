@@ -120,6 +120,8 @@ export const ROLE_WAKE_DECISION_TIMEOUT_MS = 120_000;
 export interface GenerateTextInput {
   /** 只由普通单聊回复引擎设置，网关仍会验证用户选择。 */
   freeChat?: boolean;
+  /** 混有免费历史时，容量不足只缩短当轮副本，不调用计费摘要。 */
+  freeHistory?: true;
   replyService?: ReplyService;
   /** 业务追踪键，仅在服务端使用，不传给供应商。 */
   taskKey?: string;
@@ -254,7 +256,7 @@ export interface ModelGatewayPort {
   getSelectedModelKey?(
     input: Pick<
       GenerateTextInput,
-      'userId' | 'modelRole' | 'purpose' | 'characterId' | 'scenario' | 'replyService'
+      'userId' | 'modelRole' | 'purpose' | 'characterId' | 'scenario' | 'replyService' | 'freeChat'
     >,
   ): Promise<string | null>;
   /** 可选以兼容独立测试网关；正式网关始终实现，不调用上游、不收费。 */
@@ -268,6 +270,7 @@ export interface ModelGatewayPort {
       | 'scenario'
       | 'maxOutputTokens'
       | 'replyService'
+      | 'freeChat'
     >,
   ): Promise<ModelContextBudget | null>;
   /**

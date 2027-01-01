@@ -25,10 +25,10 @@ const nameOf = (models: ModelInfo[] | undefined, key: string | null | undefined)
  * 3.22 首次引导：文本聊天还没配置时，进入聊天（或任何需要模型的功能）弹出引导，
  * 含「一键选推荐」；配置好之前不能发消息（block() 返回 true 时调用方停止发送并已弹出引导）。
  */
-export function useModelSetupGate(onConfigured?: () => void) {
+export function useModelSetupGate(onConfigured?: () => void, required = true) {
   const config = useRemote(ModelAccessEndpoints.getScenarioConfig, { networkOnly: true });
   const [open, setOpen] = useState(false);
-  const needsSetup = config.data?.needsSetup === true;
+  const needsSetup = required && config.data?.needsSetup === true;
   useEffect(() => {
     if (needsSetup) setOpen(true);
   }, [needsSetup]);
@@ -40,7 +40,7 @@ export function useModelSetupGate(onConfigured?: () => void) {
       return true;
     },
     element:
-      open && config.data ? (
+      needsSetup && open && config.data ? (
         <ModelSetupGuide
           config={config.data}
           onClose={() => setOpen(false)}

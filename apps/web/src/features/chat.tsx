@@ -615,13 +615,20 @@ function ConversationView({
   );
   const status = useRemote(ModelAccessEndpoints.getModelStatus, {
     query: { characterId: group ? undefined : role?.refId },
+    networkOnly: true,
   });
-  // 3.22：文本聊天模型还没配置时弹出首次引导，配置好之前不能发消息。
-  const modelGate = useModelSetupGate(() => status.refresh());
   const free = useFreeChat(role?.refId, !group && !!role?.refId);
   const freeOnly = free.data?.selected === true;
+  const choiceError = !group && !!role?.refId && !free.data && !!free.error;
+  const choicePending = !group && !!role?.refId && !free.data && free.loading;
+  // 普通模型可按角色单独指定。只在当前角色也未配置时显示全局选择引导。
+  const modelGate = useModelSetupGate(
+    () => status.refresh(),
+    group ||
+      (!freeOnly && !choiceError && !choicePending && status.data?.reason === 'not_configured'),
+  );
   // 单个角色可能独立选了免费模型。查询完成前不显示普通模型的配置或余额提示。
-  const showModelNotices = !freeOnly && !free.loading;
+  const showModelNotices = !freeOnly && !choicePending && !choiceError;
   // 10-25（会员 v6）：群聊只对 PRO+ 开放。免费用户可以打开旧群、看历史消息，但不能在群里发新消息；
   // 服务端在发送入口按同一条规则返回 403 membership_required，这里只提前引导，不作为唯一防线。
   const membership = useRemote(MembershipEndpoints.get);
@@ -724,7 +731,14 @@ function ConversationView({
   const privateMode = !group && preset.mode === 'adult';
   const freeBlocked = freeOnly && (group || privateMode || free.data?.state !== 'ready');
   // 单角色的免费选择可独立于全局付费模型。未就绪的免费消息必须停留在原通道。
-  const blockSend = () => (freeOnly ? freeBlocked : modelGate.block());
+  const blockSend = () => {
+    if (choiceError || choicePending) {
+      if (choiceError) free.refresh();
+      showToast(choiceError ? '正在重新核对模型' : '正在核对模型');
+      return true;
+    }
+    return freeOnly ? freeBlocked : modelGate.block();
+  };
   const platformPrivate = useRemote(
     ModelAccessEndpoints.privateModel,
     { networkOnly: true },
@@ -2117,7 +2131,8 @@ function ConversationView({
         ownerKey={ownerKey}
         group={group}
         freeOnly={freeOnly}
-        freeBlocked={freeBlocked}
+        freeBlocked={freeBlocked || choiceError}
+        retryModel={choiceError ? free.refresh : undefined}
         freeBlockMessage={
           freeBlocked && free.data
             ? group

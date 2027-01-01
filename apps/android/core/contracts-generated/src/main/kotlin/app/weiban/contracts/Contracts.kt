@@ -15304,8 +15304,7 @@ data class EventsDomainEventChatMessageCreatedPayload(
     @SerialName("senderParticipantId") val `senderParticipantId`: Id,
     @SerialName("senderKind") val `senderKind`: String,
     @SerialName("senderRefId") val `senderRefId`: Id?,
-    @EncodeDefault
-    @SerialName("freeChatOnly") val `freeChatOnly`: Boolean? = true,
+    @SerialName("freeChatOnly") val `freeChatOnly`: Boolean? = null,
     @SerialName("contentType") val `contentType`: String,
     @SerialName("scope") val `scope`: ContentScope,
     @SerialName("quoteMessageId") val `quoteMessageId`: Id?,
@@ -15742,8 +15741,7 @@ data class EventsMessageCreatedPayload(
     @SerialName("senderParticipantId") val `senderParticipantId`: Id,
     @SerialName("senderKind") val `senderKind`: String,
     @SerialName("senderRefId") val `senderRefId`: Id?,
-    @EncodeDefault
-    @SerialName("freeChatOnly") val `freeChatOnly`: Boolean? = true,
+    @SerialName("freeChatOnly") val `freeChatOnly`: Boolean? = null,
     @SerialName("contentType") val `contentType`: String,
     @SerialName("scope") val `scope`: ContentScope,
     @SerialName("quoteMessageId") val `quoteMessageId`: Id?,

@@ -40,6 +40,7 @@ export interface ChatComposerProps {
   freeOnly?: boolean;
   freeBlocked?: boolean;
   freeBlockMessage?: string;
+  retryModel?: () => void;
   freeSettingsPath?: string;
   selecting: boolean;
   privateMode: boolean;
@@ -75,6 +76,7 @@ export const ChatComposer = memo(function ChatComposer({
   freeOnly = false,
   freeBlocked = false,
   freeBlockMessage,
+  retryModel,
   freeSettingsPath = '/models',
   selecting,
   privateMode,
@@ -311,7 +313,19 @@ export const ChatComposer = memo(function ChatComposer({
         </Sheet>
       )}
       {!selecting &&
-        (freeBlocked && !privateMode ? (
+        (retryModel ? (
+          <div className="wx-input-bar wx-group-locked free-chat-blocked" role="status">
+            <span>模型状态未确认</span>
+            <button
+              className="text-button"
+              type="button"
+              aria-label="重新核对模型"
+              onClick={retryModel}
+            >
+              重试
+            </button>
+          </div>
+        ) : freeBlocked && !privateMode ? (
           <div className="wx-input-bar wx-group-locked free-chat-blocked" role="status">
             <span>{freeBlockMessage}</span>
             <Link to={freeSettingsPath}>模型设置</Link>

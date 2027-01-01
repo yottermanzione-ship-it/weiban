@@ -450,6 +450,10 @@ export class ChatWriteService {
         senderParticipantId: input.senderParticipantId,
         senderKind: system ? 'system' : sender!.kind,
         clientMsgId: idempotencyKey,
+        // 升级前已生成、升级后才送达的回复没有来源字段，仍按原消息查证。
+        freeChatOnly:
+          input.freeChatOnly ??
+          (sender?.kind === 'character' && input.replyToUserSeq != null ? null : false),
         contentCiphertext: encrypted,
         quoteMessageId: quoteMessageId ?? null,
         status: 'normal',

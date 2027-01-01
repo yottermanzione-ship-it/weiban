@@ -4,6 +4,7 @@ import { and, eq, gt, lte, or, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type {
   ChatMemoryMode,
+  ChatHistoryMessage,
   ChatReadPort,
   ContactsReadPort,
   ModelGatewayPort,
@@ -419,11 +420,12 @@ export class ChatSummaryService {
           : 80;
         // Recover in bounded pages as well as bounded prompt bytes.
         const maxMessages = claimed.attempts > 1 ? Math.min(initialLimit, 200) : initialLimit;
-        const history: Message[] = [];
+        const history: ChatHistoryMessage[] = [];
         let afterSeq = claimed.coveredSeq;
         while (history.length < maxMessages && afterSeq < targetSeq) {
           const page = await this.chat.readMessages({
             conversationId: row.p.conversationId,
+            memorySourcesForUserId: row.p.userId,
             scopes: [scope],
             afterSeq,
             limit: Math.min(200, maxMessages - history.length),
@@ -439,11 +441,40 @@ export class ChatSummaryService {
           afterSeq = next;
           if (page.length < 200) break;
         }
+        const eligible = history.filter((m) => !m.freeChatOnly);
+        if (
+          history.some((m) => m.freeChatOnly) &&
+          !eligible.some(
+            (m) =>
+              m.senderKind !== 'system' &&
+              m.status === 'normal' &&
+              !m.labels?.some((x) => ['health', 'quirk_draft'].includes(x)),
+          ) &&
+          history.at(-1)!.seq >= targetSeq
+        ) {
+          // 旧任务可能整个范围都是免费对话。撤回这次目标，不产生摘要版本，也不前移原文窗口。
+          await this.db.db
+            .update(chatSummaryStates)
+            .set({
+              targetSeq: sql`CASE WHEN ${chatSummaryStates.targetSeq} = ${targetSeq} THEN ${chatSummaryStates.coveredSeq} ELSE ${chatSummaryStates.targetSeq} END`,
+              leaseId: null,
+              leaseUntil: null,
+              partialOffset: 0,
+              partialMessageId: null,
+              attempts: 0,
+              retryAfter: null,
+              lastFailure: null,
+              retryCharLimit: null,
+              updatedAt: this.clock.now(),
+            })
+            .where(and(eq(chatSummaryStates.id, id), eq(chatSummaryStates.leaseId, lease)));
+          return;
+        }
         const loaded =
-          (await this.captions?.forMessages(row.p.userId, history, [scope]).catch(() => null)) ??
+          (await this.captions?.forMessages(row.p.userId, eligible, [scope]).catch(() => null)) ??
           NO_CAPTIONS;
         const captions = new Map([...loaded].filter(([, value]) => captionForMemory(value)));
-        const voiced = await withVoiceTranscripts(history, this.transcripts);
+        const voiced = await withVoiceTranscripts(eligible, this.transcripts);
         const textById = new Map(
           voiced.map((m) => [m.messageId, readableMessageText(m, captions)]),
         );
@@ -475,6 +506,7 @@ export class ChatSummaryService {
         for (const m of history) {
           const text = textById.get(m.messageId) ?? '';
           if (
+            m.freeChatOnly ||
             m.status !== 'normal' ||
             m.senderKind === 'system' ||
             !text ||
@@ -781,6 +813,7 @@ export class ChatSummaryService {
       const page = await this.chat.readMessages(
         {
           conversationId: parent.conversationId,
+          memorySourcesForUserId: parent.userId,
           scopes: [scope],
           afterSeq: after,
           limit: Math.min(200, end - after),
@@ -814,7 +847,7 @@ export class ChatSummaryService {
         if (message.seq > end) break;
         const hash = expected.get(message.messageId);
         if (!hash) continue;
-        if (blocked.has(message.seq) || fingerprint(message) !== hash)
+        if (message.freeChatOnly || blocked.has(message.seq) || fingerprint(message) !== hash)
           throw Error('summary_source_changed');
         expected.delete(message.messageId);
       }

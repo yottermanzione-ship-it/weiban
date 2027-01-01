@@ -652,6 +652,15 @@ function gatewaySuite(groupOnly: boolean, freeOnly = false) {
       ).rejects.toThrow();
       expect(await app.get(CatalogService).cheaperTextFallbacks(modelKey, keys)).toEqual([]);
       await db.query('UPDATE billing.accounts SET balance_micros=0 WHERE user_id=$1', [user]);
+      // 按提交时的免费标记构建历史重试，不能沿用此刻选中的普通模型容量。
+      expect(
+        await gateway.getSelectedModelKey?.({
+          userId: user,
+          modelRole: 'chat',
+          purpose: 'chat_reply',
+          freeChat: true,
+        }),
+      ).toBe(keys[0]);
       await service.select(user, true);
       const request = input({
         freeChat: true,

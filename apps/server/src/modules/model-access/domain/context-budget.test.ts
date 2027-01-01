@@ -151,6 +151,11 @@ describe('模型容量与切换保护', () => {
       const routes = [
         { billingBounds: { text: { contextTokens: 32000, maxOutputTokens: 4000 } } },
       ] as unknown as VerifiedRoute[];
+      const mixed = await service.fitContext({ ...input, freeHistory: true }, 'target', routes);
+      expect(mixed?.messages[0]).toEqual(messages[0]);
+      expect(mixed?.messages.slice(-2)).toEqual(messages.slice(-2));
+      expect(mixed!.messages.length).toBeLessThan(messages.length);
+      expect(generate).not.toHaveBeenCalled();
       const fitted = await service.fitContext(input, 'target', routes);
       expect(fitted).not.toBeNull();
       expect(contextTokens(fitted!.messages)).toBeLessThanOrEqual(

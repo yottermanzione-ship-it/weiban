@@ -22,6 +22,85 @@ async function openChat(page: Page, username = 'browser_user') {
   await expect(page.getByRole('heading', { name: '测试陪伴角色' })).toBeVisible();
   await expect(page.getByLabel('消息', { exact: true })).toBeVisible();
 }
+test('全局免费且只给一位角色选付费时，单聊仍可发送，复查失败保留草稿', async ({ page }) => {
+  let fail = false;
+  let posts = 0;
+  await openChat(page);
+  await page.route('**/api/v1/model/scenarios', async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...data,
+        needsSetup: true,
+        scenarios: data.scenarios.map((s: { scenario: string }) =>
+          s.scenario === 'chat' ? { ...s, selection: null } : s,
+        ),
+      },
+    });
+  });
+  await page.route('**/api/v1/model/free-chat?characterId=*', async (route) => {
+    const characterId = new URL(route.request().url()).searchParams.get('characterId');
+    if (fail) return route.fulfill({ status: 503, json: {} });
+    return route.fulfill({
+      json: {
+        selected: false,
+        inherited: false,
+        globalSelected: true,
+        characterId,
+        state: 'ready',
+        unlimited: true,
+        remaining: 0,
+        resetAt: '2030-01-01T00:00:00Z',
+      },
+    });
+  });
+  await page.route('**/api/v1/model/status?characterId=*', (route) =>
+    route.fulfill({
+      json: {
+        characterId: new URL(route.request().url()).searchParams.get('characterId'),
+        available: true,
+        reason: null,
+        visionAvailable: true,
+        canFallbackToDefault: false,
+      },
+    }),
+  );
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && r.url().endsWith('/message-batches')) posts++;
+  });
+  const guide = page.getByRole('dialog').filter({ hasText: '选择聊天模型' });
+  const ready = page.waitForResponse((r) => r.url().includes('/model/free-chat?characterId='));
+  await page.reload();
+  await ready;
+  await expect(page.locator('#boot-splash')).toHaveCount(0);
+  await expect(guide).toHaveCount(0);
+  await expect(page.getByText(/还没选文本聊天模型/)).toHaveCount(0);
+  const text = page.getByLabel('消息', { exact: true });
+  await text.fill('单个角色沿用自己的模型');
+  const saved = page.waitForResponse(
+    (r) => r.url().endsWith('/message-batches') && r.request().method() === 'POST',
+  );
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  const result = await saved;
+  expect(result.ok()).toBe(true);
+  expect(result.request().postDataJSON().items[0].freeChatOnly).not.toBe(true);
+  await text.fill('未发草稿保留');
+  fail = true;
+  await page.reload();
+  await expect(page.locator('#boot-splash')).toHaveCount(0);
+  await expect(guide).toHaveCount(0);
+  const retry = page.getByRole('button', { name: '重新核对模型' });
+  await expect(retry).toBeVisible();
+  expect(posts).toBe(1);
+  fail = false;
+  await retry.click();
+  await expect(text).toHaveValue('未发草稿保留');
+  await expect(guide).toHaveCount(0);
+  expect(posts).toBe(1);
+});
+
 test('共享免费池从后台开启，用户切换后只能发图文，暂停不会自动退出', async ({
   page,
   browser,

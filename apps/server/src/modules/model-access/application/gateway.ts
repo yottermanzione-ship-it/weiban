@@ -648,7 +648,7 @@ export class ModelGateway implements ModelGatewayPort {
       input.replyService === undefined &&
       input.modelRole === 'chat' &&
       (!input.scenario || input.scenario === 'chat') &&
-      (await this.free.pool.choice(input.userId, input.characterId)).selected
+      (input.freeChat || (await this.free.pool.choice(input.userId, input.characterId)).selected)
     ) {
       const key = (await this.free.ready(input.userId)).keys[0];
       return key ? { facts: await this.catalog.fact(key) } : null;
@@ -726,6 +726,10 @@ export class ModelGateway implements ModelGatewayPort {
     if (input.freeChat) return null; // 不用收费摘要模型压缩免费上下文
     const span = compactablePrefix(input.messages, Math.floor(budget.inputTokens * 0.4));
     if (!span) return null;
+    if (input.freeHistory) {
+      const messages = [...input.messages.slice(0, span.start), ...input.messages.slice(span.end)];
+      return contextTokens(messages) <= budget.inputTokens ? { ...input, messages } : null;
+    }
     const selected = input.messages.slice(span.start, span.end);
     let summary = '';
     let at = 0;

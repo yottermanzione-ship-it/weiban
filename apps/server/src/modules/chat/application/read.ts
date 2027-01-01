@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { FreeChatPool } from '../../billing/index.js';
 import {
   and,
   asc,
@@ -60,6 +61,7 @@ export class ChatReadService implements ChatReadPort, ChatReplyTriggerReadPort {
   constructor(
     @Inject(DATABASE) private readonly db: Database,
     @Inject(ChatStore) private readonly store: ChatStore,
+    @Inject(FreeChatPool) private readonly freeChat: FreeChatPool,
   ) {}
   async replyWindow(
     userId: string,
@@ -277,6 +279,57 @@ export class ChatReadService implements ChatReadPort, ChatReplyTriggerReadPort {
     };
     return input ? read(asDbTx(input)) : this.db.transaction(read);
   }
+  /** 旧版本只保存了用户消息的免费区间。按角色所有气泡的持久回复键查原消息，
+   * 不以页内相邻关系猜测，且始终限定本会话和普通范围，不读取原文。 */
+  private async legacyFreeSeqs(
+    tx: DbTx,
+    userId: string,
+    conversationId: string,
+    rows: Array<{
+      seq: number;
+      clientMsgId: string;
+      senderKind: string;
+      scope: string;
+      freeChatOnly: boolean | null;
+    }>,
+  ) {
+    const sourceBySeq = new Map<number, number>();
+    const triggerBySeq = new Map<number, string>();
+    for (const m of rows) {
+      if (m.freeChatOnly !== null || m.scope !== 'normal') continue;
+      if (m.senderKind === 'user') sourceBySeq.set(m.seq, m.seq);
+      if (m.senderKind === 'character') {
+        const id = /^reply:([0-9a-f-]{36}):\d+$/i.exec(m.clientMsgId)?.[1];
+        if (id && Id.safeParse(id).success) triggerBySeq.set(m.seq, id.toLowerCase());
+      }
+    }
+    if (triggerBySeq.size) {
+      const triggers = await tx.db
+        .select({ id: messages.id, seq: messages.seq })
+        .from(messages)
+        .where(
+          and(
+            eq(messages.conversationId, conversationId),
+            eq(messages.scope, 'normal'),
+            eq(messages.senderKind, 'user'),
+            inArray(messages.id, [...new Set(triggerBySeq.values())]),
+          ),
+        );
+      const seqs = new Map(triggers.map((t) => [t.id, t.seq]));
+      for (const [seq, id] of triggerBySeq) {
+        const trigger = seqs.get(id);
+        if (trigger !== undefined && trigger < seq) sourceBySeq.set(seq, trigger);
+      }
+    }
+    const free = await this.freeChat.freeSourceSeqs(
+      userId,
+      conversationId,
+      [...new Set(sourceBySeq.values())],
+      tx,
+    );
+    return new Set([...sourceBySeq].filter(([, source]) => free.has(source)).map(([seq]) => seq));
+  }
+
   /** transaction：调用方拿着事务时必须传，否则另开连接锁会话行。 */
   async readMessages(input: ReadMessagesInput, transaction?: Tx): Promise<ChatHistoryMessage[]> {
     const query = parseContract(ListMessagesQuery, input);
@@ -337,6 +390,13 @@ export class ChatReadService implements ChatReadPort, ChatReplyTriggerReadPort {
         .orderBy(query.afterSeq === undefined ? desc(messages.seq) : asc(messages.seq))
         .limit(query.limit);
       rows.sort((a, b) => a.seq - b.seq);
+      const memorySources =
+        input.memorySourcesForUserId === row.ownerUserId &&
+        row.type === 'direct' &&
+        scopes.includes('normal');
+      const legacyFree = memorySources
+        ? await this.legacyFreeSeqs(tx, row.ownerUserId, row.id, rows)
+        : null;
       const result: ChatHistoryMessage[] = [];
       const contents = await this.store.messageContents(tx, row.ownerUserId, rows);
       for (const message of rows) {
@@ -354,11 +414,15 @@ export class ChatReadService implements ChatReadPort, ChatReplyTriggerReadPort {
           (!value.content || !types.includes(value.content.type))
         )
           continue;
-        result.push(
-          message.replyTriggerSeq == null
-            ? value
-            : { ...value, replyTriggerSeq: message.replyTriggerSeq },
-        );
+        result.push({
+          ...value,
+          ...(memorySources &&
+          message.scope === 'normal' &&
+          (message.freeChatOnly || legacyFree?.has(message.seq))
+            ? { freeChatOnly: true as const }
+            : {}),
+          ...(message.replyTriggerSeq == null ? {} : { replyTriggerSeq: message.replyTriggerSeq }),
+        });
       }
       return result;
     };

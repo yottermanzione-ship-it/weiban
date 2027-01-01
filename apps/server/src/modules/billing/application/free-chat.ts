@@ -268,18 +268,22 @@ export class FreeChatPool {
   }
 
   /** 只查历史来源，不用此刻的选择判定旧消息。供自动记忆补扫按批跳过免费输入。 */
-  async freeSourceSeqs(userId: string, conversationId: string, seqs: number[]) {
+  async freeSourceSeqs(
+    userId: string,
+    conversationId: string,
+    seqs: number[],
+    reader: Reader = this.db,
+  ) {
     if (!seqs.length) return new Set<number>();
-    const { rows } = await this.db.query<{ first_seq: string; last_seq: string }>(
-      `SELECT first_seq,last_seq FROM billing.free_chat_sources
-       WHERE user_id=$1 AND conversation_id=$2 AND last_seq >= $3 AND first_seq <= $4`,
-      [userId, conversationId, Math.min(...seqs), Math.max(...seqs)],
+    const { rows } = await reader.query<{ seq: string }>(
+      `SELECT t.seq FROM unnest($3::bigint[]) t(seq)
+       JOIN LATERAL (
+         SELECT first_seq FROM billing.free_chat_sources
+          WHERE user_id=$1 AND conversation_id=$2 AND last_seq>=t.seq ORDER BY last_seq LIMIT 1
+       ) batch ON batch.first_seq<=t.seq`,
+      [userId, conversationId, seqs],
     );
-    return new Set(
-      seqs.filter((seq) =>
-        rows.some((r) => seq >= Number(r.first_seq) && seq <= Number(r.last_seq)),
-      ),
-    );
+    return new Set(rows.map((r) => Number(r.seq)));
   }
 
   async choose(userId: string, selected: boolean, characterId?: string, inherit = false) {

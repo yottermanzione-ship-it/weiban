@@ -788,9 +788,11 @@ html[data-apple-mobile] .wx-chat-head {
 .wx-input-bar.free-chat-blocked {
   padding: 0 var(--wb-space-5) env(safe-area-inset-bottom);
 }
-.free-chat-blocked a {
+.free-chat-blocked a,
+.free-chat-blocked .text-button {
   display: inline-flex;
   align-items: center;
+  margin-left: auto;
   min-height: 44px;
 }
 .free-chat-private {

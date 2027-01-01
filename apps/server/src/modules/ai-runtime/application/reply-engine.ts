@@ -76,7 +76,7 @@ import { takePhotoMarker } from '../domain/photo-marker.js';
 import { dialogueAction, takeQuote, type QuoteChoice } from '../domain/dialogue-cues.js';
 import type { StickerMood } from '../domain/reply-media-candidates.js';
 const Result = z.object({
-  freeChatOnly: z.literal(true).optional(),
+  freeChatOnly: z.boolean().optional(),
   quoteMessageId: z.uuid().optional(),
   /** 文字气泡，最多 P-02 文字上限（T-20261103h 起 6 条；之前存下的结果最多 4 条）。 */
   bubbles: z.array(z.string().min(1).max(4000)).min(1).max(P02_SPLIT_BUBBLES.maxTextBubbles),
@@ -591,7 +591,7 @@ export class ReplyEngine {
       if (!current || current.status !== 'generating' || current.leaseId !== row.leaseId) return;
       const resultCiphertext = await this.store.seal(tx, row, 'result', {
         bubbles,
-        ...(freeChat ? { freeChatOnly: true } : {}),
+        freeChatOnly: freeChat,
         snapshot: { ...snapshot, highRisk: facts.highRisk },
         ...(!inCare && quote && !['recall', 'typo'].includes(snapshot.quirk.kind)
           ? { quoteMessageId: quote.messageId }
@@ -746,6 +746,7 @@ export class ReplyEngine {
       purpose: 'chat_reply',
       billingOwner: 'user',
       modelRole: snapshot.scope === 'adult' ? 'adult' : 'chat',
+      ...(snapshot.freeHistory ? { freeHistory: true as const } : {}),
       messages: this.wire(snapshot.messages),
       deadlineAt: snapshot.deadlineAt,
       responseFormat: 'text',
@@ -1087,7 +1088,7 @@ export class ReplyEngine {
             idempotencyKey: `reply:${row.triggerId}:${row.nextBubble}`,
             expectedScope: result.snapshot.scope,
             replyToUserSeq: row.triggerSeq,
-            ...(result.freeChatOnly ? { freeChatOnly: true as const } : {}),
+            freeChatOnly: result.freeChatOnly,
             ...(result.charge &&
             row.nextBubble === (result.snapshot.quirk.kind === 'recall' && !result.care ? 1 : 0)
               ? { charge: result.charge }

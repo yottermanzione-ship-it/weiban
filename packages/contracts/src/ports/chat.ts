@@ -29,9 +29,13 @@ export interface ReadMessagesInput {
   contentTypes?: string[];
   /** 普通私聊内部读取：为此会话所有者额外标记可见的回复首泡。默认不读取归属。 */
   replyStartsForUserId?: string;
+  /** 自动记忆任务按会话所有者查询消息实际来源，不提供给客户端。 */
+  memorySourcesForUserId?: string;
 }
 
 export type ChatHistoryMessage = Message & {
+  /** 仅标记实际免费收发，不能推断相邻气泡的来源。 */
+  freeChatOnly?: true;
   /** 持久回复幂等键的第 0 泡对应的普通用户消息序号。仅内部端口返回。 */
   replyTriggerSeq?: number;
 };
@@ -125,7 +129,7 @@ export interface PostMessageInput {
   /** 回答的来源序号。在会话写锁内阻止越过清空边界，群聊还要检查是否已有更新发言。 */
   replyToUserSeq?: number;
   /** 只由服务器在免费单聊的收发事务中写入消息事件。 */
-  freeChatOnly?: true;
+  freeChatOnly?: boolean;
   /** 服务器内部回调，与新消息同一事务；幂等重放时不调用。 */
   onInserted?: (tx: Tx) => Promise<void>;
   /** 宠物邀请新发送必填：生成邀请时使用的名字。chat 在同一事务核对，本字段不存入消息。 */
