@@ -465,6 +465,25 @@ export class FreeChatPool {
     return lease ? r.valid === true && r.reserved : (!chat || !r.member) && !r.reserved;
   }
 
+  /** 仅从平台账号的年度来信冻结调用。派发时在同一事务中重新核对启用状态、价目表和总额度。 */
+  async permitsAnnualLetter(tx: DbTx, priceVersionId?: string) {
+    const {
+      rows: [config],
+    } = await tx.query<{ daily_limit: number }>(
+      `SELECT c.daily_limit FROM billing.free_chat_config c
+       JOIN billing.price_versions v ON v.status='active'
+       WHERE c.singleton AND c.enabled AND c.model_keys=ARRAY['weiban/v1-free']::text[]
+       AND ($1::uuid IS NULL OR v.id=$1)
+       AND (SELECT bool_and(i.price_micros=0 AND i.cost_micros=0)
+                AND bool_or(i.unit='input_tokens_per_million') AND bool_or(i.unit='output_tokens_per_million')
+              FROM billing.price_items i WHERE i.price_version_id=v.id AND i.model_key='weiban/v1-free')
+       FOR SHARE OF c,v`,
+      [priceVersionId ?? null],
+    );
+    if (!config) return false;
+    return priceVersionId ? this.countSend(tx, config.daily_limit) : true;
+  }
+
   async authorizeSend(
     tx: DbTx,
     userId: string | null,
@@ -491,12 +510,16 @@ export class FreeChatPool {
       [userId, modelKey, lease, this.clock.now(), priceVersionId, characterId ?? null, trial],
     );
     if (!config) return false;
+    return this.countSend(tx, config.daily_limit);
+  }
+
+  private async countSend(tx: DbTx, dailyLimit: number) {
     const { day } = period(this.clock.nowMs());
     const { rowCount } = await tx.query(
       `INSERT INTO billing.free_chat_days(day,attempts) VALUES($1,1)
        ON CONFLICT(day) DO UPDATE SET attempts=free_chat_days.attempts+1
        WHERE $2::int=0 OR free_chat_days.attempts<$2`,
-      [day, config.daily_limit],
+      [day, dailyLimit],
     );
     return rowCount === 1;
   }

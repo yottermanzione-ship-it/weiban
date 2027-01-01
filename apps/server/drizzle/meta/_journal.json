@@ -1339,6 +1339,13 @@
       "when": 1798782480000,
       "tag": "0209_summary_free_scan",
       "breakpoints": true
+    },
+    {
+      "idx": 210,
+      "version": "7",
+      "when": 1798819200000,
+      "tag": "0210_annual_letter_delivery",
+      "breakpoints": true
     }
   ]
 }

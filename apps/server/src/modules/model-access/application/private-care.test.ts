@@ -63,7 +63,7 @@ describe('平台端口：私密关怀', () => {
     expect(generateText.mock.calls[0]![0]).toMatchObject({ modelRole: 'background' });
   });
 
-  it('annual_letter：平台付费、走平台内部后台角色、上限 2000 token，且禁止私密模型角色', async () => {
+  it('annual_letter：平台付费、走平台内部后台角色、按实际线路输出，且禁止私密模型角色', async () => {
     const { gw, generateText } = gateway();
     expect(
       await gw.generatePlatformText({ ...base, purpose: 'annual_letter', modelRole: 'adult' }),
@@ -79,7 +79,7 @@ describe('平台端口：私密关怀', () => {
         billingOwner: 'platform',
         modelRole: 'background',
         purpose: 'annual_letter',
-        maxOutputTokens: 2000,
+        maxOutputTokens: undefined,
       }),
       { trustedPlatform: true },
     );
@@ -101,13 +101,14 @@ describe('解析：私密关怀按用户的「私密模式」场景选模型', (
       source: 'user',
     });
     const internalModel = vi.fn();
+    const fact = vi.fn();
     const checkModelForCharacter = vi.fn().mockResolvedValue({ allowed });
     const r = new ModelResolver(
-      { internalModel } as unknown as CatalogService,
+      { internalModel, fact } as unknown as CatalogService,
       { pick } as unknown as ScenarioService,
       { checkModelForCharacter } as unknown as ModelPolicy,
     );
-    return { r, pick, internalModel, checkModelForCharacter };
+    return { r, pick, internalModel, checkModelForCharacter, fact };
   }
 
   it('平台任务 + adult + 安全用途：用私密模式场景的模型（允许成人模型，仍过角色资格）', async () => {
@@ -138,30 +139,34 @@ describe('解析：私密关怀按用户的「私密模式」场景选模型', (
     ).toEqual({ ok: false, error: 'model_not_allowed' });
   });
 
-  it('平台任务 + annual_letter：强制走平台内部 platform_content 模型，绝不读取用户配置或 BYOK', async () => {
-    const platformEntry = {
-      modelKey: 'platform/content',
-      upstreamId: 'u-platform',
-      upstreamModelId: 'm-platform',
-      enabled: true,
-      capabilities: [],
-      systemMessageMode: 'system',
-    };
-    const { r, pick, internalModel } = resolver(true);
-    internalModel.mockResolvedValue({
-      modelKey: 'platform/content',
-      entry: platformEntry,
-      upstreamStatus: 'active',
-    });
-    const out = await r.resolve({
-      userId: USER,
-      characterId: CHAR,
-      modelRole: 'background',
-      purpose: 'annual_letter',
-      platformTask: true,
-    });
-    expect(out).toMatchObject({ ok: true, value: { modelKey: 'platform/content' } });
-    expect(internalModel).toHaveBeenCalledWith('platform_content');
-    expect(pick).not.toHaveBeenCalled();
-  });
+  it.each([
+    [false, 'deepseek/deepseek-v4.1-flash'],
+    [true, 'weiban/v1-free'],
+  ] as const)(
+    '年度来信由可信通道选路，不读取用户或通用平台模型 %s',
+    async (freeAnnualLetter, modelKey) => {
+      const { r, pick, internalModel, fact } = resolver(true);
+      const platformEntry = { ...entry, modelKey, capabilities: [], scenarios: ['chat'] };
+      fact.mockResolvedValue({ modelKey, entry: platformEntry, upstreamStatus: 'active' });
+      const input = {
+        userId: USER,
+        characterId: CHAR,
+        modelRole: 'background',
+        purpose: 'annual_letter',
+        platformTask: true,
+        freeAnnualLetter,
+      } as const;
+      expect(await r.resolve(input)).toMatchObject({ ok: true, value: { modelKey } });
+      expect(fact).toHaveBeenCalledWith(modelKey);
+      expect(internalModel).not.toHaveBeenCalled();
+      expect(pick).not.toHaveBeenCalled();
+      expect((await r.resolve({ ...input, hasImages: true })).ok).toBe(false);
+      fact.mockResolvedValue({
+        modelKey,
+        entry: { ...platformEntry, capabilities: ['adult_content'] },
+        upstreamStatus: 'active',
+      });
+      expect((await r.resolve(input)).ok).toBe(false);
+    },
+  );
 });

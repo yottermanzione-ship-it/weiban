@@ -62,6 +62,12 @@ export const annualLetters = recapSchema.table(
     status: text('status').notNull(),
     attemptCount: integer('attempt_count').notNull().default(0),
     requestKey: uuid('request_key'),
+    requestKeys: uuid('request_keys')
+      .array()
+      .notNull()
+      .default(sql`'{}'::uuid[]`),
+    retryAt: timestamp('retry_at', { withTimezone: true }),
+    retryRound: integer('retry_round').notNull().default(0),
     payloadCiphertext: bytes('payload_ciphertext'),
     usageRecordId: uuid('usage_record_id'),
     chargedMicros: bigint('charged_micros', { mode: 'number' }),

@@ -6,6 +6,7 @@ import {
   composeCharacterInvitation,
   isSensitiveForAnnualLetter,
   validateAnnualLetterOutput,
+  parseAnnualLetterCandidate,
 } from './annual-letter-guard.js';
 
 const BASE_COST = {
@@ -388,5 +389,26 @@ describe('年度来信输出守卫与确定性事实核验', () => {
     expect(realPersonWork.ok).toBe(false);
     if (!realPersonWork.ok)
       expect(realPersonWork.reasons).toContain('real_person_work_fabrication');
+  });
+});
+
+describe('年度来信正文完整性', () => {
+  it('保留超出旧字数的正文，提取含真实换行的 JSON 正文，不显示封装', () => {
+    const body = '阿澈：\n\n' + '谢谢你分享给我的那杯咖啡。'.repeat(550) + '\n\n——林知远';
+    const raw = JSON.stringify({ usedEvidenceIds: ['E1'], body }).replaceAll('\\n', '\n');
+    const parsed = parseAnnualLetterCandidate(raw);
+    expect(parsed).toEqual({ text: body, citedRefIds: ['E1'], hasInvalidCitationSyntax: false });
+    const guarded = validateAnnualLetterOutput(raw, {
+      relationshipSpan: 'long',
+      policy: { isMinor: false, isRealPerson: false, romanceAllowed: false },
+      forbiddenOtherNames: [],
+    });
+    expect(guarded).toMatchObject({ ok: true, text: body });
+    expect(parseAnnualLetterCandidate(raw.slice(0, -1))).toMatchObject({
+      text: '',
+      hasInvalidCitationSyntax: true,
+    });
+    expect(parseAnnualLetterCandidate('{"usedEvidenceIds":["E1"]}').text).toBe('');
+    expect(parseAnnualLetterCandidate('[E1]一封短信').text).toBe('一封短信');
   });
 });

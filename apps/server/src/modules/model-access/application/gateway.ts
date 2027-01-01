@@ -134,7 +134,8 @@ function usesModelOutputLimit(input: GenerateTextInput): boolean {
     input.purpose === 'memory' ||
     input.purpose === 'simulation' ||
     input.purpose === 'behavior_planning' ||
-    input.purpose === 'proactive'
+    input.purpose === 'proactive' ||
+    input.purpose === 'annual_letter'
   );
 }
 
@@ -147,6 +148,7 @@ type TextRouting = {
 };
 type GatewayInternal = {
   freeChatSession?: string;
+  freeAnnualLetter?: boolean;
   freeChatLease?: string;
   routing?: TextRouting;
   fallbackModelKey?: string;
@@ -195,7 +197,6 @@ const DEFAULT_TOKENS: Partial<Record<GenerateTextInput['purpose'], number>> = {
   behavior_planning: 150,
   vision: 1000,
   import_analysis: 6000,
-  annual_letter: 2000,
 };
 /**
  * 调用方没传温度时的默认值（docs/refactor/03 第 2.2 B 节，沿用旧版）：
@@ -250,7 +251,8 @@ export class ModelGateway implements ModelGatewayPort {
     return this.status.getModelStatus(userId, characterId);
   }
   /** 与平台写作共用解析和线路容量检查。只读，不取密钥、不发请求、不占用预算。 */
-  async canWriteAnnualLetter(userId: string, characterId: string, maxOutputTokens: number) {
+  async canWriteAnnualLetter(userId: string, characterId: string) {
+    if (await this.free?.canWriteFreeLetter().catch(() => false)) return true;
     const resolved = await this.resolver.resolve({
       userId,
       characterId,
@@ -264,17 +266,50 @@ export class ModelGateway implements ModelGatewayPort {
       (r) => !this.scheduler.isRouteCooling(model.modelKey, r.upstreamId),
     );
     if (!routes.length) return false;
-    const output = Math.min(maxOutputTokens, 2000);
-    const verified = await this.bounds.text(
-      model.modelKey,
-      routes,
-      0,
-      output,
-      thinkingBudgetForModel('annual_letter', output, model.modelKey),
-    );
-    return Boolean(verified?.routes.length);
+    return Boolean((await this.bounds.text(model.modelKey, routes, 0, null))?.routes.length);
   }
 
+  /** 专属写信入口，与普通聊天的选择、试用资格、会话盐和计费完全隔离。 */
+  async tryFreeAnnualLetter(
+    input: Parameters<NonNullable<ModelGatewayPlatformPort['tryFreeAnnualLetter']>>[0],
+  ): Promise<CachedResult | null> {
+    if (
+      input.purpose !== 'annual_letter' ||
+      input.modelRole !== 'background' ||
+      !input.characterId ||
+      !input.conversationId ||
+      input.freeChat ||
+      input.replyService ||
+      input.ecologyTask ||
+      input.modelKeyOverride ||
+      input.meta?.conversationKind !== 'direct' ||
+      input.meta.scenarioMode === 'adult' ||
+      input.messages.some((m) => m.images?.length)
+    )
+      return { ok: false, error: 'bad_request' };
+    if (!(await this.free?.canWriteFreeLetter().catch(() => false))) return null;
+    const session = createHash('sha256')
+      .update(
+        JSON.stringify([
+          'annual_letter',
+          input.userId,
+          input.characterId,
+          input.conversationId,
+          input.idempotencyKey,
+        ]),
+      )
+      .digest('hex');
+    return this.generateText(
+      {
+        ...input,
+        billingOwner: 'platform',
+        safetyPriority: false,
+        maxOutputTokens: undefined,
+        idempotencyKey: 'free-letter:' + session,
+      },
+      { trustedPlatform: true, freeAnnualLetter: true, freeChatSession: session },
+    );
+  }
   async generatePlatformText(
     input: Parameters<ModelGatewayPlatformPort['generatePlatformText']>[0],
   ): Promise<CachedResult> {
@@ -284,8 +319,8 @@ export class ModelGateway implements ModelGatewayPort {
       search_candidates: 500,
       // 3.19：官方角色公共朋友圈（每角色每天一份，所有用户共用，平台承担）。
       moments: 200,
-      // 2026-12：年度来信（面向注册满一个自然月以上的全体账号，每角色每年限 1 封、失败次数受限，平台承担不扣用户积分）。
-      annual_letter: 2000,
+      // 来信使用线路自身的输出能力。预算和安全检查仍由平台执行。
+      annual_letter: undefined,
     } as const;
     if (!(input.purpose in caps)) return { ok: false, error: 'bad_request' };
     const cap = caps[input.purpose];
@@ -295,8 +330,15 @@ export class ModelGateway implements ModelGatewayPort {
       input.modelRole === 'adult' &&
       (input.purpose === 'safety_check' || input.purpose === 'safety_followup');
     if (
-      input.modelRole === 'adult' &&
-      (!privateCare || !input.characterId || !input.conversationId)
+      (input.modelRole === 'adult' &&
+        (!privateCare || !input.characterId || !input.conversationId)) ||
+      (input.purpose === 'annual_letter' &&
+        (!input.characterId ||
+          !input.conversationId ||
+          input.freeChat ||
+          input.ecologyTask ||
+          input.replyService ||
+          input.messages.some((m) => m.images?.length)))
     )
       return { ok: false, error: 'bad_request' };
     return this.generateText(
@@ -310,7 +352,8 @@ export class ModelGateway implements ModelGatewayPort {
             ? 'adult_check'
             : 'background',
         modelKeyOverride: undefined,
-        maxOutputTokens: Math.min(input.maxOutputTokens ?? cap, cap),
+        maxOutputTokens:
+          cap === undefined ? undefined : Math.min(input.maxOutputTokens ?? cap, cap),
       },
       { trustedPlatform: true },
     );
@@ -890,6 +933,10 @@ export class ModelGateway implements ModelGatewayPort {
     const resolved = await this.resolver.resolve({
       ...input,
       platformTask: internal?.trustedPlatform === true,
+      freeAnnualLetter:
+        internal?.trustedPlatform === true &&
+        internal.freeAnnualLetter === true &&
+        input.purpose === 'annual_letter',
       hasImages: imageCount > 0,
       ...(internal?.fallbackModelKey ? { fallbackModelKey: internal.fallbackModelKey } : {}),
       ...(internal?.chatFallbackModelKey
@@ -914,11 +961,14 @@ export class ModelGateway implements ModelGatewayPort {
       await this.cache.save(row, result, 'complete');
       return result;
     }
-    const candidates = internal?.freeChatLease
-      ? (await this.scheduler.plan(model.modelKey, affinity)).filter((r) =>
-          Object.values(r.costRates ?? {}).every((v) => v === 0),
-        )
-      : await this.availableRoutes(model, affinity);
+    const freeLetter =
+      internal?.trustedPlatform && internal.freeAnnualLetter && input.purpose === 'annual_letter';
+    const candidates =
+      internal?.freeChatLease || freeLetter
+        ? (await this.scheduler.plan(model.modelKey, affinity)).filter((r) =>
+            Object.values(r.costRates ?? {}).every((v) => v === 0),
+          )
+        : await this.availableRoutes(model, affinity);
     const requested = input.maxOutputTokens ?? DEFAULT_TOKENS[input.purpose] ?? 8000;
     const verified = await this.bounds?.text(
       model.modelKey,
@@ -933,11 +983,13 @@ export class ModelGateway implements ModelGatewayPort {
           model.modelKey === FREE_MODEL_KEY ||
           isFreeGateway(route.baseUrl) ||
           route.upstreamModelId === FREE_GATEWAY_MODEL;
-        if (!reserved) return true;
+        if (!reserved) return !freeLetter;
         return (
-          !!internal?.freeChatLease &&
-          !!internal.freeChatSession &&
-          input.freeChat === true &&
+          !!internal?.freeChatSession &&
+          ((!!internal.freeChatLease && input.freeChat === true) ||
+            (freeLetter === true &&
+              input.billingOwner === 'platform' &&
+              model.modelKey === FREE_MODEL_KEY)) &&
           validFreeRoute(model.modelKey, model.systemMessageMode, route, route.billingBounds.text)
         );
       });
@@ -1056,7 +1108,8 @@ export class ModelGateway implements ModelGatewayPort {
     let answer: TextResult;
     let unavailableReason: string | undefined;
     let lastWakeFailure: string | undefined;
-    const maximumAttempts = 3 + candidates.length;
+    // 免费线路失败后由写作器重新核验素材并交给 DeepSeek，失败的草稿不续写。
+    const maximumAttempts = input.purpose === 'annual_letter' ? 1 : 3 + candidates.length;
     const completeFailure = async (
       error:
         | 'model_unavailable'
@@ -1193,7 +1246,7 @@ export class ModelGateway implements ModelGatewayPort {
           model.modelKey,
           route.upstreamId,
           route.upstreamModelId,
-          !!internal?.freeChatLease,
+          !!(internal?.freeChatLease || internal?.freeAnnualLetter),
         );
         const sent =
           !!currentProof &&
@@ -1219,7 +1272,8 @@ export class ModelGateway implements ModelGatewayPort {
             answer = isFakeModel(route.upstreamModelId, this.config.nodeEnv === 'production')
               ? fakeAnswer(input, wire)
               : await (
-                  internal?.freeChatLease && isFreeRoute(route.baseUrl, route.upstreamModelId)
+                  (internal?.freeChatLease || internal?.freeAnnualLetter) &&
+                    isFreeRoute(route.baseUrl, route.upstreamModelId)
                     ? this.upstreams.withFreeChatKey.bind(this.upstreams)
                     : this.upstreams.withApiKey.bind(this.upstreams)
                 )(route.upstreamId, async (apiKey) => {

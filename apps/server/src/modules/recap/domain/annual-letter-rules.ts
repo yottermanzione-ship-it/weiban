@@ -22,8 +22,6 @@ export { isRegisteredOverOneCalendarMonth, oneCalendarMonthAfter, resolveAnnualB
 export const ANNUAL_LETTER_MIN_YEAR = 2026;
 /** 生成中租约超时（3 分钟）：若服务异常中断，超时后允许用户显式重试或放弃。 */
 export const ANNUAL_LETTER_GENERATING_TIMEOUT_MS = 180_000;
-/** 单用户单角色每年度允许的最大尝试次数（防止无限重试放大平台开销）。 */
-export const ANNUAL_LETTER_MAX_ATTEMPTS = 3;
 
 export interface AnnualLetterSeasonWindow {
   targetYear: number;
@@ -143,6 +141,7 @@ export function mapWriteErrorToFailure(error: AnnualLetterWriteError): {
         message: '年度来信写作通道暂不可用，本次未扣费，请稍后重试。',
         retryable: true,
       };
+    case 'attempt_limit_reached': // 旧记录允许重写，不再锁住全年。
     case 'provider_unavailable':
       return {
         code: 'provider_unavailable',
@@ -166,12 +165,6 @@ export function mapWriteErrorToFailure(error: AnnualLetterWriteError): {
         code: 'evidence_revoked',
         message: '本次写信所依据的对话或记忆刚发生撤回或删除，未保存此稿，你可以重新发起。',
         retryable: true,
-      };
-    case 'attempt_limit_reached':
-      return {
-        code: 'attempt_limit_reached',
-        message: `本年度向该角色发起写信的重试次数已达上限（最多 ${ANNUAL_LETTER_MAX_ATTEMPTS} 次），暂不再发起。`,
-        retryable: false,
       };
     case 'policy_denied':
       return {

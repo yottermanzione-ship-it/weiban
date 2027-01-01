@@ -209,6 +209,18 @@ export class FreeChatService {
     await this.pool.configure(adminId, value);
     return this.overview();
   }
+  /** 平台写信不改变个人聊天开关或资格。配置、总额度和零价校验仍共用。 */
+  async canWriteFreeLetter() {
+    const { settings, used } = await this.pool.read();
+    return (
+      settings.enabled &&
+      settings.modelKeys.length === 1 &&
+      settings.modelKeys[0] === FREE_MODEL_KEY &&
+      (!settings.dailyLimit || used < settings.dailyLimit) &&
+      (await this.eligible([FREE_MODEL_KEY])).length === 1
+    );
+  }
+
   async ready(userId: string) {
     const { settings, resetAt, used } = await this.pool.read();
     if (settings.enabled && !(await this.pool.canUseFreeChat(userId))) {

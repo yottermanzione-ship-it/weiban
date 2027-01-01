@@ -189,15 +189,23 @@ export class ReservationService implements BillingReservationPort {
         account = { ...account, timeZone };
       }
 
+      const freeLetter =
+        kind === 'platform' &&
+        input.purpose === 'annual_letter' &&
+        input.modelKey === 'weiban/v1-free' &&
+        !!input.characterId &&
+        !input.freeChatLease;
       if (
-        !(await this.freeChat.permits(
-          tx,
-          userId,
-          input.modelKey,
-          input.freeChatLease,
-          input.characterId,
-          input.purpose === 'chat_reply' && input.replyService === undefined,
-        )) ||
+        !(freeLetter
+          ? await this.freeChat.permitsAnnualLetter(tx)
+          : await this.freeChat.permits(
+              tx,
+              userId,
+              input.modelKey,
+              input.freeChatLease,
+              input.characterId,
+              input.purpose === 'chat_reply' && input.replyService === undefined,
+            )) ||
         (input.freeChatLease && (input.purpose !== 'chat_reply' || kind !== 'user' || background))
       )
         return fail('price_missing', '该调用不在免费畅聊范围内');
@@ -267,7 +275,7 @@ export class ReservationService implements BillingReservationPort {
         return fail('price_missing', '不能按未生效价目表调用');
       const rows = await this.prices.modelPrices(tx, version.id, input.modelKey);
       if (
-        input.freeChatLease &&
+        (input.freeChatLease || freeLetter) &&
         (rows.some((r) => r.priceMicros !== 0 || r.costMicros !== 0) ||
           Object.values(input.routeCostRates ?? {}).some((v) => v !== 0) ||
           input.ceiling?.pricingModels?.some((k) => k !== input.modelKey) ||
@@ -466,16 +474,24 @@ export class ReservationService implements BillingReservationPort {
           hold.riskSnapshot.freeChatLease !== undefined)
       )
         return false;
+      const freeLetter =
+        owner.kind === 'platform' &&
+        hold.purpose === 'annual_letter' &&
+        hold.modelKey === 'weiban/v1-free' &&
+        !!hold.characterId &&
+        !hold.riskSnapshot.freeChatLease;
       if (
-        !(await this.freeChat.authorizeSend(
-          tx,
-          owner.userId,
-          hold.modelKey,
-          hold.priceVersionId,
-          hold.riskSnapshot.freeChatLease,
-          hold.characterId,
-          hold.purpose === 'chat_reply' && service === undefined,
-        ))
+        !(freeLetter
+          ? await this.freeChat.permitsAnnualLetter(tx, hold.priceVersionId)
+          : await this.freeChat.authorizeSend(
+              tx,
+              owner.userId,
+              hold.modelKey,
+              hold.priceVersionId,
+              hold.riskSnapshot.freeChatLease,
+              hold.characterId,
+              hold.purpose === 'chat_reply' && service === undefined,
+            ))
       )
         return false;
       // 3.26（G3-2）：同一路由有「成本待核」的旧调用时不再拒绝新调用（总经理确认：缺用量不暂停线路）。

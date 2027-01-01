@@ -1,5 +1,7 @@
 # 接口与事件契约（@weiban/contracts）
 
+2027-01-02 **9.28** 年度来信正文取消额外字数上限，原有请求和状态字段不变。平台优先使用免费线路，技术故障可排队补写。[任务与验证](../../docs/tasks/annual-letter-delivery-0102.md)
+
 2027-01-01 **9.27** 角色音色列表新增 dedicatedVoiceId，保留旧版列表。新增个人录音固定短句试听，见[音色任务](../../docs/tasks/voice-0101.md)。
 
 2027-01-01 **9.26** 服务端 `chat.message_created` 事件可带 `freeChatOnly`，自动记忆提取跳过本轮。模型和计费内部端口可带 `replyService`，区分普通单聊与共用回复分类的独立服务。现有网页与安卓请求不增加计费参数。见[免费聊天与服务计费](../../docs/tasks/free-service-billing-0101.md)。

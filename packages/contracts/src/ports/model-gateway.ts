@@ -296,14 +296,16 @@ export interface ModelGatewayPort {
  */
 export interface ModelGatewayPlatformPort {
   /** 只读检查平台写作线路。缺少此能力必须隐藏邀请，不尝试调用用户模型。 */
-  canWriteAnnualLetter?(
-    userId: string,
-    characterId: string,
-    maxOutputTokens: number,
-  ): Promise<boolean>;
+  canWriteAnnualLetter?(userId: string, characterId: string): Promise<boolean>;
+  /** 仅年度来信可尝试已启用的零价专线，无可用线路时交还写作器。 */
+  tryFreeAnnualLetter?(
+    input: Parameters<ModelGatewayPlatformPort['generatePlatformText']>[0] & {
+      purpose: 'annual_letter';
+    },
+  ): Promise<PortResult<GenerateTextOutput, GenerateError> | null>;
   generatePlatformText(
     input: Omit<GenerateTextInput, 'billingOwner' | 'safetyPriority' | 'purpose'> & {
-      /** 3.19：moments = 官方角色公共朋友圈；2026-12：annual_letter = 年度来信（面向注册满一月以上全体用户，平台承担不扣积分，次数受限）。 */
+      /** 3.19：moments = 官方角色公共朋友圈；2026-12：annual_letter = 年度来信（面向注册满一月以上全体用户，平台承担不扣积分，每角色每年一封）。 */
       purpose:
         'safety_check' | 'safety_followup' | 'search_candidates' | 'moments' | 'annual_letter';
     },
