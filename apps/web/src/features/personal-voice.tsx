@@ -550,11 +550,11 @@ function CustomVoice({ characterId }: { characterId: string }) {
           {!unavailable && (
             <div className="hint voice-usage">
               <p>
-                <span className="phrase">保存和试听免费。</span>
-                <span className="phrase">语音消息由 MIMO 合成，</span>
-                <span className="phrase">按量计费。</span>
+                <span className="phrase">试听和语音消息均由小米 MIMO 合成。</span>
               </p>
               <p>
+                <span className="phrase">保存和试听免费，</span>
+                <span className="phrase">语音消息按量计费。</span>
                 <span className="phrase">通话沿用原音色。</span>
               </p>
             </div>
