@@ -215,6 +215,98 @@ async function blobReadable(page: import('@playwright/test').Page, url: string) 
   }, url);
 }
 
+type VoiceProbe = {
+  voiceFixture: {
+    setReadMode(value: string): void;
+    failWrite(status: number): void;
+    setPreviewMode(value: string): void;
+  };
+  finishRead(): void;
+  finishPreview(): void;
+  fixtureCalls: Array<{ path: string; method: string }>;
+};
+
+test('只有个人接口先返回好友失效，重试时旧专属音色不能提前恢复', async ({ page }) => {
+  await page.goto(voicePath);
+  const play = page.getByRole('button', { name: '试听专属音色' });
+  await expect(play).toBeVisible();
+  await page.evaluate(() => {
+    (window as unknown as VoiceProbe).voiceFixture.setReadMode('gone');
+    window.dispatchEvent(new Event('focus'));
+  });
+  await expect(page.getByRole('alert')).toContainText('好友不存在');
+  await page.evaluate(() => (window as unknown as VoiceProbe).voiceFixture.setReadMode('wait'));
+  await page.getByRole('button', { name: '重试' }).click();
+  await page.waitForFunction(() => 'finishRead' in window);
+  await expect(page.locator('.voice-list')).toHaveCount(0);
+  await expect(play).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as VoiceProbe).finishRead());
+  await expect(play).toBeVisible();
+});
+
+test('合成中途成功刷新，之后合成 404 必须等最新状态才可操作', async ({ page }) => {
+  await page.goto(customPath + '&preSaved=1&slowPreview=1');
+  await page.getByRole('button', { name: '试听合成' }).click();
+  await page.waitForFunction(() => 'finishPreview' in window);
+  await page.evaluate(async () => {
+    window.dispatchEvent(new Event('focus'));
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+  });
+  await page.evaluate(() => {
+    const w = window as unknown as VoiceProbe;
+    w.voiceFixture.setPreviewMode('not_found');
+    w.voiceFixture.setReadMode('wait');
+    w.finishPreview();
+  });
+  await page.waitForFunction(() => 'finishRead' in window);
+  await expect(page.locator('.private-voice')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '选用音色' })).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as VoiceProbe).finishRead());
+  await expect(page.getByRole('alert')).toContainText('录音不存在或已删除');
+});
+
+test('保存冲突清除原授权，保存和删除出现短暂异常时播放器仍可用', async ({ page }) => {
+  await page.goto(customPath);
+  const panel = page.locator('.private-voice');
+  await panel.locator('input[type=file]').setInputFiles(wav(4000));
+  await panel.getByRole('checkbox').check();
+  const save = panel.getByRole('button', { name: '保存音色', exact: true });
+  const original = panel.getByLabel('试听原录音');
+  const first = await original.getAttribute('src');
+  await page.evaluate(() => (window as unknown as VoiceProbe).voiceFixture.failWrite(503));
+  await save.click();
+  await expect(panel.getByRole('alert')).toContainText('暂时不可用');
+  await expect(original).toHaveAttribute('src', first!);
+  await original.evaluate(async (node: HTMLAudioElement) => {
+    node.muted = true;
+    await node.play();
+    node.pause();
+  });
+  await page.evaluate(() => (window as unknown as VoiceProbe).voiceFixture.failWrite(409));
+  await save.click();
+  await expect(panel.getByRole('alert')).toContainText('好友状态有变化');
+  await expect(panel.getByRole('checkbox')).toHaveCount(0);
+  await expect(save).toHaveCount(0);
+  expect(await blobReadable(page, first!)).toBe(false);
+  await page.goto(customPath + '&preSaved=1');
+  await panel.getByRole('button', { name: '试听合成' }).click();
+  const synth = panel.getByLabel('试听合成效果');
+  await expect(synth).toHaveAttribute('src', /^blob:/);
+  const second = await synth.getAttribute('src');
+  await page.evaluate(() => (window as unknown as VoiceProbe).voiceFixture.failWrite(503));
+  await panel.getByRole('button', { name: '删除', exact: true }).click();
+  await page.getByRole('button', { name: '删除音色', exact: true }).click();
+  await expect(panel.getByRole('alert')).toContainText('暂时不可用');
+  await expect(synth).toHaveAttribute('src', second!);
+  await synth.evaluate(async (node: HTMLAudioElement) => {
+    node.muted = true;
+    await node.play();
+    node.pause();
+  });
+});
+
 test('focus 后好友 404 立即撤销合成音频与 blob、丢弃挂起旧响应并提示重试', async ({ page }) => {
   await page.goto(customPath + '&preSaved=1');
   const panel = page.locator('.private-voice');

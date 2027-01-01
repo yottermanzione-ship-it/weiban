@@ -9,7 +9,6 @@ import { CheckSlot, NavBar } from './shell-kit.js';
 import { decodePersonalPreviewWav, prepareVoiceSample } from './voice-sample.js';
 
 type Stage = 'reading' | 'saving' | 'previewing' | 'choosing' | 'deleting' | null;
-type StaleRef<T> = { value: T } | null;
 
 function stopAudioElement(node: HTMLAudioElement | null) {
   if (!node) return;
@@ -18,8 +17,12 @@ function stopAudioElement(node: HTMLAudioElement | null) {
   if (typeof node.load === 'function') node.load();
 }
 
-function isNotFoundFailure(error: unknown) {
-  return error instanceof ApiFailure && (error.code === 'not_found' || error.status === 404);
+function isInvalidatingFailure(error: unknown) {
+  return (
+    error instanceof ApiFailure &&
+    (['unauthenticated', 'forbidden', 'not_found', 'conflict'].includes(error.code) ||
+      [401, 403, 404, 409].includes(error.status))
+  );
 }
 
 /**
@@ -38,12 +41,14 @@ function CustomVoice({ characterId }: { characterId: string }) {
     { params: { characterId }, networkOnly: true },
     true,
     'focus',
+    true,
   );
   const companion = useRemote(
     CompanionEndpoints.getForCharacter,
     { params: { characterId }, networkOnly: true },
     true,
     'focus',
+    true,
   );
 
   const input = useRef<HTMLInputElement>(null);
@@ -66,16 +71,8 @@ function CustomVoice({ characterId }: { characterId: string }) {
   const [stage, setStage] = useState<Stage>(null);
   const [error, setError] = useState('');
   const [playbackHint, setPlaybackHint] = useState('');
-  const [stalePersonal, setStalePersonal] = useState<StaleRef<typeof data.data>>(null);
-  const [staleCompanion, setStaleCompanion] = useState<StaleRef<typeof companion.data>>(null);
-
-  const personalInvalid =
-    !!data.error || (stalePersonal !== null && data.data === stalePersonal.value);
-  const companionInvalid =
-    !!companion.error || (staleCompanion !== null && companion.data === staleCompanion.value);
   const authoritativeError = data.error || companion.error;
-  const authoritative =
-    !!data.data && !!companion.data && !personalInvalid && !companionInvalid && !authoritativeError;
+  const authoritative = !!data.data && !!companion.data && !authoritativeError;
   const status = authoritative ? data.data : undefined;
   const sample = status?.sample ?? null;
   const unavailable = !status || status.state === 'unavailable';
@@ -116,21 +113,10 @@ function CustomVoice({ characterId }: { characterId: string }) {
     previewAbort.current = null;
   }, []);
 
-  useEffect(() => {
-    if (data.error) {
-      setStalePersonal((old) => (old?.value === data.data ? old : { value: data.data }));
-    } else if (stalePersonal !== null && data.data !== stalePersonal.value) {
-      setStalePersonal(null);
-    }
-  }, [data.error, data.data, stalePersonal]);
-
-  useEffect(() => {
-    if (companion.error) {
-      setStaleCompanion((old) => (old?.value === companion.data ? old : { value: companion.data }));
-    } else if (staleCompanion !== null && companion.data !== staleCompanion.value) {
-      setStaleCompanion(null);
-    }
-  }, [companion.error, companion.data, staleCompanion]);
+  function reloadVoice() {
+    data.invalidate();
+    companion.invalidate();
+  }
 
   useEffect(() => {
     live.current = true;
@@ -186,7 +172,7 @@ function CustomVoice({ characterId }: { characterId: string }) {
 
   // 权威状态失效（如 focus 后 404/错误或切账号）时立即停播、撤销全部 blob、中止旧请求并清空未上传草稿。
   useEffect(() => {
-    if (!authoritativeError && !personalInvalid && !companionInvalid) return;
+    if (authoritative) return;
     epoch.current++;
     abortPreview();
     activeRequestVoiceId.current = null;
@@ -194,16 +180,7 @@ function CustomVoice({ characterId }: { characterId: string }) {
     if (candidate || localUrlRef.current) revokeLocal();
     setConfirm(null);
     setStage(null);
-  }, [
-    authoritativeError,
-    personalInvalid,
-    companionInvalid,
-    abortPreview,
-    replaceSynth,
-    revokeLocal,
-    synth,
-    candidate,
-  ]);
+  }, [authoritative, abortPreview, replaceSynth, revokeLocal, synth, candidate]);
 
   // 录音删除、换录音或同编号切为 unavailable 时，立即撤销旧合成音频、blob、失效授权与在途请求。
   useEffect(() => {
@@ -323,7 +300,7 @@ function CustomVoice({ characterId }: { characterId: string }) {
     )
       return;
     const seq = ++epoch.current;
-    stopAudioElement(originalAudio.current);
+    originalAudio.current?.pause();
     setStage('saving');
     setError('');
     try {
@@ -340,13 +317,10 @@ function CustomVoice({ characterId }: { characterId: string }) {
     } catch (e) {
       if (!valid(seq)) return;
       setError(friendlyError(e));
-      if (isNotFoundFailure(e)) {
+      if (isInvalidatingFailure(e)) {
         revokeLocal();
-        setStalePersonal({ value: data.data });
-        setStaleCompanion({ value: companion.data });
-        companion.refresh();
-      }
-      data.refresh();
+        reloadVoice();
+      } else data.refresh();
     } finally {
       if (valid(seq)) setStage(null);
     }
@@ -380,9 +354,9 @@ function CustomVoice({ characterId }: { characterId: string }) {
       if (!valid(seq)) return;
       if (controller.signal.aborted || (e instanceof ApiFailure && e.code === 'request_cancelled'))
         return;
-      const notFound = isNotFoundFailure(e);
+      const invalid = isInvalidatingFailure(e);
       if (
-        notFound ||
+        invalid ||
         (e instanceof ApiFailure &&
           (e.code === 'conflict' ||
             e.code === 'service_unavailable' ||
@@ -398,15 +372,7 @@ function CustomVoice({ characterId }: { characterId: string }) {
             ? e.message
             : '合成试听失败，请稍后重试',
       );
-      if (notFound) {
-        setStalePersonal({ value: data.data });
-        setStaleCompanion({ value: companion.data });
-        data.refresh();
-        companion.refresh();
-      } else if (e instanceof ApiFailure && (e.code === 'conflict' || e.status === 409)) {
-        data.refresh();
-        companion.refresh();
-      }
+      if (invalid) reloadVoice();
     } finally {
       if (previewAbort.current === controller) previewAbort.current = null;
       if (activeRequestVoiceId.current === voiceId && valid(seq))
@@ -441,13 +407,13 @@ function CustomVoice({ characterId }: { characterId: string }) {
       showToast('已选用自定义音色', 1500, 'success');
     } catch (e) {
       if (!valid(seq)) return;
-      if (isNotFoundFailure(e)) {
+      if (isInvalidatingFailure(e)) {
         replaceSynth(null);
-        setStalePersonal({ value: data.data });
-        setStaleCompanion({ value: companion.data });
+        reloadVoice();
+      } else {
+        companion.refresh();
+        data.refresh();
       }
-      companion.refresh();
-      data.refresh();
       setError(friendlyError(e));
     } finally {
       if (activeRequestVoiceId.current === voiceId && valid(seq))
@@ -466,8 +432,8 @@ function CustomVoice({ characterId }: { characterId: string }) {
     }
     const seq = ++epoch.current;
     abortPreview();
-    stopAudioElement(originalAudio.current);
-    stopAudioElement(synthAudio.current);
+    originalAudio.current?.pause();
+    synthAudio.current?.pause();
     setStage('deleting');
     setError('');
     try {
@@ -480,14 +446,11 @@ function CustomVoice({ characterId }: { characterId: string }) {
       showToast('已删除自定义音色');
     } catch (e) {
       if (valid(seq)) {
-        if (isNotFoundFailure(e)) {
+        if (isInvalidatingFailure(e)) {
           replaceSynth(null);
-          setStalePersonal({ value: data.data });
-          setStaleCompanion({ value: companion.data });
-          companion.refresh();
-        }
+          reloadVoice();
+        } else data.refresh();
         setError(friendlyError(e));
-        data.refresh();
       }
     } finally {
       if (valid(seq)) {
@@ -518,8 +481,7 @@ function CustomVoice({ characterId }: { characterId: string }) {
             className="text-button"
             onClick={() => {
               setError('');
-              data.refresh();
-              companion.refresh();
+              reloadVoice();
             }}
           >
             重试

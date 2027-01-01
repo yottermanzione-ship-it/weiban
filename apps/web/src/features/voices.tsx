@@ -10,7 +10,6 @@ import { CheckSlot, MenuRow, NavBar } from './shell-kit.js';
 import { isDedicatedVoiceSelected, resolveDedicatedVoice } from './voice-sample.js';
 
 const NO_DEDICATED_HINT = '该角色暂无专属音色。\n可以尝试自定义音色。';
-type StaleRef<T> = { value: T } | null;
 
 function releaseAudio(element: HTMLAudioElement | null) {
   if (!element) return;
@@ -38,23 +37,24 @@ function VoicePicker({ characterId }: { characterId: string }) {
     { params: { characterId }, networkOnly: true },
     true,
     'focus',
+    true,
   );
   const companion = useRemote(
     CompanionEndpoints.getForCharacter,
     { params: { characterId }, networkOnly: true },
     true,
     'focus',
+    true,
   );
   const personal = useRemote(
     VoiceEndpoints.personalVoice,
     { params: { characterId }, networkOnly: true },
     true,
     'focus',
+    true,
   );
   const [playing, setPlaying] = useState(false);
-  const [staleVoices, setStaleVoices] = useState<StaleRef<typeof voices.data>>(null);
-  const [staleCompanion, setStaleCompanion] = useState<StaleRef<typeof companion.data>>(null);
-  const [stalePersonal, setStalePersonal] = useState<StaleRef<typeof personal.data>>(null);
+  const [recovering, setRecovering] = useState(false);
 
   const audio = useRef<HTMLAudioElement | null>(null);
   const playingUrl = useRef<string | null>(null);
@@ -62,27 +62,19 @@ function VoicePicker({ characterId }: { characterId: string }) {
   const mounted = useRef(false);
   const epoch = useRef(0);
 
-  const voicesInvalid =
-    !!voices.error || (staleVoices !== null && voices.data === staleVoices.value);
-  const companionInvalid =
-    !!companion.error || (staleCompanion !== null && companion.data === staleCompanion.value);
-  const personalNotFound = personal.errorCode === 'not_found';
-  const personalInvalid =
-    !!personal.error || (stalePersonal !== null && personal.data === stalePersonal.value);
+  const lostContact = ['not_found', 'forbidden', 'unauthenticated'].includes(personal.errorCode);
   const authoritativeError =
-    voices.error || companion.error || (personalNotFound ? personal.error : '');
+    voices.error || companion.error || (lostContact || recovering ? personal.error : '');
   const authoritative =
     !!voices.data &&
     !!companion.data &&
-    !voicesInvalid &&
-    !companionInvalid &&
-    !personalNotFound &&
+    (!!personal.data || (!!personal.error && !lostContact && !recovering)) &&
     !authoritativeError;
 
   const voicesData = authoritative ? voices.data : undefined;
   const current = authoritative ? (companion.data?.voiceId ?? null) : null;
   const dedicated = resolveDedicatedVoice(voicesData);
-  const personalSample = authoritative && !personalInvalid ? (personal.data?.sample ?? null) : null;
+  const personalSample = authoritative ? (personal.data?.sample ?? null) : null;
   const personalVoiceId = personalSample?.voiceId ?? null;
   const customSelected = !!personalVoiceId && current === personalVoiceId;
   const dedicatedSelected = isDedicatedVoiceSelected(current, voicesData, personalVoiceId);
@@ -98,29 +90,17 @@ function VoicePicker({ characterId }: { characterId: string }) {
     setPlaying(false);
   }, []);
 
-  useEffect(() => {
-    if (voices.error) {
-      setStaleVoices((old) => (old?.value === voices.data ? old : { value: voices.data }));
-    } else if (staleVoices !== null && voices.data !== staleVoices.value) {
-      setStaleVoices(null);
-    }
-  }, [voices.error, voices.data, staleVoices]);
+  function reloadVoice() {
+    setRecovering(true);
+    voices.invalidate();
+    companion.invalidate();
+    personal.invalidate();
+  }
 
   useEffect(() => {
-    if (companion.error) {
-      setStaleCompanion((old) => (old?.value === companion.data ? old : { value: companion.data }));
-    } else if (staleCompanion !== null && companion.data !== staleCompanion.value) {
-      setStaleCompanion(null);
-    }
-  }, [companion.error, companion.data, staleCompanion]);
-
-  useEffect(() => {
-    if (personal.error) {
-      setStalePersonal((old) => (old?.value === personal.data ? old : { value: personal.data }));
-    } else if (stalePersonal !== null && personal.data !== stalePersonal.value) {
-      setStalePersonal(null);
-    }
-  }, [personal.error, personal.data, stalePersonal]);
+    if (lostContact) setRecovering(true);
+    else if (authoritative && personal.data) setRecovering(false);
+  }, [lostContact, authoritative, personal.data]);
 
   useEffect(() => {
     if (
@@ -221,14 +201,13 @@ function VoicePicker({ characterId }: { characterId: string }) {
       })
       .catch((e) => {
         if (!mounted.current || api.ownerKey() !== owner || seq !== epoch.current) return;
-        if (e instanceof ApiFailure && (e.code === 'not_found' || e.status === 404)) {
-          setStaleVoices({ value: voices.data });
-          setStaleCompanion({ value: companion.data });
-          setStalePersonal({ value: personal.data });
-          voices.refresh();
-          personal.refresh();
-        }
-        companion.refresh();
+        if (
+          e instanceof ApiFailure &&
+          (['not_found', 'unauthenticated', 'forbidden', 'conflict'].includes(e.code) ||
+            [401, 403, 404, 409].includes(e.status))
+        ) {
+          reloadVoice();
+        } else companion.refresh();
         showToast(friendlyError(e));
       })
       .finally(() => {
@@ -252,15 +231,7 @@ function VoicePicker({ characterId }: { characterId: string }) {
       {readFailed && (
         <div className="empty" role="alert">
           <p>{authoritativeError || '暂时无法读取音色'}</p>
-          <button
-            type="button"
-            className="text-button"
-            onClick={() => {
-              voices.refresh();
-              companion.refresh();
-              personal.refresh();
-            }}
-          >
+          <button type="button" className="text-button" onClick={reloadVoice}>
             重试
           </button>
         </div>

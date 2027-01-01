@@ -153,8 +153,22 @@ let slowPreview = params.get('slowPreview') === '1';
 let previewNotFound = false;
 let previewBadWav = false;
 let friendMissing = false;
+let personalReadMode = 'ok';
+let nextWriteFailure = 0;
+function rejectVoiceWrite() {
+  const status = nextWriteFailure;
+  nextWriteFailure = 0;
+  if (status === 409) throw new ApiFailure('conflict', '好友状态有变化，请重新打开', 409);
+  if (status === 503) throw new ApiFailure('service_unavailable', '暂时不可用', 503);
+}
 Object.assign(window, {
   voiceFixture: {
+    setReadMode(mode: string) {
+      personalReadMode = mode;
+    },
+    failWrite(status: number) {
+      nextWriteFailure = status;
+    },
     setFriendMissing(value: boolean) {
       friendMissing = value;
     },
@@ -869,6 +883,9 @@ Object.assign(api, {
       return endpoint === ChatEndpoints.clearHistory ? { clearedThroughSeq: dm.lastSeq } : null;
     }
     if (endpoint === VoiceEndpoints.personalVoice) {
+      if (personalReadMode === 'wait')
+        await new Promise<void>((resolve) => Object.assign(window, { finishRead: resolve }));
+      if (personalReadMode === 'gone') throw new ApiFailure('not_found', '好友不存在', 404);
       if (friendMissing) throw new ApiFailure('not_found', '好友不存在', 404);
       return { state: voiceState, sample: voice };
     }
@@ -931,6 +948,7 @@ Object.assign(api, {
         throw new ApiFailure('service_unavailable', '合成试听服务暂不可用', 503);
       if (slowPreview) {
         await new Promise<void>((resolve) => Object.assign(window, { finishPreview: resolve }));
+        if (previewNotFound) throw new ApiFailure('not_found', '录音不存在或已删除', 404);
       }
       if (failPreview) {
         failPreview = false;
@@ -942,6 +960,7 @@ Object.assign(api, {
       return { audioBase64: PREVIEW_WAV_BASE64 };
     }
     if (endpoint === VoiceEndpoints.uploadPersonalVoice) {
+      rejectVoiceWrite();
       if (
         voice ||
         !options.file ||
@@ -959,6 +978,7 @@ Object.assign(api, {
       return voice;
     }
     if (endpoint === VoiceEndpoints.deletePersonalVoice) {
+      rejectVoiceWrite();
       if (voice?.voiceId === chosenVoice) chosenVoice = null;
       voice = null;
       return null;

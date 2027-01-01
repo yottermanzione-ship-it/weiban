@@ -29,6 +29,7 @@ export function useRemote<E extends EndpointDef>(
   options: RequestOptions<E> = {},
   enabled = true,
   refreshEvent?: string,
+  discardOnError = false,
 ) {
   const requestKey = JSON.stringify(options);
   const owner = api.ownerKey();
@@ -38,6 +39,13 @@ export function useRemote<E extends EndpointDef>(
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
   // 写入已收到服务端回执时，同一帧更新页面。尚未结束的旧读取不能覆盖回执。
   const committed = useRef(0);
+  // 权限或资源已经失效时丢弃现有结果。失效前发起的读取也不能重新解锁页面。
+  const invalidate = useCallback(() => {
+    if (api.ownerKey() !== owner) return;
+    committed.current++;
+    setState({ key, error: '', errorCode: '', loading: true });
+    refresh();
+  }, [key, owner, refresh]);
   const reconcile = useCallback(
     (apply: (value: z.output<E['response']>) => z.output<E['response']>) => {
       if (api.ownerKey() !== owner) return;
@@ -96,7 +104,7 @@ export function useRemote<E extends EndpointDef>(
         if (!live()) return;
         setState((previous) => ({
           key,
-          data: previous.key === key ? previous.data : undefined,
+          data: !discardOnError && previous.key === key ? previous.data : undefined,
           error: friendlyError(error),
           errorCode: requestErrorCode(error),
           loading: false,
@@ -107,13 +115,14 @@ export function useRemote<E extends EndpointDef>(
       active = false;
       controller?.abort();
     };
-  }, [endpoint, key, requestKey, owner, revision, enabled, refreshEvent]);
+  }, [endpoint, key, requestKey, owner, revision, enabled, refreshEvent, discardOnError]);
   const current = state.key === key ? state : seed();
   return {
     data: current.data,
     error: current.error,
     errorCode: current.errorCode,
     loading: current.loading,
+    invalidate,
     reconcile,
     refresh,
   };
