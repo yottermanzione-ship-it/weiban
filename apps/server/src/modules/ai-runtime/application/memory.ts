@@ -1686,13 +1686,14 @@ export class MemoryService {
     const boundary = availableHistory.findIndex((m) => m.scope !== batchScope);
     const sameScope = boundary < 0 ? availableHistory : availableHistory.slice(0, boundary);
     // H3（22 号 §7 第 3 条）：用户发的图按描述存档参与抽取（只读同一范围的描述）；健康类图片不进记忆。
+    const eligible = sameScope.filter((m) => !m.freeChatOnly);
     const loadedCaptions: CaptionMap =
-      (await this.captions?.forMessages(job.userId, sameScope, [batchScope]).catch(() => null)) ??
+      (await this.captions?.forMessages(job.userId, eligible, [batchScope]).catch(() => null)) ??
       NO_CAPTIONS;
     // 同次回复还在生成描述时不要先推进抽取游标，否则图片随后存档也永远不会再被抽取。
     const pendingImage =
       this.captions &&
-      sameScope.find(
+      eligible.find(
         (m) =>
           m.senderKind === 'user' &&
           m.status === 'normal' &&
@@ -1720,7 +1721,7 @@ export class MemoryService {
     const captions: CaptionMap = new Map(
       [...loadedCaptions].filter(([, caption]) => captionForMemory(caption)),
     );
-    const voiceHistory = await withVoiceTranscripts(sameScope, this.transcripts);
+    const voiceHistory = await withVoiceTranscripts(eligible, this.transcripts);
     const voiceById = new Map(voiceHistory.map((m) => [m.messageId, m]));
     const textOf = (message: Message) =>
       messageText(voiceById.get(message.messageId) ?? message, captions);
@@ -1731,7 +1732,7 @@ export class MemoryService {
     let history: typeof availableHistory = [];
     let sourceChars = 0;
     for (const message of sameScope) {
-      const size = textOf(message).length;
+      const size = message.freeChatOnly ? 0 : textOf(message).length;
       if (history.length >= maxMessages) break;
       if (history.length && sourceChars + size > maxChars) break;
       history.push(message);

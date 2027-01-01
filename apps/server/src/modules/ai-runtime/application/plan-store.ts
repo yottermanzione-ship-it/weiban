@@ -114,6 +114,32 @@ const T066_TABLES = [
 ] as const;
 @Injectable()
 export class ReplyPlanStore {
+  async replyBatches(
+    tx: Tx,
+    userId: string,
+    characterId: string,
+    conversationId: string,
+    triggerIds: string[],
+  ) {
+    const rows = await asDbTx(tx)
+      .db.select({
+        id: replyPlans.triggerId,
+        first: replyPlans.batchFirstSeq,
+        last: replyPlans.triggerSeq,
+      })
+      .from(replyPlans)
+      .where(
+        and(
+          eq(replyPlans.userId, userId),
+          eq(replyPlans.characterId, characterId),
+          eq(replyPlans.conversationId, conversationId),
+          eq(replyPlans.kind, 'message'),
+          inArray(replyPlans.triggerId, triggerIds),
+        ),
+      );
+    return new Map(rows.map((r) => [r.id, { firstSeq: r.first, lastSeq: r.last }]));
+  }
+
   constructor(
     @Inject(DATABASE) readonly db: Database,
     @Inject(CLOCK) readonly clock: Clock,

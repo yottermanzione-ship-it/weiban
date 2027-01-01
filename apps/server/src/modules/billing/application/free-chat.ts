@@ -271,17 +271,26 @@ export class FreeChatPool {
   async freeSourceSeqs(
     userId: string,
     conversationId: string,
-    seqs: number[],
+    seqs: Array<number | { seq: number; firstSeq: number; lastSeq: number }>,
     reader: Reader = this.db,
   ) {
     if (!seqs.length) return new Set<number>();
+    const ranges = seqs.map((s) =>
+      typeof s === 'number' ? { seq: s, firstSeq: s, lastSeq: s } : s,
+    );
     const { rows } = await reader.query<{ seq: string }>(
-      `SELECT t.seq FROM unnest($3::bigint[]) t(seq)
+      `SELECT t.seq FROM unnest($3::bigint[],$4::bigint[],$5::bigint[]) t(seq,low_seq,high_seq)
        JOIN LATERAL (
          SELECT first_seq FROM billing.free_chat_sources
-          WHERE user_id=$1 AND conversation_id=$2 AND last_seq>=t.seq ORDER BY last_seq LIMIT 1
-       ) batch ON batch.first_seq<=t.seq`,
-      [userId, conversationId, seqs],
+          WHERE user_id=$1 AND conversation_id=$2 AND last_seq>=t.low_seq ORDER BY last_seq LIMIT 1
+       ) batch ON batch.first_seq<=t.high_seq`,
+      [
+        userId,
+        conversationId,
+        ranges.map((r) => r.seq),
+        ranges.map((r) => r.firstSeq),
+        ranges.map((r) => r.lastSeq),
+      ],
     );
     return new Set(rows.map((r) => Number(r.seq)));
   }

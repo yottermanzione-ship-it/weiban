@@ -728,7 +728,15 @@ export class ModelGateway implements ModelGatewayPort {
     if (!span) return null;
     if (input.freeHistory) {
       const messages = [...input.messages.slice(0, span.start), ...input.messages.slice(span.end)];
-      return contextTokens(messages) <= budget.inputTokens ? { ...input, messages } : null;
+      if (contextTokens(messages) > budget.inputTokens) return null;
+      return {
+        ...input,
+        messages,
+        meta: {
+          ...input.meta,
+          stablePrefixChars: messages[0]?.role === 'system' ? messages[0].content.length : 0,
+        },
+      };
     }
     const selected = input.messages.slice(span.start, span.end);
     let summary = '';

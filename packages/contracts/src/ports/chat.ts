@@ -31,6 +31,8 @@ export interface ReadMessagesInput {
   replyStartsForUserId?: string;
   /** 自动记忆任务按会话所有者查询消息实际来源，不提供给客户端。 */
   memorySourcesForUserId?: string;
+  /** 已遇到免费历史时，后续摘要页可跳过已确定的免费行，旧版 NULL 仍逐批判断。 */
+  skipKnownFree?: boolean;
 }
 
 export type ChatHistoryMessage = Message & {
@@ -72,6 +74,16 @@ export interface ChatReplyTriggerReadPort {
  * - 不传 tx 时行为与 5.6 相同。
  */
 export interface ChatReadPort {
+  /** 旧回复只记触发 ID。由运行时在同一事务批量提供合并前的消息范围，不读取正文。 */
+  bindReplyBatchReader?(
+    read: (
+      tx: Tx,
+      userId: string,
+      characterId: string,
+      conversationId: string,
+      triggerIds: string[],
+    ) => Promise<ReadonlyMap<string, { firstSeq: number | null; lastSeq: number }>>,
+  ): void;
   /** 传 tx：锁会话行（FOR UPDATE）。 */
   getConversation(conversationId: string, tx?: Tx): Promise<Conversation | null>;
   /**
@@ -100,7 +112,12 @@ export interface ChatReadPort {
     scopes: ContentScope[],
   ): Promise<number | null>;
   /** 可选事务用于派生资料写入前锁定并核对来源，防止撤回与迟到写入交错。 */
-  getMessage(messageId: string, scopes: ContentScope[], tx?: Tx): Promise<Message | null>;
+  getMessage(
+    messageId: string,
+    scopes: ContentScope[],
+    tx?: Tx,
+    memorySourcesForUserId?: string,
+  ): Promise<ChatHistoryMessage | null>;
 }
 
 /** 3.0：群聊读取（提供方 chat，调用方 ai-runtime）。与 ChatReadPort 分开，避免改动已有实现。 */

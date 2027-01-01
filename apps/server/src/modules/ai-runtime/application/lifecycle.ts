@@ -150,6 +150,9 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
       await this.jobs.send('ai.reconcile', {}, { retryLimit: 10, retryBackoff: true });
   }
   async onModuleInit(): Promise<void> {
+    this.chat.bindReplyBatchReader?.((tx, userId, characterId, conversationId, ids) =>
+      this.store.replyBatches(tx, userId, characterId, conversationId, ids),
+    );
     this.growth.bindChatRestart((tx, userId, characterId, conversationId, throughSeq) =>
       this.store.retireBeforeRestart(tx, userId, characterId, conversationId, throughSeq),
     );
@@ -728,8 +731,13 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
         if (!(await this.store.lock(tx, user.refId, p.conversationId))) return;
         const epoch = await this.contacts.getActiveContactEpoch(user.refId, role.refId, tx);
         if (!epoch || new Date(event.occurredAt) < new Date(epoch.acceptAfter)) return;
-        const message = await this.chat.getMessage(p.messageId, ['normal', 'adult'], tx);
-        if (message?.labels?.includes('quirk_draft')) return;
+        const message = await this.chat.getMessage(
+          p.messageId,
+          ['normal', 'adult'],
+          tx,
+          user.refId,
+        );
+        if (message?.freeChatOnly || message?.labels?.includes('quirk_draft')) return;
         const promise =
           message?.content?.type === 'text' &&
           /记住了|我会记住|我记下了/u.test(message.content.text);

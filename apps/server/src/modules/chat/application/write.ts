@@ -453,7 +453,10 @@ export class ChatWriteService {
         // 升级前已生成、升级后才送达的回复没有来源字段，仍按原消息查证。
         freeChatOnly:
           input.freeChatOnly ??
-          (sender?.kind === 'character' && input.replyToUserSeq != null ? null : false),
+          (sender?.kind === 'character' &&
+          (input.replyToUserSeq != null || idempotencyKey.startsWith('reply:'))
+            ? null
+            : false),
         contentCiphertext: encrypted,
         quoteMessageId: quoteMessageId ?? null,
         status: 'normal',

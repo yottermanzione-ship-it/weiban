@@ -1418,7 +1418,7 @@ function ConversationView({
     .find((m) => m.senderKind === 'user' && m.status === 'normal');
   // 3.27（H1）：拍一拍。双击对方头像（或长按菜单）拍 TA，双击自己的头像拍自己；服务器盖上被拍者的后缀。
   function nudge(target: Participant | undefined) {
-    if (!target || freeOnly) return;
+    if (!target || freeOnly || choiceError || choicePending) return;
     void chat
       .sendContent(id, { type: 'nudge', targetParticipantId: target.participantId })
       .catch((e) => setError(friendlyError(e)));
@@ -2163,33 +2163,39 @@ function ConversationView({
         onError={setError}
         onUserType={onComposerUserType}
       />
-      {panel === 'plus' && !selecting && !groupLocked && (!freeBlocked || privateMode) && (
-        <>
-          <PlusPanel
-            page={freeOnly ? 0 : plusPage}
-            onPage={setPlusPage}
-            cells={
-              freeOnly
-                ? plusCells.filter((c) =>
-                    privateMode ? c.label === '情景预设' : ['拍摄', '相册'].includes(c.label),
-                  )
-                : plusCells
-            }
-          />
-          {(installedAndroidBuild()?.code ?? Infinity) < 128 && (
-            <p className="hint">
-              选完照片没有反应时，请到<Link to="/settings">设置</Link>里的「版本更新」下载安卓新版。
-            </p>
-          )}
-        </>
-      )}
+      {panel === 'plus' &&
+        !selecting &&
+        !groupLocked &&
+        !choicePending &&
+        !choiceError &&
+        (!freeBlocked || privateMode) && (
+          <>
+            <PlusPanel
+              page={freeOnly ? 0 : plusPage}
+              onPage={setPlusPage}
+              cells={
+                freeOnly
+                  ? plusCells.filter((c) =>
+                      privateMode ? c.label === '情景预设' : ['拍摄', '相册'].includes(c.label),
+                    )
+                  : plusCells
+              }
+            />
+            {(installedAndroidBuild()?.code ?? Infinity) < 128 && (
+              <p className="hint">
+                选完照片没有反应时，请到<Link to="/settings">设置</Link>
+                里的「版本更新」下载安卓新版。
+              </p>
+            )}
+          </>
+        )}
       {avatarMenu && (
         <ActionSheet
           title={displayName(avatarMenu.refId)}
           onClose={() => setAvatarMenu(null)}
           items={[
             // 拍一拍也是一条群消息：免费用户在群里不能发，先不给入口。
-            ...(groupLocked || freeOnly
+            ...(groupLocked || freeOnly || choiceError || choicePending
               ? []
               : [{ label: '拍一拍', onClick: () => nudge(avatarMenu) }]),
             ...(canMention(avatarMenu)

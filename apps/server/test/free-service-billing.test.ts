@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import {
   EcologySettings,
+  Events,
   type ChatReadPort,
   type ChatParticipantPort,
   type ChatUserPort,
@@ -12,6 +13,7 @@ import {
   EcologySettingsService,
   MemoryService,
   ReplyContext,
+  ReplyPlanStore,
 } from '../src/modules/ai-runtime/testing.js';
 import { BillingAdminService, FreeChatPool } from '../src/modules/billing/index.js';
 import {
@@ -23,7 +25,7 @@ import { ContactsCommands } from '../src/modules/contacts/testing.js';
 import { IdentityCommands } from '../src/modules/identity/index.js';
 import { MembershipService } from '../src/modules/identity/testing.js';
 import { MODEL_GATEWAY_PORT } from '../src/modules/model-access/index.js';
-import { JOB_QUEUE, type JobQueue } from '../src/platform/index.js';
+import { EVENT_BUS, JOB_QUEUE, type EventBus, type JobQueue } from '../src/platform/index.js';
 import { describeDb } from './support/db.js';
 import { makeIsolatedApp } from './support/isolated-app.js';
 
@@ -214,6 +216,189 @@ describeDb('免费图文单聊与独立服务', () => {
     } finally {
       summary.mockRestore();
     }
+  }, 30000);
+
+  it('旧连发中仅首句免费，合并回复及迟到气泡不凑收费摘要和记忆，后一批普通回复照常计入', async () => {
+    const { userId, first: characterId, pool } = await fixture('qa_mixed_legacy');
+    const reader = qa.app.get<ChatReadPort>(CHAT_READ_PORT);
+    const writer = qa.app.get<ChatParticipantPort>(CHAT_PARTICIPANT_PORT);
+    const chat = qa.app.get<ChatUserPort>(CHAT_USER_PORT);
+    const plans = qa.app.get(ReplyPlanStore);
+    const memory = qa.app.get(MemoryService);
+    const { conversationId, participants } = (await reader.findDirectConversation(
+      userId,
+      characterId,
+    ))!;
+    const senderParticipantId = participants.find((p) => p.kind === 'character')!.participantId;
+    const ask = async (text: string, enqueue = false) => {
+      const { message } = await chat.sendMessage(userId, conversationId, {
+        clientMsgId: randomUUID(),
+        content: { type: 'text', text },
+      });
+      if (enqueue)
+        await qa.db.transaction((tx) =>
+          plans.enqueue(tx, {
+            userId,
+            characterId,
+            conversationId,
+            triggerId: message.messageId,
+            triggerSeq: message.seq,
+            triggeredAt: message.createdAt,
+            kind: 'message',
+          }),
+        );
+      return message;
+    };
+    const reply = async (id: string, n: number, text: string, freeChatOnly?: boolean) => {
+      const posted = await writer.postMessage({
+        conversationId,
+        senderParticipantId,
+        content: { type: 'text', text },
+        ...(freeChatOnly === undefined ? {} : { freeChatOnly }),
+        idempotencyKey: 'reply:' + id + ':' + n,
+      });
+      if (!posted.ok) throw Error(posted.error);
+      return posted.value;
+    };
+    await qa.app
+      .get(CompanionSettingsService)
+      .update(userId, characterId, { memoryMode: 'recent_summary' });
+    await pool.choose(userId, true, characterId);
+    const start = await ask('合并前先选了免费', true);
+    await pool.choose(userId, false, characterId);
+    const end = await ask('最后一句切到普通', true);
+    const batch = await qa.db.transaction((tx) =>
+      plans.replyBatches(tx, userId, characterId, conversationId, [end.messageId]),
+    );
+    expect(batch.get(end.messageId)).toEqual({ firstSeq: start.seq, lastSeq: end.seq });
+    const first = await reply(end.messageId, 0, '旧版合并的免费回复');
+    await qa.db.query(
+      "UPDATE ai_runtime.reply_plans SET status='done' WHERE conversation_id=$1 AND trigger_id=$2",
+      [conversationId, end.messageId],
+    );
+    await qa.db.query('UPDATE chat.messages SET free_chat_only=NULL WHERE conversation_id=$1', [
+      conversationId,
+    ]);
+    const scoped = {
+      conversationId,
+      scopes: ['normal' as const],
+      memorySourcesForUserId: userId,
+      limit: 1,
+    };
+    expect((await reader.readMessages(scoped))[0]).toMatchObject({
+      messageId: first.messageId,
+      freeChatOnly: true,
+    });
+    const inspect = (id: string) => reader.getMessage(id, ['normal'], undefined, userId);
+    expect(await inspect(end.messageId)).not.toHaveProperty('freeChatOnly');
+    expect(
+      await reader.getMessage(first.messageId, ['normal'], undefined, randomUUID()),
+    ).not.toHaveProperty('freeChatOnly');
+    // 1 条普通末句 + 14 对普通问答 + 两条普通气泡 = 31，错算一次就会触发第 32 条摘要。
+    for (let i = 0; i < 14; i++) {
+      const paid = await ask('普通提问' + i);
+      await reply(paid.messageId, 0, '普通回答' + i, false);
+    }
+    await reply(end.messageId, 1, '明确记为普通的气泡', false);
+    const known = await reply(end.messageId, 2, '普通补充', false);
+    expect(await inspect(known.messageId)).not.toHaveProperty('freeChatOnly');
+    const current = await ask('下一次普通提问', true);
+    const request = vi.spyOn(memory.chatSummaries!, 'request');
+    const observe = vi.spyOn(memory, 'observe');
+    try {
+      const snapshot = await qa.app.get(ReplyContext).build({
+        userId,
+        characterId,
+        conversationId,
+        triggerId: current.messageId,
+        triggerSeq: current.seq,
+        createdAt: qa.clock.now(),
+        kind: 'message',
+        retryEpoch: 0,
+      });
+      expect(snapshot).toBeTruthy();
+      expect(request).not.toHaveBeenCalled();
+      const late = await reply(end.messageId, 3, '我会记住免费批次里的巧合');
+      expect(await inspect(late.messageId)).toMatchObject({ freeChatOnly: true });
+      const handle = async (id: string) => {
+        const { rows } = await qa.db.query<{ event: unknown }>(
+          "SELECT event FROM platform.outbox WHERE event->'payload'->>'messageId'=$1 AND event->>'type'='chat.message_created'",
+          [id],
+        );
+        const event = Events.MessageCreated.parse(rows[0]!.event);
+        const subscriber = qa.app
+          .get<EventBus>(EVENT_BUS)
+          .subscribersOf(event.type)
+          .find((s) => s.consumer === 'ai.memory_on_message')!;
+        expect(subscriber.accepts?.(event)).toBe(true);
+        await qa.db.transaction((tx) => subscriber.handle(event, tx));
+      };
+      await handle(late.messageId);
+      expect(observe).not.toHaveBeenCalled();
+      const regular = await reply(current.messageId, 0, '我会记住普通批次里的故事');
+      expect(await inspect(regular.messageId)).not.toHaveProperty('freeChatOnly');
+      await handle(regular.messageId);
+      expect(observe).toHaveBeenCalledOnce();
+      // 旧计划的批次起点缺失时也不能直接当作单句普通回复。
+      await qa.db.query(
+        'UPDATE ai_runtime.reply_plans SET batch_first_seq=NULL WHERE conversation_id=$1 AND trigger_id=$2',
+        [conversationId, end.messageId],
+      );
+      expect(await inspect(late.messageId)).toMatchObject({ freeChatOnly: true });
+      expect(await inspect(regular.messageId)).not.toHaveProperty('freeChatOnly');
+    } finally {
+      request.mockRestore();
+      observe.mockRestore();
+    }
+  }, 30000);
+
+  it('全免费旧目标超过一页且末尾跨范围时保留原文，后续普通内容仍可整理', async () => {
+    const { userId, first: characterId, pool } = await fixture('qa_free_pages');
+    const chat = qa.app.get<ChatUserPort>(CHAT_USER_PORT);
+    const reader = qa.app.get<ChatReadPort>(CHAT_READ_PORT);
+    const memory = qa.app.get(MemoryService);
+    const { conversationId } = (await reader.findDirectConversation(userId, characterId))!;
+    await qa.app
+      .get(CompanionSettingsService)
+      .update(userId, characterId, { memoryMode: 'recent_summary' });
+    const ask = async (text: string) =>
+      (
+        await chat.sendMessage(userId, conversationId, {
+          clientMsgId: randomUUID(),
+          content: { type: 'text', text },
+        })
+      ).message;
+    await pool.choose(userId, true, characterId);
+    for (let i = 0; i < 81; i++) await ask('跨页免费内容' + i);
+    const last = await ask('跨页免费内容末句');
+    const summaries = memory.chatSummaries!;
+    const recent = await memory.recentContext(userId, characterId, 'normal');
+    // 模拟其他范围已占用末尾的序号，普通范围读完时仍未到公共上界。
+    await summaries.request(recent.parent, 'normal', last.seq + 1, [], 0, 'recent_summary');
+    const state = await qa.db.query<{ id: string }>(
+      "SELECT id FROM ai_runtime.chat_summary_states WHERE parent_id=$1 AND memory_mode='recent_summary'",
+      [recent.parent.id],
+    );
+    const id = state.rows[0]!.id;
+    generateText.mockClear();
+    await summaries.run(id);
+    expect(generateText).not.toHaveBeenCalled();
+    const result = await qa.db.query<{ cancelled: boolean }>(
+      'SELECT target_seq=covered_seq AND version=0 AS cancelled FROM ai_runtime.chat_summary_states WHERE id=$1',
+      [id],
+    );
+    expect(result.rows[0]!.cancelled).toBe(true);
+    expect((await memory.recentContext(userId, characterId, 'normal')).rawFromSeq).toBe(
+      recent.rawFromSeq,
+    );
+    await pool.choose(userId, false, characterId);
+    const paid = await ask('跨页以后的普通内容');
+    await summaries.request(recent.parent, 'normal', paid.seq, [], 0, 'recent_summary');
+    await summaries.run(id);
+    expect(generateText).toHaveBeenCalledOnce();
+    const prompt = JSON.stringify(generateText.mock.calls[0]![0].messages);
+    expect(prompt).toContain('跨页以后的普通内容');
+    expect(prompt).not.toContain('跨页免费内容');
   }, 30000);
 
   it('17 轮免费问答切回普通不补扣摘要，延迟回复、旧版和跨页都按实际来源识别', async () => {

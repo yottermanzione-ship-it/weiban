@@ -68,7 +68,7 @@ test('全局免费且只给一位角色选付费时，单聊仍可发送，复�
     }),
   );
   page.on('request', (r) => {
-    if (r.method() === 'POST' && r.url().endsWith('/message-batches')) posts++;
+    if (r.method() === 'POST' && /\/(message-batches|messages)$/.test(r.url())) posts++;
   });
   const guide = page.getByRole('dialog').filter({ hasText: '选择聊天模型' });
   const ready = page.waitForResponse((r) => r.url().includes('/model/free-chat?characterId='));
@@ -93,6 +93,8 @@ test('全局免费且只给一位角色选付费时，单聊仍可发送，复�
   await expect(guide).toHaveCount(0);
   const retry = page.getByRole('button', { name: '重新核对模型' });
   await expect(retry).toBeVisible();
+  await page.getByRole('button', { name: '双击拍拍自己' }).last().dblclick();
+  await expect(page.getByText(/^你拍了拍/)).toHaveCount(0);
   expect(posts).toBe(1);
   fail = false;
   await retry.click();

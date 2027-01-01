@@ -422,35 +422,43 @@ export class ChatSummaryService {
         const maxMessages = claimed.attempts > 1 ? Math.min(initialLimit, 200) : initialLimit;
         const history: ChatHistoryMessage[] = [];
         let afterSeq = claimed.coveredSeq;
-        while (history.length < maxMessages && afterSeq < targetSeq) {
+        let sawFree = false;
+        let reachedTarget = false;
+        let remaining = maxMessages;
+        // 免费消息不挤占本批整理名额。只在发现免费来源后跳过已标记的行，
+        // 旧数据照常核对，单次读取总量仍有上限。
+        while (remaining > 0 && afterSeq < targetSeq && history.length < 5000) {
+          const limit = Math.min(200, remaining, 5000 - history.length);
           const page = await this.chat.readMessages({
             conversationId: row.p.conversationId,
             memorySourcesForUserId: row.p.userId,
+            ...(sawFree ? { skipKnownFree: true } : {}),
             scopes: [scope],
             afterSeq,
-            limit: Math.min(200, maxMessages - history.length),
+            limit,
           });
-          if (!page.length) break;
           for (const message of page) {
             if (message.seq > targetSeq) break;
             history.push(message);
-            if (history.length >= maxMessages) break;
+            if (message.freeChatOnly) sawFree = true;
+            else remaining--;
           }
           const next = page.at(-1)?.seq ?? afterSeq;
-          if (next <= afterSeq) break;
+          // 两个范围共用序号，末条可能在另一范围。本范围读尽同样算到达目标。
+          reachedTarget = page.length < limit || next >= targetSeq;
+          if (reachedTarget || next <= afterSeq) break;
           afterSeq = next;
-          if (page.length < 200) break;
         }
         const eligible = history.filter((m) => !m.freeChatOnly);
         if (
-          history.some((m) => m.freeChatOnly) &&
+          sawFree &&
           !eligible.some(
             (m) =>
               m.senderKind !== 'system' &&
               m.status === 'normal' &&
               !m.labels?.some((x) => ['health', 'quirk_draft'].includes(x)),
           ) &&
-          history.at(-1)!.seq >= targetSeq
+          reachedTarget
         ) {
           // 旧任务可能整个范围都是免费对话。撤回这次目标，不产生摘要版本，也不前移原文窗口。
           await this.db.db
@@ -542,7 +550,6 @@ export class ChatSummaryService {
         }
         if (!messages.length && history.length && toSeq === claimed.coveredSeq)
           throw new Error('summary_source_too_large');
-        const reachedTarget = (history.at(-1)?.seq ?? claimed.coveredSeq) >= claimed.targetSeq;
         if (!history.length || (reachedTarget && toSeq === history.at(-1)?.seq && offset === 0))
           toSeq = claimed.targetSeq;
         prepared = {
