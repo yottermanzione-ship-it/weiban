@@ -545,6 +545,12 @@ describeDb('专属音色：真实 PG、授权、并发、加密、删除，流�
       );
     expect(await attempt()).toBeNull();
     const gateway = app.get(MODEL_GATEWAY_MEDIA_PORT) as {
+      synthesizePersonal: (
+        route: object,
+        target: object,
+        adapter: object,
+        input: object,
+      ) => Promise<{ ok: boolean }>;
       withTarget: (
         route: unknown,
         call: (target: object, adapter: object) => Promise<unknown>,
@@ -558,11 +564,100 @@ describeDb('专属音色：真实 PG、授权、并发、加密、删除，流�
     const target = vi
       .spyOn(gateway, 'withTarget')
       .mockImplementation(async (_route, call) => call({ baseUrl, model }, { synthesize }));
+    const softDelete = () =>
+      db.query(
+        "UPDATE contacts.contacts SET status='deleted', deleted_at=now(), purge_after=now()+interval '30 days' WHERE user_id=$1 AND character_id=$2",
+        [b.id, otherId],
+      );
+    const restore = () =>
+      db.query(
+        "UPDATE contacts.contacts SET status='active', deleted_at=NULL, purge_after=NULL, request_id=$3 WHERE user_id=$1 AND character_id=$2",
+        [b.id, otherId, randomUUID()],
+      );
+    const dispatch = vi.fn().mockResolvedValue(reply);
+    const personalMessage = () =>
+      gateway.synthesizePersonal(
+        route,
+        { baseUrl, model },
+        { synthesize: dispatch },
+        {
+          use: 'message',
+          userId: b.id,
+          characterId: otherId,
+          voiceId: first.voiceId,
+          text: '测试',
+          format: 'wav',
+        },
+      );
     try {
+      // 在实际两个短事务之间撤权。没有发出请求，用户和平台的计数都应回到零。
+      target.mockImplementationOnce(async (_route, call) => {
+        await softDelete();
+        return call({ baseUrl, model }, { synthesize });
+      });
+      await preview(b).expect(404);
+      await restore();
+      expect(synthesize).not.toHaveBeenCalled();
+      expect(
+        (
+          await db.query(
+            "SELECT count,minute_count FROM model_access.platform_purpose_limits WHERE purpose='personal_voice_preview' AND user_id=$1",
+            [b.id],
+          )
+        ).rows,
+      ).toEqual([{ count: 0, minute_count: 0 }]);
+      expect(
+        (
+          await db.query(
+            "SELECT count FROM model_access.web_tool_limits WHERE key LIKE 'personal_voice_preview:global:%'",
+          )
+        ).rows,
+      ).toEqual([{ count: 0 }, { count: 0 }]);
+      const audit = await db.query<{ action: string; actor_id: string | null; details: object }>(
+        "SELECT action,actor_id,details FROM platform.audit_log WHERE module='model_access' AND action LIKE 'personal_voice_preview.%' ORDER BY action",
+      );
+      expect(audit.rows.map((r) => r.action)).toEqual([
+        'personal_voice_preview.cancelled',
+        'personal_voice_preview.reserved',
+      ]);
+      for (const row of audit.rows) {
+        expect(row.actor_id).toBeNull();
+        expect(row.details).toEqual({
+          day: '2026-12-30',
+          ttsChars: 10,
+          billedTo: 'platform',
+          dailyLimit: 1000,
+        });
+      }
       const heard = await preview(b).expect(200).expect('Cache-Control', 'private, no-store');
       expect(heard.body).toEqual({ audioBase64: wave(1000).toString('base64') });
       expect(await store.selected(b.id, otherId, first.voiceId)).toBe(false);
       expect(await attempt()).toBeNull();
+      expect((await personalMessage()).ok).toBe(false);
+      expect(dispatch).not.toHaveBeenCalled();
+      const globalDay = 'personal_voice_preview:global:day';
+      const other = PersonalVoice.parse((await send(a, otherId, wave(3500)).expect(201)).body);
+      try {
+        await db.query('UPDATE model_access.web_tool_limits SET count=1000 WHERE key=$1', [
+          globalDay,
+        ]);
+        await request(url)
+          .post(path(otherId) + '/' + other.voiceId + '/preview')
+          .set('Authorization', 'Bearer ' + a.token)
+          .expect(429);
+        await preview(b).expect(429);
+        expect(
+          (
+            await db.query(
+              "SELECT count FROM model_access.platform_purpose_limits WHERE purpose='personal_voice_preview' AND user_id=$1",
+              [a.id],
+            )
+          ).rows,
+        ).toHaveLength(0);
+      } finally {
+        await db.query('UPDATE model_access.web_tool_limits SET count=1 WHERE key=$1', [globalDay]);
+        await erase(a, otherId, other.voiceId).expect(204);
+      }
       const burst = await Promise.all([preview(b), preview(b), preview(b)]);
       expect(burst.map((r) => r.status).sort()).toEqual([200, 200, 429]);
       expect(synthesize).toHaveBeenCalledTimes(3);
@@ -571,6 +666,21 @@ describeDb('专属音色：真实 PG、授权、并发、加密、删除，流�
       ).toHaveLength(0);
       await patch(b, otherId, first.voiceId).expect(200);
       expect(await attempt()).toBe('sent');
+      expect((await personalMessage()).ok).toBe(true);
+      const read = store.readForSpeech.bind(store);
+      const readSpy = vi.spyOn(store, 'readForSpeech').mockImplementationOnce(async (...args) => {
+        const bytes = await read(...args);
+        await softDelete();
+        return bytes;
+      });
+      try {
+        expect((await personalMessage()).ok).toBe(false);
+        expect(await store.selected(b.id, otherId, first.voiceId)).toBe(true);
+        expect(dispatch).toHaveBeenCalledOnce();
+      } finally {
+        readSpy.mockRestore();
+        await restore();
+      }
       await db.query(
         `INSERT INTO model_access.scenario_selections(user_id,scenario,model_key,updated_at)
           VALUES($1,'voice_message','qwen',now())`,

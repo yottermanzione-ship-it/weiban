@@ -305,7 +305,19 @@ describe('voice binding cannot override selected scenario/character model', () =
       const lockForSpeech = vi.fn().mockResolvedValue(true);
       const synthesize = vi.fn().mockResolvedValue(reply);
       const putObject = vi.fn().mockResolvedValue({ mediaId: 'media' });
-      const consumePurpose = vi.fn().mockResolvedValue(true);
+      const reserveVoicePreview = vi.fn(
+        async (
+          _user: string,
+          _key: string,
+          _units: number,
+          authorize: (tx: object) => Promise<boolean>,
+        ) => ((await authorize({})) ? { day: '2027-01-01' } : ('not_found' as string)),
+      );
+      const cancelVoicePreview = vi.fn().mockResolvedValue(undefined);
+      const getActiveContactEpoch = vi.fn().mockResolvedValue({ version: 'old' });
+      const isBanned = vi.fn().mockResolvedValue(false);
+      const getAccountStatus = vi.fn().mockResolvedValue('active');
+      const reportStatus = vi.fn().mockResolvedValue(true);
       const checkContact = vi.fn().mockResolvedValue(true);
       const estimateAndReserve = vi.fn().mockResolvedValue({ ok: true, value: { holdId: 'hold' } });
       const settle = vi.fn().mockResolvedValue({ amountMicros: 42 });
@@ -319,10 +331,12 @@ describe('voice binding cannot override selected scenario/character model', () =
         activeGenerations: new WeakMap(),
         scenarios,
         assets: { getVoice: async () => null },
-        accounts: { getAccountStatus: async () => 'active' },
+        accounts: { getAccountStatus, isBanned },
+        characterVoice: { getActiveContactEpoch },
         samples: { selected, readForSpeech, lockForSpeech, info: async () => ({ voiceId }) },
         bounds: {
-          consumePurpose,
+          reserveVoicePreview,
+          cancelVoicePreview,
           get: async () => route.billingBounds,
           recordUsage: async () => {},
         },
@@ -341,7 +355,7 @@ describe('voice binding cannot override selected scenario/character model', () =
           finishAttempt: vi.fn(),
         },
         billing: { estimateAndReserve, settle, release, beginCall: async () => true },
-        upstreams: { reportStatus: vi.fn() },
+        upstreams: { reportStatus },
         withTarget: async (_route: unknown, call: (t: object, a: object) => Promise<unknown>) =>
           call(target, adapter),
       });
@@ -359,7 +373,12 @@ describe('voice binding cannot override selected scenario/character model', () =
         lockForSpeech,
         synthesize,
         putObject,
-        consumePurpose,
+        reserveVoicePreview,
+        cancelVoicePreview,
+        getActiveContactEpoch,
+        isBanned,
+        getAccountStatus,
+        reportStatus,
         checkContact,
         estimateAndReserve,
         settle,
@@ -412,7 +431,7 @@ describe('voice binding cannot override selected scenario/character model', () =
           { baseUrl, model },
           { voice: 'data:audio/mpeg;base64,AQID', text: base.text, format: 'ogg_opus' },
         );
-        expect(p.consumePurpose).not.toHaveBeenCalled();
+        expect(p.reserveVoicePreview).not.toHaveBeenCalled();
         expect(p.putObject).toHaveBeenCalledOnce();
         expect((await p.preview()).ok).toBe(true);
         expect(p.pick).not.toHaveBeenCalled();
@@ -431,11 +450,7 @@ describe('voice binding cannot override selected scenario/character model', () =
         ok: true,
         value: { audioBase64: Buffer.from(wav).toString('base64') },
       });
-      expect(p.consumePurpose).toHaveBeenCalledWith(
-        userId,
-        'personal_voice_preview',
-        p.checkContact,
-      );
+      expect(p.reserveVoicePreview).toHaveBeenCalledWith(userId, key, 10, expect.any(Function));
       expect(p.lockForSpeech).toHaveBeenCalledWith(
         expect.anything(),
         userId,
@@ -449,11 +464,79 @@ describe('voice binding cannot override selected scenario/character model', () =
       );
       for (const fn of [p.cached, p.putObject, p.pick, p.estimateAndReserve, p.settle, p.release])
         expect(fn).not.toHaveBeenCalled();
-      p.consumePurpose.mockResolvedValue(false);
+      p.reserveVoicePreview.mockResolvedValue('rate_limited');
       expect(await p.preview()).toEqual({ ok: false, error: 'rate_limited' });
       expect(p.synthesize).toHaveBeenCalledOnce();
       expect(p.readForSpeech).toHaveBeenCalledOnce();
     });
+
+    it.each([null, { version: 'restored' }])(
+      '消息取样后软删除或恢复好友 %j，最终锁拒绝并按零消耗释放',
+      async (current) => {
+        const p = personal();
+        p.getActiveContactEpoch
+          .mockResolvedValueOnce({ version: 'old' })
+          .mockResolvedValueOnce(current);
+        expect((await p.message()).ok).toBe(false);
+        expect(p.getActiveContactEpoch).toHaveBeenLastCalledWith(
+          userId,
+          characterId,
+          expect.anything(),
+        );
+        expect(p.release).toHaveBeenCalledWith(
+          expect.objectContaining({ upstreamUsage: { ttsChars: 0 } }),
+        );
+        expect(p.synthesize).not.toHaveBeenCalled();
+        expect(p.settle).not.toHaveBeenCalled();
+      },
+    );
+
+    it('试听授权先于限频，账号停用、封禁、非好友、撤回样本均返回未找到', async () => {
+      const p = personal();
+      const absent = { ok: false, error: 'not_found' };
+      p.getAccountStatus.mockResolvedValueOnce('deleted');
+      expect(await p.preview()).toEqual(absent);
+      p.isBanned.mockResolvedValueOnce(true);
+      expect(await p.preview()).toEqual(absent);
+      p.checkContact.mockResolvedValueOnce(false);
+      expect(await p.preview()).toEqual(absent);
+      p.lockForSpeech.mockResolvedValueOnce(false);
+      expect(await p.preview()).toEqual(absent);
+      expect(p.readForSpeech).not.toHaveBeenCalled();
+      expect(p.cancelVoicePreview).not.toHaveBeenCalled();
+      expect(p.synthesize).not.toHaveBeenCalled();
+    });
+
+    it('预占后解密前、最终锁前删除或更换好友均退还试听额度并返回未找到', async () => {
+      const p = personal();
+      const absent = { ok: false, error: 'not_found' };
+      p.readForSpeech.mockResolvedValueOnce(null);
+      expect(await p.preview()).toEqual(absent);
+      p.lockForSpeech.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+      expect(await p.preview()).toEqual(absent);
+      p.checkContact.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+      expect(await p.preview()).toEqual(absent);
+      expect(p.cancelVoicePreview).toHaveBeenCalledTimes(3);
+      expect(p.synthesize).not.toHaveBeenCalled();
+    });
+
+    it.each(['provider_error', 'quota_exhausted'])(
+      '已派发的试听失败 %s 记入额度并上报上游，不扣用户余额',
+      async (category) => {
+        const p = personal();
+        p.synthesize.mockResolvedValueOnce({ ok: false, category });
+        expect(await p.preview()).toEqual({ ok: false, error: 'unavailable' });
+        expect(p.reportStatus).toHaveBeenCalledWith(
+          'mimo',
+          category === 'quota_exhausted' ? category : 'unavailable',
+          'gateway',
+          category,
+        );
+        expect(p.cancelVoicePreview).not.toHaveBeenCalled();
+        expect(p.estimateAndReserve).not.toHaveBeenCalled();
+        expect(p.settle).not.toHaveBeenCalled();
+      },
+    );
 
     it('拒绝非官方地址、模型替换和下架，不解密、不向其他供应商回退', async () => {
       const p = personal();

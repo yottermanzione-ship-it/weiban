@@ -184,8 +184,14 @@ class GatewayCompositionModule {}
       useFactory: (ref: ModuleRef): ModelAccessCharacterVoice => ({
         getDefaultVoiceId: (characterId) =>
           ref
-            .get<ModelAccessCharacterVoice>(CHARACTER_VOICE_READ_PORT, { strict: false })
+            .get<Pick<ModelAccessCharacterVoice, 'getDefaultVoiceId'>>(CHARACTER_VOICE_READ_PORT, {
+              strict: false,
+            })
             .getDefaultVoiceId(characterId),
+        getActiveContactEpoch: (userId, characterId, tx) =>
+          ref
+            .get<ContactsReadPort>(CONTACTS_READ_PORT, { strict: false })
+            .getActiveContactEpoch(userId, characterId, tx),
       }),
     },
   ],

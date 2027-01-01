@@ -337,7 +337,7 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
     };
   }
 
-  /** 试听绕过消息的生成缓存、媒体存储和用户钱包。只为有效账号记录限频计数。 */
+  /** 试听不入消息缓存、媒体存储或用户钱包，平台与个人额度共同限制派发。 */
   async previewPersonalVoice(
     input: PreviewInput,
   ): ReturnType<NonNullable<ModelGatewayMediaPort['previewPersonalVoice']>> {
@@ -351,23 +351,60 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
     const route = await this.scenarios?.personalVoiceRoute();
     if (!route || !this.bounds) return unavailable;
     const model = { ...route, fake: false };
-    if (this.ttsUnits(model, PREVIEW_TEXT) === null) return unavailable;
-    if (!(await this.bounds.consumePurpose(userId, 'personal_voice_preview', checkContact)))
-      return { ok: false, error: 'rate_limited' };
-    const result = await this.withTarget(model, (target, adapter) =>
-      this.synthesizePersonal(route, target, adapter, {
-        userId,
-        characterId,
-        voiceId,
-        use: 'preview',
-        checkContact,
-      }),
+    const units = this.ttsUnits(model, PREVIEW_TEXT);
+    if (units === null) return unavailable;
+    const reservation = await this.bounds.reserveVoicePreview(
+      userId,
+      route.modelKey,
+      units,
+      async (tx) =>
+        (await this.accounts.getAccountStatus(userId, tx)) === 'active' &&
+        !(await this.accounts.isBanned?.(userId, tx)) &&
+        (await checkContact(tx)) &&
+        !!(await this.samples?.lockForSpeech(tx, userId, characterId, voiceId, 'preview')),
     );
-    if (
-      !result.ok ||
-      result.value.mimeType !== 'audio/wav' ||
-      result.value.bytes.length > 1_500_000
-    )
+    if (typeof reservation === 'string') return { ok: false, error: reservation };
+    let dispatched = false;
+    let result;
+    try {
+      result = await this.withTarget(model, (target, adapter) =>
+        this.synthesizePersonal(route, target, adapter, {
+          userId,
+          characterId,
+          voiceId,
+          use: 'preview',
+          checkContact,
+          onDispatch: () => {
+            dispatched = true;
+          },
+        }),
+      );
+    } finally {
+      if (!dispatched) await this.bounds.cancelVoicePreview(userId, reservation);
+    }
+    if (result.revoked) return { ok: false, error: 'not_found' };
+    if (!result.ok) {
+      const { category } = result;
+      if (
+        dispatched &&
+        !result.localRateLimit &&
+        category !== 'bad_request' &&
+        category !== 'content_rejected'
+      ) {
+        await this.upstreams.reportStatus(
+          route.upstreamId,
+          category === 'invalid_key'
+            ? 'invalid'
+            : category === 'quota_exhausted'
+              ? 'quota_exhausted'
+              : 'unavailable',
+          'gateway',
+          category === 'rate_limited' ? 'provider_error' : category,
+        );
+      }
+      return unavailable;
+    }
+    if (result.value.mimeType !== 'audio/wav' || result.value.bytes.length > 1_500_000)
       return unavailable;
     // 只返回规范的 24kHz 单声道 PCM16 WAV，剥离额外块，符合契约 200 万 Base64 字符上限。
     const pcm = pcmFromWav(result.value.bytes, 24000);
@@ -383,7 +420,7 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
     target: MediaTarget,
     adapter: MediaAdapter,
     input:
-      | (PreviewInput & { use: 'preview' })
+      | (PreviewInput & { use: 'preview'; onDispatch: () => void })
       | {
           use: 'message';
           userId: string;
@@ -392,7 +429,7 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
           text: string;
           format: 'wav' | 'ogg_opus';
         },
-  ): ReturnType<MediaAdapter['synthesize']> {
+  ): Promise<Awaited<ReturnType<MediaAdapter['synthesize']>> & { revoked?: true }> {
     const { userId, characterId, voiceId, use } = input;
     const denied = { ok: false, category: 'bad_request', zeroCost: true } as const;
     const samples = this.samples;
@@ -404,8 +441,14 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
       target.model !== route.upstreamModelId
     )
       return denied;
+    const revoked = { ...denied, revoked: true } as const;
+    const epoch =
+      use === 'message'
+        ? await this.characterVoice?.getActiveContactEpoch(userId, characterId)
+        : null;
+    if (use === 'message' && !epoch) return revoked;
     const sample = await samples.readForSpeech(userId, characterId, voiceId, use);
-    if (!sample) return denied;
+    if (!sample) return revoked;
     let acquired:
       Awaited<ReturnType<NonNullable<MediaAdapter['reservePersonalEncoder']>>> | undefined;
     try {
@@ -417,16 +460,22 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
         return acquired.reason === 'busy'
           ? { ok: false, category: 'rate_limited', zeroCost: true, localRateLimit: true }
           : denied;
+      let lostAuthorization = false;
       const started = await this.scenarios.startPersonalVoice(
         route,
         async (tx) => {
-          if (
-            (await this.accounts.getAccountStatus(userId, tx)) !== 'active' ||
-            (await this.accounts.isBanned?.(userId, tx)) ||
-            (input.use === 'preview' && !(await input.checkContact(tx)))
-          )
-            return false;
-          return samples.lockForSpeech(tx, userId, characterId, voiceId, use);
+          // 有效好友行和样本一起锁到启动请求。软删后恢复会换版本，旧请求仍不能派发。
+          const allowed =
+            (await this.accounts.getAccountStatus(userId, tx)) === 'active' &&
+            !(await this.accounts.isBanned?.(userId, tx)) &&
+            (input.use === 'preview'
+              ? await input.checkContact(tx)
+              : !!epoch &&
+                (await this.characterVoice?.getActiveContactEpoch(userId, characterId, tx))
+                  ?.version === epoch.version) &&
+            (await samples.lockForSpeech(tx, userId, characterId, voiceId, use));
+          lostAuthorization = !allowed;
+          return allowed;
         },
         () => {
           const payload = {
@@ -434,12 +483,13 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
             voice: 'data:audio/mpeg;base64,' + sample.toString('base64'),
             format,
           } as const;
+          if (input.use === 'preview') input.onDispatch();
           return acquired?.ok
             ? adapter.synthesize(target, payload, acquired.lease)
             : adapter.synthesize(target, payload);
         },
       );
-      return started ?? denied;
+      return started ?? (lostAuthorization ? revoked : denied);
     } finally {
       sample.fill(0);
       if (acquired?.ok) acquired.lease.release();
