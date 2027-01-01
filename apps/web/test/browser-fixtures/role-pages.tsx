@@ -1,4 +1,5 @@
 /** 仅测试入口。两个虚构好友、动态和录音状态只存在当前页面。 */
+import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -58,6 +59,9 @@ if (fontScale) {
 }
 
 const USER_ID = '0199f0a0-0000-7000-8000-000000009001';
+let activeUserId = USER_ID;
+const missingFriends = new Set<string>();
+let forceSlowPreview = params.get('slowPreview') === '1';
 
 const CHAR_1 = '0199f0a0-0000-7000-8000-000000009011';
 const CHAR_2 = '0199f0a0-0000-7000-8000-000000009012';
@@ -211,7 +215,7 @@ let fail = params.get('offline') === '1';
 Object.assign(api, {
   restore: async () => session,
   session: () => session,
-  ownerKey: () => `${USER_ID}:fixture`,
+  ownerKey: () => `${activeUserId}:fixture`,
   owns: () => true,
   cached: async () => undefined,
   peek: () => undefined,
@@ -264,9 +268,12 @@ Object.assign(api, {
       }
       return { asOfDate: '2026-12-30', items: id === CHAR_1 ? news : [] };
     }
-    if (endpoint === VoiceEndpoints.personalVoice)
-      return { state: voiceState, sample: voice ?? null };
+    if (endpoint === VoiceEndpoints.personalVoice) {
+      if (missingFriends.has(id)) throw new ApiFailure('not_found', '好友不存在', 404);
+      return { state: voiceState, sample: activeUserId === USER_ID ? (voice ?? null) : null };
+    }
     if (endpoint === VoiceEndpoints.characterVoices) {
+      if (missingFriends.has(id)) throw new ApiFailure('not_found', '好友不存在', 404);
       if (id === CHAR_2 || params.get('dedicated') === '0') {
         return {
           dedicatedVoiceId: null,
@@ -300,9 +307,10 @@ Object.assign(api, {
       };
     }
     if (endpoint === VoiceEndpoints.previewPersonalVoice) {
+      if (missingFriends.has(id)) throw new ApiFailure('not_found', '好友不存在', 404);
       if (!voice || voice.voiceId !== options.params?.voiceId || voiceState === 'unavailable')
         throw new ApiFailure('service_unavailable', '合成试听暂不可用', 503);
-      if (params.get('slowPreview') === '1') {
+      if (forceSlowPreview) {
         await new Promise<void>((resolve) => Object.assign(window, { finishPreview: resolve }));
       }
       if (params.get('previewFail') === '1')
@@ -336,6 +344,7 @@ Object.assign(api, {
       endpoint === CompanionEndpoints.getForCharacter ||
       endpoint === CompanionEndpoints.updateForCharacter
     ) {
+      if (missingFriends.has(id)) throw new ApiFailure('not_found', '好友不存在', 404);
       if (options.body?.voiceId !== undefined) {
         if (params.get('slowWrite') === '1' && id === CHAR_1) {
           await new Promise<void>((resolve) => Object.assign(window, { finishRoleSave: resolve }));
@@ -374,9 +383,22 @@ function ReturnPage() {
 }
 function PreviewRoutes() {
   const nav = useNavigate();
+  const [, setAccountRev] = useState(0);
   Object.assign(window, {
     showRole: (id: string, page: string) => nav('/characters/' + id + '/' + page),
     showDemoNote: () => showToast('示例链接，未访问外部网站'),
+    setFriendMissing: (id: string, missing: boolean) => {
+      if (missing) missingFriends.add(id);
+      else missingFriends.delete(id);
+    },
+    setSlowPreview: (slow: boolean) => {
+      forceSlowPreview = slow;
+    },
+    switchAccount: (nextUserId: string) => {
+      activeUserId = nextUserId;
+      window.dispatchEvent(new CustomEvent('weiban:unauthenticated', { detail: nextUserId }));
+      setAccountRev((n) => n + 1);
+    },
   });
   return (
     <Routes>

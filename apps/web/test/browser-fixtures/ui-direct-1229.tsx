@@ -149,7 +149,30 @@ let chosenVoice: string | null =
 let voiceState = params.get('voice') ?? 'ready';
 const hasDedicated = params.get('dedicated') !== '0';
 let failPreview = params.get('previewFail') === '1';
-const slowPreview = params.get('slowPreview') === '1';
+let slowPreview = params.get('slowPreview') === '1';
+let previewNotFound = false;
+let previewBadWav = false;
+let friendMissing = false;
+Object.assign(window, {
+  voiceFixture: {
+    setFriendMissing(value: boolean) {
+      friendMissing = value;
+    },
+    setVoiceState(value: string) {
+      voiceState = value;
+    },
+    setSample(next: PersonalVoice | null) {
+      voice = next;
+      if (!next || chosenVoice !== next.voiceId) chosenVoice = null;
+    },
+    setPreviewMode(mode: 'ok' | 'fail' | 'slow' | 'not_found' | 'bad_wav') {
+      failPreview = mode === 'fail';
+      slowPreview = mode === 'slow';
+      previewNotFound = mode === 'not_found';
+      previewBadWav = mode === 'bad_wav';
+    },
+  },
+});
 function makePreviewWavBase64() {
   const rate = 8000;
   const length = rate / 5;
@@ -845,8 +868,12 @@ Object.assign(api, {
     if (endpoint === GrowthEndpoints.restartChat || endpoint === ChatEndpoints.clearHistory) {
       return endpoint === ChatEndpoints.clearHistory ? { clearedThroughSeq: dm.lastSeq } : null;
     }
-    if (endpoint === VoiceEndpoints.personalVoice) return { state: voiceState, sample: voice };
-    if (endpoint === VoiceEndpoints.characterVoices)
+    if (endpoint === VoiceEndpoints.personalVoice) {
+      if (friendMissing) throw new ApiFailure('not_found', '好友不存在', 404);
+      return { state: voiceState, sample: voice };
+    }
+    if (endpoint === VoiceEndpoints.characterVoices) {
+      if (friendMissing) throw new ApiFailure('not_found', '好友不存在', 404);
       return hasDedicated
         ? {
             dedicatedVoiceId: DEDICATED_VOICE_ID,
@@ -883,6 +910,7 @@ Object.assign(api, {
               },
             ],
           };
+    }
     if (endpoint === VoiceEndpoints.listVoices)
       return {
         items: [
@@ -897,6 +925,8 @@ Object.assign(api, {
         ],
       };
     if (endpoint === VoiceEndpoints.previewPersonalVoice) {
+      if (friendMissing) throw new ApiFailure('not_found', '好友不存在', 404);
+      if (previewNotFound) throw new ApiFailure('not_found', '录音不存在或已删除', 404);
       if (!voice || voice.voiceId !== options.params?.voiceId || voiceState === 'unavailable')
         throw new ApiFailure('service_unavailable', '合成试听服务暂不可用', 503);
       if (slowPreview) {
@@ -905,6 +935,9 @@ Object.assign(api, {
       if (failPreview) {
         failPreview = false;
         throw new ApiFailure('service_unavailable', '合成试听暂不可用，请稍后重试', 503);
+      }
+      if (previewBadWav) {
+        return { audioBase64: btoa('not-a-valid-wav-payload') };
       }
       return { audioBase64: PREVIEW_WAV_BASE64 };
     }
@@ -934,6 +967,7 @@ Object.assign(api, {
       endpoint === CompanionEndpoints.getForCharacter ||
       endpoint === CompanionEndpoints.updateForCharacter
     ) {
+      if (friendMissing) throw new ApiFailure('not_found', '好友不存在', 404);
       if (options.body?.voiceId !== undefined) chosenVoice = options.body.voiceId as string | null;
       if (options.body) prefs = { ...prefs, ...options.body };
       return { ...prefs, voiceId: chosenVoice };

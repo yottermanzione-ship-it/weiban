@@ -253,3 +253,83 @@ test('切换角色立即停止私人原录音与合成请求，原角色迟到�
   });
   await expect(page.getByText('原角色已被移除')).toHaveCount(0);
 });
+
+test('一级页 focus 后好友 404 停播并提示重试；切换账号撤销合成 blob 并丢弃挂起响应', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(HTMLMediaElement.prototype, 'play', {
+      value() {
+        return Promise.resolve();
+      },
+    });
+    const pause = HTMLMediaElement.prototype.pause;
+    HTMLMediaElement.prototype.pause = function () {
+      document.body.dataset.audioPaused = '1';
+      pause.call(this);
+    };
+  });
+
+  // 一级页播放专属音色期间 focus 收到好友 404：立即停播、隐藏旧列表并提示重试
+  await page.goto(path);
+  await page.getByRole('button', { name: '试听专属音色', exact: true }).click();
+  await expect(page.getByLabel('停止试听')).toBeVisible();
+  await page.evaluate(() => {
+    delete document.body.dataset.audioPaused;
+    (
+      window as unknown as { setFriendMissing(id: string, missing: boolean): void }
+    ).setFriendMissing('0199f0a0-0000-7000-8000-000000009011', true);
+    window.dispatchEvent(new Event('focus'));
+  });
+  await expect(page.locator('.empty[role=alert]')).toContainText('好友不存在');
+  await expect(page.locator('.voice-list')).toHaveCount(0);
+  await expect(page.locator('body')).toHaveAttribute('data-audio-paused', '1');
+
+  // 切换账号：撤销已生成的合成 blob，并丢弃挂起的旧合成响应
+  await page.goto(customPath + '&preSaved=1');
+  const panel = page.locator('.private-voice');
+  await panel.getByRole('button', { name: '试听合成', exact: true }).click();
+  const synthAudio = panel.getByLabel('试听合成效果');
+  await expect(synthAudio).toHaveAttribute('src', /^blob:/);
+  const oldBlob = (await synthAudio.getAttribute('src'))!;
+  expect(
+    await page.evaluate(async (u) => {
+      try {
+        return (await fetch(u)).ok;
+      } catch {
+        return false;
+      }
+    }, oldBlob),
+  ).toBe(true);
+
+  await page.evaluate(() => {
+    (window as unknown as { setSlowPreview(v: boolean): void }).setSlowPreview(true);
+  });
+  await panel.getByRole('button', { name: '重新合成', exact: true }).click();
+  await page.waitForFunction(() => 'finishPreview' in window);
+
+  await page.evaluate(() => {
+    (window as unknown as { switchAccount(id: string): void }).switchAccount(
+      '0199f0a0-0000-7000-8000-000000009002',
+    );
+  });
+  await expect(panel.getByRole('button', { name: '选择录音', exact: true })).toBeVisible();
+  await expect(panel.locator('audio')).toHaveCount(0);
+  expect(
+    await page.evaluate(async (u) => {
+      try {
+        return (await fetch(u)).ok;
+      } catch {
+        return false;
+      }
+    }, oldBlob),
+  ).toBe(false);
+
+  await page.evaluate(async () => {
+    if ('finishPreview' in window && typeof window.finishPreview === 'function')
+      window.finishPreview();
+    await new Promise<void>((ok) => setTimeout(ok, 200));
+  });
+  await expect(panel.locator('audio')).toHaveCount(0);
+  await expect(panel.getByRole('alert')).toHaveCount(0);
+});

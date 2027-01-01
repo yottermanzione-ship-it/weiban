@@ -9,6 +9,18 @@ import { CheckSlot, NavBar } from './shell-kit.js';
 import { decodePersonalPreviewWav, prepareVoiceSample } from './voice-sample.js';
 
 type Stage = 'reading' | 'saving' | 'previewing' | 'choosing' | 'deleting' | null;
+type StaleRef<T> = { value: T } | null;
+
+function stopAudioElement(node: HTMLAudioElement | null) {
+  if (!node) return;
+  node.pause();
+  node.removeAttribute('src');
+  if (typeof node.load === 'function') node.load();
+}
+
+function isNotFoundFailure(error: unknown) {
+  return error instanceof ApiFailure && (error.code === 'not_found' || error.status === 404);
+}
 
 /**
  * 自定义音色子页：上传前仅本机试听原录音；授权保存后可调用固定短句合成试听（MIMO），
@@ -33,10 +45,6 @@ function CustomVoice({ characterId }: { characterId: string }) {
     true,
     'focus',
   );
-  const status = data.data;
-  const sample = status?.sample ?? null;
-  const unavailable = status?.state === 'unavailable';
-  const companionReady = !!companion.data && !companion.error;
 
   const input = useRef<HTMLInputElement>(null);
   const originalAudio = useRef<HTMLAudioElement>(null);
@@ -44,7 +52,9 @@ function CustomVoice({ characterId }: { characterId: string }) {
   const live = useRef(false);
   const epoch = useRef(0);
   const previewAbort = useRef<AbortController | null>(null);
+  const activeRequestVoiceId = useRef<string | null>(null);
   const synthUrlRef = useRef('');
+  const localUrlRef = useRef('');
 
   const [candidate, setCandidate] = useState<Awaited<ReturnType<typeof prepareVoiceSample>> | null>(
     null,
@@ -55,68 +65,215 @@ function CustomVoice({ characterId }: { characterId: string }) {
   const [confirm, setConfirm] = useState<string | null>(null);
   const [stage, setStage] = useState<Stage>(null);
   const [error, setError] = useState('');
+  const [playbackHint, setPlaybackHint] = useState('');
+  const [stalePersonal, setStalePersonal] = useState<StaleRef<typeof data.data>>(null);
+  const [staleCompanion, setStaleCompanion] = useState<StaleRef<typeof companion.data>>(null);
 
-  const current = companion.data?.voiceId ?? null;
+  const personalInvalid =
+    !!data.error || (stalePersonal !== null && data.data === stalePersonal.value);
+  const companionInvalid =
+    !!companion.error || (staleCompanion !== null && companion.data === staleCompanion.value);
+  const authoritativeError = data.error || companion.error;
+  const authoritative =
+    !!data.data && !!companion.data && !personalInvalid && !companionInvalid && !authoritativeError;
+  const status = authoritative ? data.data : undefined;
+  const sample = status?.sample ?? null;
+  const unavailable = !status || status.state === 'unavailable';
+  const companionReady = authoritative;
+  const current = authoritative ? (companion.data?.voiceId ?? null) : null;
   const selected = !!sample && current === sample.voiceId;
-  const activeSynth = sample && synth?.voiceId === sample.voiceId ? synth : null;
+  const synthAllowed = authoritative && !!sample && !unavailable;
+  const activeSynth = synthAllowed && synth?.voiceId === sample.voiceId ? synth : null;
+
+  const synthVoiceRef = useRef<string | null>(null);
+  const authoritativeRef = useRef(false);
+  synthVoiceRef.current = synthAllowed && sample ? sample.voiceId : null;
+  authoritativeRef.current = authoritative;
 
   const replaceSynth = useCallback((next: { voiceId: string; url: string } | null) => {
-    synthAudio.current?.pause();
+    stopAudioElement(synthAudio.current);
     if (synthUrlRef.current && synthUrlRef.current !== next?.url) {
       URL.revokeObjectURL(synthUrlRef.current);
     }
     synthUrlRef.current = next?.url ?? '';
+    setPlaybackHint('');
     setSynth(next);
   }, []);
 
+  const revokeLocal = useCallback(() => {
+    stopAudioElement(originalAudio.current);
+    if (localUrlRef.current) {
+      URL.revokeObjectURL(localUrlRef.current);
+      localUrlRef.current = '';
+    }
+    setLocalUrl('');
+    setCandidate(null);
+    setConsent(false);
+  }, []);
+
+  const abortPreview = useCallback(() => {
+    previewAbort.current?.abort();
+    previewAbort.current = null;
+  }, []);
+
+  useEffect(() => {
+    if (data.error) {
+      setStalePersonal((old) => (old?.value === data.data ? old : { value: data.data }));
+    } else if (stalePersonal !== null && data.data !== stalePersonal.value) {
+      setStalePersonal(null);
+    }
+  }, [data.error, data.data, stalePersonal]);
+
+  useEffect(() => {
+    if (companion.error) {
+      setStaleCompanion((old) => (old?.value === companion.data ? old : { value: companion.data }));
+    } else if (staleCompanion !== null && companion.data !== staleCompanion.value) {
+      setStaleCompanion(null);
+    }
+  }, [companion.error, companion.data, staleCompanion]);
+
   useEffect(() => {
     live.current = true;
+    const onUnauthenticated = () => {
+      epoch.current++;
+      abortPreview();
+      replaceSynth(null);
+      revokeLocal();
+      setConfirm(null);
+      setStage(null);
+      setError('');
+    };
+    window.addEventListener('weiban:unauthenticated', onUnauthenticated);
     return () => {
       live.current = false;
-      previewAbort.current?.abort();
-      previewAbort.current = null;
+      window.removeEventListener('weiban:unauthenticated', onUnauthenticated);
+      abortPreview();
       if (synthUrlRef.current) {
         URL.revokeObjectURL(synthUrlRef.current);
         synthUrlRef.current = '';
       }
+      if (localUrlRef.current) {
+        URL.revokeObjectURL(localUrlRef.current);
+        localUrlRef.current = '';
+      }
     };
-  }, []);
+  }, [abortPreview, replaceSynth, revokeLocal]);
 
   useEffect(() => {
     if (!candidate) {
+      if (localUrlRef.current) {
+        URL.revokeObjectURL(localUrlRef.current);
+        localUrlRef.current = '';
+      }
       setLocalUrl('');
       return;
     }
     const src = URL.createObjectURL(candidate.wav);
+    localUrlRef.current = src;
     setLocalUrl(src);
-    return () => URL.revokeObjectURL(src);
+    return () => {
+      if (localUrlRef.current === src) {
+        localUrlRef.current = '';
+        URL.revokeObjectURL(src);
+      }
+    };
   }, [candidate]);
 
   useEffect(() => {
     const active = originalAudio.current;
-    return () => {
-      active?.pause();
-    };
+    return () => stopAudioElement(active);
   }, [localUrl]);
 
+  // 权威状态失效（如 focus 后 404/错误或切账号）时立即停播、撤销全部 blob、中止旧请求并清空未上传草稿。
   useEffect(() => {
-    if (!sample || unavailable) {
-      previewAbort.current?.abort();
-      previewAbort.current = null;
-      setStage((currentStage) => (currentStage === 'previewing' ? null : currentStage));
+    if (!authoritativeError && !personalInvalid && !companionInvalid) return;
+    epoch.current++;
+    abortPreview();
+    activeRequestVoiceId.current = null;
+    if (synthUrlRef.current || synth) replaceSynth(null);
+    if (candidate || localUrlRef.current) revokeLocal();
+    setConfirm(null);
+    setStage(null);
+  }, [
+    authoritativeError,
+    personalInvalid,
+    companionInvalid,
+    abortPreview,
+    replaceSynth,
+    revokeLocal,
+    synth,
+    candidate,
+  ]);
+
+  // 录音删除、换录音或同编号切为 unavailable 时，立即撤销旧合成音频、blob、失效授权与在途请求。
+  useEffect(() => {
+    if (!authoritative) return;
+    const sampleId = sample?.voiceId ?? null;
+    if (!synthAllowed) {
+      if (previewAbort.current || stage === 'previewing' || stage === 'choosing') {
+        epoch.current++;
+        abortPreview();
+        activeRequestVoiceId.current = null;
+        setStage((currentStage) =>
+          currentStage === 'previewing' || currentStage === 'choosing' ? null : currentStage,
+        );
+      }
+      if (synthUrlRef.current || synth) replaceSynth(null);
+    } else {
+      if (activeRequestVoiceId.current && activeRequestVoiceId.current !== sampleId) {
+        epoch.current++;
+        abortPreview();
+        activeRequestVoiceId.current = null;
+        setStage((currentStage) =>
+          currentStage === 'previewing' || currentStage === 'choosing' ? null : currentStage,
+        );
+      }
+      if (synth && sample && synth.voiceId !== sample.voiceId) {
+        replaceSynth(null);
+      }
     }
-    if (synth && (!sample || synth.voiceId !== sample.voiceId)) {
-      replaceSynth(null);
+    if (unavailable && consent) {
+      setConsent(false);
     }
-  }, [sample, unavailable, synth, replaceSynth]);
+    if (sample && (candidate || localUrlRef.current)) {
+      revokeLocal();
+    }
+    if (confirm && confirm !== sampleId) {
+      setConfirm(null);
+    }
+  }, [
+    authoritative,
+    synthAllowed,
+    unavailable,
+    consent,
+    sample,
+    synth,
+    candidate,
+    confirm,
+    stage,
+    abortPreview,
+    replaceSynth,
+    revokeLocal,
+  ]);
 
   useEffect(() => {
     if (!activeSynth) return;
     const active = synthAudio.current;
-    void active?.play().catch(() => {});
-    return () => {
-      active?.pause();
-    };
+    const expectedUrl = activeSynth.url;
+    if (active) {
+      void active.play().catch((err: unknown) => {
+        if (!live.current || synthUrlRef.current !== expectedUrl) return;
+        const name = err instanceof DOMException ? err.name : err instanceof Error ? err.name : '';
+        if (name === 'AbortError') return;
+        if (name === 'NotAllowedError') {
+          setPlaybackHint('合成已完成，请点播放试听。');
+          return;
+        }
+        setPlaybackHint('');
+        setError('音频无法播放，请重新合成试听。');
+      });
+    }
+    return () => stopAudioElement(active);
   }, [activeSynth]);
 
   function valid(seq: number) {
@@ -125,31 +282,29 @@ function CustomVoice({ characterId }: { characterId: string }) {
 
   function clearLocal() {
     epoch.current++;
-    originalAudio.current?.pause();
-    setCandidate(null);
-    setConsent(false);
+    revokeLocal();
     setStage(null);
     setError('');
   }
 
   function cancelPreview() {
     epoch.current++;
-    previewAbort.current?.abort();
-    previewAbort.current = null;
+    abortPreview();
     setStage(null);
     setError('');
   }
 
   async function read(file: File) {
-    if (stage || api.ownerKey() !== owner) return;
+    if (!authoritative || stage || api.ownerKey() !== owner) return;
     clearLocal();
     setStage('reading');
     const seq = epoch.current;
     try {
       const picked = await prepareVoiceSample(file);
-      if (valid(seq)) setCandidate(picked);
+      if (valid(seq) && authoritativeRef.current) setCandidate(picked);
     } catch (e) {
-      if (valid(seq)) setError(e instanceof Error ? e.message : '读取失败，请换一段录音');
+      if (valid(seq) && authoritativeRef.current)
+        setError(e instanceof Error ? e.message : '读取失败，请换一段录音');
     } finally {
       if (valid(seq)) setStage(null);
     }
@@ -157,6 +312,7 @@ function CustomVoice({ characterId }: { characterId: string }) {
 
   async function save() {
     if (
+      !authoritative ||
       !candidate ||
       stage ||
       !consent ||
@@ -167,7 +323,7 @@ function CustomVoice({ characterId }: { characterId: string }) {
     )
       return;
     const seq = ++epoch.current;
-    originalAudio.current?.pause();
+    stopAudioElement(originalAudio.current);
     setStage('saving');
     setError('');
     try {
@@ -177,28 +333,33 @@ function CustomVoice({ characterId }: { characterId: string }) {
         file: candidate.wav,
         fileName: 'sample.wav',
       });
-      if (!valid(seq)) return;
+      if (!valid(seq) || !authoritativeRef.current) return;
       data.reconcile((old) => ({ ...old, sample: saved }));
-      setCandidate(null);
-      setConsent(false);
+      revokeLocal();
       showToast('录音已保存');
     } catch (e) {
-      if (valid(seq)) {
-        setError(friendlyError(e));
-        data.refresh();
+      if (!valid(seq)) return;
+      setError(friendlyError(e));
+      if (isNotFoundFailure(e)) {
+        revokeLocal();
+        setStalePersonal({ value: data.data });
+        setStaleCompanion({ value: companion.data });
+        companion.refresh();
       }
+      data.refresh();
     } finally {
       if (valid(seq)) setStage(null);
     }
   }
 
   async function previewSynth() {
-    if (!sample || stage || unavailable || api.ownerKey() !== owner) return;
+    if (!synthAllowed || !sample || stage || api.ownerKey() !== owner) return;
     const voiceId = sample.voiceId;
     const seq = ++epoch.current;
-    previewAbort.current?.abort();
+    abortPreview();
     const controller = new AbortController();
     previewAbort.current = controller;
+    activeRequestVoiceId.current = voiceId;
     synthAudio.current?.pause();
     setStage('previewing');
     setError('');
@@ -210,7 +371,7 @@ function CustomVoice({ characterId }: { characterId: string }) {
       });
       const blob = decodePersonalPreviewWav(result.audioBase64);
       const nextUrl = URL.createObjectURL(blob);
-      if (!valid(seq)) {
+      if (!valid(seq) || !authoritativeRef.current || synthVoiceRef.current !== voiceId) {
         URL.revokeObjectURL(nextUrl);
         return;
       }
@@ -219,6 +380,17 @@ function CustomVoice({ characterId }: { characterId: string }) {
       if (!valid(seq)) return;
       if (controller.signal.aborted || (e instanceof ApiFailure && e.code === 'request_cancelled'))
         return;
+      const notFound = isNotFoundFailure(e);
+      if (
+        notFound ||
+        (e instanceof ApiFailure &&
+          (e.code === 'conflict' ||
+            e.code === 'service_unavailable' ||
+            e.status === 409 ||
+            e.status === 503))
+      ) {
+        replaceSynth(null);
+      }
       setError(
         e instanceof ApiFailure
           ? friendlyError(e)
@@ -226,50 +398,76 @@ function CustomVoice({ characterId }: { characterId: string }) {
             ? e.message
             : '合成试听失败，请稍后重试',
       );
+      if (notFound) {
+        setStalePersonal({ value: data.data });
+        setStaleCompanion({ value: companion.data });
+        data.refresh();
+        companion.refresh();
+      } else if (e instanceof ApiFailure && (e.code === 'conflict' || e.status === 409)) {
+        data.refresh();
+        companion.refresh();
+      }
     } finally {
       if (previewAbort.current === controller) previewAbort.current = null;
+      if (activeRequestVoiceId.current === voiceId && valid(seq))
+        activeRequestVoiceId.current = null;
       if (valid(seq)) setStage(null);
     }
   }
 
   async function chooseCustom() {
-    if (!sample || unavailable || !companionReady || selected || stage || api.ownerKey() !== owner)
+    if (
+      !synthAllowed ||
+      !sample ||
+      !companionReady ||
+      selected ||
+      stage ||
+      api.ownerKey() !== owner
+    )
       return;
+    const voiceId = sample.voiceId;
     const seq = ++epoch.current;
+    activeRequestVoiceId.current = voiceId;
     synthAudio.current?.pause();
     setStage('choosing');
     setError('');
     try {
       const updated = await api.call(CompanionEndpoints.updateForCharacter, {
         params: { characterId },
-        body: { voiceId: sample.voiceId },
+        body: { voiceId },
       });
-      if (!valid(seq)) return;
+      if (!valid(seq) || !authoritativeRef.current || synthVoiceRef.current !== voiceId) return;
       companion.reconcile(() => updated);
       showToast('已选用自定义音色', 1500, 'success');
     } catch (e) {
       if (!valid(seq)) return;
+      if (isNotFoundFailure(e)) {
+        replaceSynth(null);
+        setStalePersonal({ value: data.data });
+        setStaleCompanion({ value: companion.data });
+      }
       companion.refresh();
       data.refresh();
       setError(friendlyError(e));
     } finally {
+      if (activeRequestVoiceId.current === voiceId && valid(seq))
+        activeRequestVoiceId.current = null;
       if (valid(seq)) setStage(null);
     }
   }
 
   async function remove() {
     const id = confirm;
-    if (!id || stage || api.ownerKey() !== owner) return;
+    if (!authoritative || !id || stage || api.ownerKey() !== owner) return;
     if (sample?.voiceId !== id) {
       setConfirm(null);
       data.refresh();
       return;
     }
     const seq = ++epoch.current;
-    previewAbort.current?.abort();
-    previewAbort.current = null;
-    originalAudio.current?.pause();
-    synthAudio.current?.pause();
+    abortPreview();
+    stopAudioElement(originalAudio.current);
+    stopAudioElement(synthAudio.current);
     setStage('deleting');
     setError('');
     try {
@@ -278,11 +476,16 @@ function CustomVoice({ characterId }: { characterId: string }) {
       replaceSynth(null);
       companion.reconcile((old) => (old.voiceId === id ? { ...old, voiceId: null } : old));
       data.reconcile((old) => ({ ...old, sample: null }));
-      setCandidate(null);
-      setConsent(false);
+      revokeLocal();
       showToast('已删除自定义音色');
     } catch (e) {
       if (valid(seq)) {
+        if (isNotFoundFailure(e)) {
+          replaceSynth(null);
+          setStalePersonal({ value: data.data });
+          setStaleCompanion({ value: companion.data });
+          companion.refresh();
+        }
         setError(friendlyError(e));
         data.refresh();
       }
@@ -294,9 +497,8 @@ function CustomVoice({ characterId }: { characterId: string }) {
     }
   }
 
-  const loading = (data.loading && !data.data) || (companion.loading && !companion.data);
-  const readFailed =
-    !loading && (!!data.error || !!companion.error) && (!status || !companion.data);
+  const readFailed = !!authoritativeError;
+  const loading = !readFailed && !authoritative;
 
   return (
     <main className="voice-options custom-voice-page">
@@ -309,12 +511,13 @@ function CustomVoice({ characterId }: { characterId: string }) {
         </div>
       )}
       {readFailed && (
-        <div className="empty">
-          <p>暂时无法读取自定义音色</p>
+        <div className="empty" role="alert">
+          <p>{authoritativeError || '暂时无法读取自定义音色'}</p>
           <button
             type="button"
             className="text-button"
             onClick={() => {
+              setError('');
               data.refresh();
               companion.refresh();
             }}
@@ -323,7 +526,7 @@ function CustomVoice({ characterId }: { characterId: string }) {
           </button>
         </div>
       )}
-      {status && companion.data && !readFailed && (
+      {authoritative && status && (
         <>
           <section className="panel private-voice" aria-label="自定义音色">
             <div className="private-voice-line">
@@ -405,11 +608,17 @@ function CustomVoice({ characterId }: { characterId: string }) {
                 </p>
                 {localUrl && (
                   <audio
+                    key={localUrl}
                     ref={originalAudio}
                     controls
                     preload="none"
                     src={localUrl}
                     aria-label="试听原录音"
+                    onPlay={() => setError('')}
+                    onError={(e) => {
+                      if (e.currentTarget.getAttribute('src') !== localUrlRef.current) return;
+                      setError('原录音无法播放，请重选录音。');
+                    }}
                   />
                 )}
                 {!unavailable && (
@@ -489,12 +698,27 @@ function CustomVoice({ characterId }: { characterId: string }) {
                   <div className="private-voice-preview voice-synth-box">
                     <p className="voice-preview-duration">合成效果试听</p>
                     <audio
+                      key={activeSynth.url}
                       ref={synthAudio}
                       controls
                       preload="auto"
                       src={activeSynth.url}
                       aria-label="试听合成效果"
+                      onPlay={() => {
+                        setPlaybackHint('');
+                        setError('');
+                      }}
+                      onError={(e) => {
+                        if (e.currentTarget.getAttribute('src') !== synthUrlRef.current) return;
+                        setPlaybackHint('');
+                        setError('音频无法播放，请重新合成试听。');
+                      }}
                     />
+                    {playbackHint && (
+                      <p role="status" className="voice-preview-note">
+                        {playbackHint}
+                      </p>
+                    )}
                   </div>
                 )}
                 {!unavailable && (
