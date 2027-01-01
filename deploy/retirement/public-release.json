@@ -1,13 +1,13 @@
 {
   "version": "3.0.0",
-  "versionCode": 132,
+  "versionCode": 133,
   "minimumVersionCode": 127,
   "applicationId": "com.weiban.weiban",
-  "sizeBytes": 5623024,
-  "sha256": "f2cf11512015b6c8674ccbfa628f3873c118fb8ba706a2d7f7e6f1af099729c5",
+  "sizeBytes": 5742396,
+  "sha256": "4c37524ac55400d747189425ced41d761fd70949c59412a160de3c03aa902f8d",
   "certificateSha256": "2eea5e32df600c2eacd709d712cb86d6a18e7cb68faca8f2962694a5f9b3a865",
-  "filename": "weiban-3.0.0-132-f2cf11512015.apk",
-  "downloadUrl": "https://app.weiban.online/download-assets/weiban-3.0.0-132-f2cf11512015.apk",
+  "filename": "weiban-3.0.0-133-4c37524ac554.apk",
+  "downloadUrl": "https://app.weiban.online/download-assets/weiban-3.0.0-133-4c37524ac554.apk",
   "webUrl": "https://app.weiban.online",
-  "notes": "微博长图完整显示，列表先加载小图。可在「设置」的「隐私」页开启直接加载微博大图。"
+  "notes": "在聊天设置的「TA 的声音」里选用角色专属音色，或上传自己的录音试听。改进锁屏通知设置。"
 }
