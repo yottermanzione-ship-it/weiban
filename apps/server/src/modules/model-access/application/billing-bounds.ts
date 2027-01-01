@@ -25,6 +25,15 @@ export type VerifiedRoute = RouteCandidate & { billingBounds: RouteBillingBounds
 export function boundsEvidence(bounds: unknown) {
   return createHash('sha256').update(JSON.stringify(bounds)).digest('hex');
 }
+export function checkedBounds(raw: unknown, clock: Clock): RouteBillingBounds | null {
+  const parsed = RouteBillingBounds.safeParse(raw);
+  // 3.24：核对时间可选（后台不再填，保存时由服务器记下）；带了的不能在未来
+  return parsed.success &&
+    !parsed.data.pauseReason &&
+    (parsed.data.checkedAt === undefined || Date.parse(parsed.data.checkedAt) <= clock.nowMs())
+    ? parsed.data
+    : null;
+}
 @Injectable()
 export class BillingBoundsService {
   constructor(
@@ -64,14 +73,7 @@ export class BillingBoundsService {
       if (catalog.upstreamId === upstreamId && catalog.upstreamModelId === upstreamModelId)
         raw = catalog.billingBounds;
     }
-    const parsed = RouteBillingBounds.safeParse(raw);
-    // 3.24：核对时间可选（后台不再填，保存时由服务器记下）；带了的不能在未来
-    return parsed.success &&
-      !parsed.data.pauseReason &&
-      (parsed.data.checkedAt === undefined ||
-        Date.parse(parsed.data.checkedAt) <= this.clock.nowMs())
-      ? parsed.data
-      : null;
+    return checkedBounds(raw, this.clock);
   }
   async text(
     modelKey: string,
@@ -212,9 +214,15 @@ export class BillingBoundsService {
   }
 
   /** 北京自然日+自然分钟窗口，用户别名/进程重启不刷新额度。仅首次逻辑请求调用，cache重放不消耗。 */
-  async consumePurpose(userId: string, purpose: 'search_candidates'): Promise<boolean> {
-    const caps = { minute: 5, day: 20 };
+  async consumePurpose(
+    userId: string,
+    purpose: 'search_candidates' | 'personal_voice_preview',
+    authorize?: (tx: DbTx) => Promise<boolean>,
+  ): Promise<boolean> {
+    const caps =
+      purpose === 'personal_voice_preview' ? { minute: 3, day: 10 } : { minute: 5, day: 20 };
     return this.db.transaction(async (tx) => {
+      if (authorize && !(await authorize(tx))) return false;
       await tx.query(
         "SELECT pg_advisory_xact_lock(hashtextextended('model:platform:' || $1 || ':' || $2,0))",
         [userId, purpose],

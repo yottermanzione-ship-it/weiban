@@ -11,7 +11,12 @@
  * 选择变化发 model_access.selection_changed（与原「模型选择」同一个事件）。
  */
 import { Inject, Injectable } from '@nestjs/common';
-import type { CharacterScenarioConfig, ModelScenario, ScenarioConfig } from '@weiban/contracts';
+import type {
+  CharacterScenarioConfig,
+  ModelScenario,
+  ScenarioConfig,
+  RouteBillingBounds,
+} from '@weiban/contracts';
 import { and, eq } from 'drizzle-orm';
 import {
   AppError,
@@ -26,7 +31,14 @@ import {
 import { FREE_MODEL_KEY } from '../domain/free-route.js';
 import { FreeChatPool } from '../../billing/index.js';
 import { hasAdultContent } from '../domain/rules.js';
-import { characterScenarioOverrides, scenarioSelections } from '../infra/db/schema.js';
+import {
+  characterScenarioOverrides,
+  scenarioSelections,
+  modelCatalog,
+  modelRoutes,
+  upstreams,
+} from '../infra/db/schema.js';
+import { boundsEvidence, checkedBounds } from './billing-bounds.js';
 import { MODEL_ACCESS_POLICY, type ModelPolicy } from '../tokens.js';
 import { ALL_SCENARIOS, CatalogService, type ModelFacts } from './catalog.js';
 import { refState, type ModelRefStateOut } from './selection-state.js';
@@ -41,6 +53,22 @@ import {
 } from './voice-call-composite.js';
 
 export type ScenarioRefs = Partial<Record<ModelScenario, { modelKey: string } | null>>;
+
+export const PERSONAL_MODEL = 'xiaomi/mimo-v2.5-tts-voiceclone';
+/** 私人样本只交给指定的 MiMo 语音复刻端点，模型别名和其他代理地址一律拒绝。 */
+export function trustedPersonalVoiceTarget(baseUrl: string, model: string) {
+  return (
+    model === 'mimo-v2.5-tts-voiceclone' &&
+    /^https:\/\/(?:api|token-plan-cn|token-plan)\.xiaomimimo\.com\/v1\/?$/i.test(baseUrl)
+  );
+}
+export interface PersonalVoiceRoute {
+  modelKey: string;
+  upstreamId: string;
+  upstreamModelId: string;
+  baseUrl: string;
+  billingBounds: RouteBillingBounds;
+}
 
 const isScenario = (s: string): s is ModelScenario =>
   (ALL_SCENARIOS as readonly string[]).includes(s);
@@ -97,45 +125,68 @@ export class ScenarioService {
     );
   }
 
+  /** 个人录音固定使用官方复刻主线路，不能用备选账号的健康状态代替主账号。 */
+  async personalVoiceRoute(tx?: DbTx): Promise<PersonalVoiceRoute | null> {
+    const db = tx?.db ?? this.database.db;
+    const primary = db
+      .select({
+        entry: modelCatalog,
+        baseUrl: upstreams.baseUrl,
+        active: upstreams.enabled,
+        status: upstreams.status,
+        deletedAt: upstreams.deletedAt,
+      })
+      .from(modelCatalog)
+      .innerJoin(upstreams, eq(modelCatalog.upstreamId, upstreams.id))
+      .where(eq(modelCatalog.modelKey, PERSONAL_MODEL));
+    const [row] = await (tx ? primary.for('share') : primary);
+    if (!row || !row.active || row.deletedAt || row.status !== 'active') return null;
+    const { entry, baseUrl } = row;
+    const { modelKey, upstreamId, upstreamModelId } = entry;
+    if (
+      !entry.enabled ||
+      entry.deletedAt ||
+      !entry.scenarios.includes('voice_message') ||
+      !entry.capabilities.includes('voice_output') ||
+      !trustedPersonalVoiceTarget(baseUrl, upstreamModelId)
+    )
+      return null;
+    const routes = db
+      .select()
+      .from(modelRoutes)
+      .where(and(eq(modelRoutes.modelKey, modelKey), eq(modelRoutes.upstreamId, upstreamId)));
+    const [route] = await (tx ? routes.for('share') : routes);
+    if (route && (!route.enabled || route.upstreamModelId !== upstreamModelId)) return null;
+    const billingBounds = checkedBounds(
+      route ? route.billingBounds : entry.billingBounds,
+      this.clock,
+    );
+    return billingBounds?.tts
+      ? { modelKey, upstreamId, upstreamModelId, baseUrl, billingBounds }
+      : null;
+  }
+
   /** 只覆盖发起请求的瞬间。锁内只核验数据库和同步启动请求，绝不等供应商回包。 */
   async startPersonalVoice<T>(
-    userId: string,
-    characterId: string,
-    key: string,
+    expected: PersonalVoiceRoute,
     lockSample: (tx: DbTx) => Promise<boolean>,
     start: () => Promise<T>,
   ): Promise<T | null> {
     let request: Promise<T> | null = null;
     try {
       await this.database.transaction(async (tx) => {
-        await this.lockVoiceSelection(userId, tx);
-        // 与 pick 相同的优先级。额外锁住现有记录，防止下架清理在发起请求前删除选择。
-        const [specific] = await tx.db
-          .select({ key: characterScenarioOverrides.modelKey })
-          .from(characterScenarioOverrides)
-          .where(
-            and(
-              eq(characterScenarioOverrides.userId, userId),
-              eq(characterScenarioOverrides.characterId, characterId),
-              eq(characterScenarioOverrides.scenario, 'voice_message'),
-            ),
-          )
-          .for('share');
-        const current =
-          specific ??
-          (
-            await tx.db
-              .select({ key: scenarioSelections.modelKey })
-              .from(scenarioSelections)
-              .where(
-                and(
-                  eq(scenarioSelections.userId, userId),
-                  eq(scenarioSelections.scenario, 'voice_message'),
-                ),
-              )
-              .for('share')
-          )[0];
-        if (current?.key !== key || !(await lockSample(tx))) return;
+        // 锁住实际调用和计费的线路，而非用户的场景偏好。换选、删除由样本行锁串行化。
+        const current = await this.personalVoiceRoute(tx);
+        if (
+          !current ||
+          current.modelKey !== expected.modelKey ||
+          current.upstreamId !== expected.upstreamId ||
+          current.upstreamModelId !== expected.upstreamModelId ||
+          current.baseUrl !== expected.baseUrl ||
+          boundsEvidence(current.billingBounds) !== boundsEvidence(expected.billingBounds) ||
+          !(await lockSample(tx))
+        )
+          return;
         // 不返回 Promise 给事务。这里只读取并锁行，没有要提交的业务写入。
         request = start();
         void request.catch(() => undefined);

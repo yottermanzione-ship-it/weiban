@@ -395,10 +395,26 @@ describeDb('专属音色：真实 PG、授权、并发、加密、删除，流�
     }
     expect(await store.info(a.id, characterId)).toBeNull();
   });
-  it('仅在最后锁住模型和样本后交付，已删除或切换不能再发，发出后不占连接等供应商', async () => {
-    const scenarios = app.get(ScenarioService),
-      key = 'xiaomi/mimo-v2.5-tts-voiceclone';
+  it('固定官方复刻线路，试听不要求选用，换选、撤回或下架后不再发起请求', async () => {
+    const scenarios = app.get(ScenarioService);
+    const model = 'mimo-v2.5-tts-voiceclone',
+      key = 'xiaomi/' + model;
+    const baseUrl = 'https://api.xiaomimimo.com/v1',
+      upstream = randomUUID();
     const first = PersonalVoice.parse((await send(b, otherId, wave(5100)).expect(201)).body);
+    const preview = (u: typeof b, id = otherId) =>
+      request(url)
+        .post(path(id) + '/' + first.voiceId + '/preview')
+        .set('Authorization', 'Bearer ' + u.token);
+    await request(url)
+      .post(path(otherId) + '/' + first.voiceId + '/preview')
+      .expect(401);
+    await preview(a).expect(404);
+    await preview(b, characterId).expect(404);
+    await preview(b).send({ text: '自带文本' }).expect(400);
+    await preview(b).query({ voice: '自带录音' }).expect(400);
+    await preview(b).attach('file', wave(3000), 'file.wav').expect(400);
+    await preview(b).expect(503);
     available = false;
     try {
       await patch(b, otherId, first.voiceId).expect(400);
@@ -406,58 +422,110 @@ describeDb('专属音色：真实 PG、授权、并发、加密、删除，流�
     } finally {
       available = true;
     }
-    await patch(b, otherId, first.voiceId).expect(200);
     await db.query(
-      `INSERT INTO model_access.scenario_selections(user_id,scenario,model_key,updated_at)
-        VALUES($1,'voice_message',$2,now())`,
-      [b.id, key],
+      `INSERT INTO model_access.upstreams(id,name,kind,base_url,secret_ciphertext,display_prefix,display_suffix,status,status_changed_at,created_at,updated_at)
+      VALUES($1,'synthetic','openai_compatible',$2,'\\x00','','','active',now(),now(),now())`,
+      [upstream, baseUrl],
     );
+    await db.query(
+      `INSERT INTO model_access.model_catalog(model_key,display_name,vendor_name,upstream_id,upstream_model_id,capabilities,tags,sort_order,default_for,enabled,created_at,updated_at,scenarios,billing_bounds)
+      VALUES($1,$1,'synthetic',$2,$3,'{voice_output}','{}',0,'{}',true,now(),now(),'{voice_message}',$4)`,
+      [
+        key,
+        upstream,
+        model,
+        JSON.stringify({
+          format: 'billing-bounds-v1',
+          tts: { maxTextBytes: 8000, counting: 'codepoints' },
+        }),
+      ],
+    );
+    const route = await scenarios.personalVoiceRoute();
+    if (!route) throw new Error('没有测试复刻线路');
     const start = vi.fn().mockResolvedValue('sent');
     const attempt = () =>
       scenarios.startPersonalVoice(
-        b.id,
-        otherId,
-        key,
+        route,
         (tx) => store.lockForSpeech(tx, b.id, otherId, first.voiceId),
         start,
       );
-    expect(await attempt()).toBe('sent');
-    await db.query(
-      `INSERT INTO model_access.character_scenario_overrides(user_id,character_id,scenario,model_key,updated_at)
-      VALUES($1,$2,'voice_message','other',now())`,
-      [b.id, otherId],
-    );
     expect(await attempt()).toBeNull();
-    await db.query(
-      `DELETE FROM model_access.character_scenario_overrides WHERE user_id=$1 AND character_id=$2`,
-      [b.id, otherId],
-    );
-    await db.query(
-      `UPDATE model_access.scenario_selections SET model_key='other' WHERE user_id=$1 AND scenario='voice_message'`,
-      [b.id],
-    );
-    expect(await attempt()).toBeNull();
-    expect(start).toHaveBeenCalledOnce();
-    await db.query(
-      `UPDATE model_access.scenario_selections SET model_key=$2 WHERE user_id=$1 AND scenario='voice_message'`,
-      [b.id, key],
-    );
-    let resolve!: () => void;
-    const provider = new Promise<void>((r) => {
-      resolve = r;
-    });
-    start.mockReturnValueOnce(provider);
-    const alreadyLaunched = attempt();
+    const gateway = app.get(MODEL_GATEWAY_MEDIA_PORT) as {
+      withTarget: (
+        route: unknown,
+        call: (target: object, adapter: object) => Promise<unknown>,
+      ) => Promise<unknown>;
+    };
+    const reply = {
+      ok: true,
+      value: { bytes: wave(1000), mimeType: 'audio/wav', durationMs: 1000 },
+    };
+    const synthesize = vi.fn().mockResolvedValue(reply);
+    const target = vi
+      .spyOn(gateway, 'withTarget')
+      .mockImplementation(async (_route, call) => call({ baseUrl, model }, { synthesize }));
     try {
-      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2));
-      await erase(b, otherId, first.voiceId).timeout(4000).expect(204);
+      const heard = await preview(b).expect(200).expect('Cache-Control', 'private, no-store');
+      expect(heard.body).toEqual({ audioBase64: wave(1000).toString('base64') });
+      expect(await store.selected(b.id, otherId, first.voiceId)).toBe(false);
+      expect(await attempt()).toBeNull();
+      const burst = await Promise.all([preview(b), preview(b), preview(b)]);
+      expect(burst.map((r) => r.status).sort()).toEqual([200, 200, 429]);
+      expect(synthesize).toHaveBeenCalledTimes(3);
+      expect(
+        (await db.query('SELECT 1 FROM model_access.usage_records WHERE user_id=$1', [b.id])).rows,
+      ).toHaveLength(0);
+      await patch(b, otherId, first.voiceId).expect(200);
+      expect(await attempt()).toBe('sent');
+      await db.query(
+        `INSERT INTO model_access.scenario_selections(user_id,scenario,model_key,updated_at)
+          VALUES($1,'voice_message','qwen',now())`,
+        [b.id],
+      );
+      await db.query(
+        `INSERT INTO model_access.character_scenario_overrides(user_id,character_id,scenario,model_key,updated_at)
+        VALUES($1,$2,'voice_message','qwen-other',now())`,
+        [b.id, otherId],
+      );
+      expect(await attempt()).toBe('sent');
+      expect((await scenarios.raw(b.id)).get('voice_message')).toBe('qwen');
+      expect((await scenarios.rawOverrides(b.id, otherId)).get('voice_message')).toBe('qwen-other');
+      await db.query("UPDATE model_access.upstreams SET status='unavailable' WHERE id=$1", [
+        upstream,
+      ]);
+      expect(await attempt()).toBeNull();
+      await db.query("UPDATE model_access.upstreams SET status='active' WHERE id=$1", [upstream]);
+      await patch(b, otherId, null).expect(200);
       expect(await attempt()).toBeNull();
       expect(start).toHaveBeenCalledTimes(2);
+      clock.advance(60_000);
+      // 已派发时释放事务。删除不会卡住，返回的旧音频也不会下发客户端。
+      let resolve!: (value: typeof reply) => void;
+      synthesize.mockReturnValueOnce(
+        new Promise<typeof reply>((done) => {
+          resolve = done;
+        }),
+      );
+      const pending = preview(b).then((r) => r);
+      try {
+        await vi.waitFor(() => expect(synthesize).toHaveBeenCalledTimes(4));
+        await erase(b, otherId, first.voiceId).timeout(4000).expect(204);
+      } finally {
+        resolve(reply);
+      }
+      expect((await pending).status).toBe(404);
+      await preview(b).expect(404);
+      expect(await attempt()).toBeNull();
+      expect(synthesize).toHaveBeenCalledTimes(4);
     } finally {
-      resolve();
-      await alreadyLaunched;
+      target.mockRestore();
+      await db.query('DELETE FROM model_access.character_scenario_overrides WHERE user_id=$1', [
+        b.id,
+      ]);
+      await db.query('DELETE FROM model_access.scenario_selections WHERE user_id=$1', [b.id]);
+      await db.query('DELETE FROM model_access.model_catalog WHERE model_key=$1', [key]);
+      await db.query('DELETE FROM model_access.upstreams WHERE id=$1', [upstream]);
     }
-    await db.query(`DELETE FROM model_access.scenario_selections WHERE user_id=$1`, [b.id]);
   });
   it('同一用户同角色并发只留一个，样本不公开，切换或撤回后拒绝使用，旧 DELETE 不能误删下一条', async () => {
     const results = await Promise.all([send(a), send(a)]);

@@ -308,6 +308,34 @@ export class CompanionSettingsService {
       return saved;
     });
   }
+  async previewPersonalVoice(userId: string, characterId: string, voiceId: string) {
+    const epoch = await this.contacts.getActiveContactEpoch(userId, characterId);
+    if (!epoch || (await this.samples?.info(userId, characterId))?.voiceId !== voiceId)
+      throw new AppError('not_found', '录音不存在或已删除');
+    const result = await this.mediaGateway
+      ?.previewPersonalVoice?.({
+        userId,
+        characterId,
+        voiceId,
+        checkContact: async (tx) =>
+          (await this.contacts.getActiveContactEpoch(userId, characterId, tx))?.version ===
+          epoch.version,
+      })
+      .catch(() => null);
+    if (!result?.ok) {
+      if (result?.error === 'rate_limited')
+        throw new AppError('rate_limited', '试听次数过多，请稍后再试');
+      if (result?.error === 'not_found') throw new AppError('not_found', '录音不存在或已删除');
+      throw new AppError('service_unavailable', 'MIMO 试听暂不可用，请稍后再试');
+    }
+    // 请求已发出时不能撤回，但删除、换录音或好友关系变化后，不再交付迟到的试听。
+    if (
+      (await this.contacts.getActiveContactEpoch(userId, characterId))?.version !== epoch.version ||
+      (await this.samples?.info(userId, characterId))?.voiceId !== voiceId
+    )
+      throw new AppError('not_found', '录音不存在或已删除');
+    return result.value;
+  }
   async removePersonalVoice(userId: string, characterId: string, voiceId: string) {
     const samples = this.samples;
     if (!samples) throw new AppError('service_unavailable', '暂时无法删除，请稍后再试');
@@ -410,7 +438,7 @@ export class CompanionSettingsService {
       characterId &&
       (await this.personalState(userId, characterId)) !== 'ready'
     )
-      throw new AppError('bad_request', '请先在语音消息模型中选择可用的 MIMO');
+      throw new AppError('bad_request', 'MIMO 自定义音色暂不可用，请稍后再试');
     const activeContacts =
       characterId || !Object.keys(patch).length
         ? []

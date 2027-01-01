@@ -5,7 +5,7 @@ import type { VoiceCancellationReason } from '@weiban/contracts';
  * 与 generateText 相同的「闸门 → 冻结 → 调用 → 结算 / 解冻 → 用量记录」流程，计价单位：
  * 语音合成 ttsChars（tts_10k_chars）、语音识别 asrSeconds（asr_minute）、图片 images（image）、搜索 searchCalls（search_call）。
  * 3.22：语音合成 / 语音识别 / 图片生成按用户的场景配置（语音消息 / 语音识别 / 发照片，角色单独设置优先）解析，
- * 未配置返回 not_configured；联网搜索用后台指定的平台内部模型。音色必须绑定用户实际选择的语音模型，不兼容时拒绝，不静默换模型。
+ * 未配置返回 not_configured；联网搜索用后台指定的平台内部模型。个人录音仅用官方 MiMo 复刻，独立于平台音色的场景选择。
  * ADR-20261024：通话（实时识别 / 流式合成）在 `voice_call` 选到组合模型 `voice/cascade-call` 时改用
  * `voice_call_pipeline` 里的识别 / 合成组件；组合模型自身不调用上游，组件停用或删除时整通电话不可用。
  *
@@ -62,6 +62,7 @@ import {
   imageProtocol,
   isFakeModel,
   isMimoChatAudioModel,
+  pcmFromWav,
   wavFromPcm,
   type MediaAdapter,
   type MediaAdapterResult,
@@ -75,7 +76,12 @@ import {
   type ModelAccessCharacterVoice,
 } from '../tokens.js';
 import { CatalogService, type ModelFacts } from './catalog.js';
-import { ScenarioService } from './scenarios.js';
+import {
+  ScenarioService,
+  trustedPersonalVoiceTarget,
+  type PersonalVoiceRoute,
+} from './scenarios.js';
+export { trustedPersonalVoiceTarget } from './scenarios.js';
 import type { ModelScenario } from '@weiban/contracts';
 import { GenerationCache, requestHash, type GenerationRow } from './generation-cache.js';
 import { UpstreamService } from './upstreams.js';
@@ -128,17 +134,11 @@ const SERVICE_SCENARIO: Record<Exclude<Service, 'web_search'>, ModelScenario> = 
   image_generation: 'image_generation',
 };
 
-const PERSONAL_MODEL = 'xiaomi/mimo-v2.5-tts-voiceclone';
+const PREVIEW_TEXT = '你好，很高兴见到你。';
+type PreviewInput = Parameters<NonNullable<ModelGatewayMediaPort['previewPersonalVoice']>>[0];
 type MessageVoice = NonNullable<Awaited<ReturnType<MediaAssetReadPort['getVoice']>>> & {
-  personal?: true;
+  personal?: PersonalVoiceRoute;
 };
-/** 私人样本只交给指定的 MiMo 语音复刻端点，模型别名和其他代理地址一律拒绝。 */
-export function trustedPersonalVoiceTarget(baseUrl: string, model: string) {
-  return (
-    model === 'mimo-v2.5-tts-voiceclone' &&
-    /^https:\/\/(?:api|token-plan-cn|token-plan)\.xiaomimimo\.com\/v1\/?$/i.test(baseUrl)
-  );
-}
 interface Resolved {
   modelKey: string;
   upstreamId: string;
@@ -277,23 +277,10 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
   }
 
   async personalVoiceAvailable(
-    userId: string,
-    characterId: string,
-  ): Promise<'ready' | 'choose_model' | 'unavailable'> {
-    const facts = await this.catalog.fact(PERSONAL_MODEL);
-    const entry = facts.entry;
-    if (
-      !entry ||
-      entry.modelKey !== PERSONAL_MODEL ||
-      unavailableReason(entry, facts.upstreamStatus) !== null ||
-      !entry.scenarios.includes('voice_message') ||
-      !entry.capabilities.includes('voice_output') ||
-      !trustedPersonalVoiceTarget(facts.upstreamBaseUrl ?? '', entry.upstreamModelId) ||
-      !(await this.bounds?.get(entry.modelKey, entry.upstreamId, entry.upstreamModelId))?.tts
-    )
-      return 'unavailable';
-    const chosen = await this.scenarios?.pick(userId, 'voice_message', characterId);
-    return chosen?.facts.modelKey === PERSONAL_MODEL ? 'ready' : 'choose_model';
+    _userId: string,
+    _characterId: string,
+  ): Promise<'ready' | 'unavailable'> {
+    return (await this.scenarios?.personalVoiceRoute()) ? 'ready' : 'unavailable';
   }
   private async messageVoice(input: {
     userId: string;
@@ -303,21 +290,127 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
     const normal = await this.assets.getVoice(input.voiceId, input.characterId);
     if (normal) return normal;
     const { userId, characterId, voiceId } = input;
-    if (
-      !characterId ||
-      !(await this.samples?.selected(userId, characterId, voiceId)) ||
-      (await this.personalVoiceAvailable(userId, characterId)) !== 'ready'
-    )
-      return null;
+    if (!characterId || !(await this.samples?.selected(userId, characterId, voiceId))) return null;
+    const personal = await this.scenarios?.personalVoiceRoute();
+    if (!personal) return null;
     return {
       voiceId,
-      modelKey: PERSONAL_MODEL,
-      name: '专属音色',
+      modelKey: personal.modelKey,
+      name: '自定义音色',
       providerVoiceKey: '',
       enabled: true,
       careFallbackMediaId: null,
-      personal: true,
+      personal,
     };
+  }
+
+  /** 试听绕过消息的生成缓存、媒体存储和用户钱包。只为有效账号记录限频计数。 */
+  async previewPersonalVoice(
+    input: PreviewInput,
+  ): ReturnType<NonNullable<ModelGatewayMediaPort['previewPersonalVoice']>> {
+    const { userId, characterId, voiceId, checkContact } = input;
+    const unavailable = { ok: false, error: 'unavailable' } as const;
+    if (
+      ![userId, characterId, voiceId].every((id) => Id.safeParse(id).success) ||
+      (await this.samples?.info(userId, characterId))?.voiceId !== voiceId
+    )
+      return { ok: false, error: 'not_found' };
+    const route = await this.scenarios?.personalVoiceRoute();
+    if (!route || !this.bounds) return unavailable;
+    const model = { ...route, fake: false };
+    if (this.ttsUnits(model, PREVIEW_TEXT) === null) return unavailable;
+    if (!(await this.bounds.consumePurpose(userId, 'personal_voice_preview', checkContact)))
+      return { ok: false, error: 'rate_limited' };
+    const result = await this.withTarget(model, (target, adapter) =>
+      this.synthesizePersonal(route, target, adapter, {
+        userId,
+        characterId,
+        voiceId,
+        use: 'preview',
+        checkContact,
+      }),
+    );
+    if (
+      !result.ok ||
+      result.value.mimeType !== 'audio/wav' ||
+      result.value.bytes.length > 1_500_000
+    )
+      return unavailable;
+    // 只返回规范的 24kHz 单声道 PCM16 WAV，剥离额外块，符合契约 200 万 Base64 字符上限。
+    const pcm = pcmFromWav(result.value.bytes, 24000);
+    if (!pcm?.length || pcm.length % 2 || pcm.length + 44 > 1_500_000) return unavailable;
+    return {
+      ok: true,
+      value: { audioBase64: Buffer.from(wavFromPcm(pcm, 24000)).toString('base64') },
+    };
+  }
+
+  private async synthesizePersonal(
+    route: PersonalVoiceRoute,
+    target: MediaTarget,
+    adapter: MediaAdapter,
+    input:
+      | (PreviewInput & { use: 'preview' })
+      | {
+          use: 'message';
+          userId: string;
+          characterId: string;
+          voiceId: string;
+          text: string;
+          format: 'wav' | 'ogg_opus';
+        },
+  ): ReturnType<MediaAdapter['synthesize']> {
+    const { userId, characterId, voiceId, use } = input;
+    const denied = { ok: false, category: 'bad_request', zeroCost: true } as const;
+    const samples = this.samples;
+    if (
+      !samples ||
+      !this.scenarios ||
+      !trustedPersonalVoiceTarget(target.baseUrl, target.model) ||
+      target.baseUrl !== route.baseUrl ||
+      target.model !== route.upstreamModelId
+    )
+      return denied;
+    const sample = await samples.readForSpeech(userId, characterId, voiceId, use);
+    if (!sample) return denied;
+    let acquired:
+      Awaited<ReturnType<NonNullable<MediaAdapter['reservePersonalEncoder']>>> | undefined;
+    try {
+      const format = input.use === 'preview' ? 'wav' : input.format;
+      const text = input.use === 'preview' ? PREVIEW_TEXT : input.text;
+      // 异步准备全部完成后，再锁住线路和授权样本，同步发出唯一一次请求。
+      acquired = format === 'ogg_opus' ? await adapter.reservePersonalEncoder?.() : undefined;
+      if (acquired && !acquired.ok)
+        return acquired.reason === 'busy'
+          ? { ok: false, category: 'rate_limited', zeroCost: true, localRateLimit: true }
+          : denied;
+      const started = await this.scenarios.startPersonalVoice(
+        route,
+        async (tx) => {
+          if (
+            (await this.accounts.getAccountStatus(userId, tx)) !== 'active' ||
+            (await this.accounts.isBanned?.(userId, tx)) ||
+            (input.use === 'preview' && !(await input.checkContact(tx)))
+          )
+            return false;
+          return samples.lockForSpeech(tx, userId, characterId, voiceId, use);
+        },
+        () => {
+          const payload = {
+            text,
+            voice: 'data:audio/mpeg;base64,' + sample.toString('base64'),
+            format,
+          } as const;
+          return acquired?.ok
+            ? adapter.synthesize(target, payload, acquired.lease)
+            : adapter.synthesize(target, payload);
+        },
+      );
+      return started ?? denied;
+    } finally {
+      sample.fill(0);
+      if (acquired?.ok) acquired.lease.release();
+    }
   }
 
   // ---------- 非流式 ----------
@@ -330,13 +423,20 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
     return this.cached('tts', input, async () => {
       const voice = await this.messageVoice(input);
       if (!voice || !voice.enabled) return { ok: false, error: 'bad_request' };
-      const model = await this.resolve(
-        'speech_synthesis',
-        voice.modelKey,
-        input,
-        undefined,
-        voice.tags?.includes('legacy') === true,
-      );
+      if (
+        voice.personal &&
+        (input.purpose !== 'voice' || input.billingOwner !== 'user' || !input.characterId)
+      )
+        return { ok: false, error: 'bad_request' };
+      const model = voice.personal
+        ? { ok: true as const, value: { ...voice.personal, fake: false } }
+        : await this.resolve(
+            'speech_synthesis',
+            voice.modelKey,
+            input,
+            undefined,
+            voice.tags?.includes('legacy') === true,
+          );
       if (!model.ok) return model;
       const providerVoice = await this.providerVoice(voice);
       if (providerVoice === null) return { ok: false, error: 'bad_request' };
@@ -350,57 +450,15 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
           const format = input.format === 'pcm16_24k' ? 'wav' : 'ogg_opus';
           let result: Awaited<ReturnType<MediaAdapter['synthesize']>>;
           if (voice.personal) {
-            if (
-              !input.characterId ||
-              input.purpose !== 'voice' ||
-              !trustedPersonalVoiceTarget(target.baseUrl, target.model) ||
-              (await this.personalVoiceAvailable(input.userId, input.characterId)) !== 'ready'
-            )
-              return { ok: false, category: 'bad_request', zeroCost: true };
-            const sample = await this.samples?.readForSpeech(
-              input.userId,
-              input.characterId,
-              input.voiceId,
-            );
-            if (!sample) return { ok: false, category: 'bad_request', zeroCost: true };
-            let acquired:
-              Awaited<ReturnType<NonNullable<MediaAdapter['reservePersonalEncoder']>>> | undefined;
-            try {
-              // 解密和目录可能让出执行权。下方短事务才是发送的最终授权。
-              if (
-                !(await this.samples?.selected(input.userId, input.characterId, input.voiceId)) ||
-                (await this.personalVoiceAvailable(input.userId, input.characterId)) !== 'ready'
-              )
-                return { ok: false, category: 'bad_request', zeroCost: true };
-              const { characterId, userId, voiceId } = input;
-              acquired =
-                format === 'ogg_opus' ? await adapter.reservePersonalEncoder?.() : undefined;
-              if (acquired && !acquired.ok)
-                return acquired.reason === 'busy'
-                  ? { ok: false, category: 'rate_limited', zeroCost: true, localRateLimit: true }
-                  : { ok: false, category: 'bad_request', zeroCost: true };
-              const started = await this.scenarios?.startPersonalVoice(
-                userId,
-                characterId,
-                PERSONAL_MODEL,
-                (tx) => this.samples!.lockForSpeech(tx, userId, characterId, voiceId),
-                () => {
-                  const payload = {
-                    text,
-                    voice: 'data:audio/mpeg;base64,' + sample.toString('base64'),
-                    format,
-                  } as const;
-                  return acquired?.ok
-                    ? adapter.synthesize(target, payload, acquired.lease)
-                    : adapter.synthesize(target, payload);
-                },
-              );
-              if (!started) return { ok: false, category: 'bad_request', zeroCost: true };
-              result = started;
-            } finally {
-              sample.fill(0);
-              if (acquired?.ok) acquired.lease.release();
-            }
+            if (!input.characterId) return { ok: false, category: 'bad_request', zeroCost: true };
+            result = await this.synthesizePersonal(voice.personal, target, adapter, {
+              use: 'message',
+              userId: input.userId,
+              characterId: input.characterId,
+              voiceId: input.voiceId,
+              text,
+              format,
+            });
           } else {
             result = await adapter.synthesize(target, { text, voice: providerVoice, format });
           }
@@ -650,7 +708,7 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
     });
   }
 
-  /** 4.3（批 EJ）：语音动作预检，与 synthesizeSpeech 同一解析（音色登记模型必须等于用户所选），不调上游。 */
+  /** 语音动作预检，与 synthesizeSpeech 同一解析，不调上游。 */
   async speechSynthesisReady(input: {
     userId: string;
     characterId: string;
@@ -659,6 +717,7 @@ export class ModelGatewayMedia implements ModelGatewayMediaPort {
     if (!Id.safeParse(input.voiceId).success) return false;
     const voice = await this.messageVoice(input).catch(() => null);
     if (!voice || !voice.enabled) return false;
+    if (voice.personal) return true;
     const model = await this.resolve(
       'speech_synthesis',
       voice.modelKey,

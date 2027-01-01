@@ -21,6 +21,14 @@ import {
 
 const scope = (userId: string, characterId: string) =>
   and(eq(table.userId, userId), eq(table.characterId, characterId));
+// 保存时已经确认授权。只有固定短句试听允许使用未选中的样本。
+type VoiceUse = 'message' | 'preview';
+const allowedSample = (userId: string, characterId: string, voiceId: string, use: VoiceUse) =>
+  and(
+    scope(userId, characterId),
+    eq(table.id, voiceId),
+    use === 'preview' ? undefined : eq(table.selected, true),
+  );
 const meta = {
   voiceId: table.id,
   sizeBytes: table.sizeBytes,
@@ -76,7 +84,7 @@ export class PersonalVoiceStore {
     if (!v) throw new AppError('conflict', '每个角色只能保存一个专属音色，请先删除旧音色');
     return { ...v, createdAt: v.createdAt.toISOString() };
   }
-  /** 只有在陪伴设置中显式选中才能用于合成，切到别的音色后拒绝迟到请求。 */
+  /** 只有在陪伴设置中显式选中才能用于语音消息，切到别的音色后拒绝迟到请求。 */
   async select(tx: DbTx, userId: string, characterId: string, voiceId: string | null) {
     const v = await this.info(userId, characterId, tx);
     if (!v) return false;
@@ -90,23 +98,34 @@ export class PersonalVoiceStore {
     const [v] = await this.db.db
       .select({ id: table.id })
       .from(table)
-      .where(and(scope(userId, characterId), eq(table.id, voiceId), eq(table.selected, true)));
+      .where(allowedSample(userId, characterId, voiceId, 'message'));
     return !!v;
   }
   /** 与切换、删除、彻底重置、注销争用同一条记录，锁一直持有到请求已经发起。 */
-  async lockForSpeech(tx: DbTx, userId: string, characterId: string, voiceId: string) {
+  async lockForSpeech(
+    tx: DbTx,
+    userId: string,
+    characterId: string,
+    voiceId: string,
+    use: VoiceUse = 'message',
+  ) {
     const [row] = await tx.db
       .select({ id: table.id })
       .from(table)
-      .where(and(scope(userId, characterId), eq(table.id, voiceId), eq(table.selected, true)))
+      .where(allowedSample(userId, characterId, voiceId, use))
       .for('share');
     return !!row;
   }
-  async readForSpeech(userId: string, characterId: string, voiceId: string) {
+  async readForSpeech(
+    userId: string,
+    characterId: string,
+    voiceId: string,
+    use: VoiceUse = 'message',
+  ) {
     const [v] = await this.db.db
       .select({ cipher: table.sampleCiphertext, size: table.sizeBytes })
       .from(table)
-      .where(and(scope(userId, characterId), eq(table.id, voiceId), eq(table.selected, true)));
+      .where(allowedSample(userId, characterId, voiceId, use));
     if (!v) return null;
     const bytes = await this.crypto.open(userId, context(characterId, voiceId), v.cipher);
     if (bytes.byteLength === v.size && bytes.byteLength <= MAX_PERSONAL_MP3) return bytes;

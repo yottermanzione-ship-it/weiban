@@ -2,10 +2,12 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Inject,
   Param,
   Patch,
   Post,
+  Req,
   Delete,
   HttpCode,
   UploadedFile,
@@ -13,8 +15,10 @@ import {
   Query,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import type { Request } from 'express';
 import { CompanionEndpoints as E, VoiceEndpoints as V } from '@weiban/contracts';
 import {
+  AppError,
   ContractPipe,
   CurrentPrincipal,
   RequireAuth,
@@ -62,6 +66,27 @@ export class CompanionSettingsController {
       consent.authorization,
       file?.buffer,
     );
+  }
+  @Post('characters/:characterId/personal-voice/:voiceId/preview')
+  @HttpCode(200)
+  @Header('Cache-Control', 'private, no-store')
+  previewPersonalVoice(
+    @CurrentPrincipal() p: AuthPrincipal,
+    @Param(new ContractPipe(V.previewPersonalVoice.params!))
+    params: { characterId: string; voiceId: string },
+    @Req() req: Request,
+  ) {
+    // 只接受路径参数。兼容客户端发送的空 JSON 对象，拒绝文本、文件和自带样本。
+    const hasBody = Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'];
+    const emptyJson =
+      req.is('application/json') &&
+      req.body &&
+      typeof req.body === 'object' &&
+      !Array.isArray(req.body) &&
+      !Object.keys(req.body).length;
+    if (Object.keys(req.query).length || (hasBody && !emptyJson))
+      throw new AppError('bad_request', '试听仅支持已保存的录音和固定短句');
+    return this.settings.previewPersonalVoice(p.userId, params.characterId, params.voiceId);
   }
   @Delete('characters/:characterId/personal-voice/:voiceId')
   @HttpCode(204)

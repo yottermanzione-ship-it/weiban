@@ -526,11 +526,18 @@ export interface ModelGatewayMediaPort {
    * realtime = 实时语音 / Omni 端到端模型（服务端中转）。不调上游、不扣费。旧实现可不提供，调用方按 cascade 处理。
    */
   voiceCallRoute?(input: { userId: string; characterId: string }): Promise<VoiceCallRoute>;
-  /** MiMo 专属音色，只查语音消息所需模型和协议，不向供应商发送音频。 */
+  /** 个人录音固定使用官方 MiMo 复刻，不读取或改变场景偏好。旧实现可能返回 choose_model。 */
   personalVoiceAvailable?(
     userId: string,
     characterId: string,
   ): Promise<'ready' | 'choose_model' | 'unavailable'>;
+  /** 仅试听已保存的本人样本。短句由网关固定，派发前在同一事务里复核好友关系。 */
+  previewPersonalVoice?(input: {
+    userId: string;
+    characterId: string;
+    voiceId: string;
+    checkContact: (tx: Tx) => Promise<boolean>;
+  }): Promise<PortResult<{ audioBase64: string }, 'unavailable' | 'rate_limited' | 'not_found'>>;
   /** 4.5：打开实时语音 / Omni 通话会话（密钥只在服务端；按供应商每次回应的 token 用量结算）。旧实现可不提供。 */
   openRealtimeVoice?(
     input: OpenRealtimeVoiceInput,
@@ -540,7 +547,7 @@ export interface ModelGatewayMediaPort {
   ): Promise<PortResult<StreamingTtsResult, GenerateError>>;
   /**
    * 4.4（批 EJ）：只读预检「用这个音色给该用户发语音消息」此刻能否执行：平台开通、音色启用、
-   * 音色登记的模型就是用户（角色覆盖优先）为语音消息场景选的模型、线路有计费上限。
+   * 平台音色按场景和绑定解析，已选个人录音固定使用官方 MiMo 复刻，线路有计费上限。
    * 与 synthesizeSpeech 同一解析口径，不偷换模型；不调上游、不扣费。旧实现可不提供。
    */
   speechSynthesisReady?(input: {
