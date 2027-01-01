@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.26. Regenerate: pnpm android:generate
+// Contract 9.27. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.26"
+const val CONTRACT_VERSION: String = "9.27"
 
 @Serializable
 data class AccountAlias(
@@ -13851,6 +13851,7 @@ data class VoiceEndpointsCharacterVoicesParams(
 @Serializable
 data class VoiceEndpointsCharacterVoicesResponse(
     @SerialName("items") val `items`: List<Voice>,
+    @SerialName("dedicatedVoiceId") val `dedicatedVoiceId`: Id? = null,
 )
 
 @Serializable
@@ -13868,6 +13869,17 @@ data class VoiceEndpointsListVoicesResponse(
 data class VoiceEndpointsPersonalVoiceResponse(
     @SerialName("state") val `state`: String,
     @SerialName("sample") val `sample`: PersonalVoice?,
+)
+
+@Serializable
+data class VoiceEndpointsPreviewPersonalVoiceParams(
+    @SerialName("characterId") val `characterId`: Id,
+    @SerialName("voiceId") val `voiceId`: Id,
+)
+
+@Serializable
+data class VoiceEndpointsPreviewPersonalVoiceResponse(
+    @SerialName("audioBase64") val `audioBase64`: String,
 )
 
 @Serializable

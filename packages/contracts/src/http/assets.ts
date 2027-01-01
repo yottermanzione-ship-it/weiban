@@ -305,8 +305,8 @@ export const VoiceEndpoints = {
     path: `${API_PREFIX}/characters/:characterId/voices`,
     auth: 'user',
     params: personalVoiceParams,
-    response: z.object({ items: z.array(Voice) }),
-    summary: '仅限当前好友可选的音色和试听地址，未绑定专属声音的角色可选通用音色',
+    response: z.object({ items: z.array(Voice), dedicatedVoiceId: Id.nullable().optional() }),
+    summary: '仅限当前好友。dedicatedVoiceId 为角色专属音色代表项，无专属时为空。items 保留旧版兼容',
   }),
   personalVoice: defineEndpoint({
     method: 'GET',
@@ -325,6 +325,14 @@ export const VoiceEndpoints = {
     response: PersonalVoice,
     summary:
       '确认成年本人或已获声音本人明确授权后上传。multipart 的 file 为 24kHz 单声道 PCM16 WAV，3 到 20 秒。已有音色时拒绝覆盖',
+  }),
+  previewPersonalVoice: defineEndpoint({
+    method: 'POST',
+    path: `${API_PREFIX}/characters/:characterId/personal-voice/:voiceId/preview`,
+    auth: 'user',
+    params: personalVoiceParams.extend({ voiceId: Id }),
+    response: z.object({ audioBase64: z.string().min(1).max(2000000) }),
+    summary: '用本人的已授权录音合成固定短句，返回 WAV 的 Base64。仅供试听，不改变选用状态',
   }),
   deletePersonalVoice: defineEndpoint({
     method: 'DELETE',

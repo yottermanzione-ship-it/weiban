@@ -1,5 +1,7 @@
 # 接口与事件契约（@weiban/contracts）
 
+2027-01-01 **9.27** 角色音色列表新增 dedicatedVoiceId，保留旧版列表。新增个人录音固定短句试听，见[音色任务](../../docs/tasks/voice-0101.md)。
+
 2027-01-01 **9.26** 服务端 `chat.message_created` 事件可带 `freeChatOnly`，自动记忆提取跳过本轮。模型和计费内部端口可带 `replyService`，区分普通单聊与共用回复分类的独立服务。现有网页与安卓请求不增加计费参数。见[免费聊天与服务计费](../../docs/tasks/free-service-billing-0101.md)。
 
 2026-12-31 **9.25** 短信状态可返回 bindingPolicy。启用时普通注册只走手机验证。到期后，未绑普通账号密码校验正确时返回 403，details.reason 为 phone_binding_required。新增申请绑定登录验证码和确认绑定登录两个接口。现有登录响应不增加会话类型。管理员与未启用策略的环境不变。见[任务卡](../../docs/tasks/phone-first-1231.md)。
