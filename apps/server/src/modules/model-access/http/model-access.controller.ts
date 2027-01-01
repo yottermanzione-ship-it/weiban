@@ -111,10 +111,8 @@ export class ModelController {
   @Get('scenarios')
   @RequireAuth(E.getScenarioConfig.auth)
   async getScenarios(@CurrentPrincipal() me: AuthPrincipal) {
-    const config = await hide(this.scenarios.getConfig(me.userId));
-    return config.needsSetup && (await this.freeChat.pool.selected(me.userId))
-      ? { ...config, needsSetup: false }
-      : config;
+    // 场景配置由群聊等独立功能共用，免费单聊由客户端按角色单独判断。
+    return hide(this.scenarios.getConfig(me.userId));
   }
 
   /** 3.28：平台固定私密模型（用户只读）；未配置返回 `{ model: null }`。 */
@@ -237,7 +235,10 @@ export class ModelController {
     @Query(new ContractPipe(schema(E.getModelStatus.query)))
     query: Out<typeof E.getModelStatus.query>,
   ): Promise<ModelStatus> {
-    if ((await this.freeChat.pool.choice(me.userId, query.characterId ?? undefined)).selected) {
+    if (
+      query.characterId &&
+      (await this.freeChat.pool.choice(me.userId, query.characterId)).selected
+    ) {
       const ready = (await this.freeChat.ready(me.userId)).state === 'ready';
       return {
         characterId: query.characterId ?? null,

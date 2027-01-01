@@ -510,6 +510,7 @@ export class ChatWriteService {
       senderParticipantId: input.senderParticipantId,
       senderKind: system ? 'system' : (sender!.kind as 'user' | 'character' | 'official'),
       senderRefId: sender?.refId ?? null,
+      ...(input.freeChatOnly ? { freeChatOnly: true as const } : {}),
       contentType: content.type,
       scope: current.contentScope as 'normal' | 'adult',
       quoteMessageId: quoteMessageId ?? null,

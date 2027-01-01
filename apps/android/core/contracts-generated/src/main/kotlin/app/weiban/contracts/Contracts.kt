@@ -1,5 +1,5 @@
 // GENERATED from packages/contracts JSON Schema. DO NOT EDIT.
-// Contract 9.25. Regenerate: pnpm android:generate
+// Contract 9.26. Regenerate: pnpm android:generate
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package app.weiban.contracts
 
@@ -8,7 +8,7 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 
-const val CONTRACT_VERSION: String = "9.25"
+const val CONTRACT_VERSION: String = "9.26"
 
 @Serializable
 data class AccountAlias(
@@ -11069,6 +11069,8 @@ data class ReplyDeliveryIssue(
     @SerialName("canRetry") val `canRetry`: Boolean,
 )
 
+typealias ReplyService = String
+
 @Serializable
 data class RequestAnnualLetterBody(
     @SerialName("clientRequestId") val `clientRequestId`: ClientMsgId,
@@ -15302,6 +15304,8 @@ data class EventsDomainEventChatMessageCreatedPayload(
     @SerialName("senderParticipantId") val `senderParticipantId`: Id,
     @SerialName("senderKind") val `senderKind`: String,
     @SerialName("senderRefId") val `senderRefId`: Id?,
+    @EncodeDefault
+    @SerialName("freeChatOnly") val `freeChatOnly`: Boolean? = true,
     @SerialName("contentType") val `contentType`: String,
     @SerialName("scope") val `scope`: ContentScope,
     @SerialName("quoteMessageId") val `quoteMessageId`: Id?,
@@ -15738,6 +15742,8 @@ data class EventsMessageCreatedPayload(
     @SerialName("senderParticipantId") val `senderParticipantId`: Id,
     @SerialName("senderKind") val `senderKind`: String,
     @SerialName("senderRefId") val `senderRefId`: Id?,
+    @EncodeDefault
+    @SerialName("freeChatOnly") val `freeChatOnly`: Boolean? = true,
     @SerialName("contentType") val `contentType`: String,
     @SerialName("scope") val `scope`: ContentScope,
     @SerialName("quoteMessageId") val `quoteMessageId`: Id?,

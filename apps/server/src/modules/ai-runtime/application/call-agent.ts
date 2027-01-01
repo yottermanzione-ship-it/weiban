@@ -337,6 +337,7 @@ class AgentSession implements CallAgentSession {
       characterId: this.info.characterId,
       conversationId: this.info.conversationId,
       purpose: 'chat_reply',
+      replyService: 'voice_call',
       billingOwner: 'user',
       modelRole: adult ? 'adult' : 'chat',
       // 3.22：通话按「语音通话」场景的模型（私密范围仍走私密模式）。

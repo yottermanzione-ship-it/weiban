@@ -141,8 +141,8 @@ export function FreeChatChoice({
                   <span className="phrase">TA 只回文字。</span>
                 </p>
                 <p>
-                  <span className="phrase">主动消息、语音合成</span>
-                  <span className="phrase">和记忆整理可能另计费。</span>
+                  <span className="phrase">角色生态、语音和搜索</span>
+                  <span className="phrase">等服务按使用量计费。</span>
                 </p>
                 <p>回复速度和风格因线路而异。</p>
                 <p>额度用完即停，不自动转付费。</p>

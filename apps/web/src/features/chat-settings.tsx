@@ -375,7 +375,11 @@ function Settings({ id, characterId }: { id: string; characterId: string }) {
       )}
       {sheet === 'memory' && data && (
         <ActionSheet
-          title="只对这位角色生效。按模型容量会尽量保留原文，并使用当前账号可用的长期记忆。近期模式定期整理摘要，整理后保留最近 8 条原文，摘要按现有规则计费。可以随时切换。"
+          title={
+            free.data?.selected
+              ? 'V1 Free 使用近期对话和已有记忆。'
+              : '长期模式优先保留原文。近期模式定期整理摘要，按使用量计费。'
+          }
           onClose={() => setSheet(null)}
           items={(Object.keys(memoryModes) as ChatMemoryMode[]).map((memoryMode) => ({
             label: memoryModes[memoryMode],

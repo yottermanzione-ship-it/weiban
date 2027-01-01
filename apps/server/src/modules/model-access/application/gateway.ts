@@ -32,6 +32,7 @@ import {
   SAFETY_OVERDRAFT_PURPOSES,
   ROLE_WAKE_DECISION_TIMEOUT_MS,
   ModelPurpose,
+  ReplyService,
   ModelScenario,
   BillingOwner,
   Id,
@@ -81,6 +82,7 @@ import {
 import {
   GenerationCache,
   requestHash,
+  matchesRequestHash,
   type GenerationRow,
   type CachedResult,
 } from './generation-cache.js';
@@ -102,6 +104,26 @@ const STANDARD_TEXT_IDLE_MS = 20_000;
 const LONG_TEXT_IDLE_MS = 55_000;
 
 type TextCeiling = NonNullable<ReserveInput['ceiling']>;
+
+function matchesReplyService(input: GenerateTextInput): boolean {
+  if (
+    input.purpose !== 'chat_reply' ||
+    input.billingOwner !== 'user' ||
+    !input.characterId ||
+    !input.conversationId ||
+    !ReplyService.safeParse(input.replyService).success ||
+    input.freeChat ||
+    input.ecologyTask
+  )
+    return false;
+  if (input.replyService === 'voice_call')
+    return input.scenario === 'voice_call' && input.meta?.conversationKind === 'direct';
+  if (input.scenario !== undefined) return false;
+  return input.replyService === 'group_chat'
+    ? input.meta?.conversationKind === 'group'
+    : input.meta?.conversationKind === 'direct' && input.modelRole === 'chat';
+}
+
 /** 未指定输出额度的用户聊天按当前线路真实能力；显式调用方上限与平台任务仍保留。 */
 function usesModelOutputLimit(input: GenerateTextInput): boolean {
   if (input.maxOutputTokens !== undefined) return false;
@@ -305,6 +327,7 @@ export class ModelGateway implements ModelGatewayPort {
     const free = this.free;
     if (
       !free ||
+      input.replyService !== undefined ||
       input.purpose !== 'chat_reply' ||
       input.modelRole !== 'chat' ||
       input.billingOwner !== 'user' ||
@@ -389,9 +412,13 @@ export class ModelGateway implements ModelGatewayPort {
     };
     if (input.freeChat) return this.generateFree(input);
     if (!Id.safeParse(input.userId).success) return { ok: false, error: 'bad_request' };
+    // 默认保护普通单聊。只有独立业务明确指定来源且与实际调用场景一致时，才用普通线路。
+    if (input.replyService !== undefined && !matchesReplyService(input))
+      return { ok: false, error: 'policy_denied' };
     if (
       input.billingOwner === 'user' &&
       input.purpose === 'chat_reply' &&
+      input.replyService === undefined &&
       (await this.free?.pool.choice(input.userId, input.characterId))?.selected
     )
       return { ok: false, error: 'policy_denied' };
@@ -433,7 +460,7 @@ export class ModelGateway implements ModelGatewayPort {
       idempotencyKey: `fallback-chain:${boundsEvidence(input.idempotencyKey)}`,
     };
     const claim = await this.cache.claim(chainInput);
-    if (claim.row.requestHash !== requestHash(chainInput))
+    if (!matchesRequestHash(chainInput, claim.row.requestHash))
       return { ok: false, error: 'bad_request' };
     if (!claim.created) return this.authorizeCachedResult(input, await this.replay(claim.row));
     const complete = async (result: CachedResult) => {
@@ -618,6 +645,7 @@ export class ModelGateway implements ModelGatewayPort {
     if (
       this.free &&
       input.purpose === 'chat_reply' &&
+      input.replyService === undefined &&
       input.modelRole === 'chat' &&
       (!input.scenario || input.scenario === 'chat') &&
       (await this.free.pool.choice(input.userId, input.characterId)).selected
@@ -820,7 +848,8 @@ export class ModelGateway implements ModelGatewayPort {
     if (input.meta?.scenarioMode === 'adult' && input.modelRole !== 'adult')
       return { ok: false, error: 'policy_denied' };
     const claim = await this.cache.claim(input);
-    if (claim.row.requestHash !== requestHash(input)) return { ok: false, error: 'bad_request' };
+    if (!matchesRequestHash(input, claim.row.requestHash))
+      return { ok: false, error: 'bad_request' };
     if (!claim.created) {
       return this.authorizeCachedResult(input, await this.replay(claim.row, input));
     }
@@ -1087,6 +1116,7 @@ export class ModelGateway implements ModelGatewayPort {
         if (!usage.created) return completeFailure('provider_unavailable');
         const reserve = await this.billing.estimateAndReserve({
           ...(internal?.freeChatLease ? { freeChatLease: internal.freeChatLease } : {}),
+          ...(input.replyService ? { replyService: input.replyService } : {}),
           account:
             input.billingOwner === 'user'
               ? { kind: 'user', userId: input.userId }

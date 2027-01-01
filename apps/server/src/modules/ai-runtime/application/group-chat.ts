@@ -1190,6 +1190,7 @@ export class GroupChatService {
           characterId: speaker.characterId,
           modelRole: 'chat',
           purpose: input.purpose,
+          ...(input.purpose === 'chat_reply' ? { replyService: 'group_chat' as const } : {}),
         })
         .catch(() => null);
       if (
@@ -1204,6 +1205,7 @@ export class GroupChatService {
       characterId: speaker.characterId,
       conversationId: conversation.conversationId,
       purpose: input.purpose,
+      ...(input.purpose === 'chat_reply' ? { replyService: 'group_chat' as const } : {}),
       billingOwner: 'user',
       modelRole: adult ? 'adult' : 'chat',
       ...(input.purpose === 'proactive' ? { countAsBackground: true, ecologyTask: true } : {}),
@@ -1230,7 +1232,11 @@ export class GroupChatService {
           weiboSources: originalWeibo,
           ...originalRequest
         } = frozen;
-        request = originalRequest;
+        // 升级前冻结的群聊请求未记独立来源。只在已核实的群聊回复路径恢复。
+        request =
+          input.purpose === 'chat_reply'
+            ? { ...originalRequest, replyService: 'group_chat' }
+            : originalRequest;
         activitySources = originalSources;
         weiboSources = originalWeibo;
       }

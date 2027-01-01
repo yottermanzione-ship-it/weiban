@@ -88,6 +88,15 @@ describeDb('免费畅聊真实消息链路', () => {
       });
       expect(await pool.acquire(userId, characterId)).toBeNull();
       await toggle().expect(200);
+      expect(
+        (
+          await http
+            .get('/api/v1/model/status')
+            .query({ characterId })
+            .set('Authorization', auth)
+            .expect(200)
+        ).body,
+      ).toMatchObject({ characterId, available: true, visionAvailable: true });
       await vi.waitFor(async () => expect(await wallet()).toBe(0), { timeout: 5000 });
       const range = { conversationId, characterId, firstSeq: 1, lastSeq: 1 };
       await db.transaction((tx) => pool.bindMessages(tx, userId, range, true, true));
@@ -619,6 +628,18 @@ describeDb('免费畅聊真实消息链路', () => {
       );
       const sent = upstream.calls.slice(before);
       expect(sent.map((x) => x.body.model)).toEqual(['free-vision']);
+      const sources = await app.get<Database>(DATABASE).query<{ sender: string; marked: string }>(
+        `SELECT event->'payload'->>'senderKind' AS sender,event->'payload'->>'freeChatOnly' AS marked
+          FROM platform.outbox WHERE event->>'type'='chat.message_created'
+            AND event->'payload'->>'conversationId'=$1 AND event->'payload'->>'senderKind' IN ('user','character')`,
+        [cid],
+      );
+      expect(sources.rows).toEqual(
+        expect.arrayContaining([
+          { sender: 'user', marked: 'true' },
+          { sender: 'character', marked: 'true' },
+        ]),
+      );
       expect(JSON.stringify(sent[0]?.body.messages)).toContain('data:image/');
       expect(await balance()).toBe(0);
       expect(

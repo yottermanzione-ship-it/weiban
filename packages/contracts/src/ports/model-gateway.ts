@@ -39,6 +39,10 @@ export const ModelPurpose = z.enum([
 ]);
 export type ModelPurpose = z.infer<typeof ModelPurpose>;
 
+/** 与普通单聊共用 chat_reply 计量类别的独立服务。仅由服务端调用方设置。 */
+export const ReplyService = z.enum(['voice_call', 'group_chat', 'play', 'pet']);
+export type ReplyService = z.infer<typeof ReplyService>;
+
 /** 业务方在确认采用结果或确定未采用时记录回执。 */
 export const MODEL_TASK_OUTCOME_PORT = Symbol('weiban.model-access.task-outcome');
 export interface ModelTaskOutcomePort {
@@ -116,6 +120,7 @@ export const ROLE_WAKE_DECISION_TIMEOUT_MS = 120_000;
 export interface GenerateTextInput {
   /** 只由普通单聊回复引擎设置，网关仍会验证用户选择。 */
   freeChat?: boolean;
+  replyService?: ReplyService;
   /** 业务追踪键，仅在服务端使用，不传给供应商。 */
   taskKey?: string;
   /** 服务端用量标记：这条请求只有在业务确认采用后才计入热门榜。 */
@@ -247,13 +252,22 @@ export interface ModelGatewayPort {
   generateText(input: GenerateTextInput): Promise<PortResult<GenerateTextOutput, GenerateError>>;
   /** 只读比较实际选中的文本模型，不依赖当前线路健康、容量或余额。 */
   getSelectedModelKey?(
-    input: Pick<GenerateTextInput, 'userId' | 'modelRole' | 'purpose' | 'characterId' | 'scenario'>,
+    input: Pick<
+      GenerateTextInput,
+      'userId' | 'modelRole' | 'purpose' | 'characterId' | 'scenario' | 'replyService'
+    >,
   ): Promise<string | null>;
   /** 可选以兼容独立测试网关；正式网关始终实现，不调用上游、不收费。 */
   getContextBudget?(
     input: Pick<
       GenerateTextInput,
-      'userId' | 'modelRole' | 'purpose' | 'characterId' | 'scenario' | 'maxOutputTokens'
+      | 'userId'
+      | 'modelRole'
+      | 'purpose'
+      | 'characterId'
+      | 'scenario'
+      | 'maxOutputTokens'
+      | 'replyService'
     >,
   ): Promise<ModelContextBudget | null>;
   /**

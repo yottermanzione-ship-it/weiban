@@ -16,6 +16,7 @@ import { FreeChatPool } from './free-chat.js';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   ModelPurpose,
+  ReplyService,
   type BillingReservationPort,
   type IdentityReadPort,
   type ReserveResult,
@@ -121,6 +122,15 @@ export class ReservationService implements BillingReservationPort {
     if (!validUsage(input.estimate)) throw new BillingUsageError('估算用量必须是非负数');
     const kind = input.account.kind;
     const userId = input.account.kind === 'user' ? input.account.userId : null;
+    if (
+      input.replyService !== undefined &&
+      (!ReplyService.safeParse(input.replyService).success ||
+        input.purpose !== 'chat_reply' ||
+        !userId ||
+        !input.characterId ||
+        input.freeChatLease !== undefined)
+    )
+      return fail('price_missing', '独立服务不能使用免费聊天线路');
     // 读用户时区放在事务外（不在持有行锁时等别的查询）
     const timeZone = userId
       ? safeTimeZone((await this.identity.getProfile(userId))?.timeZone)
@@ -186,7 +196,7 @@ export class ReservationService implements BillingReservationPort {
           input.modelKey,
           input.freeChatLease,
           input.characterId,
-          input.purpose === 'chat_reply',
+          input.purpose === 'chat_reply' && input.replyService === undefined,
         )) ||
         (input.freeChatLease && (input.purpose !== 'chat_reply' || kind !== 'user' || background))
       )
@@ -197,7 +207,10 @@ export class ReservationService implements BillingReservationPort {
         .from(holds)
         .where(eq(holds.idempotencyKey, input.idempotencyKey));
       if (existing) {
-        if (existing.riskSnapshot?.freeChatLease !== input.freeChatLease)
+        if (
+          existing.riskSnapshot?.freeChatLease !== input.freeChatLease ||
+          existing.riskSnapshot?.replyService !== input.replyService
+        )
           return fail('price_missing', '免费畅聊请求不能更换计费方式');
         if (existing.accountId !== account.id) {
           throw new BillingUsageError('同一个幂等键被用于不同的账户');
@@ -400,6 +413,7 @@ export class ReservationService implements BillingReservationPort {
         releaseSnapshot: null,
         riskSnapshot: {
           phase: 'reserved',
+          ...(input.replyService ? { replyService: input.replyService } : {}),
           ...(input.freeChatLease ? { freeChatLease: input.freeChatLease } : {}),
           costUpperMicros: reservedCost,
           uncertainMicros: 0,
@@ -442,6 +456,16 @@ export class ReservationService implements BillingReservationPort {
         )
           return false;
       }
+      const service = hold.riskSnapshot.replyService;
+      if (
+        service !== undefined &&
+        (!ReplyService.safeParse(service).success ||
+          hold.purpose !== 'chat_reply' ||
+          !owner.userId ||
+          !hold.characterId ||
+          hold.riskSnapshot.freeChatLease !== undefined)
+      )
+        return false;
       if (
         !(await this.freeChat.authorizeSend(
           tx,
@@ -450,7 +474,7 @@ export class ReservationService implements BillingReservationPort {
           hold.priceVersionId,
           hold.riskSnapshot.freeChatLease,
           hold.characterId,
-          hold.purpose === 'chat_reply',
+          hold.purpose === 'chat_reply' && service === undefined,
         ))
       )
         return false;

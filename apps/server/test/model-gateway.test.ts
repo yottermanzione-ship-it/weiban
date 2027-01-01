@@ -718,6 +718,84 @@ function gatewaySuite(groupOnly: boolean, freeOnly = false) {
       expect((await gateway.generateText({ ...request, idempotencyKey: newId() })).ok).toBe(false);
       await service.select(user, false);
     });
+    it('免费模式下群聊、通话、玩法、宠物和独立生态仍走原价，单聊不能冒用独立来源', async () => {
+      const service = app.get(FreeChatService);
+      const pool = service.pool;
+      const actor = await app
+        .get(IdentityCommands)
+        .createAdmin('service_payer', 'correct horse battery');
+      await app.get(IdentityCommands).setRole('service_payer', 'user');
+      await app.get(BillingAdminService).adjust(admin, actor, {
+        direction: 'grant',
+        amountMicros: 5000000,
+        reason: '确认收款',
+        idempotencyKey: newId(),
+      });
+      await app
+        .get(ScenarioService)
+        .updateConfig(actor, { chat: { modelKey }, voice_call: { modelKey } });
+      // 模拟保留免费选择但专线不可用，普通模型已配置并有余额。
+      await db.query('INSERT INTO billing.free_chat_users(user_id,active) VALUES ($1,true)', [
+        actor,
+      ]);
+      const base = { userId: actor, characterId: newId(), conversationId: newId() };
+      const run = (extra: Partial<GenerateTextInput>) =>
+        gateway.generateText(input({ ...base, ...extra }));
+      const direct = { conversationKind: 'direct' as const };
+      const group = { conversationKind: 'group' as const };
+      const before = (await pool.read()).used;
+      for (const example of [
+        { meta: direct },
+        { meta: group },
+        { meta: direct, replyService: 'group_chat' },
+        { meta: direct, replyService: 'voice_call' },
+        { meta: direct, replyService: 'play', freeChat: true },
+        { meta: group, replyService: 'group_chat', freeChat: true },
+      ] satisfies Array<Partial<GenerateTextInput>>) {
+        expect(await run(example)).toMatchObject({ ok: false, error: 'policy_denied' });
+      }
+      expect(calls).toBe(0);
+      expect(
+        await gateway.getContextBudget?.({
+          ...base,
+          modelRole: 'chat',
+          purpose: 'chat_reply',
+          replyService: 'group_chat',
+        }),
+      ).toMatchObject({ modelKey });
+      const balance = async () =>
+        Number(
+          (
+            await db.query<{ amount: string }>(
+              'SELECT balance_micros AS amount FROM billing.accounts WHERE user_id=$1',
+              [actor],
+            )
+          ).rows[0]!.amount,
+        );
+      const start = await balance();
+      let charges = 0;
+      for (const example of [
+        { replyService: 'group_chat', meta: group },
+        { replyService: 'voice_call', scenario: 'voice_call', meta: direct },
+        { replyService: 'play', meta: direct },
+        { replyService: 'pet', meta: direct },
+        { purpose: 'proactive', ecologyTask: true, countAsBackground: true, meta: direct },
+      ] satisfies Array<Partial<GenerateTextInput>>) {
+        const paid = { ...example, idempotencyKey: newId() };
+        const result = await run(paid);
+        expect(result).toMatchObject({ ok: true });
+        if (!result.ok) throw Error('独立付费服务被拦截');
+        expect(result.value.chargedMicros).toBeGreaterThan(0);
+        charges += result.value.chargedMicros;
+        expect(await run(paid)).toEqual(result);
+      }
+      expect(calls).toBe(5);
+      expect(requests.every((r) => r.model === 'fake')).toBe(true);
+      expect(await balance()).toBe(start - charges);
+      expect((await pool.read()).used).toBe(before);
+      expect((await pool.choice(actor)).selected).toBe(true);
+    });
+
     it('全站最后一次名额并发互斥，租约隔离账号，北京午夜恢复，排队消息只免费', async () => {
       const pool = app.get(FreeChatService).pool;
       const a = newId(),

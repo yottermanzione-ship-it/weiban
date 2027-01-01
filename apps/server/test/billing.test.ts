@@ -25,6 +25,7 @@ import {
   type DeviceInfo,
   type IdentityAccountStatusPort,
   type ReserveInput,
+  type SharedSearchBillingPort,
 } from '@weiban/contracts';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -34,6 +35,7 @@ import {
   BILLING_CHARGE_QUERY_PORT,
   BILLING_READ_PORT,
   BILLING_RESERVATION_PORT,
+  BILLING_SHARED_SEARCH_PORT,
 } from '../src/modules/billing/index.js';
 import {
   BillingAdminService,
@@ -353,6 +355,118 @@ describeDb('billing 模块（真实 PostgreSQL）', () => {
           ).rows[0]!.id,
       );
     }
+    it('全局免费只覆盖单聊。语音识别、语音合成、搜索与生态按实际使用结算，重放不重复收款', async () => {
+      const user = await newUser();
+      const uid = user.userId,
+        characterId = uuid();
+      await grant(uid, YUAN).expect(201);
+      const prices = [
+        ['input_tokens_per_million', 2000000],
+        ['output_tokens_per_million', 8000000],
+        ['asr_minute', 60000],
+        ['tts_10k_chars', 100000],
+        ['search_call', 10000],
+      ] as const;
+      const draft = AdminPriceVersion.parse(
+        (
+          await http()
+            .post('/api/v1/admin/billing/price-versions', adminToken)
+            .send({
+              versionLabel: 'paid-services',
+              note: null,
+              items: prices.map(([unit, priceMicros]) => ({
+                modelKey: MODEL,
+                unit,
+                priceMicros,
+                costMicros: priceMicros / 2,
+                band: null,
+              })),
+            })
+            .expect(201)
+        ).body,
+      );
+      try {
+        await http()
+          .post(
+            '/api/v1/admin/billing/price-versions/' + draft.priceVersionId + '/activate',
+            adminToken,
+          )
+          .send({ effectiveFrom: null })
+          .expect(200);
+        const pending = await reserveOk(reserveInput(uid, { characterId }));
+        const call = reserveInput(uid, { characterId, replyService: 'voice_call' });
+        const voice = await reserveOk(call);
+        await database.query(
+          'INSERT INTO billing.free_chat_users(user_id,active) VALUES($1,true)',
+          [uid],
+        );
+        const begin = (holdId: string, usageRecordId: string) =>
+          reservations.beginCall({
+            holdId,
+            usageRecordId,
+            upstreamId: uuid(),
+            upstreamModelId: MODEL,
+          });
+        expect(await begin(pending.holdId, uuid())).toBe(false);
+        await port.release({ holdId: pending.holdId, reason: 'cancelled' });
+        expect((await port.estimateAndReserve(reserveInput(uid, { characterId }))).ok).toBe(false);
+        expect((await port.estimateAndReserve({ ...call, replyService: 'play' })).ok).toBe(false);
+        expect(
+          (await port.estimateAndReserve({ ...call, idempotencyKey: key(), freeChatLease: uuid() }))
+            .ok,
+        ).toBe(false);
+        expect((await wallet(user.token)).balanceMicros).toBe(YUAN);
+        const usageRecordId = uuid();
+        expect(await begin(voice.holdId, usageRecordId)).toBe(true);
+        await port.settle({
+          holdId: voice.holdId,
+          usageRecordId,
+          actual: SMALL,
+          startedAt: clock.now().toISOString(),
+        });
+        let remaining = YUAN - 10000;
+        expect((await wallet(user.token)).balanceMicros).toBe(remaining);
+        for (const [purpose, actual, fee] of [
+          ['voice', { asrSeconds: 3 }, 3000],
+          ['voice', { ttsChars: 12 }, 120],
+          ['web_search', { searchCalls: 1 }, 10000],
+          ['proactive', SMALL, 10000],
+        ] as const) {
+          const hold = await reserveOk(
+            reserveInput(uid, {
+              characterId,
+              purpose,
+              estimate: actual,
+              ecologyTask: purpose === 'proactive',
+            }),
+          );
+          const settle = {
+            holdId: hold.holdId,
+            usageRecordId: uuid(),
+            actual,
+            startedAt: clock.now().toISOString(),
+          };
+          expect(await begin(hold.holdId, settle.usageRecordId)).toBe(true);
+          expect((await port.settle(settle)).amountMicros).toBe(fee);
+          expect((await port.settle(settle)).amountMicros).toBe(fee);
+          remaining -= fee;
+          expect((await wallet(user.token)).balanceMicros).toBe(remaining);
+        }
+        const shared = app.get<SharedSearchBillingPort>(BILLING_SHARED_SEARCH_PORT);
+        const search = await shared.begin({
+          key: key(),
+          modelKey: MODEL,
+          characterId,
+          userIds: [uid],
+        });
+        expect(search?.userIds).toEqual([uid]);
+        await shared.cancel(search!.groupId);
+        expect((await wallet(user.token)).balanceMicros).toBe(remaining);
+      } finally {
+        await publishPrices();
+      }
+    });
+
     it('按 unit 替换分时价，保留 token / 其它单位 / 其它模型；重复提交不发布且写审计', async () => {
       const operatorUserId = await adminId();
       const svc = app.get(ModelRateService);

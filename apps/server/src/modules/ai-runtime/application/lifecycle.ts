@@ -714,7 +714,9 @@ export class AiRuntimeLifecycle implements OnModuleInit, OnApplicationBootstrap 
       consumer: 'ai.memory_on_message',
       eventType: 'chat.message_created',
       accepts: ({ payload }) =>
-        payload.conversationType === 'direct' && payload.senderKind !== 'system',
+        !payload.freeChatOnly &&
+        payload.conversationType === 'direct' &&
+        payload.senderKind !== 'system',
       handle: async (event, tx) => {
         const p = event.payload;
         // T-20261104f：全部在本事务里读。加锁顺序与记忆整理、回复引擎一致（kernel.md「事务与端口」）：

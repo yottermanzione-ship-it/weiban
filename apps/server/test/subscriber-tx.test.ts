@@ -503,6 +503,11 @@ describeDb('事件订阅者事务内写会话后经端口读同一会话不卡�
       'ai.group_memory_observe',
     );
     expect(matches({ senderKind: 'character' })).toEqual(['ai.memory_on_message']);
+    expect(matches({ senderKind: 'character', freeChatOnly: true })).toEqual([]);
+    const free = matches({ senderKind: 'user', freeChatOnly: true });
+    expect(free).toContain('ai.on_user_message');
+    expect(free).toContain('ai.ecology_user_request');
+    expect(free).not.toContain('ai.memory_on_message');
     expect(matches({ senderKind: 'system' })).toEqual([]);
   }, 60_000);
 });

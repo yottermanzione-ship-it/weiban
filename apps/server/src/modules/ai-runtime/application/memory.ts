@@ -85,6 +85,7 @@ import {
 } from '../domain/memory-window.js';
 import { sinceDay, tierFingerprint, type ResolvedMemoryTier } from '../domain/memory-tier.js';
 import { MemoryTierService } from './memory-tier.js';
+import { FreeChatPool } from '../../billing/index.js';
 import { ReplyPlanStore } from './plan-store.js';
 import { invalidateReplyPlans } from './invalidate.js';
 import { blockedSeqs } from './model-blocked-messages.js';
@@ -175,6 +176,7 @@ export class MemoryService {
     @Inject(MemoryTierService) readonly tiers: MemoryTierService,
     @Inject(SharedEpisodesService) readonly episodes: SharedEpisodesService,
     @Inject(CHAT_PARTICIPANT_PORT) readonly callRecords: ChatParticipantPort,
+    @Inject(FreeChatPool) private readonly freeChat: FreeChatPool,
     /** H3：图片描述存档（图片内容进记忆，健康类除外）。 */
     @Optional() @Inject(ImageCaptionStore) readonly captions?: ImageCaptionStore,
     @Optional() @Inject(ChatSummaryService) readonly chatSummaries?: ChatSummaryService,
@@ -1763,6 +1765,19 @@ export class MemoryService {
         !blocked.has(m.seq),
     );
     if (!job.force) {
+      // 付费轮触发补扫时，旧免费发言不得成为新的付费任务。仅过滤候选，不改变原始历史和游标。
+      if (batchScope === 'normal') {
+        const free = await this.freeChat.freeSourceSeqs(
+          job.userId,
+          job.conversationId,
+          sources.filter((m) => m.senderKind === 'user').map((m) => m.seq),
+        );
+        let freeTurn = false;
+        sources = sources.filter((m) => {
+          if (m.senderKind === 'user') freeTurn = free.has(m.seq);
+          return !freeTurn;
+        });
+      }
       const first = sources.findIndex(
         (m, i) =>
           m.senderKind === 'user' &&

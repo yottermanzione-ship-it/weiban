@@ -11,7 +11,6 @@ import {
   type DbTx,
 } from '../../../platform/index.js';
 import { IDENTITY_ACCOUNT_STATUS_PORT } from '../../identity/index.js';
-import { FreeChatPool } from './free-chat.js';
 import { available, Ledger, type AccountRow } from './ledger.js';
 import { PriceService } from './prices.js';
 import { PostpaidSettingsService } from './postpaid-settings.js';
@@ -46,7 +45,6 @@ export class SharedSearchBilling implements SharedSearchBillingPort {
     @Inject(PriceService) private readonly prices: PriceService,
     @Inject(PostpaidSettingsService) private readonly limits: PostpaidSettingsService,
     @Inject(ReservationService) private readonly reservations: ReservationService,
-    @Inject(FreeChatPool) private readonly pool: FreeChatPool,
     @Inject(IDENTITY_ACCOUNT_STATUS_PORT) private readonly identities: IdentityAccountStatusPort,
   ) {}
   private async lock(tx: DbTx, key: string) {
@@ -103,7 +101,7 @@ export class SharedSearchBilling implements SharedSearchBillingPort {
       for (const id of allowed)
         if ((await this.identities.getAccountStatus(id, tx)) === 'active') active.push(id);
       for (const id of active) {
-        if (await this.pool.selected(id, undefined, tx)) continue;
+        // 搜索按独立参与资格和余额分摊，普通单聊的模型选择不改变参与名单。
         const account = await this.ledger.lockUserAccount(tx, id);
         if (available(account) <= 0) continue;
         const inFlight = await this.reservations.inFlightPaidCalls(tx, account.id);

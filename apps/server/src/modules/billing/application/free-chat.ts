@@ -267,6 +267,21 @@ export class FreeChatPool {
     return r?.active === true;
   }
 
+  /** 只查历史来源，不用此刻的选择判定旧消息。供自动记忆补扫按批跳过免费输入。 */
+  async freeSourceSeqs(userId: string, conversationId: string, seqs: number[]) {
+    if (!seqs.length) return new Set<number>();
+    const { rows } = await this.db.query<{ first_seq: string; last_seq: string }>(
+      `SELECT first_seq,last_seq FROM billing.free_chat_sources
+       WHERE user_id=$1 AND conversation_id=$2 AND last_seq >= $3 AND first_seq <= $4`,
+      [userId, conversationId, Math.min(...seqs), Math.max(...seqs)],
+    );
+    return new Set(
+      seqs.filter((seq) =>
+        rows.some((r) => seq >= Number(r.first_seq) && seq <= Number(r.last_seq)),
+      ),
+    );
+  }
+
   async choose(userId: string, selected: boolean, characterId?: string, inherit = false) {
     return this.db.transaction((tx) =>
       this.chooseInTransaction(tx, userId, selected, characterId, inherit),
@@ -284,6 +299,10 @@ export class FreeChatPool {
     if (selected && !inherit) await this.requireAccess(userId, tx);
     if (selected && !inherit && !(await this.read(tx)).settings.enabled)
       throw new AppError('conflict', '免费池暂未开放');
+    // 首次选择时还没有用户行。与收消息的共享锁配对，保证事件和来源使用同一个选择。
+    await tx.query("SELECT pg_advisory_xact_lock(hashtextextended('free-chat-choice:' || $1,0))", [
+      userId,
+    ]);
     await tx.query(
       `INSERT INTO billing.free_chat_users(user_id,active) VALUES($1,$2)
          ON CONFLICT(user_id) DO UPDATE SET active=CASE WHEN $3::uuid IS NULL
@@ -311,15 +330,32 @@ export class FreeChatPool {
     allowed: boolean,
     onlyFree = false,
   ) {
-    const {
-      rows: [member],
-    } = await tx.query<{ active: boolean }>(
-      `SELECT coalesce(ch.active,u.active) AS active FROM billing.free_chat_users u
-       LEFT JOIN billing.free_chat_characters ch ON ch.user_id=u.user_id AND ch.character_id=$2
-       WHERE u.user_id=$1 FOR SHARE OF u`,
-      [userId, source.characterId ?? null],
+    const batch = await this.messageBatch(tx, userId, source.characterId);
+    await batch.bind(source, allowed, onlyFree);
+  }
+
+  async messageBatch(tx: DbTx, userId: string, characterId?: string) {
+    await tx.query(
+      "SELECT pg_advisory_xact_lock_shared(hashtextextended('free-chat-choice:' || $1,0))",
+      [userId],
     );
-    if (!member?.active) {
+    const { selected } = await this.choice(userId, characterId, tx);
+    return {
+      selected,
+      bind: (source: Omit<ChatSourceRange, 'characterId'>, allowed: boolean, onlyFree: boolean) =>
+        this.bindRange(tx, userId, source, selected, allowed, onlyFree),
+    };
+  }
+
+  private async bindRange(
+    tx: DbTx,
+    userId: string,
+    source: Omit<ChatSourceRange, 'characterId'>,
+    selected: boolean,
+    allowed: boolean,
+    onlyFree: boolean,
+  ) {
+    if (!selected) {
       if (onlyFree) throw new AppError('conflict', '免费模式已切换，请重新确认后再发送');
       return;
     }

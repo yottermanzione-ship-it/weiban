@@ -197,7 +197,7 @@ test('共享免费池从后台开启，用户切换后只能发图文，暂停�
     const freeHelp = page.getByRole('dialog', { name: '免费聊天说明' });
     await expect(freeHelp.getByText(/图文单聊不扣积分/)).toBeVisible();
     await expect(freeHelp).toContainText('TA 只回文字');
-    await expect(freeHelp).toContainText('主动消息、语音合成和记忆整理可能另计费');
+    await expect(freeHelp).toContainText('角色生态、语音和搜索等服务按使用量计费');
     await expect(freeHelp).toContainText('额度用完即停，不自动转付费');
     await page.screenshot({ path: info.outputPath('pool-help.png'), animations: 'disabled' });
     await page.getByRole('button', { name: '关闭', exact: true }).click();

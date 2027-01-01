@@ -492,7 +492,7 @@ export class ReplyContext {
     )
       return null;
     if (row.kind === 'greeting' && latest?.senderKind === 'character') return null;
-    if (short) {
+    if (short && !row.freeChat) {
       const cutoff = recentSummaryCutoff(
         earlier,
         contextTokens(earlier.map((m) => ({ content: readableMessageText(m) }))),
@@ -1070,7 +1070,7 @@ export class ReplyContext {
       {
         title: '',
         text:
-          !row.freeChat && row.kind === 'message'
+          row.kind === 'message'
             ? ((await this.ecology?.replyHint(row.userId, userText).catch(() => '')) ?? '')
             : '',
       },
