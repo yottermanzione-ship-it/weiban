@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import { Pause, Play } from './old-icons.js';
 import { CompanionEndpoints, VoiceEndpoints } from '@weiban/contracts';
 import { api } from '../data/client.js';
 import { useRemote, friendlyError } from '../data/use-remote.js';
 import { showToast } from './toast.js';
 import { PersonalVoicePanel } from './personal-voice.js';
-import { CheckSlot, NavBar } from './shell-kit.js';
+import { CheckSlot, MenuRow, NavBar } from './shell-kit.js';
 
 /**
  * TA 的声音（media-l5.md 第 6 节；MED-03 第 1 条）：从音色库给角色换音色。
@@ -201,21 +201,11 @@ function VoicePicker({ characterId }: { characterId: string }) {
           companion.reconcile((old) => (old.voiceId === id ? { ...old, voiceId: null } : old));
         }}
       />
-      <div className="hint voice-usage">
-        <p>
-          <span className="phrase">试听和保存录音免费。</span>
-          <span className="phrase">合成语音按所选模型计费。</span>
-        </p>
-        <p>
-          <span className="phrase">自定义音色只用于语音消息，</span>
-          <span className="phrase">通话沿用原音色。</span>
-        </p>
-      </div>
     </main>
   );
 }
 
-/** 即使没有公共音色，也允许本人管理、删除专属音色。 */
+/** 入口不依赖音色库或合成线路。仅已选音色需要查询名称。 */
 export function VoiceRow({
   characterId,
   voiceId,
@@ -226,26 +216,22 @@ export function VoiceRow({
   const voices = useRemote(
     VoiceEndpoints.characterVoices,
     { params: { characterId }, networkOnly: true },
-    true,
+    !!voiceId,
     'focus',
   );
   const publicName = voices.data?.items.find((v) => v.voiceId === voiceId)?.name;
   const own = useRemote(
     VoiceEndpoints.personalVoice,
     { params: { characterId }, networkOnly: true },
-    !!voices.error || (!!voices.data && (!voices.data.items.length || (!!voiceId && !publicName))),
+    !!voiceId && !publicName && (!!voices.error || !!voices.data),
+    'focus',
   );
-  if (
-    !voices.data?.items.length &&
-    !own.data?.sample &&
-    (!own.data || own.data.state === 'unavailable')
-  )
-    return null;
   const name = voiceId && own.data?.sample?.voiceId === voiceId ? 'MIMO / 我的录音' : publicName;
   return (
-    <Link className="row-link role-voice-row" to={`/characters/${characterId}/voice`}>
-      <span>TA 的声音</span>
-      <small>{name ?? '默认'} ›</small>
-    </Link>
+    <MenuRow
+      to={`/characters/${characterId}/voice`}
+      label="TA 的声音"
+      value={voiceId ? (name ?? (voices.loading || own.loading ? '' : '暂不可用')) : '默认音色'}
+    />
   );
 }

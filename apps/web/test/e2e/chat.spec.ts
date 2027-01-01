@@ -1467,6 +1467,90 @@ test('回前台后，迟到的旧时间线与离线缓存不能复活已改期�
     release();
   }
 });
+test('音色库为空且语音合成不可用时，免费单聊仍可打开声音设置并仅在本机试听', async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await openChat(page, 'browser_chat_voices');
+  await page.route('**/api/v1/model/free-chat?characterId=*', (route) =>
+    route.fulfill({
+      json: {
+        characterId: new URL(route.request().url()).searchParams.get('characterId'),
+        selected: true,
+        inherited: true,
+        globalSelected: true,
+        state: 'ready',
+        unlimited: true,
+        remaining: 0,
+        resetAt: '2030-01-01T00:00:00Z',
+      },
+    }),
+  );
+  await page.route('**/api/v1/characters/*/voices', (route) =>
+    route.fulfill({ json: { items: [] } }),
+  );
+  const writes: string[] = [];
+  page.on('request', (req) => {
+    const path = new URL(req.url()).pathname;
+    if (req.method() !== 'GET' && /\/(personal-voice|companion-settings|media)(\/|$)/.test(path))
+      writes.push(path);
+  });
+  await page.route('**/api/v1/characters/*/personal-voice', (route) =>
+    route.fulfill({ json: { state: 'unavailable', sample: null } }),
+  );
+  await page.getByRole('link', { name: '聊天信息', exact: true }).click();
+  await expect(page.getByText('V1 Free · 免费', { exact: true })).toBeVisible();
+  const entry = page.getByRole('link', { name: /TA 的声音/ });
+  await expect(entry).toBeVisible();
+  await entry.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: info.outputPath('voice-settings.png') });
+  await entry.click();
+  await expect(page.getByRole('button', { name: /默认音色/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  const panel = page.getByRole('region', { name: '专属音色' });
+  const pick = panel.getByRole('button', { name: '选录音试听' });
+  await expect(pick).toBeVisible();
+  await page.screenshot({ path: info.outputPath('voice-local.png') });
+  const chooser = page.waitForEvent('filechooser');
+  await pick.click();
+  const file = await chooser;
+  const wav = Buffer.alloc(44 + 16000 * 2 * 4);
+  wav.write('RIFF');
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(16000, 24);
+  wav.writeUInt32LE(32000, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write('data', 36);
+  wav.writeUInt32LE(wav.length - 44, 40);
+  for (let i = 44; i < wav.length; i += 2)
+    wav.writeInt16LE(Math.round(2000 * Math.sin(i * 0.03)), i);
+  await file.setFiles({ name: 'local.wav', mimeType: 'audio/wav', buffer: wav });
+  const audio = panel.getByLabel('试听本机录音');
+  await expect(audio).toHaveAttribute('src', /^blob:/);
+  await audio.evaluate(async (node: HTMLAudioElement) => {
+    node.muted = true;
+    await node.play();
+    node.pause();
+    node.muted = false;
+  });
+  await expect(panel.getByRole('checkbox')).toHaveCount(0);
+  await expect(panel.getByText('保存音色')).toHaveCount(0);
+  await expect(panel.getByText('使用这段录音')).toHaveCount(0);
+  await expect(panel.getByText('本机试听 · 4.0 秒')).toBeVisible();
+  await expect(panel.getByText(/上传/)).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: info.outputPath('voice-preview.png') });
+  await panel.getByRole('button', { name: '取消' }).click();
+  await expect(audio).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
 test('好友声音从真实接口加载，试听不改选择，保存后能刷新和恢复默认', async ({ page }) => {
   const writes: string[] = [];
   const requests: string[] = [];

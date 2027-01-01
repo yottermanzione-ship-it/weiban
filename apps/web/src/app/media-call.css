@@ -597,15 +597,6 @@ button.danger {
 .voice-list .icon-button {
   color: var(--wb-color-text-link);
 }
-.role-voice-row small {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.role-voice-row > span:first-child {
-  flex: none;
-}
 
 .private-voice .danger {
   color: var(--wb-color-text-danger);
@@ -660,7 +651,10 @@ button.danger {
   background: var(--ui-fill-1);
   font-size: var(--wb-font-size-body);
 }
-.voice-save-actions .text-button:last-child {
+.voice-save-actions .text-button:only-child {
+  grid-column: 1 / -1;
+}
+.voice-save-actions .text-button:last-child:not(:only-child) {
   background: var(--ui-button-primary-bg);
   color: var(--ui-button-primary-text);
 }

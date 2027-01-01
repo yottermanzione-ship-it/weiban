@@ -16,7 +16,7 @@ const webVersion = (
   }
 ).version;
 const csp =
-  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'";
+  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'";
 const proxy = { '/api': { target: 'http://127.0.0.1:3000', changeOrigin: false, ws: true } };
 // 安卓壳使用手机上的 WebView。网页和离线 worker 必须都能被同一代内核解析。
 // Chromium 67 有原生 BigInt（金额和契约用到）；其余平台沿用原构建基线。

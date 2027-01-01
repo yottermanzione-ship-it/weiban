@@ -176,10 +176,14 @@ export function PersonalVoicePanel({
         </button>
       </div>
     ) : null;
-  return (
+  const localOnly = status.state === 'unavailable';
+  const panel = (
     <section className="panel private-voice" aria-label="专属音色">
       <div className="private-voice-line">
-        <span className="my-voice-name">MIMO / 我的录音{selected && <CheckSlot checked />}</span>
+        <span className="my-voice-name">
+          {localOnly && !sample ? '我的录音' : 'MIMO / 我的录音'}
+          {selected && <CheckSlot checked />}
+        </span>
         {sample ? (
           <button
             type="button"
@@ -190,16 +194,14 @@ export function PersonalVoicePanel({
             删除
           </button>
         ) : (
-          status.state !== 'unavailable' && (
-            <button
-              type="button"
-              className="text-button"
-              disabled={busy || !!stage}
-              onClick={() => input.current?.click()}
-            >
-              {candidate ? '重选' : '选择录音'}
-            </button>
-          )
+          <button
+            type="button"
+            className="text-button"
+            disabled={busy || !!stage}
+            onClick={() => input.current?.click()}
+          >
+            {candidate ? '重选' : localOnly ? '选录音试听' : '选择录音'}
+          </button>
         )}
       </div>
       <input
@@ -222,14 +224,20 @@ export function PersonalVoicePanel({
           <span className="voice-replace-note">更换前请先删除现有音色。</span>
         </p>
       ) : (
-        !candidate && (
+        !candidate &&
+        !localOnly && (
           <p>
             <span className="phrase">录音需清晰，时长 3 到 20 秒。</span>
             <span className="phrase">每个角色限一条，只有你能用。</span>
           </p>
         )
       )}
-      {status.state === 'unavailable' && <p role="status">MIMO 暂不可用，请稍后再试。</p>}
+      {localOnly && (
+        <p role="status">
+          <span className="phrase">语音合成暂不可用。</span>
+          {!sample && !candidate && <span className="phrase">可在本机试听 3 至 20 秒的录音。</span>}
+        </p>
+      )}
       {status.state === 'choose_model' && (
         <p>
           要使用自定义音色，请在
@@ -258,7 +266,10 @@ export function PersonalVoicePanel({
       {!sample && candidate && (
         <div className="private-voice-preview">
           <p className="voice-preview-duration">
-            本机试听 · <span className="phrase">{candidate.seconds.toFixed(1)} 秒，尚未上传</span>
+            本机试听 ·{' '}
+            <span className="phrase">
+              {candidate.seconds.toFixed(1)} 秒{!localOnly && '，尚未上传'}
+            </span>
           </p>
           {url && (
             <audio
@@ -270,39 +281,43 @@ export function PersonalVoicePanel({
               aria-label="试听本机录音"
             />
           )}
-          <label className="voice-consent">
-            <input
-              type="checkbox"
-              className="select-box"
-              disabled={busy}
-              checked={consent}
-              onChange={(e) => setConsent(e.target.checked)}
-            />
-            <span className="voice-consent-copy">
-              <span>
-                <span className="phrase">这是我成年后的录音，</span>
-                <span className="phrase">或录音中的成年人</span>
-                <span className="phrase">已明确授权我使用。</span>
+          {!localOnly && (
+            <label className="voice-consent">
+              <input
+                type="checkbox"
+                className="select-box"
+                disabled={busy}
+                checked={consent}
+                onChange={(e) => setConsent(e.target.checked)}
+              />
+              <span className="voice-consent-copy">
+                <span>
+                  <span className="phrase">这是我成年后的录音，</span>
+                  <span className="phrase">或录音中的成年人</span>
+                  <span className="phrase">已明确授权我使用。</span>
+                </span>
+                <span>
+                  <span className="phrase">我同意加密保存录音。</span>
+                  <span className="phrase">选用该音色合成语音时，</span>
+                  <span className="phrase">录音会发给小米 MIMO。</span>
+                </span>
               </span>
-              <span>
-                <span className="phrase">我同意加密保存录音。</span>
-                <span className="phrase">选用该音色合成语音时，</span>
-                <span className="phrase">录音会发给小米 MIMO。</span>
-              </span>
-            </span>
-          </label>
+            </label>
+          )}
           <div className="private-voice-line voice-save-actions">
             <button className="text-button" type="button" disabled={busy} onClick={clear}>
               取消
             </button>
-            <button
-              className="text-button"
-              type="button"
-              disabled={busy || !consent || status.state === 'unavailable'}
-              onClick={() => void save()}
-            >
-              {stage === 'saving' ? '保存中…' : '保存音色'}
-            </button>
+            {!localOnly && (
+              <button
+                className="text-button"
+                type="button"
+                disabled={busy || !consent}
+                onClick={() => void save()}
+              >
+                {stage === 'saving' ? '保存中…' : '保存音色'}
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -327,5 +342,21 @@ export function PersonalVoicePanel({
         />
       )}
     </section>
+  );
+  if (localOnly) return panel;
+  return (
+    <>
+      {panel}
+      <div className="hint voice-usage">
+        <p>
+          <span className="phrase">试听和保存录音免费。</span>
+          <span className="phrase">合成语音按所选模型计费。</span>
+        </p>
+        <p>
+          <span className="phrase">自定义音色只用于语音消息，</span>
+          <span className="phrase">通话沿用原音色。</span>
+        </p>
+      </div>
+    </>
   );
 }
