@@ -2,8 +2,9 @@ import { readFileSync } from 'node:fs';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { z } from 'zod';
-import type { PhoneAccess } from '@weiban/contracts';
+import { PhoneNumberCN, type PhoneAccess } from '@weiban/contracts';
 import { APP_CONFIG, AppError, ConfigError, type AppConfig } from '../../../platform/index.js';
+import { liveSmsRequest } from './live-sms.js';
 
 const key = z.string().regex(/^[0-9a-f]{64}$/);
 const shape = z
@@ -14,6 +15,8 @@ const shape = z
     relayToken: key.optional(),
     signature: z.string().trim().min(1).max(40).optional(),
     allowedPhoneMac: key.optional(),
+    // 缺失白名单不能意外开放。公开收码必须在正式域显式声明。
+    audience: z.literal('public-cn').optional(),
     dailyLimit: z.number().int().min(1).max(5000),
     // 按单条不超过 6 分的单段预置验证码预留。真实发送前必须先占用额度。
     budgetFen: z.number().int().min(6).max(30000).optional(),
@@ -33,6 +36,7 @@ function settings(config: AppConfig): Settings | null {
     const local =
       ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) && config.nodeEnv !== 'production';
     if (input.environment === 'test') {
+      if (input.audience) throw Error();
       if (!local && url.origin !== 'https://test.weiban.online') throw Error();
       if (input.dailyLimit > 20) throw Error();
       if (input.mode === 'aliyun' && !input.allowedPhoneMac) throw Error();
@@ -41,7 +45,12 @@ function settings(config: AppConfig): Settings | null {
       url.origin !== 'https://app.weiban.online' ||
       input.mode !== 'aliyun' ||
       !input.budgetFen ||
-      !input.allowedPhoneMac
+      (input.audience
+        ? config.nodeEnv !== 'production' ||
+          config.media.publicBaseUrl !== 'https://app.weiban.online' ||
+          !!input.allowedPhoneMac ||
+          config.previewVerifiedFreeChat
+        : !input.allowedPhoneMac)
     )
       throw Error();
     if (
@@ -116,6 +125,8 @@ export class PhoneChannel {
       .digest('hex');
   }
   number(phone: string) {
+    if (!PhoneNumberCN.safeParse(phone).success)
+      throw new AppError('bad_request', '请填写正确的手机号');
     const id = this.mac('phone', phone);
     if (this.cfg?.allowedPhoneMac && id !== this.cfg.allowedPhoneMac)
       throw new AppError('forbidden', '测试服只允许已授权的测试手机号');
@@ -144,27 +155,33 @@ export class PhoneChannel {
     if (cfg?.mode !== 'aliyun' || !cfg.relayToken) throw failed();
     // 固定内网网关，业务进程不接触云账号密钥。超时不自动重发。
     try {
-      const res = await fetch('http://sms:9080/' + (code ? 'check' : 'send'), {
-        method: 'POST',
-        headers: { authorization: 'Bearer ' + cfg.relayToken, 'content-type': 'application/json' },
-        // 阿里云 100001 同时适用登录和注册。网关共享同一限额和旧码覆盖规则。
-        // 业务凭证按 challengeId 和具体用途单独校验，不接受跨接口提交。
-        body: JSON.stringify({
-          ...call,
-          purpose: call.purpose === 'register' ? 'login' : call.purpose,
-          environment: cfg.environment,
-          ...(code ? { code } : {}),
-        }),
-        signal: AbortSignal.timeout(9000),
-        redirect: 'error',
+      const action = code === undefined ? 'send' : 'check';
+      const body = JSON.stringify({
+        ...call,
+        // 测试网关沿用合用的注册登录方案，正式网关按用途分开。
+        purpose: !cfg.audience && call.purpose === 'register' ? 'login' : call.purpose,
+        environment: cfg.environment,
+        ...(code !== undefined ? { code } : {}),
       });
+      const res = cfg.audience
+        ? await liveSmsRequest(action, cfg.relayToken, body)
+        : await fetch('http://sms:9080/' + action, {
+            method: 'POST',
+            headers: {
+              authorization: 'Bearer ' + cfg.relayToken,
+              'content-type': 'application/json',
+            },
+            body,
+            signal: AbortSignal.timeout(9000),
+            redirect: 'error',
+          });
       if (res.status === 429) throw new AppError('rate_limited', '验证码请求过多，请稍后再试');
       if (!res.ok || res.status !== 200) throw failed();
       const result = z
         .object({ accepted: z.boolean() })
         .strict()
         .parse(await res.json());
-      if (!code && !result.accepted) throw failed();
+      if (action === 'send' && !result.accepted) throw failed();
       return result.accepted;
     } catch (error) {
       if (error instanceof AppError) throw error;

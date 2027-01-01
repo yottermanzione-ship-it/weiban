@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig, ConfigError } from '../../../platform/index.js';
 import { PhoneChannel } from './phone-channel.js';
+import * as liveGateway from './live-sms.js';
 
 const secret = () => randomBytes(32).toString('hex');
 const indexKey = secret(),
@@ -42,7 +43,89 @@ function channel(
   }
 }
 describe('短信授权环境', () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+  it('公开收码必须明确选择正式环境和独立限额，不能把测试配置放宽成正式配置', () => {
+    const live = {
+      ...cfg,
+      environment: 'live',
+      audience: 'public-cn',
+      allowedPhoneMac: undefined,
+      budgetFen: 72,
+      dailyLimit: 100,
+    };
+    const url = 'https://app.weiban.online';
+    for (const patch of [
+      { environment: 'test' },
+      { audience: undefined },
+      { audience: 'all' },
+      { allowedPhoneMac: authorized },
+      { budgetFen: undefined },
+      { budgetFen: 0 },
+      { relayToken: indexKey },
+      { signature: '' },
+      { dailyLimit: 0 },
+    ])
+      expect(() => channel({ ...live, ...patch }, url)).toThrow(ConfigError);
+    expect(() => channel({ ...cfg, audience: 'public-cn' })).toThrow(ConfigError);
+    expect(() => channel(live)).toThrow(ConfigError);
+    expect(() => channel(live, url, true)).toThrow(ConfigError);
+    expect(() => channel(live, url, false, '1')).toThrow(ConfigError);
+    const service = channel(live, url);
+    expect(service.limit).toBe(12);
+    expect(service.number(phone)).not.toEqual(service.number('19900000010'));
+    expect(service.number(phone)).not.toEqual(authorized);
+    expect(() => service.number('12345')).toThrow();
+    expect(service.matchesPreviewTester(service.number(phone))).toBe(false);
+    expect(service.access(new Date())).toEqual({
+      mode: 'aliyun',
+      environment: 'live',
+      registration: true,
+      passwordReset: true,
+      signature: '演练',
+    });
+  });
+  it('正式通道只经过本机专用连接，区分四种用途，不自动重发或传递云端错误', async () => {
+    const network = vi.fn();
+    vi.stubGlobal('fetch', network);
+    const request = vi
+      .spyOn(liveGateway, 'liveSmsRequest')
+      .mockImplementation(async () => Response.json({ accepted: true }));
+    const service = channel(
+      {
+        ...cfg,
+        environment: 'live',
+        audience: 'public-cn',
+        allowedPhoneMac: undefined,
+        budgetFen: 120,
+      },
+      'https://app.weiban.online',
+    );
+    for (const purpose of ['login', 'register', 'reset', 'bind'] as const) {
+      const req = { purpose, id: randomUUID(), phone };
+      expect(await service.send(req)).toBeUndefined();
+      expect(request).toHaveBeenLastCalledWith(
+        'send',
+        relayToken,
+        JSON.stringify({ ...req, environment: 'live' }),
+      );
+      expect(await service.check(req, '123456')).toBe(true);
+      expect(request).toHaveBeenLastCalledWith(
+        'check',
+        relayToken,
+        JSON.stringify({ ...req, environment: 'live', code: '123456' }),
+      );
+    }
+    const req = { purpose: 'login' as const, id: randomUUID(), phone };
+    request.mockResolvedValueOnce(new Response(null, { status: 429 }));
+    await expect(service.send(req)).rejects.toThrow('过多');
+    request.mockRejectedValueOnce(Error('upstream diagnostics'));
+    await expect(service.send(req)).rejects.toThrow('短信服务暂不可用');
+    expect(request).toHaveBeenCalledTimes(10);
+    expect(network).not.toHaveBeenCalled();
+  });
   it('体验资格只接受明确开启的测试域、零预算、实发通道及指定号码，不取明文或发短信', () => {
     const network = vi.fn();
     vi.stubGlobal('fetch', network);
