@@ -198,16 +198,14 @@ describe('voice binding cannot override selected scenario/character model', () =
     const plus = 'qwen-audio-3.0-tts-plus';
     const standard = 'xiaomi/mimo-v2.5-tts';
     const { gateway, run, pick, fact } = setup(plus, standard);
-    const getVoice = vi
-      .fn()
-      .mockResolvedValue({
-        voiceId,
-        enabled: true,
-        modelKey: plus,
-        tags: ['legacy'],
-        sampleMediaId: characterId,
-        providerVoiceKey: 'existing-slot',
-      });
+    const getVoice = vi.fn().mockResolvedValue({
+      voiceId,
+      enabled: true,
+      modelKey: plus,
+      tags: ['legacy'],
+      sampleMediaId: characterId,
+      providerVoiceKey: 'existing-slot',
+    });
     const readBytes = vi.fn(),
       personalVoiceRoute = vi.fn(),
       messageVoiceId = vi.fn().mockResolvedValue(voiceId);
